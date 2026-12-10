@@ -418,6 +418,8 @@ const MENU_TERM: u32 = 0x9006;
 const MENU_CODE: u32 = 0x9007;
 const MENU_CMD_ADMIN: u32 = 0x9008;
 const MENU_PS_ADMIN: u32 = 0x9009;
+const MENU_NAV_HIDE: u32 = 0x900A;
+const MENU_NAV_RESTORE: u32 = 0x900B;
 
 /// True while the window shows the inside of a .zip: read-only, its rows are no files on disk.
 fn in_zip() -> bool { zipx::split_zip(&cur_dir()).is_some() }
@@ -2417,7 +2419,24 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     20 => { if let Some(p) = ui::nav_path(lp as usize) { if is_bin(&p) { activate(h, p, true); } else { load(h, p); } } } // a folder in the left pane
                     23 => bg_menu(h), // the folder menu: a long list leaves no empty spot to right-click (#320)
                     21 => { if let Some(p) = ui::crumb_path(lp as usize) { load(h, p); } } // a part of the path in the address pill
-                    22 => { if let Some(p) = ui::nav_path(lp as usize).filter(|p| !sh::is_portable(p)) { let _ = sh::show(h, &[p], &[]); ui::nav_init(ui::nav_wnd()); ui::nav_dirty(); } } // right-click in the left pane: Eject etc.
+                    22 => {
+                        // right-click in the left pane: Eject etc.; a Quick access entry can leave the pane (a pin
+                        // unpins, a standard entry hides — both come back from the restore item these menus carry)
+                        let i = lp as usize;
+                        let mut extra: Vec<(u32, &str)> = vec![];
+                        if ui::nav_hidden_id(i).is_some() { extra.push((MENU_NAV_HIDE, t!("从快速访问移除", "Remove from Quick access", ja: "クイック アクセスから削除", pt: "Remover do Acesso rápido", zh: "从快速访问移除"))); }
+                        if ui::nav_hidden_any() { extra.push((MENU_NAV_RESTORE, t!("恢复默认快速访问", "Restore default Quick access", ja: "クイック アクセスを既定に戻す", pt: "Restaurar o Acesso rápido padrão", zh: "恢复默认快速访问"))); }
+                        let paths = ui::nav_path(i).filter(|p| !sh::is_portable(p)).map(|p| vec![p]).unwrap_or_default();
+                        if paths.first().is_some_and(|p| ui::pins().contains(p)) { extra.push((MENU_PIN, t!("Открепить от быстрого доступа", "Unpin from Quick access", ja: "クイック アクセスからピン留めを解除", pt: "Desafixar do Acesso rápido", zh: "从快速访问取消固定"))); }
+                        match sh::show(h, &paths, &extra) {
+                            Ok(Some(MENU_PIN)) => ui::toggle_pin(&paths[0]),
+                            Ok(Some(MENU_NAV_HIDE)) => { if let Some(id) = ui::nav_hidden_id(i) { ui::nav_hide(&id); } }
+                            Ok(Some(MENU_NAV_RESTORE)) => ui::nav_unhide_all(),
+                            _ => {}
+                        }
+                        ui::nav_init(ui::nav_wnd());
+                        ui::nav_dirty();
+                    } // right-click in the left pane: Eject etc.
                     _ => {}
                 }
                 0

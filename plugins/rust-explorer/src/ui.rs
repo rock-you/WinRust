@@ -750,18 +750,6 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             if BRUSH.get() == 0 { BRUSH.set(CreateSolidBrush(pill()) as isize); }
             return BRUSH.get();
         }
-        WM_RBUTTONUP => {
-            // right click on a pinned folder: unpin it
-            if let Some(p) = nav_hit(y).and_then(nav_path).filter(|p| pins().contains(p)) {
-                let menu = CreatePopupMenu();
-                AppendMenuW(menu, MF_STRING, 1, w(t!("Открепить от быстрого доступа", "Unpin from Quick access", ja: "クイック アクセスからピン留めを解除", pt: "Desafixar do Acesso rápido", zh: "从快速访问取消固定")).as_ptr());
-                let mut pt: POINT = std::mem::zeroed();
-                GetCursorPos(&mut pt);
-                let id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, ptr::null());
-                DestroyMenu(menu);
-                if id == 1 { toggle_pin(&p); }
-            }
-        }
         _ => return DefWindowProcW(h, m, wp, lp),
     }
     0
@@ -774,7 +762,7 @@ pub const NAV_W: i32 = 232;
 const NAV_ROW: i32 = 34;
 const NAV_HEAD: i32 = 32;
 
-struct NavItem { title: String, path: PathBuf, glyph: &'static str, cap: Option<(u64, u64)> } // empty path = section heading; cap = (free, total) bytes of a drive
+struct NavItem { title: String, path: PathBuf, glyph: &'static str, cap: Option<(u64, u64)>, hid: Option<String> } // empty path = section heading; cap = (free, total) bytes of a drive; hid = stable id of a Quick access entry the pane can drop
 
 const NAV_DRIVE: i32 = 52; // a drive row also shows how full it is
 
@@ -804,6 +792,38 @@ pub fn toggle_pin(p: &Path) {
         if let Some(d) = f.parent() { let _ = fs::create_dir_all(d); }
         let _ = fs::write(f, v.iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n"));
     }
+    let h = NAVWND.get() as HWND;
+    if !h.is_null() { nav_init(h); nav_dirty(); }
+}
+
+/// Quick access entries the pane hides, and the helpers around that list: %APPDATA%\WinRust\rust-explorer-navhide.txt,
+/// one stable id per line (the braced GUID of a known folder, or "home" / "onedrive" / "bin").
+fn nav_hide_file() -> Option<PathBuf> { env::var_os("APPDATA").map(|a| PathBuf::from(a).join("WinRust").join("rust-explorer-navhide.txt")) }
+
+fn nav_hidden() -> Vec<String> {
+    nav_hide_file().and_then(|f| fs::read_to_string(f).ok()).map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default()
+}
+
+/// The stable id of the pane's entry `i` (a Quick access entry removable from the pane); None for pins, drives, WSL and phones.
+pub fn nav_hidden_id(i: usize) -> Option<String> { NAV.with_borrow(|n| n.get(i).and_then(|x| x.hid.clone())) }
+
+pub fn nav_hidden_any() -> bool { !nav_hidden().is_empty() }
+
+/// Hides a Quick access entry and rebuilds the left pane.
+pub fn nav_hide(id: &str) {
+    if let Some(f) = nav_hide_file() {
+        if let Some(d) = f.parent() { let _ = fs::create_dir_all(d); }
+        let mut v = nav_hidden();
+        if !v.contains(&id.to_string()) { v.push(id.to_string()); }
+        let _ = fs::write(f, v.join("\n"));
+    }
+    let h = NAVWND.get() as HWND;
+    if !h.is_null() { nav_init(h); nav_dirty(); }
+}
+
+/// Brings every hidden Quick access entry back and rebuilds the left pane.
+pub fn nav_unhide_all() {
+    if let Some(f) = nav_hide_file() { let _ = fs::remove_file(f); }
     let h = NAVWND.get() as HWND;
     if !h.is_null() { nav_init(h); nav_dirty(); }
 }
@@ -845,8 +865,8 @@ fn wsl_distros() -> Vec<String> {
 pub fn nav_init(h: HWND) {
     NAVWND.set(h as isize);
     let home = PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default());
-    let head = |lbl: &str| NavItem { title: lbl.into(), path: PathBuf::new(), glyph: "", cap: None };
-    let mut v = vec![head(t!("Быстрый доступ", "Quick access", ja: "クイック アクセス", pt: "Acesso rápido", zh: "快速访问")), NavItem { title: t!("Главная", "Home", ja: "ホーム", pt: "Início", zh: "主页").into(), path: home.clone(), glyph: "\u{E80F}", cap: None }];
+    let head = |lbl: &str| NavItem { title: lbl.into(), path: PathBuf::new(), glyph: "", cap: None, hid: None };
+    let mut v = vec![head(t!("Быстрый доступ", "Quick access", ja: "クイック アクセス", pt: "Acesso rápido", zh: "快速访问")), NavItem { title: t!("Главная", "Home", ja: "ホーム", pt: "Início", zh: "主页").into(), path: home.clone(), glyph: "\u{E80F}", cap: None, hid: Some("home".into()) }];
     use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos};
     let known = [
         (t!("Рабочий стол", "Desktop", ja: "デスクトップ", pt: "Área de Trabalho", zh: "桌面"), &FOLDERID_Desktop, "\u{E7F4}"),
@@ -856,16 +876,19 @@ pub fn nav_init(h: HWND) {
         (t!("Музыка", "Music", ja: "ミュージック", pt: "Música", zh: "音乐"), &FOLDERID_Music, "\u{E8D6}"),
         (t!("Видео", "Videos", ja: "ビデオ", pt: "Vídeos", zh: "视频"), &FOLDERID_Videos, "\u{E714}"),
     ];
+    fn gid_str(id: &windows::core::GUID) -> String {
+        format!("{{{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}}}", id.data1, id.data2, id.data3, id.data4[0], id.data4[1], id.data4[2], id.data4[3], id.data4[4], id.data4[5], id.data4[6], id.data4[7])
+    }
     for (lbl, id, g) in known {
         let Some(p) = crate::sh::known_dir(id).filter(|p| p.is_dir()) else { continue };
-        v.push(NavItem { title: lbl.into(), path: p, glyph: g, cap: None });
+        v.push(NavItem { title: lbl.into(), path: p, glyph: g, cap: None, hid: Some(gid_str(id)) });
     }
     if let Some(p) = env::var_os("OneDrive").map(PathBuf::from).filter(|p| p.is_dir()) {
-        v.push(NavItem { title: "OneDrive".into(), path: p, glyph: "\u{E753}", cap: None });
+        v.push(NavItem { title: "OneDrive".into(), path: p, glyph: "\u{E753}", cap: None, hid: Some("onedrive".into()) });
     }
-    v.push(NavItem { title: t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站").into(), path: PathBuf::from(crate::BIN), glyph: "\u{E74D}", cap: None });
+    v.push(NavItem { title: t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站").into(), path: PathBuf::from(crate::BIN), glyph: "\u{E74D}", cap: None, hid: Some("bin".into()) });
     for p in pins() {
-        if p.is_dir() { v.push(NavItem { title: p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned()), path: p, glyph: "\u{E718}", cap: None }); }
+        if p.is_dir() { v.push(NavItem { title: p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned()), path: p, glyph: "\u{E718}", cap: None, hid: None }); }
     }
     v.push(head(t!("Этот компьютер", "This PC", ja: "PC", pt: "Este Computador", zh: "此电脑")));
     unsafe {
@@ -879,7 +902,7 @@ pub fn nav_init(h: HWND) {
             let ty = GetDriveTypeW(w(&root).as_ptr());
             if ty == 4 {
                 // a mapped network drive: listed without label and size, they would stall the window while a share is down
-                v.push(NavItem { title: tf!("Сетевой диск ({}:)", "Network Drive ({}:)", ja: "ネットワーク ドライブ ({}:)", pt: "Unidade de rede ({}:)", zh: "网络驱动器（{}:）", letter), path: PathBuf::from(root), glyph: "\u{E8CE}", cap: None });
+                v.push(NavItem { title: tf!("Сетевой диск ({}:)", "Network Drive ({}:)", ja: "ネットワーク ドライブ ({}:)", pt: "Unidade de rede ({}:)", zh: "网络驱动器（{}:）", letter), path: PathBuf::from(root), glyph: "\u{E8CE}", cap: None, hid: None });
                 continue;
             }
             if !matches!(ty, 2 | 3) { continue; }
@@ -889,15 +912,18 @@ pub fn nav_init(h: HWND) {
             let (mut free, mut total) = (0u64, 0u64);
             let cap = (GetDiskFreeSpaceExW(w(&root).as_ptr(), &mut free, &mut total, ptr::null_mut()) != 0 && total > 0).then_some((free, total));
             let base = if name.is_empty() { t!("Локальный диск", "Local Disk", ja: "ローカル ディスク", pt: "Disco local", zh: "本地磁盘") } else { &name };
-            v.push(NavItem { title: format!("{base} ({letter}:)"), path: PathBuf::from(root), glyph: "\u{EDA2}", cap });
+            v.push(NavItem { title: format!("{base} ({letter}:)"), path: PathBuf::from(root), glyph: "\u{EDA2}", cap, hid: None });
         }
     }
     for d in wsl_distros() {
-        v.push(NavItem { path: PathBuf::from(format!(r"\\wsl.localhost\{d}\")), title: d, glyph: "\u{E756}", cap: None });
+        v.push(NavItem { path: PathBuf::from(format!(r"\\wsl.localhost\{d}\")), title: d, glyph: "\u{E756}", cap: None, hid: None });
     }
     if !crate::sh::portable_devices().is_empty() {
-        v.push(NavItem { title: crate::sh::PORTABLE.into(), path: PathBuf::from(crate::sh::PORTABLE), glyph: "\u{E8EA}", cap: None }); // cell phone glyph
+        v.push(NavItem { title: crate::sh::PORTABLE.into(), path: PathBuf::from(crate::sh::PORTABLE), glyph: "\u{E8EA}", cap: None, hid: None }); // cell phone glyph
     }
+    // the Quick access entries the pane hides (rust-explorer-navhide.txt) stay out until "restore default"
+    let hidden = nav_hidden();
+    v.retain(|it| it.hid.as_ref().is_none_or(|id| !hidden.contains(id)));
     NAV.with_borrow_mut(|n| *n = v);
 }
 

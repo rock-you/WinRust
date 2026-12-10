@@ -802,12 +802,12 @@ unsafe fn bg_menu(h: HWND) {
             let _ = fs::write(k, size.to_string());
             apply_icon_size(ST.with_borrow(|st| st.list));
         }
-        60..=64 => { // the calendar card's translucency: save it and repaint the wallpaper (the card rides on it)
+        60..=64 => { // the calendar card's translucency: save it; the card window's layered alpha applies at once
             let pct = [30, 50, 70, 85, 100][id as usize - 60];
             let k = desk::calendar_opacity_file();
             if let Some(parent) = k.parent() { let _ = fs::create_dir_all(parent); }
             let _ = fs::write(k, pct.to_string());
-            InvalidateRect(h, ptr::null(), 1);
+            desk::sync_card(h);
         }
         12 => { // the grid changes with the size: icons are laid out again
             let size = if desktop_scale() < 100 { 100 } else { 75 };
@@ -1891,7 +1891,7 @@ mod desk {
     #![allow(unsafe_op_in_unsafe_fn)]
     use super::*;
     use std::{cell::Cell, collections::{HashMap, HashSet}};
-    use windows_sys::Win32::{Foundation::SYSTEMTIME, Graphics::Gdi::{AC_SRC_OVER, AlphaBlend, BLENDFUNCTION, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, FillRect, HDC, NULL_BRUSH, PS_SOLID, RoundRect, ScreenToClient, SelectClipRgn, SelectObject, SetBkMode, SetTextColor, TextOutW, TRANSPARENT, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_TOP, DT_VCENTER}, System::SystemInformation::GetLocalTime};
+    use windows_sys::Win32::{Foundation::SYSTEMTIME, Graphics::Gdi::{BeginPaint, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, HDC, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, RoundRect, ScreenToClient, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TextOutW, TRANSPARENT, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_TOP, DT_VCENTER}, System::SystemInformation::GetLocalTime};
 
     pub const SPAWN_WORKERW: u32 = 0x052C; // what wallpaper apps send to "Progman" to get a window behind the icons
     const KEY: u32 = 0x0001_0001; // rgb(1, 0, 1): the list's background colour, made see-through while a live wallpaper runs
@@ -2180,6 +2180,8 @@ mod desk {
     }
 
     /// The desktop's background: the key colour while a live wallpaper shows through, else the picture. false = none to paint.
+    /// The calendar card is NOT drawn here: it lives in its own layered window above the icons (see sync_card) —
+    /// a paint on this window's surface is not presented while the icon list covers the desktop.
     pub unsafe fn erase(dc: HDC, h: HWND) -> bool {
         let (bmp, cw, ch) = WALL.get();
         if LIVE.get() {
@@ -2188,10 +2190,8 @@ mod desk {
             let b = CreateSolidBrush(KEY);
             FillRect(dc, &r, b);
             DeleteObject(b);
-            draw_calendar_card(dc); // the built-in calendar (with lunar dates) over the live wallpaper too
         } else if bmp != 0 {
             wall::paint(dc, bmp, cw, ch);
-            draw_calendar_card(dc);
         } else {
             return false;
         }
@@ -2231,38 +2231,24 @@ mod desk {
             .filter(|v| (10..=100).contains(v)).unwrap_or(85)
     }
 
-    /// Draws the built-in calendar card: the month grid, lunar dates under every day, festivals and solar terms.
-    pub unsafe fn draw_calendar_card(dc: HDC) {
+    /// Draws the built-in calendar card into `dc`, a window whose client is `w`×`h`: the month grid, lunar
+    /// dates under every day, festivals and solar terms. Everything is opaque — the translucency over the
+    /// wallpaper comes from the card window's layered alpha (see sync_card), never from a blend here: a
+    /// parent-surface AlphaBlend is not presented while the icon list covers the desktop.
+    pub unsafe fn draw_calendar_card(dc: HDC, w: i32, h: i32) {
         let pal = winrust_common::style::pal();
-        let r = calendar_rect();
+        let r = RECT { left: 0, top: 0, right: w, bottom: h };
         let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
         unsafe { GetLocalTime(&mut st) };
         let (ty, tm, td) = (st.wYear as i32, st.wMonth as i32, st.wDay as i32);
         let (text_c, dim_c, acc_c) = (pal.text, pal.dim, pal.accent);
-        // the card surface: the style's background alpha-blended over the wallpaper inside a rounded clip,
-        // so the picture shows through (calendar-opacity.txt, %); the border and the text stay opaque to read
-        let (w, h) = (r.right - r.left, r.bottom - r.top);
-        let mem = CreateCompatibleDC(dc);
-        let mbmp = CreateCompatibleBitmap(dc, w, h);
-        let om = SelectObject(mem, mbmp as _);
+        // the card surface: the style's background; the window's rounded region cuts the corners
         let bg = CreateSolidBrush(pal.bg);
-        let fr = RECT { left: 0, top: 0, right: w, bottom: h };
-        FillRect(mem, &fr, bg);
+        let ob = SelectObject(dc, bg as _);
+        FillRect(dc, &r, bg);
+        SelectObject(dc, ob);
         DeleteObject(bg as _);
-        let rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, ui::sc(20), ui::sc(20));
-        SelectClipRgn(dc, rgn);
-        let opacity = calendar_opacity();
-        // SourceConstantAlpha 255 no-ops the whole blend (returns TRUE, draws nothing) on this GDI,
-        // so 100% maps to 254 — visually the same opaque card
-        let alpha = ((opacity as u32 * 255 / 100) as u8).min(254);
-        let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: 0 };
-        AlphaBlend(dc, r.left, r.top, w, h, mem, 0, 0, w, h, bf);
-        SelectClipRgn(dc, std::ptr::null_mut());
-        DeleteObject(rgn as _);
-        SelectObject(mem, om);
-        DeleteObject(mbmp as _);
-        DeleteDC(mem);
-        // the opaque rounded border
+        // the rounded border
         let pen = CreatePen(PS_SOLID, 1, pal.line);
         let op = SelectObject(dc, pen as _);
         let obr = SelectObject(dc, GetStockObject(NULL_BRUSH));
@@ -2328,6 +2314,69 @@ mod desk {
             SetTextColor(dc, if today { pal.bg } else if special { acc_c } else { dim_c });
             let mut lo_r = RECT { left: cell.left, top: cell.top + ui::sc(32), right: cell.right, bottom: cell.bottom - ui::sc(3) };
             DrawTextW(dc, lo.as_mut_ptr().cast(), (lo.len() as i32) - 1, &mut lo_r, DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+    }
+
+    // ---------- the card's own window ----------
+    //
+    // Painting the card on the desktop window itself does not work: while the icon list (a child covering
+    // the whole desktop) is visible, the parent surface's updates are not presented — icons and labels are
+    // child content and show, the card underneath never does. So the card is a layered child window of its
+    // own, above the list: a window of its own always composites, the wallpaper shows through its layered
+    // alpha (calendar-opacity.txt, %; SetLayeredWindowAttributes, no repaint needed), and clicks pass
+    // through it to the desktop below (WS_EX_TRANSPARENT).
+
+    thread_local! { static CARD: Cell<isize> = const { Cell::new(0) }; }
+
+    pub unsafe extern "system" fn card_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        match m {
+            WM_ERASEBKGND => 1,
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
+                let dc = unsafe { BeginPaint(h, &mut ps) };
+                let mut r: RECT = unsafe { std::mem::zeroed() };
+                unsafe { GetClientRect(h, &mut r) };
+                unsafe { draw_calendar_card(dc, r.right - r.left, r.bottom - r.top) };
+                unsafe { EndPaint(h, &ps) };
+                0
+            }
+            _ => unsafe { DefWindowProcW(h, m, wp, lp) },
+        }
+    }
+
+    /// Creates the card window when missing, then keeps its rect, its z-order above the icon list and its
+    /// layered alpha in step with the settings. Cheap enough for the 2 s desk timer.
+    pub unsafe fn sync_card(h: HWND) {
+        let rct = calendar_rect();
+        let (cw, ch) = (rct.right - rct.left, rct.bottom - rct.top);
+        let card = if CARD.get() != 0 && unsafe { IsWindow(CARD.get() as HWND) } != 0 {
+            CARD.get() as HWND
+        } else {
+            let cls = w("rs-card");
+            let c = unsafe { CreateWindowExW((WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) as u32, cls.as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE, rct.left, rct.top, cw, ch, h, 0 as _, GetModuleHandleW(ptr::null()), ptr::null()) };
+            if c.is_null() { return; }
+            CARD.set(c as isize);
+            let rgn = unsafe { CreateRoundRectRgn(0, 0, cw + 1, ch + 1, ui::sc(20), ui::sc(20)) };
+            unsafe { SetWindowRgn(c, rgn, 0) };
+            c
+        };
+        let list = ST.with_borrow(|st| st.list);
+        unsafe { SetWindowPos(card, list, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) }; // above the icons, under the apps
+        let (vx, vy, ..) = virt(); // the desktop window's client px -> screen px
+        let mut wr: RECT = unsafe { std::mem::zeroed() };
+        unsafe { GetWindowRect(card, &mut wr) };
+        let (sx, sy) = (rct.left + vx, rct.top + vy);
+        if wr.left != sx || wr.top != sy || wr.right - wr.left != cw || wr.bottom - wr.top != ch {
+            unsafe { SetWindowPos(card, std::ptr::null_mut(), sx, sy, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE) };
+            let rgn = unsafe { CreateRoundRectRgn(0, 0, cw + 1, ch + 1, ui::sc(20), ui::sc(20)) };
+            unsafe { SetWindowRgn(card, rgn, 1) };
+        }
+        let alpha = (calendar_opacity() as u32 * 255 / 100) as u8;
+        let mut ca = 0u8;
+        let mut fl = 0u32;
+        unsafe { GetLayeredWindowAttributes(card, std::ptr::null_mut(), &mut ca, &mut fl) };
+        if fl & LWA_ALPHA == 0 || ca != alpha {
+            unsafe { SetLayeredWindowAttributes(card, 0, alpha, LWA_ALPHA) };
         }
     }
 
@@ -2892,6 +2941,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 if set_desktop_spacing(list) { reload(h); }
                 desk::check_live(list);
                 desk::snap_when_filled(list); // a first fill flows from the virtual corner: pull it onto the primary
+                desk::sync_card(h); // create the card window, keep its rect and its alpha in step
                 follow_bin(list);
                 0
             }
@@ -2966,6 +3016,8 @@ fn main() {
             // CS_DBLCLKS: double-click on empty wallpaper toggles the icons (place_desk_list's flow origin is this corner)
             RegisterClassW(&WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: pm.as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), hIcon: LoadIconW(inst, 1 as _), hbrBackground: bg, ..std::mem::zeroed() });
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(desk::workerw_proc), hInstance: inst, lpszClassName: w("WorkerW").as_ptr(), ..std::mem::zeroed() });
+            // the built-in calendar card: a layered child above the icon list, alpha = its translucency
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(desk::card_proc), hInstance: inst, lpszClassName: w("rs-card").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: inst, lpszClassName: w("SHELLDLL_DefView").as_ptr(), ..std::mem::zeroed() });
             let (vx, vy, vw, vh) = virt(); // every monitor: the wallpaper reaches the secondary ones too (#67)
             let d = CreateWindowExW(WS_EX_TOOLWINDOW, pm.as_ptr(), w("rs-desktop").as_ptr(), WS_POPUP, vx, vy, vw, vh, 0 as _, 0 as _, inst, ptr::null());

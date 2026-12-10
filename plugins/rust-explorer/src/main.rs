@@ -649,7 +649,7 @@ fn desktop_row_spacing(height: i32, desired: i32) -> i32 {
 }
 fn set_desktop_spacing(list: HWND) -> bool {
     let scale = desktop_scale() as i32;
-    let (cx, desired_cy) = ((88 * scale + 50) / 100, (96 * scale + 50) / 100);
+    let (cx, desired_cy) = ((76 * scale + 50) / 100, (86 * scale + 50) / 100);
     // the list spans every monitor (#125): rows are fitted to the primary monitor's free height, where desk::Grid starts
     let height = (unsafe { GetSystemMetrics(SM_CYSCREEN) }) - desk_top() - desk_bottom();
     let cy = desktop_row_spacing(height, ui::sc(desired_cy));
@@ -1897,17 +1897,15 @@ mod desk {
 
     /// The list's own flow places fresh items from its top-left — the virtual screen's corner, which is on the secondary
     /// monitor when one sits left of the primary — so a first fill lands there, and at the screen's edges the labels get
-    /// cut. Until an arrangement is saved, snap the first full fill into the grid (primary area first); after that the
-    /// saved positions rule and dragging is never fought.
+    /// cut. The shell fills the list asynchronously (after this window's own relayout), so once it is fully loaded, put
+    /// every icon on its saved cell (primary area first) — exactly the saved arrangement, so dragging is never fought.
     pub fn snap_when_filled(list: HWND) {
         static SNAPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if SNAPPED.load(std::sync::atomic::Ordering::Relaxed) { return; }
         let n = names().len();
         if n == 0 || put(list, LVM_GETITEMCOUNT, 0, 0) as usize != n { return; }
         SNAPPED.store(true, std::sync::atomic::Ordering::Relaxed);
-        if saved().is_empty() {
-            relayout(list); // nothing arranged before: lay every icon on the grid, primary area first
-        }
+        relayout(list);
     }
 
     /// Saved icon positions: name -> (x, y), from the top left of the primary monitor's icon area.
@@ -2525,6 +2523,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     NM_CLICK | NM_DBLCLK if nm.hwndFrom == list && !desk() && (*(lp as *const NMITEMACTIVATE)).iItem < 0 && (nm.code == NM_CLICK) == single_click() => {
                         PostMessageW(h, WM_NAV, 4, 0);
                     }
+                    NM_DBLCLK if nm.hwndFrom == list && desk() && (*(lp as *const NMITEMACTIVATE)).iItem < 0 => {
+                        set_icons_hidden(!icons_hidden()); // double-click on empty wallpaper hides the icons
+                    }
                     NM_RCLICK if nm.hwndFrom == list => {
                         let (_, dir, paths) = selected();
                         if !paths.is_empty() { item_menu(h, &dir, &paths); } else { bg_menu(h); }
@@ -2702,6 +2703,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 if wp as HWND == list && !icons_hidden() && !paths.is_empty() { item_menu(h, &dir, &paths); } else { bg_menu(h); }
                 0
             }
+            // double-click on empty wallpaper toggles the icons: hidden, this on the wallpaper brings them back
+            WM_LBUTTONDBLCLK if desk() => { set_icons_hidden(!icons_hidden()); 0 }
             WM_DESKCHANGED => { SetTimer(h, 8, 300, None); 0 } // debounce
             // waits out a drag or an open name box
             WM_TIMER if desk() && wp == 8 => {

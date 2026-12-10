@@ -158,7 +158,9 @@ pub fn solar_term(y: i32, m: i32, d: i32) -> Option<&'static str> {
 pub fn day_label(y: i32, m: i32, d: i32) -> (String, bool) {
     let Some(l) = from_ymd(y, m, d) else { return (String::new(), false) };
     if let Some(f) = lunar_festival(l.month, l.day, l.leap) { return (f.to_string(), true); }
-    if is_chuxi(y, m, d, l.leap) { return ("除夕".to_string(), true); }
+    // chuxi is judged on the lunar date: passing the solar y/m/d here misfires whenever the solar
+    // month/day happen to equal the last lunar month and its length (e.g. solar 2026-12-29)
+    if is_chuxi(l.year, l.month, l.day, l.leap) { return ("除夕".to_string(), true); }
     if let Some(f) = solar_festival(m, d) { return (f.to_string(), true); }
     if let Some(t) = solar_term(y, m, d) { return (t.to_string(), true); }
     (if l.day == 1 { month_name(l.month, l.leap) } else { day_name(l.day) }, false)
@@ -224,5 +226,19 @@ mod tests {
         let ld = from_ymd(2026, 2, 16).unwrap();
         assert_eq!((ld.month, ld.day), (12, 29));
         assert!(is_chuxi(2026, ld.month, ld.day, ld.leap));
+    }
+
+    #[test]
+    fn day_label_shows_chuxi_on_the_solar_eve_only() {
+        // regression: the solar y/m/d was passed to is_chuxi, so solar 2026-12-29 (lunar 冬月廿一)
+        // matched "month 12, day == the lunar year's 腊月 length" and was labelled 除夕
+        assert_eq!(day_label(2026, 12, 29), ("廿一".to_string(), false));
+        // 2027 春节 = solar 2027-02-06, so the eve is 2027-02-05 (丙午年腊月廿九)
+        let cny = from_ymd(2027, 2, 6).unwrap();
+        assert_eq!((cny.year, cny.month, cny.day), (2027, 1, 1));
+        assert_eq!(day_label(2027, 2, 5), ("除夕".to_string(), true));
+        // the day before the eve is 腊月廿八 — which happens to be 立春 2027, so the term wins
+        assert_eq!(day_label(2027, 2, 4), ("立春".to_string(), true));
+        assert_eq!(day_label(2027, 2, 3), ("廿七".to_string(), false));
     }
 }

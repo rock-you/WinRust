@@ -1752,9 +1752,12 @@ unsafe fn paint(hw: HWND, k: Kind) {
             SelectObject(dc, f_txt);
             for d in 1..=dim {
                 let (col, row) = ((first + d - 1) % 7, (first + d - 1) / 7);
-                let cell = r(18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row);
-                let up = r(cell.left, cell.top + 2, cell.right, cell.top + 21);
-                let lo = r(cell.left, cell.top + 21, cell.right, cell.bottom - 2);
+                // keep the split rects in logical px: r() scales, so feeding it cell's scaled numbers
+                // again stretches the two lines off their cell while the today fill stays put
+                let (cl, ct, cr, cb) = (18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row);
+                let cell = r(cl, ct, cr, cb);
+                let up = r(cl, ct + 2, cr, ct + 21);
+                let lo = r(cl, ct + 21, cr, cb - 2);
                 let today = now.wYear as i32 == y && now.wMonth as i32 == m && now.wDay as i32 == d;
                 if today {
                     fill(dc, cell, pal().accent, sc(18));

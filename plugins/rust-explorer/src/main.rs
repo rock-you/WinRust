@@ -33,6 +33,13 @@ mod recycle; // rust-explorer --bin: the Recycle Bin window (restore, delete, em
 
 static DESKTOP: AtomicBool = AtomicBool::new(false);
 fn desk() -> bool { DESKTOP.load(Relaxed) }
+/// The cursor is on the built-in calendar card: double clicks there belong to the card, not the icon toggle.
+fn on_calendar_card(h: HWND) -> bool {
+    let mut p = POINT { x: 0, y: 0 };
+    unsafe { GetCursorPos(&mut p); ScreenToClient(h, &mut p) };
+    let rct = desk::calendar_rect();
+    p.x >= rct.left && p.x < rct.right && p.y >= rct.top && p.y < rct.bottom
+}
 const CLR_NONE: isize = 0xFFFF_FFFF; // list background / text background: let the parent's wallpaper show through
 thread_local! { static WALL: std::cell::Cell<(isize, i32, i32)> = const { std::cell::Cell::new((0, 0, 0)) }; } // (HBITMAP, w, h)
 /// The virtual screen (every monitor): x, y, width, height. The desktop window covers it so each monitor gets its wallpaper.
@@ -752,6 +759,12 @@ unsafe fn bg_menu(h: HWND) {
             menu::item(sizes, id, "\u{E8A9}", &format!("{size}%"), desktop_scale() == size);
         }
         menu::submenu(m, "\u{E8A9}", t!("Размер рабочего стола (значки и текст)", "Desktop size (icons and text)", ja: "デスクトップのサイズ (アイコンと文字)", pt: "Tamanho da área de trabalho (ícones e texto)", zh: "桌面大小（图标和文字）"), sizes);
+        // how much wallpaper shows through the built-in calendar card
+        let ops = CreatePopupMenu();
+        for (id, pct) in [(60usize, 30), (61, 50), (62, 70), (63, 85), (64, 100)] {
+            menu::item(ops, id, "\u{E793}", &format!("{pct}%"), desk::calendar_opacity() == pct);
+        }
+        menu::submenu(m, "\u{E793}", t!("Прозрачность календаря", "Calendar opacity", ja: "カレンダーの透明度", pt: "Opacidade do calendário", zh: "日历透明度"), ops);
         let lbl = if desktop_scale() < 100 { t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标") } else { t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标") };
         menu::item(m, 12, "\u{E8A9}", lbl, false);
         let lbl = if icons_hidden() { t!("Показать значки рабочего стола", "Show desktop icons", ja: "デスクトップ アイコンを表示", pt: "Mostrar ícones da área de trabalho", zh: "显示桌面图标") } else { t!("Скрыть значки рабочего стола", "Hide desktop icons", ja: "デスクトップ アイコンを非表示", pt: "Ocultar ícones da área de trabalho", zh: "隐藏桌面图标") };
@@ -788,6 +801,13 @@ unsafe fn bg_menu(h: HWND) {
             if let Some(parent) = k.parent() { let _ = fs::create_dir_all(parent); }
             let _ = fs::write(k, size.to_string());
             apply_icon_size(ST.with_borrow(|st| st.list));
+        }
+        60..=64 => { // the calendar card's translucency: save it and repaint the wallpaper (the card rides on it)
+            let pct = [30, 50, 70, 85, 100][id as usize - 60];
+            let k = desk::calendar_opacity_file();
+            if let Some(parent) = k.parent() { let _ = fs::create_dir_all(parent); }
+            let _ = fs::write(k, pct.to_string());
+            InvalidateRect(h, ptr::null(), 1);
         }
         12 => { // the grid changes with the size: icons are laid out again
             let size = if desktop_scale() < 100 { 100 } else { 75 };
@@ -1871,7 +1891,7 @@ mod desk {
     #![allow(unsafe_op_in_unsafe_fn)]
     use super::*;
     use std::{cell::Cell, collections::{HashMap, HashSet}};
-    use windows_sys::Win32::{Foundation::SYSTEMTIME, Graphics::Gdi::{CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, HDC, PS_SOLID, RoundRect, ScreenToClient, SelectObject, SetBkMode, SetTextColor, TextOutW, TRANSPARENT, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_TOP, DT_VCENTER}, System::SystemInformation::GetLocalTime};
+    use windows_sys::Win32::{Foundation::SYSTEMTIME, Graphics::Gdi::{AC_SRC_OVER, AlphaBlend, BLENDFUNCTION, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, FillRect, HDC, NULL_BRUSH, PS_SOLID, RoundRect, ScreenToClient, SelectClipRgn, SelectObject, SetBkMode, SetTextColor, TextOutW, TRANSPARENT, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_TOP, DT_VCENTER}, System::SystemInformation::GetLocalTime};
 
     pub const SPAWN_WORKERW: u32 = 0x052C; // what wallpaper apps send to "Progman" to get a window behind the icons
     const KEY: u32 = 0x0001_0001; // rgb(1, 0, 1): the list's background colour, made see-through while a live wallpaper runs
@@ -2188,6 +2208,13 @@ mod desk {
         RECT { left, top, right: left + w, bottom: top + h }
     }
 
+    /// Where the card's translucency setting lives, and what it is: 10..100 %, 85 by default.
+    pub fn calendar_opacity_file() -> PathBuf { icons_marker().with_file_name("calendar-opacity.txt") }
+    pub fn calendar_opacity() -> u32 {
+        fs::read_to_string(calendar_opacity_file()).ok().and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|v| (10..=100).contains(v)).unwrap_or(85)
+    }
+
     /// Draws the built-in calendar card: the month grid, lunar dates under every day, festivals and solar terms.
     pub unsafe fn draw_calendar_card(dc: HDC) {
         let pal = winrust_common::style::pal();
@@ -2196,14 +2223,37 @@ mod desk {
         unsafe { GetLocalTime(&mut st) };
         let (ty, tm, td) = (st.wYear as i32, st.wMonth as i32, st.wDay as i32);
         let (text_c, dim_c, acc_c) = (pal.text, pal.dim, pal.accent);
-        // the card surface: a rounded panel in the style's colours
-        let (bg, pen) = (CreateSolidBrush(pal.bg), CreatePen(PS_SOLID, 1, pal.line));
-        let (ob, op) = (SelectObject(dc, bg as _), SelectObject(dc, pen as _));
-        RoundRect(dc, r.left, r.top, r.right, r.bottom, ui::sc(20), ui::sc(20));
-        SelectObject(dc, op);
-        SelectObject(dc, ob);
-        DeleteObject(pen as _);
+        // the card surface: the style's background alpha-blended over the wallpaper inside a rounded clip,
+        // so the picture shows through (calendar-opacity.txt, %); the border and the text stay opaque to read
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let mem = CreateCompatibleDC(dc);
+        let mbmp = CreateCompatibleBitmap(dc, w, h);
+        let om = SelectObject(mem, mbmp as _);
+        let bg = CreateSolidBrush(pal.bg);
+        let fr = RECT { left: 0, top: 0, right: w, bottom: h };
+        FillRect(mem, &fr, bg);
         DeleteObject(bg as _);
+        let rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, ui::sc(20), ui::sc(20));
+        SelectClipRgn(dc, rgn);
+        let opacity = calendar_opacity();
+        // SourceConstantAlpha 255 no-ops the whole blend (returns TRUE, draws nothing) on this GDI,
+        // so 100% maps to 254 — visually the same opaque card
+        let alpha = ((opacity as u32 * 255 / 100) as u8).min(254);
+        let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: 0 };
+        AlphaBlend(dc, r.left, r.top, w, h, mem, 0, 0, w, h, bf);
+        SelectClipRgn(dc, std::ptr::null_mut());
+        DeleteObject(rgn as _);
+        SelectObject(mem, om);
+        DeleteObject(mbmp as _);
+        DeleteDC(mem);
+        // the opaque rounded border
+        let pen = CreatePen(PS_SOLID, 1, pal.line);
+        let op = SelectObject(dc, pen as _);
+        let obr = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        RoundRect(dc, r.left, r.top, r.right, r.bottom, ui::sc(20), ui::sc(20));
+        SelectObject(dc, obr);
+        SelectObject(dc, op);
+        DeleteObject(pen as _);
         SetBkMode(dc, TRANSPARENT as i32);
         let (f_head, f_wd, f_day, f_lu) = (ui::font(15, 600, ui::ui_face()), ui::font(11, 600, ui::ui_face()), ui::font(14, 600, ui::ui_face()), ui::font(10, 400, ui::ui_face()));
         let pad = ui::sc(16);
@@ -2629,7 +2679,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         PostMessageW(h, WM_NAV, 4, 0);
                     }
                     NM_DBLCLK if nm.hwndFrom == list && desk() && (*(lp as *const NMITEMACTIVATE)).iItem < 0 => {
-                        set_icons_hidden(!icons_hidden()); // double-click on empty wallpaper hides the icons
+                        if !on_calendar_card(h) { set_icons_hidden(!icons_hidden()); } // double-click on empty wallpaper hides the icons
                     }
                     NM_RCLICK if nm.hwndFrom == list => {
                         let (_, dir, paths) = selected();
@@ -2809,7 +2859,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 0
             }
             // double-click on empty wallpaper toggles the icons: hidden, this on the wallpaper brings them back
-            WM_LBUTTONDBLCLK if desk() => { set_icons_hidden(!icons_hidden()); 0 }
+            WM_LBUTTONDBLCLK if desk() && !on_calendar_card(h) => { set_icons_hidden(!icons_hidden()); 0 }
             WM_DESKCHANGED => { SetTimer(h, 8, 300, None); 0 } // debounce
             // waits out a drag or an open name box
             WM_TIMER if desk() && wp == 8 => {

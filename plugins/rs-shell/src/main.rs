@@ -333,11 +333,15 @@ fn last_start(seen: &mut Vec<u32>, kids: Vec<u32>, last: Instant, now: Instant) 
 
 /// Store apps (Calculator) need the immersive shell services Explorer hosted: without them activation fails with "Class not
 /// registered" or a hidden window (#242). ShellAppRuntime provides them without an Explorer shell. Once, after Explorer is gone.
+fn shell_app_runtime() -> Option<PathBuf> {
+    let runtime = PathBuf::from(std::env::var_os("SystemRoot")?).join(r"System32\ShellAppRuntime.exe");
+    runtime.exists().then_some(runtime)
+}
+
 fn start_app_runtime() {
     if unsafe { !GetShellWindow().is_null() } { return; }
-    let Some(root) = std::env::var_os("SystemRoot") else { return };
-    let runtime = PathBuf::from(root).join(r"System32\ShellAppRuntime.exe");
-    if !runtime.exists() || winrust_common::proc::list().iter().any(|(_, n)| n.eq_ignore_ascii_case("ShellAppRuntime.exe")) { return; }
+    let Some(runtime) = shell_app_runtime() else { return };
+    if winrust_common::proc::list().iter().any(|(_, n)| n.eq_ignore_ascii_case("ShellAppRuntime.exe")) { return; }
     log(&format!("ShellAppRuntime spawn -> {:?}", quiet(runtime).spawn().map(|p| p.id())));
 }
 
@@ -374,7 +378,7 @@ fn overlay() {
 /// Keeps topbar and the desktop alive. With `replace` it also ends the shell Explorer once both are up, and gives it back
 /// (so the user is never left without a shell) if the bar will not stay up.
 fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
-    let (mut starts, mut misses, mut dmiss, mut stable, mut killed, mut runtime) = (0, 0, 0, 0, false, false);
+    let (mut starts, mut misses, mut dmiss, mut stable, mut killed) = (0, 0, 0, 0, false);
     let began = Instant::now();
     // newer builds write no markers: watch for the autostart programs themselves instead of always waiting the full grace
     let (expected, untracked) = if replace { expected_autostart(&autostart()) } else { (vec![], 0) };
@@ -395,10 +399,13 @@ fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
                 killed = true;
             }
         }
-        // once Explorer's shell window is really gone (TerminateProcess is asynchronous), also when an earlier rs-shell ended it
-        if replace && !runtime && unsafe { GetShellWindow().is_null() } {
-            start_app_runtime();
-            runtime = true;
+        // ShellAppRuntime hosts the Settings / Store-app activation Explorer would host (#242): it was spawned once when
+        // Explorer went but can exit on its own later — every tick re-spawns it when the process is gone (a process
+        // snapshot per tick only in replace mode; start_app_runtime keeps its own guards for the run_shell() path)
+        if replace && !winrust_common::proc::list().iter().any(|(_, n)| n.eq_ignore_ascii_case("ShellAppRuntime.exe")) {
+            if let Some(runtime) = shell_app_runtime() {
+                log(&format!("ShellAppRuntime spawn -> {:?}", quiet(runtime).spawn().map(|p| p.id())));
+            }
         }
         // after we ended Explorer, a shell Explorer is back only because Settings needs it (common/src/settings.rs ends our
         // desktop for that and brings it back when Settings closes): a desktop raised under it leaves Store apps cloaked

@@ -39,10 +39,18 @@ thread_local! { static WALL: std::cell::Cell<(isize, i32, i32)> = const { std::c
 fn virt() -> (i32, i32, i32, i32) {
     unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)) }
 }
-/// The desktop's icon list covers every monitor (#125); the icons then keep to the monitors' areas (desk::Grid).
+/// The desktop's icon list: anchored at the primary monitor's icon area (where desk::Grid starts), sized to the rest of
+/// the virtual screen. The list's own item flow starts at its top-left — anchored at (0, 0) of a spanning window that
+/// corner sits on the secondary monitor when one is placed left/up of the primary, and every flow and
+/// LVM_SETICONSPACING re-flow lays the whole icon grid on that screen with the labels cut at its edges. Anchored at
+/// the primary instead, the wallpaper (the parent) still spans every screen and icons can flow onto monitors right
+/// or below the primary (#125).
 fn place_desk_list(list: HWND) {
-    let (.., vw, vh) = virt();
-    unsafe { MoveWindow(list, 0, 0, vw, vh, 1) };
+    let (vx, vy, vw, vh) = virt();
+    let (l, _) = desk_sides();
+    let x = -vx + l;
+    let y = -vy + desk_top();
+    unsafe { MoveWindow(list, x, y, vw - x, vh - y, 1) };
     desk::relayout(list); // the bar's strips or a monitor changed
 }
 /// Renders the wallpaper for the current monitor layout (at start and when monitors change), freeing the old one.
@@ -1885,6 +1893,21 @@ mod desk {
         PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join(r"rust-explorer\desktop-icons.txt")
     }
 
+    /// The list's own flow places fresh items from its top-left — the virtual screen's corner, which is on the secondary
+    /// monitor when one sits left of the primary — so a first fill lands there, and at the screen's edges the labels get
+    /// cut. Until an arrangement is saved, snap the first full fill into the grid (primary area first); after that the
+    /// saved positions rule and dragging is never fought.
+    pub fn snap_when_filled(list: HWND) {
+        static SNAPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if SNAPPED.load(std::sync::atomic::Ordering::Relaxed) { return; }
+        let n = names().len();
+        if n == 0 || put(list, LVM_GETITEMCOUNT, 0, 0) as usize != n { return; }
+        SNAPPED.store(true, std::sync::atomic::Ordering::Relaxed);
+        if saved().is_empty() {
+            relayout(list); // nothing arranged before: lay every icon on the grid, primary area first
+        }
+    }
+
     /// Saved icon positions: name -> (x, y), from the top left of the primary monitor's icon area.
     fn saved() -> HashMap<String, (i32, i32)> {
         fs::read_to_string(pos_file()).unwrap_or_default().lines().filter_map(|l| {
@@ -2675,6 +2698,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 let list = ST.with_borrow(|st| st.list);
                 if set_desktop_spacing(list) { reload(h); }
                 desk::check_live(list);
+                desk::snap_when_filled(list); // a first fill flows from the virtual corner: pull it onto the primary
                 follow_bin(list);
                 0
             }

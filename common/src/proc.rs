@@ -144,15 +144,29 @@ pub fn kill_shell_explorers() {
 
 /// Whether this process runs with an elevated (administrator) token.
 pub fn elevated() -> bool {
-    use windows_sys::Win32::{Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation}, System::Threading::{GetCurrentProcess, OpenProcessToken}};
-    let (mut t, mut e, mut n) = (null_mut(), TOKEN_ELEVATION { TokenIsElevated: 0 }, 0u32);
+    // TRUE = the token has admin write power: Builtin\Administrators present *enabled*. TokenIsElevated alone is not
+    // usable for this: the built-in Administrator logs on with no filtered token at all (every process reports
+    // elevated), and a `runas /trustlevel` restricted token keeps the flag too, though its admin group is
+    // deny-only and harmless — which is exactly the token the mods gate must let through.
+    use windows_sys::Win32::{Security::{GetTokenInformation, TokenGroups, TOKEN_QUERY, TOKEN_GROUPS}, System::Threading::{GetCurrentProcess, OpenProcessToken}};
+    let (mut t, mut n) = (null_mut(), 0u32);
     unsafe {
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t) == 0 {
             return false;
         }
-        let ok = GetTokenInformation(t, TokenElevation, &mut e as *mut _ as _, size_of::<TOKEN_ELEVATION>() as u32, &mut n);
+        GetTokenInformation(t, TokenGroups, null_mut(), 0, &mut n);
+        let mut buf = vec![0u8; n.max(1) as usize];
+        let ok = GetTokenInformation(t, TokenGroups, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n);
         CloseHandle(t);
-        ok != 0 && e.TokenIsElevated != 0
+        if ok == 0 {
+            return false;
+        }
+        let groups = &*(buf.as_ptr() as *const TOKEN_GROUPS);
+        let gs = std::slice::from_raw_parts(groups.Groups.as_ptr(), groups.GroupCount as usize);
+        // SE_GROUP_ENABLED (0x4) set and SE_GROUP_USE_FOR_DENY_ONLY (0x10) clear: the SID grants power.
+        // Builtin\Administrators = S-1-5-32-544 = 16 bytes [1, 2, authority 5, 32, 544].
+        let admins: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0];
+        gs.iter().any(|g| g.Attributes & 0x4 != 0 && g.Attributes & 0x10 == 0 && std::slice::from_raw_parts(g.Sid as *const u8, 16) == admins)
     }
 }
 

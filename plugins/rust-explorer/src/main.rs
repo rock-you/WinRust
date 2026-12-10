@@ -1938,12 +1938,11 @@ mod desk {
 
     fn names() -> Vec<String> { ST.with_borrow(|st| st.rows.iter().map(|r| r.name.clone()).collect()) }
 
-    /// Where the primary monitor's icon area starts in list pixels. Positions are relative to it, so a monitor plugged in on
-    /// the left or a bar on top does not shift the saved icons.
-    fn origin() -> (i32, i32) {
-        let (vx, vy, ..) = virt();
-        (-vx + desk_sides().0, -vy + desk_top())
-    }
+    /// The primary monitor's icon area starts at the list's own client origin: place_desk_list anchors the
+    /// narrowed list exactly there, so every position is already a list pixel. (This used to add the virtual
+    /// screen's corner back in — right while the list stopped spanning it — which double-offset the whole
+    /// grid: saved cells meant for the secondary rendered on the primary's right edge, over the calendar card.)
+    fn origin() -> (i32, i32) { (0, 0) }
 
     fn pos(list: HWND, i: usize) -> (i32, i32) {
         let mut p = POINT { x: 0, y: 0 };
@@ -2036,23 +2035,39 @@ mod desk {
         relayout(list);
     }
 
+    /// The grid cells under the built-in calendar card: its spot is reserved, icons sit beside it, not under it.
+    /// The card is drawn in desktop-window client px, the grid in list px — the list's own rect bridges them.
+    fn card_cells(list: HWND, g: &Grid) -> HashSet<(i32, i32)> {
+        let rct = calendar_rect();
+        let mut wr: RECT = unsafe { std::mem::zeroed() };
+        unsafe { GetWindowRect(list, &mut wr) };
+        let (vx, vy, ..) = virt(); // desktop-client = screen - (vx, vy); list px = screen - the list's corner
+        let (dx, dy) = (rct.left + vx - wr.left, rct.top + vy - wr.top);
+        g.cells.iter().copied().filter(|&(c, r)| {
+            let (x, y) = g.at((c, r));
+            x < dx + rct.right - rct.left && x + g.cx > dx && y < dy + rct.bottom - rct.top && y + g.cy > dy
+        }).collect()
+    }
+
     pub fn relayout(list: HWND) {
         let names = names();
         // not filled yet: saving now would wipe the saved positions
         if names.is_empty() || put(list, LVM_GETITEMCOUNT, 0, 0) as usize != names.len() { return; }
         let (g, old) = (Grid::of(list), saved());
-        let mut taken = HashSet::new();
-        let mut later = vec![];
+        let mut taken = card_cells(list, &g); // icons whose saved cell is under the card move beside it
+        let mut later: Vec<(usize, Option<(i32, i32)>)> = vec![];
         for (i, name) in names.iter().enumerate() {
+            let want = old.get(name).map(|&p| g.nearest(p));
             match old.get(name).and_then(|&p| g.cell(p)).filter(|c| !taken.contains(c)) {
                 Some(c) => { taken.insert(c); set_pos(list, i, g.at(c)); }
-                None => later.push(i),
+                None => later.push((i, want)), // a displaced icon takes the free cell nearest where it was
             }
         }
         // a screen not settled yet (boot) must not overwrite the saved layout (#288)
-        let only_new = !later.is_empty() && later.iter().all(|&i| !old.contains_key(&names[i]));
-        for i in later {
-            let c = g.free(&taken, None);
+        let only_new = !later.is_empty() && later.iter().all(|&(i, _)| !old.contains_key(&names[i]));
+        for (i, want) in later {
+            // want may itself be a card cell: free() then gives the free cell nearest where the icon lived
+            let c = g.free(&taken, want);
             taken.insert(c);
             set_pos(list, i, g.at(c));
         }
@@ -2118,7 +2133,8 @@ mod desk {
         }
         let g = Grid::of(list);
         let n = put(list, LVM_GETITEMCOUNT, 0, 0).max(0) as usize;
-        let mut taken: HashSet<(i32, i32)> = (0..n).filter(|i| !sel.contains(i)).filter_map(|i| g.cell(pos(list, i))).collect();
+        let mut taken: HashSet<(i32, i32)> = card_cells(list, &g); // a drop on the card slides to the nearest free cell
+        taken.extend((0..n).filter(|i| !sel.contains(i)).filter_map(|i| g.cell(pos(list, i))));
         let (dx, dy) = (pt.x - from.0, pt.y - from.1);
         for &i in &sel {
             let (x, y) = pos(list, i);

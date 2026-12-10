@@ -1871,7 +1871,7 @@ mod desk {
     #![allow(unsafe_op_in_unsafe_fn)]
     use super::*;
     use std::{cell::Cell, collections::{HashMap, HashSet}};
-    use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HDC, ScreenToClient};
+    use windows_sys::Win32::{Foundation::SYSTEMTIME, Graphics::Gdi::{CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, HDC, PS_SOLID, RoundRect, ScreenToClient, SelectObject, SetBkMode, SetTextColor, TextOutW, TRANSPARENT, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_TOP, DT_VCENTER}, System::SystemInformation::GetLocalTime};
 
     pub const SPAWN_WORKERW: u32 = 0x052C; // what wallpaper apps send to "Progman" to get a window behind the icons
     const KEY: u32 = 0x0001_0001; // rgb(1, 0, 1): the list's background colour, made see-through while a live wallpaper runs
@@ -2152,12 +2152,117 @@ mod desk {
             let b = CreateSolidBrush(KEY);
             FillRect(dc, &r, b);
             DeleteObject(b);
+            draw_calendar_card(dc); // the built-in calendar (with lunar dates) over the live wallpaper too
         } else if bmp != 0 {
             wall::paint(dc, bmp, cw, ch);
+            draw_calendar_card(dc);
         } else {
             return false;
         }
         true
+    }
+
+    /// The built-in calendar card (with lunar dates): its rect in window-client px (the primary's top-right).
+    pub fn calendar_rect() -> RECT {
+        let (vx, vy, ..) = super::virt();
+        let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
+        unsafe { GetLocalTime(&mut st) };
+        let (y, m) = (st.wYear as i32, st.wMonth as i32);
+        let first = winrust_common::lunar::weekday(y, m, 1) as i32; // 0 = Monday
+        let dim = match m {
+            2 => if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 },
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        let rows = ((first + dim) + 6) / 7;
+        let cell_w = ui::sc(62);
+        let cell_h = ui::sc(60);
+        let pad = ui::sc(16);
+        let head = ui::sc(62);
+        let wd = ui::sc(28);
+        let w = cell_w * 7 + pad * 2;
+        let h = head + wd + rows * cell_h + pad;
+        let left = -vx + sw - ui::sc(20) - w;
+        let top = -vy + desk_top() + ui::sc(20);
+        RECT { left, top, right: left + w, bottom: top + h }
+    }
+
+    /// Draws the built-in calendar card: the month grid, lunar dates under every day, festivals and solar terms.
+    pub unsafe fn draw_calendar_card(dc: HDC) {
+        let pal = winrust_common::style::pal();
+        let r = calendar_rect();
+        let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
+        unsafe { GetLocalTime(&mut st) };
+        let (ty, tm, td) = (st.wYear as i32, st.wMonth as i32, st.wDay as i32);
+        let (text_c, dim_c, acc_c) = (pal.text, pal.dim, pal.accent);
+        // the card surface: a rounded panel in the style's colours
+        let (bg, pen) = (CreateSolidBrush(pal.bg), CreatePen(PS_SOLID, 1, pal.line));
+        let (ob, op) = (SelectObject(dc, bg as _), SelectObject(dc, pen as _));
+        RoundRect(dc, r.left, r.top, r.right, r.bottom, ui::sc(20), ui::sc(20));
+        SelectObject(dc, op);
+        SelectObject(dc, ob);
+        DeleteObject(pen as _);
+        DeleteObject(bg as _);
+        SetBkMode(dc, TRANSPARENT as i32);
+        let (f_head, f_wd, f_day, f_lu) = (ui::font(15, 600, ui::ui_face()), ui::font(11, 600, ui::ui_face()), ui::font(14, 600, ui::ui_face()), ui::font(10, 400, ui::ui_face()));
+        let pad = ui::sc(16);
+        let cell_w = ui::sc(62);
+        let cell_h = ui::sc(60);
+        let head = ui::sc(62);
+        let wd = ui::sc(28);
+        // the header: the month, and the lunar year + zodiac of today
+        let Some(l_today) = winrust_common::lunar::from_ymd(ty, tm, td) else { return };
+        SelectObject(dc, f_head as _);
+        SetTextColor(dc, text_c);
+        let title = format!("{}年{}月", ty, tm);
+        let tt: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        TextOutW(dc, r.left + pad, r.top + ui::sc(10), tt.as_ptr(), (tt.len() - 1) as i32);
+        let gz = format!("{}年 · {}", winrust_common::lunar::year_ganzhi(l_today.year), winrust_common::lunar::year_zodiac(l_today.year));
+        let gz: Vec<u16> = gz.encode_utf16().chain([0]).collect();
+        TextOutW(dc, r.right - pad - ui::sc(150), r.top + ui::sc(14), gz.as_ptr(), (gz.len() - 1) as i32);
+        // the weekday initials, Monday first like the grid
+        SelectObject(dc, f_wd as _);
+        SetTextColor(dc, dim_c);
+        let first = winrust_common::lunar::weekday(ty, tm, 1) as i32;
+        let dim = match tm {
+            2 => if (ty % 4 == 0 && ty % 100 != 0) || ty % 400 == 0 { 29 } else { 28 },
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        let rows = ((first + dim) + 6) / 7;
+        for (i, d) in ["一", "二", "三", "四", "五", "六", "日"].iter().enumerate() {
+            let dd: Vec<u16> = d.encode_utf16().chain([0]).collect();
+            TextOutW(dc, r.left + pad + i as i32 * cell_w, r.top + head - ui::sc(4), dd.as_ptr(), (dd.len() - 1) as i32);
+        }
+        // the day cells: the solar number with the lunar line (festival / term / lunar day) under it
+        let grid_y = r.top + head + wd;
+        for i in 0..rows * 7 {
+            let (col, row) = (i % 7, i / 7);
+            let d = i as i32 - first + 1;
+            let (cx0, cy0) = (r.left + pad + col * cell_w, grid_y + row * cell_h);
+            if d < 1 || d > dim { continue; }
+            let cell = RECT { left: cx0, top: cy0, right: cx0 + cell_w, bottom: cy0 + cell_h };
+            let today = d == td; // the grid always shows the current month: the cell date is today when the day matches
+            if today {
+                let b = CreateSolidBrush(acc_c);
+                let ob = SelectObject(dc, b as _);
+                RoundRect(dc, cell.left, cell.top, cell.right, cell.bottom, ui::sc(12), ui::sc(12));
+                SelectObject(dc, ob);
+                DeleteObject(b as _);
+            }
+            let (line, special) = winrust_common::lunar::day_label(ty, tm, d);
+            let mut up: Vec<u16> = d.to_string().encode_utf16().chain([0]).collect();
+            let mut lo: Vec<u16> = line.encode_utf16().chain([0]).collect();
+            SelectObject(dc, f_day as _);
+            SetTextColor(dc, if today { pal.bg } else { text_c });
+            let mut up_r = RECT { left: cell.left, top: cell.top + ui::sc(4), right: cell.right, bottom: cell.top + ui::sc(32) };
+            DrawTextW(dc, up.as_mut_ptr().cast(), (up.len() as i32) - 1, &mut up_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(dc, f_lu as _);
+            SetTextColor(dc, if today { pal.bg } else if special { acc_c } else { dim_c });
+            let mut lo_r = RECT { left: cell.left, top: cell.top + ui::sc(32), right: cell.right, bottom: cell.bottom - ui::sc(3) };
+            DrawTextW(dc, lo.as_mut_ptr().cast(), (lo.len() as i32) - 1, &mut lo_r, DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
     }
 
     /// WorkerW without a wallpaper in it shows the picture wallpaper, like the desktop behind it.

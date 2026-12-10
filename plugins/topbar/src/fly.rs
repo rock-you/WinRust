@@ -1740,15 +1740,30 @@ unsafe fn paint(hw: HWND, k: Kind) {
             };
             let mut now: SYSTEMTIME = zeroed();
             GetLocalTime(&mut now);
+            // the lunar line under each solar day: the festival / solar term wins, the 1st shows the lunar
+            // month's name, else the lunar day's name (winrust_common::lunar)
+            let lunar_line = |yy: i32, mm: i32, dd: i32| -> (String, bool) {
+                let Some(l) = winrust_common::lunar::from_ymd(yy, mm, dd) else { return (String::new(), false) };
+                if let Some(f) = winrust_common::lunar::lunar_festival(l.month, l.day, l.leap) { return (f.to_string(), true); }
+                if let Some(f) = winrust_common::lunar::solar_festival(mm, dd) { return (f.to_string(), true); }
+                if let Some(t) = winrust_common::lunar::solar_term(yy, mm, dd) { return (t.to_string(), true); }
+                (if l.day == 1 { winrust_common::lunar::month_name(l.month, l.leap) } else { winrust_common::lunar::day_name(l.day) }, false)
+            };
             SelectObject(dc, f_txt);
             for d in 1..=dim {
                 let (col, row) = ((first + d - 1) % 7, (first + d - 1) / 7);
                 let cell = r(18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row);
+                let up = r(cell.left, cell.top + 2, cell.right, cell.top + 21);
+                let lo = r(cell.left, cell.top + 21, cell.right, cell.bottom - 2);
                 let today = now.wYear as i32 == y && now.wMonth as i32 == m && now.wDay as i32 == d;
                 if today {
                     fill(dc, cell, pal().accent, sc(18));
                 }
-                text(dc, &d.to_string(), cell, if today { pal().bg } else { pal().text }, DT_CENTER);
+                let (line, special) = lunar_line(y, m, d);
+                text(dc, &d.to_string(), up, if today { pal().bg } else { pal().text }, DT_CENTER);
+                SelectObject(dc, f_small);
+                text(dc, &line, lo, if today { pal().bg } else if special { pal().accent } else { pal().dim }, DT_CENTER);
+                SelectObject(dc, f_txt);
             }
             // notifications
             fill(dc, r(16, CAL_H - 2, w - 16, CAL_H - 1), pal().line, 0);

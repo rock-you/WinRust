@@ -2367,7 +2367,9 @@ mod desk {
         unsafe { GetWindowRect(card, &mut wr) };
         let (sx, sy) = (rct.left + vx, rct.top + vy);
         if wr.left != sx || wr.top != sy || wr.right - wr.left != cw || wr.bottom - wr.top != ch {
-            unsafe { SetWindowPos(card, std::ptr::null_mut(), sx, sy, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE) };
+            // SetWindowPos on a child takes the parent's client px (what rct already is); feeding it the screen px
+            // double-converts the corner and parks the card one virtual screen away, where this very check keeps it
+            unsafe { SetWindowPos(card, std::ptr::null_mut(), rct.left, rct.top, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE) };
             let rgn = unsafe { CreateRoundRectRgn(0, 0, cw + 1, ch + 1, ui::sc(20), ui::sc(20)) };
             unsafe { SetWindowRgn(card, rgn, 1) };
         }

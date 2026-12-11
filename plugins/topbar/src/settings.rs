@@ -622,6 +622,7 @@ unsafe fn paint(h: HWND) {
         if hov == Some(Hit::Row(i)) && !matches!(r.kind, Kind::Choice(..)) {
             fill(dc, if focused { RECT { left: inner.left + sc(2), top: inner.top + sc(2), right: inner.right - sc(2), bottom: inner.bottom - sc(2) } } else { inner }, hover_c, rr(10));
         }
+        hits.push((rc, Hit::Row(i))); // hit() takes the last rect, so the chips pushed below stay clickable
         let (mut lx, mut rx) = (rc.left + sc(16), rc.right - sc(16));
         let cy = (rc.top + rc.bottom) / 2;
         if let Some(c) = r.swatch {
@@ -685,7 +686,6 @@ unsafe fn paint(h: HWND) {
         }
         SelectObject(dc, f_body);
         text(dc, &r.label, RECT { left: lx, right: rx - hint_w, ..rc }, label_c, DT_LEFT);
-        hits.push((rc, Hit::Row(i)));
     }
     RestoreDC(dc, saved);
     let top = sc(TOP - 8); // rows scrolled under the title take no clicks

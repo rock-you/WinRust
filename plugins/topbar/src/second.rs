@@ -415,12 +415,19 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 t.into_iter().for_each(|t| tray_click(t, msg == WM_LBUTTONUP));
             }
         }
-        WM_RBUTTONDOWN if hit(hwnd, x) == NONE => {
-            // the same bar menu as the primary bar's, at the click: this bar's client x becomes a screen x,
-            // and the flyout anchors to this bar like every other panel opened here (see panel())
+        WM_RBUTTONDOWN => {
+            // the primary bar's right clicks, at the click: an empty spot opens the bar menu, a button the app menu
+            // (Start: Win+X, the clock: date and time); the menus anchor at the primary bar, so this bar's client x
+            // becomes a screen x and the flyout re-anchors to this bar like every other panel opened here (see panel())
+            let h = hit(hwnd, x);
             let mut at = POINT { x, y: 0 };
             ClientToScreen(hwnd, &mut at);
-            fly::context_menu(at.x);
+            match h {
+                NONE => fly::context_menu(at.x),
+                CLOCK | 0 => click(h, false, false), // the Win+X menu of Start, the clock's date and time
+                i if i > 0 => app_menu(BAR.load(Relaxed) as HWND, i), // the button's app menu (pin, windows, close)
+                _ => {} // the chevron has no right-click menu on the primary either; the tray icons react on the up
+            }
             let mut b: RECT = zeroed();
             GetWindowRect(hwnd, &mut b);
             fly::menu_at(at.x, b, at_top());

@@ -626,8 +626,6 @@ mod tray_flyout_tests {
 
     #[test]
     fn overflow_stays_open_for_icon_clicks_and_the_apps_menu() {
-        use super::*;
-
         unsafe {
             let create = || CreateWindowExW(WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), null(),
                 WS_POPUP | WS_VISIBLE, -28000, -26000, 96, 96, null_mut(), null_mut(), GetModuleHandleW(null()), null());
@@ -2444,10 +2442,18 @@ unsafe fn bar_step(hwnd: HWND) {
     }
 }
 
-/// True when the foreground window covers the whole primary monitor (game, F11 video, presentation).
-/// A maximized window does not: the bar's reserved strip keeps it below the bar.
-unsafe fn fullscreen_now(bar: HWND) -> bool {
-    fg_covers(bar).is_some_and(|m| (m.left, m.top) == (0, 0))
+/// A hidden bar responds to one pixel at its own edge. A shown bar keeps the whole strip active.
+fn over_bar((x, y): (i32, i32), [l, t, r, b]: [i32; 4], side: i18n::style::Side, depth: i32) -> bool {
+    use i18n::style::Side;
+    if !(l..r).contains(&x) || !(t..b).contains(&y) {
+        return false; // the pointer is on a different monitor
+    }
+    match side {
+        Side::Left => x < l + depth,
+        Side::Right => x >= r - depth,
+        Side::Top => y < t + depth,
+        Side::Bottom => y >= b - depth,
+    }
 }
 
 /// The monitor the foreground window covers whole, if it covers one.
@@ -2541,20 +2547,20 @@ unsafe fn tray_in_use() -> bool {
 }
 
 unsafe fn fs_update(hwnd: HWND) {
-    second::update(hwnd);
-    let fs = fs_settled(fullscreen_now(hwnd));
-    // a fullscreen game keeps the screen: the pointer at the bottom edge does not bring the bar (games park it at the
-    // edges all the time); Win opens Start, which brings the bar with it
-    let mut pt = POINT { x: 0, y: 0 };
-    GetCursorPos(&mut pt);
-    // auto-hide: the bar leaves 2 s after the pointer does and comes back at the bottom edge (an open flyout keeps it)
+    let covered = fg_covers(hwnd);
+    let auto = i18n::style::autohide();
+    let pt = auto.then(|| cursor());
+    second::update(covered, pt);
+    let fs = fs_settled(covered.is_some_and(|m| (m.left, m.top) == (0, 0)));
+    // A fullscreen game keeps the screen even when the pointer is at the edge.
     let now = now_ms();
-    let sh = GetSystemMetrics(SM_CYSCREEN);
-    let sw = GetSystemMetrics(SM_CXSCREEN);
-    let over = if vert() {
-        if i18n::style::side() == i18n::style::Side::Left { pt.x <= 0 || (pt.x < bar_h() && BAR_P.get() > 0.0) } else { pt.x >= sw - 1 || (pt.x >= sw - bar_h() && BAR_P.get() > 0.0) }
-    } else if at_top() { pt.y <= 0 || (pt.y < bar_h() && BAR_P.get() > 0.0) } else { pt.y >= sh - 1 || (pt.y >= sh - bar_h() - dock_gap() && BAR_P.get() > 0.0) };
-    if fs || !(i18n::style::autohide() || dock_covered()) || fly::any_open() || over || tray_in_use() {
+    let over = || {
+        let screen = [0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)];
+        let side = if at_top() { i18n::style::Side::Top } else { i18n::style::side() };
+        let depth = if BAR_P.get() > 0.0 { bar_h() + dock_gap() } else { 1 };
+        over_bar(pt.unwrap_or_else(|| cursor()), screen, side, depth)
+    };
+    if fs || !(auto || dock_covered()) || fly::any_open() || over() || tray_in_use() {
         DESK_T.set(now);
     }
     let desk = !fs && now.saturating_sub(DESK_T.get()) >= match opt(Opt::HideDelay) { 0 => 2000, ms => ms as u64 }; // #321
@@ -2571,7 +2577,7 @@ unsafe fn fs_update(hwnd: HWND) {
     }
     // the 250 ms watch is only needed while the pointer decides (auto-hide, dock, bar away); otherwise
     // the foreground event, ABN_FULLSCREENAPP and the 1 s tick call this
-    let poll = i18n::style::autohide() || dock() || DESK_HIDE.load(Relaxed) || FS_OFF.get() != 0;
+    let poll = auto || dock() || DESK_HIDE.load(Relaxed) || FS_OFF.get() != 0;
     if FS_POLL.replace(poll) != poll {
         if poll {
             SetTimer(hwnd, 3, 250, None);
@@ -2816,12 +2822,30 @@ unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Accessibility::HW
     }
 }
 
+fn volume_icon((vol, muted): (i32, bool)) -> (&'static str, bool) {
+    let glyph = if muted || vol == 0 { "\u{E74F}" } else if vol < 34 { "\u{E993}" } else if vol < 67 { "\u{E994}" } else { "\u{E995}" };
+    (glyph, muted) // muted also changes the colour
+}
+
+/// Signal fluctuations within one icon level need no repaint. Zero arcs means no Wi-Fi link.
+fn network_icon(q: i32, internet: bool) -> (i32, bool) {
+    (if q < 0 { 0 } else { arcs_lit(q) }, internet)
+}
+
 /// Hash of everything the bar paints from polled state.
 unsafe fn view_sig() -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    BTNS.with_borrow(|b| b.iter().for_each(|b| (b.pin, b.icon as usize, &b.title, b.wins.iter().map(|&w| (w as usize, IsIconic(w))).collect::<Vec<_>>()).hash(&mut h)));
-    (uncombine(), GetForegroundWindow() as usize, BAT.get(), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts(), lang_name()).hash(&mut h);
+    BTNS.with_borrow(|buttons| {
+        for b in buttons {
+            (b.pin, b.icon as usize, &b.title, b.wins.len()).hash(&mut h);
+            for &w in &b.wins {
+                (w as usize, IsIconic(w)).hash(&mut h);
+            }
+        }
+    });
+    (uncombine(), GetForegroundWindow() as usize, BAT.get(), volume_icon(VOL.get()), network_icon(WIFI.get(), INET.get()),
+        EXPLORER_UP.load(Relaxed), clock_texts(), lang_name()).hash(&mut h);
     TAPPS.with_borrow(|t| t.iter().for_each(|x| (x.hwnd as usize, x.uid, x.icon as usize, x.hidden, &x.tip).hash(&mut h)));
     h.finish()
 }
@@ -2929,8 +2953,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let y0 = l.sys.0 + sc(SYS_LANG);
     net_icon(dc, cx, y0 + sc(SYS_WIFI) / 2, icon_sc(17), f_glyph);
     SelectObject(dc, f_glyph);
-    let (vol, muted) = VOL.get();
-    let vg = if muted || vol == 0 { "\u{E74F}" } else if vol < 34 { "\u{E993}" } else if vol < 67 { "\u{E994}" } else { "\u{E995}" };
+    let (vg, muted) = volume_icon(VOL.get());
     let y1 = y0 + sc(SYS_WIFI);
     text(dc, vg, cell(y1, sc(SYS_VOL)), if muted { BAD } else { pal().text }, DT_CENTER);
     let (pct, ac) = BAT.get();
@@ -3176,8 +3199,7 @@ unsafe fn paint(hwnd: HWND) {
     text(dc, &lang_name(), cell(tb.left, sc(SYS_LANG)), pal().text, DT_CENTER);
     net_icon(dc, x + sc(SYS_WIFI) / 2, mid, icon_sc(17), f_glyph);
     SelectObject(dc, f_glyph);
-    let (vol, muted) = VOL.get();
-    let vg = if muted || vol == 0 { "\u{E74F}" } else if vol < 34 { "\u{E993}" } else if vol < 67 { "\u{E994}" } else { "\u{E995}" };
+    let (vg, muted) = volume_icon(VOL.get());
     let xv = x + sc(SYS_WIFI);
     text(dc, vg, cell(xv, sc(SYS_VOL)), if muted { BAD } else { pal().text }, DT_CENTER);
     let (pct, ac) = BAT.get();
@@ -4632,6 +4654,31 @@ mod tests {
     }
 
     #[test]
+    fn auto_hide_uses_only_the_edge_of_its_own_monitor() {
+        use super::{i18n::style::Side::*, over_bar};
+        let primary = [0, 0, 2560, 1440];
+        for (side, edge, inside, outside) in [
+            (Left, (0, 500), (1, 500), (-1, 500)),
+            (Right, (2559, 500), (2558, 500), (2560, 500)),
+            (Top, (500, 0), (500, 1), (500, -1)),
+            (Bottom, (500, 1439), (500, 1438), (500, 1440)),
+        ] {
+            assert!(over_bar(edge, primary, side, 1));
+            assert!(!over_bar(inside, primary, side, 1));
+            assert!(over_bar(inside, primary, side, 48));
+            assert!(!over_bar(outside, primary, side, 48));
+        }
+        let left = [-3840, -720, 0, 1440];
+        assert!(over_bar((-1, 1439), left, Bottom, 1));
+        assert!(!over_bar((-1, 1439), primary, Bottom, 1));
+        assert!(!over_bar((0, 1439), left, Bottom, 1));
+        assert!(!over_bar((0, -1), primary, Left, 1));
+        let above = [0, -1080, 1920, 0];
+        assert!(over_bar((100, -1), above, Bottom, 1));
+        assert!(!over_bar((100, 0), above, Bottom, 48));
+    }
+
+    #[test]
     fn borderless_games_count_as_fullscreen() {
         use super::{RECT, covers_monitor};
         let m = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
@@ -4692,6 +4739,24 @@ mod tests {
         // search and Task View before Start: the first button after Start is three slots in
         assert_eq!(super::drag_slot(100 + 3 * 44, 100, 40, 4, 5, 400, 2), Some(1));
     }
+    #[test]
+    fn repaint_tracks_visible_icon_changes() {
+        use super::{network_icon, volume_icon};
+        let samples = [70, 72, 71, 69, 67, 66, 65, 66, 67];
+        let changes = samples.windows(2).filter(|p| network_icon(p[0], true) != network_icon(p[1], true)).count();
+        assert_eq!(changes, 2); // only the two crossings at 67%
+        assert_ne!(network_icon(33, true), network_icon(34, true));
+        assert_ne!(network_icon(0, true), network_icon(-1, true));
+        assert_ne!(network_icon(80, true), network_icon(80, false));
+        assert_ne!(network_icon(-1, true), network_icon(-1, false));
+        assert_eq!(volume_icon((34, false)), volume_icon((66, false)));
+        assert_eq!(volume_icon((1, true)), volume_icon((100, true)));
+        assert_ne!(volume_icon((0, false)), volume_icon((0, true)));
+        for v in [1, 34, 67] {
+            assert_ne!(volume_icon((v - 1, false)), volume_icon((v, false)));
+        }
+    }
+
     #[test]
     fn network_icon_state() {
         use super::{INET, Link, WIFI, arcs_lit, net};

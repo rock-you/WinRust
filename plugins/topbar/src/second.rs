@@ -84,24 +84,21 @@ pub(crate) unsafe fn sync() {
         set_work_area(rect(work(m, if i18n::style::autohide() { 0 } else { height() }, at_top())));
         InvalidateRect(w, null(), 0);
     }
-    update(BAR.load(Relaxed) as HWND);
+    if !want.is_empty() {
+        update(fg_covers(BAR.load(Relaxed) as HWND), i18n::style::autohide().then(|| cursor()));
+    }
 }
 
-/// Hidden under a fullscreen window of its monitor, and with auto-hide while the pointer is away.
-pub(crate) unsafe fn update(main: HWND) {
-    let list = bars();
-    if list.is_empty() {
-        return;
-    }
-    let covered = fg_covers(main).map(|m| [m.left, m.top, m.right, m.bottom]);
-    let mut pt = POINT { x: 0, y: 0 };
-    GetCursorPos(&mut pt);
-    for (w, m) in list {
+/// Use the main bar's fullscreen and pointer sample. No pointer means auto-hide is off.
+pub(crate) unsafe fn update(covered: Option<RECT>, auto_cursor: Option<(i32, i32)>) {
+    use i18n::style::Side;
+    let covered = covered.map(|m| [m.left, m.top, m.right, m.bottom]);
+    for (w, m) in bars() {
         let shown = IsWindowVisible(w) != 0;
-        let b = bar_rect(m, height(), at_top());
-        let edge = if at_top() { pt.y <= m[1] } else { pt.y >= m[3] - 1 };
-        let over = pt.x >= b[0] && pt.x < b[2] && (edge || (shown && pt.y >= b[1] && pt.y < b[3]));
-        let show = covered != Some(m) && (!i18n::style::autohide() || over || fly::any_open());
+        let show = covered != Some(m) && auto_cursor.is_none_or(|pt| {
+            let side = if at_top() { Side::Top } else { Side::Bottom };
+            fly::any_open() || over_bar(pt, m, side, if shown { height() } else { 1 })
+        });
         if show != shown {
             if show {
                 SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -499,6 +496,30 @@ mod tests {
         assert_eq!(bar_rect(m, 40, true), [1920, -200, 3840, -160]);
         assert_eq!(work(m, 40, false), [1920, -200, 3840, 840]);
         assert_eq!(work(m, 0, true), m); // auto-hide reserves nothing
+    }
+
+    #[test]
+    fn secondary_bar_follows_its_own_pointer_and_fullscreen_state() {
+        unsafe {
+            let w = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wide("STATIC").as_ptr(), null(),
+                WS_POPUP, -28000, -26000, 96, 40, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            assert!(!w.is_null());
+            let m = [-1920, -200, 0, 880];
+            BARS.set(vec![(w, m)]);
+            let edge = Some((-100, if at_top() { -200 } else { 879 }));
+            update(None, edge);
+            assert_ne!(IsWindowVisible(w), 0);
+            update(None, Some((100, 0)));
+            assert_eq!(IsWindowVisible(w), 0);
+            update(Some(rect([0, 0, 1920, 1080])), None); // fullscreen on the primary
+            assert_ne!(IsWindowVisible(w), 0);
+            update(Some(rect(m)), edge);
+            assert_eq!(IsWindowVisible(w), 0);
+            update(None, None);
+            assert_ne!(IsWindowVisible(w), 0);
+            BARS.take();
+            DestroyWindow(w);
+        }
     }
 
     #[test]

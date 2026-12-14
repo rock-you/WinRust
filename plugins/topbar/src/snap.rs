@@ -13,7 +13,7 @@ use windows_sys::Win32::{
     Foundation::*,
     Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*},
     System::LibraryLoader::GetModuleHandleW,
-    UI::{Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON}, WindowsAndMessaging::*},
+    UI::{Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_LBUTTON, VK_SHIFT}, WindowsAndMessaging::*},
 };
 
 pub const TIMER_ID: usize = 12;
@@ -347,6 +347,13 @@ pub unsafe fn tick(bar: HWND, orig_size: (i32, i32)) {
         hide_overlay();
         return;
     }
+    let shift = GetAsyncKeyState(VK_SHIFT as i32) < 0;
+    let ctrl = GetAsyncKeyState(VK_CONTROL as i32) < 0;
+    if super::snapzones::tick_drag(w, shift, ctrl).is_some() {
+        LAST_ZONE.set(None);
+        hide_overlay();
+        return;
+    }
     let z = current_zone(w);
     let prev = LAST_ZONE.get();
     let changed = match (prev, z) {
@@ -378,14 +385,18 @@ pub unsafe fn end_watch(bar: HWND) {
         KillTimer(bar, TIMER_ID);
     }
     hide_overlay();
+    super::snapzones::hide_visual();
 }
 
 pub unsafe fn has_zone(w: HWND) -> bool {
-    current_zone(w).is_some()
+    super::snapzones::has_active() || current_zone(w).is_some()
 }
 
 /// Applies the snapped placement on drop; returns true when a snap was applied.
 pub unsafe fn apply_drop(w: HWND) -> bool {
+    if super::snapzones::apply_drop(w) {
+        return true;
+    }
     let Some((zone, target)) = current_zone(w) else { return false };
     if zone == Zone::Maximize {
         ShowWindow(w, SW_MAXIMIZE);

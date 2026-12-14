@@ -35,6 +35,21 @@ pub(crate) unsafe fn run_box() {
     PostMessageW(h, WM_HOTKEY, 2, 0); // id 2: Run mode (1 is its Alt+Space)
 }
 
+pub(crate) unsafe extern "system" fn wheel_mouse_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if n >= 0 && w == WM_MOUSEWHEEL as usize {
+        let held = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
+        if held(VK_CONTROL) && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_MENU) && !held(VK_SHIFT) {
+            let m = &*(l as *const MSLLHOOKSTRUCT);
+            let delta = (m.mouseData >> 16) as i16;
+            if delta != 0 {
+                PostMessageW(BAR.load(Relaxed) as HWND, WIN_OPACITY_WHEEL, (delta > 0) as usize, 0);
+                return 1;
+            }
+        }
+    }
+    CallNextHookEx(null_mut(), n, w, l)
+}
+
 /// Win key on its own opens our Start. Runs on its own thread so a busy bar can never stall the system keyboard.
 pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if n >= 0 {
@@ -97,6 +112,48 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 } else if !TILE_KEY_DOWN.swap(true, Relaxed) {
                     PostMessageW(BAR.load(Relaxed) as HWND, TILE_WINDOWS, 0, 0);
                     return 1;
+                }
+            }
+            // Always-on-Top hotkey (Ctrl+Win+T)
+            if cfg.window_kit.workspaces_enabled && k.vkCode == b'T' as u32 && (held(VK_LWIN) || held(VK_RWIN)) && held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
+                if down0 {
+                    WIN_ALONE.store(false, Relaxed);
+                    keybd_event(0xE8, 0, 0, 0);
+                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                    PostMessageW(BAR.load(Relaxed) as HWND, WIN_AOT, 0, 0);
+                }
+                return 1;
+            }
+            // Win+Alt+0..9: SnapZones cycle / snap to zone N
+            if cfg.window_kit.snap_zones_enabled
+                && (0x30..=0x39).contains(&k.vkCode)
+                && (held(VK_LWIN) || held(VK_RWIN))
+                && held(VK_MENU)
+                && !held(VK_CONTROL)
+                && !held(VK_SHIFT)
+            {
+                if down0 {
+                    WIN_ALONE.store(false, Relaxed);
+                    keybd_event(0xE8, 0, 0, 0);
+                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                    PostMessageW(BAR.load(Relaxed) as HWND, WIN_SNAP_ZONE, (k.vkCode - 0x30) as usize, 0);
+                }
+                return 1;
+            }
+            // Configurable Alt+` same-app switcher (allows Shift to reverse)
+            if cfg.window_kit.same_app_alt_tilde {
+                if let Some((mods, vk)) = winrust_common::config::parse_hotkey(&cfg.hotkeys.same_app_switch) {
+                    if k.vkCode == vk
+                        && held(VK_CONTROL) == (mods & MOD_CONTROL != 0)
+                        && held(VK_MENU) == (mods & MOD_ALT != 0)
+                        && (held(VK_LWIN) || held(VK_RWIN)) == (mods & MOD_WIN != 0)
+                    {
+                        if down0 {
+                            SWITCHING.store(true, Relaxed);
+                            PostMessageW(BAR.load(Relaxed) as HWND, ALT_SAME, held(VK_SHIFT) as usize, 0);
+                        }
+                        return 1;
+                    }
                 }
             }
             // Configurable universal clipboard shortcut (default Alt+V)
@@ -241,12 +298,21 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             let bar = BAR.load(Relaxed) as HWND;
             // Alt+Tab: our own switcher. Without explorer Windows only flips to the next window blindly, and a fullscreen
             // game often takes the focus straight back.
-            if k.vkCode == VK_TAB as u32 && k.flags & LLKHF_ALTDOWN != 0 && GetAsyncKeyState(VK_CONTROL as i32) >= 0 {
-                if down {
-                    SWITCHING.store(true, Relaxed);
-                    PostMessageW(bar, ALT_TAB, (GetAsyncKeyState(VK_SHIFT as i32) < 0) as usize, 0);
+            if k.vkCode == VK_TAB as u32 && k.flags & LLKHF_ALTDOWN != 0 {
+                if GetAsyncKeyState(VK_CONTROL as i32) < 0 {
+                    if SWITCHING.load(Relaxed) {
+                        if down {
+                            PostMessageW(bar, SW_CHAR, VK_TAB as usize, 1);
+                        }
+                        return 1;
+                    }
+                } else {
+                    if down {
+                        SWITCHING.store(true, Relaxed);
+                        PostMessageW(bar, ALT_TAB, (GetAsyncKeyState(VK_SHIFT as i32) < 0) as usize, 0);
+                    }
+                    return 1;
                 }
-                return 1;
             }
             if SWITCHING.load(Relaxed) {
                 if k.vkCode == VK_ESCAPE as u32 && down {
@@ -268,6 +334,13 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                                 keys(&[0xE8]);
                             }
                         }
+                    }
+                    return 1;
+                }
+                // Search typing, 1-9 direct jump, W close, Backspace: intercept while switcher is open
+                if matches!(k.vkCode, 0x30..=0x39 | 0x41..=0x5A) || k.vkCode == VK_BACK as u32 || k.vkCode == VK_SPACE as u32 {
+                    if down {
+                        PostMessageW(bar, SW_CHAR, k.vkCode as usize, (GetAsyncKeyState(VK_CONTROL as i32) < 0) as isize);
                     }
                     return 1;
                 }

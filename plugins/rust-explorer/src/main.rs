@@ -1048,9 +1048,66 @@ fn icon_of(p: &PathBuf, dir: bool) -> i32 {
     fi.iIcon
 }
 
+fn json_esc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c < ' ' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn format_active_tabs_json(active: &str, tabs: &[String]) -> String {
+    let items: Vec<String> = tabs.iter().map(|t| json_esc(t)).collect();
+    format!("{{\"active\":{},\"tabs\":[{}]}}", json_esc(active), items.join(","))
+}
+
+fn write_active_tabs() {
+    if desk() {
+        return;
+    }
+    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let (active, tabs) = ST.with_borrow(|st| {
+        let act = st.dir.is_dir().then(|| st.dir.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut seen = Vec::new();
+        for t in &st.tabs {
+            if t.is_dir() {
+                let s = t.to_string_lossy().into_owned();
+                if !seen.contains(&s) {
+                    seen.push(s);
+                }
+            }
+        }
+        (act, seen)
+    });
+    let payload = format_active_tabs_json(&active, &tabs);
+    let mut prev = LAST.lock().unwrap();
+    if *prev == payload {
+        return;
+    }
+    let dir = winrust_common::config::data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let dst = dir.join("active-tabs.json");
+    let tmp = dir.join("active-tabs.json.tmp");
+    if std::fs::write(&tmp, payload.as_bytes()).is_ok() {
+        let _ = std::fs::rename(&tmp, &dst);
+        *prev = payload;
+    }
+}
+
 /// The tabs are painted by the chrome window from State.tabs: "setting a tab's text" is just a repaint.
 fn tab_text(tab: HWND, _i: usize, _text: &str, _insert: bool) {
     if !tab.is_null() { unsafe { InvalidateRect(tab, ptr::null(), 0) }; }
+    write_active_tabs();
 }
 
 /// The text of a desktop row. Rows from the public desktop carry absolute paths: only the file name is shown, and shortcuts

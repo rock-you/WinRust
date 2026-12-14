@@ -1,4 +1,9 @@
+mod dialog;
+mod gestures;
 mod hotkeys;
+mod quicklook_hook;
+mod remapper;
+mod remote;
 mod saver;
 mod watchdog;
 

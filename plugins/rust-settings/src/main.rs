@@ -16,6 +16,7 @@
 #[macro_use]
 extern crate winrust_common;
 mod audio;
+mod backup;
 mod bt;
 mod display;
 mod ext;
@@ -23,6 +24,7 @@ mod hotspot;
 mod menu;
 mod net;
 mod power;
+mod productivity_ui;
 mod sys;
 mod wifi;
 mod wu;
@@ -126,6 +128,7 @@ enum Cmd {
     Wallpaper,
     FlushDns,
     CopySpecs(String),
+    ProductivityCenter,
 }
 
 const CONFIRM_SECS: u32 = 15;
@@ -782,6 +785,7 @@ fn pages() -> Vec<Page> {
         Page {
             title: t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化").into(),
             rows: vec![
+                Row::Item(t!("Центр продуктивности…", "Productivity Center…", ja: "生産性センター…", pt: "Centro de Produtividade…", zh: "WinRust 效率套件中心…").into(), t!("Горячие клавиши, SnapZones, сниппеты, бэкап", "Hotkeys, SnapZones, Snippets, Encrypted Backup", zh: "快捷键、分屏画布、Workspaces、扩展与云备份").into(), Cmd::ProductivityCenter),
                 Row::Cycle(t!("Язык интерфейса", "Interface language", ja: "表示言語", pt: "Idioma da interface", zh: "界面语言").into(), lang_text, Op::UiLang),
                 head(t!("Фон рабочего стола", "Desktop background", ja: "デスクトップの背景", pt: "Plano de fundo", zh: "桌面背景")),
                 Row::Item(t!("Выбрать картинку…", "Choose a picture…", ja: "画像を選択…", pt: "Escolher imagem…", zh: "选择图片…").into(), sys::wallpaper_name(), Cmd::Wallpaper),
@@ -1545,6 +1549,11 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                             say(t!("Обои изменены", "Wallpaper changed", ja: "壁紙を変更しました", pt: "Plano de fundo alterado", zh: "壁纸已更改").into());
                         }
                     }
+                    Cmd::ProductivityCenter => {
+                        if let Ok(exe) = std::env::current_exe() {
+                            let _ = std::process::Command::new(exe).arg("--productivity").spawn();
+                        }
+                    }
                     Cmd::FlushDns => {
                         if sys::flush_dns() {
                             say(t!("Кэш DNS очищен", "DNS cache flushed", ja: "DNS キャッシュをクリアしました", pt: "Cache DNS limpo", zh: "DNS 缓存已刷新").into());
@@ -2194,6 +2203,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 }
 
 fn main() {
+    if std::env::args().any(|a| a == "--productivity") {
+        return productivity_ui::run();
+    }
     if std::env::args().nth(1).as_deref() == Some("--nightlight") {
         return ext::night_helper(); // the colour filter's background process, see ext.rs
     }

@@ -337,6 +337,21 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             toggle(t!("Alt+Tab: выбор окна мышью при наведении", "Alt+Tab: hovering picks a window", ja: "Alt+Tab: ポインターを重ねて選択", pt: "Alt+Tab: passar o mouse seleciona", zh: "Alt+Tab：鼠标悬停即选中"), crate::opt(Opt::NoAltHover) == 0, || flip(Opt::NoAltHover)),
             head(t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知")),
             toggle(t!("Всплывают у часов (без Проводника)", "Pop up by the clock (without Explorer)", ja: "時計のそばに表示 (エクスプローラーなし)", pt: "Aparecem perto do relógio (sem o Explorer)", zh: "在时钟旁弹出（无资源管理器时）"), crate::opt(Opt::NoToasts) == 0, || flip(Opt::NoToasts)),
+            head(t!("Пакет продуктивности", "Productivity Suite", ja: "生産性スイート", pt: "Suíte de Produtividade", zh: "效率套件")),
+            Row::new(t!("Центр продуктивности и горячих клавиш…", "Productivity Center & Hotkey Studio…", ja: "生産性センターとホットキー…", pt: "Centro de Produtividade e Atalhos…", zh: "效率中心与快捷键工作室…"), Kind::Action, |_| {
+                DestroyWindow(WIN.get());
+                let exe = [
+                    winrust_common::program_files().join("rust-settings").join("rust-settings.exe"),
+                    std::env::var_os("LOCALAPPDATA").map(|b| std::path::PathBuf::from(b).join(r"plugin-launcher\bin\rust-settings.exe")).unwrap_or_default(),
+                    std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("rust-settings.exe"))).unwrap_or_default(),
+                ]
+                .into_iter()
+                .find(|p| p.is_file());
+                if let Some(p) = exe {
+                    let _ = winrust_common::launch::program(&format!("\"{}\" --productivity", p.display()));
+                }
+            })
+            .hint(t!("SnapZones, Пространства, Жесты, Резервная копия", "SnapZones, Workspaces, Gestures, Cloud Backup", zh: "分屏布局、工作区、手势、云备份")),
         ],
         5 => {
             use i18n::Lang::*;

@@ -128,6 +128,11 @@ pub(crate) unsafe fn unregister(host: HWND, ids: &mut Vec<Option<Thumbnail>>) {
 /// Paints the cards (background, title row with icon and close box, big icon where DWM shows no preview) of `host`.
 /// `sel` gets the accent ring.
 pub(crate) unsafe fn paint(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[Option<Thumbnail>], sel: Option<usize>) {
+    paint_ext(host, wins, rects, ids, sel, None, false);
+}
+
+/// Extended card painting supporting an optional top search/status header and `[1..9]` quick-jump badges.
+pub(crate) unsafe fn paint_ext(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[Option<Thumbnail>], sel: Option<usize>, header: Option<&str>, number_badges: bool) {
     let mut ps: PAINTSTRUCT = zeroed();
     let dc = BeginPaint(host, &mut ps);
     let mut r: RECT = zeroed();
@@ -139,6 +144,12 @@ pub(crate) unsafe fn paint(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[Opt
     let f = CreateFontW(-sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr());
     let of = SelectObject(mem, f);
     SetBkMode(mem, TRANSPARENT as i32);
+    if let Some(hdr) = header {
+        let h_rect = RECT { left: sc(14), top: sc(12), right: (r.right - sc(14)).max(sc(60)), bottom: sc(38) };
+        fill(mem, h_rect, pal().hover, sc(8));
+        let txt_r = RECT { left: h_rect.left + sc(10), top: h_rect.top, right: h_rect.right - sc(10), bottom: h_rect.bottom };
+        text(mem, hdr, txt_r, pal().text, DT_VCENTER | DT_SINGLELINE);
+    }
     for (k, (&w, c)) in wins.iter().zip(rects).enumerate() {
         let on = sel == Some(k);
         if on {
@@ -152,8 +163,22 @@ pub(crate) unsafe fn paint(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[Opt
         let mut b = [0u16; 256];
         let n = GetWindowTextW(w, b.as_mut_ptr(), 256).max(0) as usize;
         let x = close_rect(c);
-        text(mem, &String::from_utf16_lossy(&b[..n]), RECT { left: c.left + sc(30), top: c.top, right: x.left - sc(4), bottom: c.top + t }, pal().text, 0);
+        let badge_w = if number_badges && k < 9 { sc(20) } else { 0 };
+        let title_r = x.left - sc(4) - badge_w;
+        if title_r > c.left + sc(32) {
+            text(mem, &String::from_utf16_lossy(&b[..n]), RECT { left: c.left + sc(30), top: c.top, right: title_r, bottom: c.top + t }, pal().text, 0);
+        }
+        if badge_w > 0 && !on {
+            let br = RECT { left: x.left + sc(1), top: x.top + sc(1), right: x.right - sc(1), bottom: x.bottom - sc(1) };
+            fill(mem, br, pal().bg, sc(4));
+            text(mem, &format!("{}", k + 1), br, pal().dim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
         if on {
+            if badge_w > 0 {
+                let br = RECT { left: x.left - badge_w, top: x.top + sc(1), right: x.left - sc(2), bottom: x.bottom - sc(1) };
+                fill(mem, br, pal().bg, sc(4));
+                text(mem, &format!("{}", k + 1), br, pal().accent, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
             text(mem, "\u{2715}", x, pal().text, DT_CENTER);
         }
         // Some windows register a thumbnail without supplying pixels. Paint the large icon anyway,

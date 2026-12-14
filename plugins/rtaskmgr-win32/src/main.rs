@@ -232,9 +232,11 @@ fn main() {
     }
     app.tick();
 
-    // горячая клавиша Ctrl+Alt+T
+    // горячая клавиша восстановления из трея (по умолчанию Ctrl+Shift+Alt+T, чтобы не конфликтовать с Ctrl+Alt+T в topbar)
     let hwnd = app.win.handle.hwnd().unwrap();
-    unsafe { RegisterHotKey(hwnd, 1, (MOD_CONTROL | MOD_ALT) as u32, b'T' as u32) };
+    let (hk_mods, hk_vk) = winrust_common::config::parse_hotkey(&winrust_common::config::load().hotkeys.taskmgr_restore)
+        .unwrap_or(((MOD_CONTROL | MOD_SHIFT | MOD_ALT) as u32, b'T' as u32));
+    unsafe { RegisterHotKey(hwnd, 1, hk_mods, hk_vk) };
 
     let a = app.clone();
     let _raw = nwg::bind_raw_event_handler(&app.win.handle, 0x10000, move |hwnd, msg, w, l| -> Option<isize> {

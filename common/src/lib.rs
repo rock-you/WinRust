@@ -10,24 +10,30 @@ use std::{
     sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed},
 };
 
+pub mod config;
 pub mod desktop;
 pub mod eco;
 pub mod fg;
 pub mod journal;
+pub mod locksmith;
 pub mod lunar;
 mod lunar_data;
 pub mod launch;
 pub mod mem;
 pub mod mft;
 pub mod mods;
+pub mod pinyin;
 pub mod power;
 pub mod proc;
+pub mod redact;
 pub mod reg;
 pub mod search;
 pub mod settings;
+pub mod store;
 pub mod style;
 pub mod svc;
 pub mod wallpaper;
+pub mod zipx;
 
 /// Console programs print the UI language, and Rust writes UTF-8: a console decodes those bytes with its output code page,
 /// which is 936 on a Chinese Windows, so every non-ASCII line would come out as noise. Switch this window's output code

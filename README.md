@@ -32,6 +32,8 @@
 
 > [!WARNING]
 > **Read this first.** WinRust turns off Windows Search, hides the taskbar and can turn off Explorer as the shell. The exe is not code-signed, so SmartScreen will warn you. A restore point is created before install, but try it on a spare machine or a VM first.
+>
+> **Download only from [GitHub Releases](https://github.com/Lemxy/WinRust/releases).** WinRust has no website: `winrust.com` is not ours.
 
 ## Why WinRust
 
@@ -217,6 +219,12 @@ plugin-launcher autoupdate               (one update check now: what the WinRust
 
 To include `rust-explorer` in a fresh bulk install, run `plugin-launcher install all rust-explorer --yes`. If `topbar` is already installed, you can install `rust-explorer` on its own.
 Several plugins in one command are installed in the table's order (topbar before rust-explorer); one that fails does not stop the rest. Exit codes: 0 success, 1 error (at least one plugin failed), 2 bad arguments or no `--yes`. With no arguments the window opens. Install log: `%ProgramData%\plugin-launcher\install.log`.
+
+### Native desktop compatibility
+
+For wallpaper engines and desktop organisers that need Windows Explorer's desktop,
+the overlay supports an opt-in [native desktop mode](docs/native-desktop.md).
+It keeps the WinRust taskbar and tools while Windows owns desktop icons and menus.
 
 ### Adding a plugin
 1. A crate in `plugins/<name>`, added to `members` in the root `Cargo.toml`.

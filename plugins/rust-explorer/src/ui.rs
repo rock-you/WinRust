@@ -1,6 +1,6 @@
 ﻿//! The look of the file manager window, in the same palette as topbar: the top part (tabs, back / forward / up / reload,
 //! address pill) and the status line are painted by hand (double buffered, eased hover, click flash); the file list is the
-//! native list themed dark with taller rows. Everything is scaled by the system DPI.
+//! native list themed dark with taller rows. Its metrics follow the window DPI.
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
 use std::{cell::Cell, collections::HashMap, path::Path};
@@ -45,6 +45,11 @@ thread_local! {
 /// The list shows search hits for `q` (None: a folder again); the pill says so instead of showing the path.
 pub fn set_search(q: Option<String>) { SEARCHING.set(q); }
 
+thread_local! { static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// The address box is taking a search (Ctrl+F, the magnifier button): what is typed is a query, not a path.
+pub fn set_asking(on: bool) { ASKING.set(on); }
+pub fn asking() -> bool { ASKING.get() }
+
 /// Folder of the path part `i` of the address pill.
 pub fn crumb_path(i: usize) -> Option<PathBuf> { CRUMBS.with_borrow(|c| c.get(i).map(|x| x.1.clone())) }
 
@@ -75,9 +80,13 @@ thread_local! {
 pub fn init_scale() {
     unsafe {
         let dc = GetDC(ptr::null_mut());
-        SCALE.set(GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0);
+        set_dpi(GetDeviceCaps(dc, LOGPIXELSX as i32) as u32);
         ReleaseDC(ptr::null_mut(), dc);
     }
+}
+
+pub fn set_dpi(dpi: u32) {
+    if dpi != 0 { SCALE.set(dpi as f32 / 96.0); }
 }
 
 pub fn sc(v: i32) -> i32 { (v as f32 * SCALE.get()).round() as i32 }
@@ -156,9 +165,10 @@ pub unsafe fn restyle(h: HWND) {
         }
         1
     }
-    EnumChildWindows(h, Some(each), 0);
-    // the list rows' cached fonts and the title bar follow too
-    let (a, b) = FONTS.replace((0, 0));
+    let (a, b) = FONTS.replace((0, 0)); // keep old fonts alive until the controls switch to their replacements
+    let (list, edit) = ST.with_borrow(|s| (s.list, s.edit));
+    if list.is_null() { EnumChildWindows(h, Some(each), 0); } // Recycle Bin owns its controls
+    else { style_browser_list(list, edit); }
     for f in [a, b].into_iter().filter(|&f| f != 0) {
         DeleteObject(f as HGDIOBJ);
     }
@@ -171,13 +181,23 @@ pub unsafe fn restyle(h: HWND) {
 
 /// Dark list: themed scrollbars and header, own colours and font, taller rows.
 pub fn style_list(list: HWND) {
+    style_list_with_font(list, font(14, 400, ui_face()));
+}
+
+pub fn style_browser_list(list: HWND, edit: HWND) {
+    let (body, _) = list_fonts();
+    style_list_with_font(list, body);
+    unsafe { SendMessageW(edit, WM_SETFONT, body as usize, 1); }
+}
+
+fn style_list_with_font(list: HWND, body: isize) {
     unsafe {
         SetWindowTheme(list, w("DarkMode_Explorer").as_ptr(), ptr::null());
         let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
         SetWindowTheme(hdr, w("DarkMode_ItemsView").as_ptr(), ptr::null());
         for (m, c) in [(LVM_SETBKCOLOR, listbg()), (LVM_SETTEXTBKCOLOR, listbg()), (LVM_SETTEXTCOLOR, pal().text)] { SendMessageW(list, m, 0, c as isize); }
-        SendMessageW(list, WM_SETFONT, font(14, 400, ui_face()) as usize, 1);
-        row_height(list, true);
+        SendMessageW(list, WM_SETFONT, body as usize, 1);
+        row_height(list, SendMessageW(list, LVM_GETVIEW, 0, 0) == LV_VIEW_DETAILS as isize);
         SetWindowSubclass(list, Some(list_sub), 1, 0); // paints the column header (the theme alone leaves it dim)
     }
 }
@@ -197,6 +217,11 @@ pub fn row_height(list: HWND, on: bool) {
 thread_local! {
     static ROWHOT: Cell<isize> = const { Cell::new(-1) }; // list row under the pointer
     static FONTS: Cell<(isize, isize)> = const { Cell::new((0, 0)) }; // (name, details) fonts of the list rows
+}
+
+fn list_fonts() -> (isize, isize) {
+    if FONTS.get().0 == 0 { FONTS.set((font(14, 400, ui_face()), font(13, 400, ui_face()))); }
+    FONTS.get()
 }
 
 /// "Today, 09:48" / "Yesterday, 21:50" for recent files, the plain date otherwise.
@@ -275,9 +300,8 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             if hdr {
                 // a date heading: only its name, in the accent colour, never highlighted
                 let x0 = r.left;
-                if FONTS.get().0 == 0 { FONTS.set((font(14, 400, ui_face()), font(13, 400, ui_face()))); }
                 SetBkMode(dc, TRANSPARENT as i32);
-                let of = SelectObject(dc, FONTS.get().0 as HFONT);
+                let of = SelectObject(dc, list_fonts().0 as HFONT);
                 text(dc, &name[1..], rc(x0 + sc(16), r.top + sc(8), cr.right, r.bottom), pal().accent, DT_LEFT);
                 fill(dc, rc(sc(16), r.bottom - 1, cr.right - sc(16), r.bottom), pal().line, 0);
                 SelectObject(dc, of);
@@ -302,8 +326,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             let (mut iw, mut ih) = (0, 0);
             ImageList_GetIconSize(himl as _, &mut iw, &mut ih);
             if icon >= 0 { ImageList_Draw(himl as _, icon, dc, x[0] + sc(16), (r.top + r.bottom - ih) / 2, ILD_TRANSPARENT); }
-            if FONTS.get().0 == 0 { FONTS.set((font(14, 400, ui_face()), font(13, 400, ui_face()))); }
-            let (f_name, f_det) = FONTS.get();
+            let (f_name, f_det) = list_fonts();
             SetBkMode(dc, TRANSPARENT as i32);
             let of = SelectObject(dc, f_name as HFONT);
             let p = Path::new(&name);
@@ -432,6 +455,14 @@ fn layout(cw: i32, n: usize) -> Layout {
 }
 
 fn inside(r: &RECT, x: i32, y: i32) -> bool { x >= r.left && x < r.right && y >= r.top && y < r.bottom }
+
+/// The tab under (x, y), the chrome's client coordinates: files dragged over the tabs go there.
+pub unsafe fn tab_at(chrome: HWND, x: i32, y: i32) -> Option<usize> {
+    let mut r: RECT = std::mem::zeroed();
+    GetClientRect(chrome, &mut r);
+    let n = ST.with(|c| c.try_borrow().map_or(1, |s| s.tabs.len()));
+    layout(r.right, n).tabs.iter().position(|t| inside(t, x, y))
+}
 
 fn hit(l: &Layout, x: i32, y: i32) -> i32 {
     for (i, c) in l.close.iter().enumerate() { if inside(c, x, y) && l.tabs.len() > 1 { return CLOSE + i as i32; } }
@@ -578,7 +609,7 @@ unsafe fn paint_chrome(hwnd: HWND) {
     fill(dc, rc(l.pill.left + 1, l.pill.top + 1, l.pill.right - 1, l.pill.bottom - 1), pill(), sc(17));
     SelectObject(dc, f_glyph);
     let searching = SEARCHING.with_borrow(|s| s.clone());
-    text(dc, if searching.is_some() { "\u{E721}" } else { "\u{E838}" }, rc(l.pill.left + sc(10), l.pill.top, l.pill.left + sc(38), l.pill.bottom), mix(pal().dim, pal().accent, f), DT_CENTER);
+    text(dc, if searching.is_some() || asking() { "\u{E721}" } else { "\u{E838}" }, rc(l.pill.left + sc(10), l.pill.top, l.pill.left + sc(38), l.pill.bottom), mix(pal().dim, pal().accent, f), DT_CENTER);
     // not being edited: the path as clickable parts, like Windows 11 Explorer ("C: > Users > me"); the edit box is hidden
     let mut crumbs = vec![];
     if !focused {
@@ -740,6 +771,10 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
         WM_COMMAND if (wp >> 16) == 0x0100 || (wp >> 16) == 0x0200 => {
             // edit got / lost focus: shown only while typing (the path parts otherwise), outline colour
             ShowWindow(lp as HWND, if (wp >> 16) == 0x0100 { SW_SHOW } else { SW_HIDE });
+            if (wp >> 16) == 0x0200 {
+                set_asking(false); // left without a search: the box is an address again
+                SendMessageW(lp as HWND, 0x1501, 0, w("").as_ptr() as isize); // EM_SETCUEBANNER: no hint
+            }
             InvalidateRect(h, ptr::null(), 0);
         }
         WM_CTLCOLOREDIT => {
@@ -915,6 +950,7 @@ pub fn nav_init(h: HWND) {
             v.push(NavItem { title: format!("{base} ({letter}:)"), path: PathBuf::from(root), glyph: "\u{EDA2}", cap, hid: None });
         }
     }
+    v.push(NavItem { title: t!("Подключить сетевой диск…", "Map network drive…", ja: "ネットワーク ドライブの割り当て…", pt: "Mapear unidade de rede…", zh: "映射网络驱动器…").into(), path: PathBuf::from(MAPDRIVE), glyph: "\u{E710}", cap: None, hid: None });
     for d in wsl_distros() {
         v.push(NavItem { path: PathBuf::from(format!(r"\\wsl.localhost\{d}\")), title: d, glyph: "\u{E756}", cap: None, hid: None });
     }
@@ -928,6 +964,9 @@ pub fn nav_init(h: HWND) {
 }
 
 pub fn nav_wnd() -> HWND { NAVWND.get() as HWND }
+
+/// Not a folder: the left-pane row that opens the "Map network drive" dialog.
+pub const MAPDRIVE: &str = "::mapdrive";
 
 pub fn nav_path(i: usize) -> Option<PathBuf> {
     NAV.with_borrow(|n| n.get(i).map(|x| x.path.clone()).filter(|p| !p.as_os_str().is_empty()))

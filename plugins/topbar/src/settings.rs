@@ -138,6 +138,9 @@ pub(crate) fn size_name(n: u8) -> &'static str {
 /// Repaints the bar in the new look; `moved` = its place or size may have changed too.
 pub(crate) unsafe fn relook(moved: bool) {
     let bar = BAR.load(Relaxed) as HWND;
+    if bar.is_null() {
+        return; // `--preview settings`: no bar to move, and no work area of anyone else's to reserve
+    }
     place(bar);
     if moved {
         bar_anim(bar);
@@ -287,6 +290,12 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     relook(true);
                 }),
                 toggle(t!("Пуск перед поиском и задачами", "Start before Search and Task View", ja: "スタートを検索とタスク ビューの前に", pt: "Iniciar antes da Pesquisa e da Visão de Tarefas", zh: "开始按钮在搜索和任务视图之前"), crate::opt(Opt::StartFirst) != 0, tb(|| flip(Opt::StartFirst))),
+                toggle(t!("Не группировать окна (показывать заголовки)", "Never combine taskbar buttons (show labels)", ja: "タスクバーのボタンを結合しない（ラベルを表示）", pt: "Nunca combinar botões (mostrar títulos)", zh: "从不合并任务栏按钮（显示标题）"), crate::opt(Opt::NeverCombine) != 0, || {
+                    flip(Opt::NeverCombine);
+                    refresh_buttons();
+                    second::invalidate();
+                    relook(true);
+                }),
                 head(t!("Какие видны", "Which are shown", ja: "表示するボタン", pt: "Quais aparecem", zh: "显示哪些")),
                 toggle(t!("Поиск", "Search", ja: "検索", pt: "Pesquisa", zh: "搜索"), crate::opt(Opt::NoSearch) == 0, tb(|| flip(Opt::NoSearch))),
                 toggle(t!("Широкое поле поиска", "Wide search field", ja: "幅の広い検索ボックス", pt: "Campo de pesquisa largo", zh: "宽搜索框"), crate::opt(Opt::SearchPill) != 0, tb(|| flip(Opt::SearchPill))),
@@ -324,6 +333,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             toggle(t!("Alt+Tab показывает окна только своего монитора", "Alt+Tab shows only the windows of its monitor", ja: "Alt+Tab はそのモニターのウィンドウだけを表示", pt: "Alt+Tab mostra só as janelas do próprio monitor", zh: "Alt+Tab 只显示本显示器上的窗口"), st::alttab_per_monitor(), || st::set_alttab_per_monitor(!st::alttab_per_monitor())),
             toggle(t!("Клик по кнопке с несколькими окнами показывает превью", "Clicking a button with several windows shows previews", ja: "複数ウィンドウのボタンをクリックするとプレビュー", pt: "Clicar num botão com várias janelas mostra miniaturas", zh: "点击多窗口按钮时显示预览"), crate::opt(Opt::ClickPreview) != 0, || flip(Opt::ClickPreview)),
             toggle(t!("PrtSc снимает выбранную область", "PrtSc captures a region", ja: "PrtSc で範囲を切り取る", pt: "PrtSc captura uma região", zh: "PrtSc 截取所选区域"), crate::opt(Opt::PrtScRegion) != 0, || flip(Opt::PrtScRegion)),
+            toggle(t!("«Завершить процесс» в меню значка", "End process in the app menu", ja: "アプリのメニューに「プロセスを終了」", pt: "Finalizar processo no menu do app", zh: "应用菜单中显示“结束进程”"), crate::opt(Opt::NoKill) == 0, || flip(Opt::NoKill)),
             toggle(t!("Крупные карточки Alt+Tab", "Large Alt+Tab cards", ja: "Alt+Tab のカードを大きく", pt: "Cartões grandes no Alt+Tab", zh: "Alt+Tab 大卡片"), crate::opt(Opt::BigAltTab) != 0, || flip(Opt::BigAltTab)),
             toggle(t!("Alt+Tab: выбор окна мышью при наведении", "Alt+Tab: hovering picks a window", ja: "Alt+Tab: ポインターを重ねて選択", pt: "Alt+Tab: passar o mouse seleciona", zh: "Alt+Tab：鼠标悬停即选中"), crate::opt(Opt::NoAltHover) == 0, || flip(Opt::NoAltHover)),
             head(t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知")),
@@ -523,7 +533,16 @@ unsafe fn key(h: HWND, vk: u16) {
 }
 
 unsafe fn hit(x: i32, y: i32) -> Option<Hit> {
-    HITS.with_borrow(|v| v.iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|&(_, h)| h))
+    HITS.with_borrow(|v| pick(v, x, y))
+}
+
+/// What is under (x, y). A chip lies inside its row's rectangle, and the row alone does nothing on a row of choices,
+/// so a chip wins whatever order the rectangles were recorded in (#414, #420, #432).
+fn pick(v: &[(RECT, Hit)], x: i32, y: i32) -> Option<Hit> {
+    let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+    let mut under = v.iter().rev().filter(|(r, _)| inside(r)).map(|&(_, h)| h);
+    let first = under.next()?;
+    Some(if matches!(first, Hit::Chip(..)) { first } else { under.find(|h| matches!(h, Hit::Chip(..))).unwrap_or(first) })
 }
 
 unsafe fn paint(h: HWND) {
@@ -790,6 +809,20 @@ mod tests {
         let s = keep_visible(0, 19, 600);
         assert!(TOP + ROW * 20 - s <= 600 && s > 0); // scrolled down just enough
         assert_eq!(keep_visible(s, 0, 600), 0); // and back up for the first row
+    }
+
+    #[test]
+    fn a_click_on_a_chip_picks_the_chip_not_its_row() {
+        let rc = |l, t, r, b| RECT { left: l, top: t, right: r, bottom: b };
+        // the order paint() records them in: the side list, then each chip of a row, then the whole row on top
+        let v = [(rc(0, 0, 100, 400), Hit::Side(0)), (rc(300, 10, 350, 30), Hit::Chip(2, 0)), (rc(360, 10, 410, 30), Hit::Chip(2, 1)), (rc(120, 0, 420, 40), Hit::Row(2)), (rc(120, 40, 420, 80), Hit::Row(3))];
+        assert!(pick(&v, 380, 20) == Some(Hit::Chip(2, 1)));
+        assert!(pick(&v, 310, 20) == Some(Hit::Chip(2, 0)));
+        assert!(pick(&v, 200, 20) == Some(Hit::Row(2)), "beside the chips: the row");
+        assert!(pick(&v, 355, 20) == Some(Hit::Row(2)), "the gap between two chips: the row");
+        assert!(pick(&v, 200, 60) == Some(Hit::Row(3)));
+        assert!(pick(&v, 50, 60) == Some(Hit::Side(0)));
+        assert!(pick(&v, 500, 500).is_none());
     }
 
     #[test]

@@ -18,6 +18,15 @@ pub fn split(r: &str) -> Option<(&str, &str, &str, &str)> {
 }
 
 pub fn answers(q: &str, mods: &[Mod], procs: impl FnOnce() -> Vec<(u32, String)>) -> Vec<String> {
+    answers_with(q, mods, procs, list_windows)
+}
+
+pub fn answers_with(
+    q: &str,
+    mods: &[Mod],
+    procs: impl FnOnce() -> Vec<(u32, String)>,
+    windows: impl FnOnce() -> Vec<(usize, String)>,
+) -> Vec<String> {
     let q = q.trim();
     let ql = q.to_lowercase();
     let mut v = vec![];
@@ -27,10 +36,6 @@ pub fn answers(q: &str, mods: &[Mod], procs: impl FnOnce() -> Vec<(u32, String)>
         store_rows(&mut v);
         return v;
     }
-    if let Some(x) = calc(q) {
-        let s = num(x);
-        v.push(row(&format!("= {s}"), t!("Калькулятор  ·  ↵ копировать", "Calculator  ·  ↵ copy", ja: "電卓  ·  ↵ コピー", pt: "Calculadora  ·  ↵ copiar", zh: "计算器  ·  ↵ 复制"), "\u{E8EF}", &format!("copy:{s}")));
-    }
     if let Some(name) = ql.strip_prefix("kill ").map(str::trim).filter(|n| !n.is_empty()) {
         let mut p: Vec<(u32, String)> = procs().into_iter().filter(|(pid, n)| *pid > 4 && n.to_lowercase().contains(name)).collect();
         p.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
@@ -38,6 +43,36 @@ pub fn answers(q: &str, mods: &[Mod], procs: impl FnOnce() -> Vec<(u32, String)>
             v.push(row(&tf!("Завершить {n}", "End {n}", ja: "{n} を終了", pt: "Encerrar {n}", zh: "结束 {n}"), &format!("PID {pid}"), "\u{E711}", &format!("kill:{pid}")));
         }
         return v;
+    }
+    if let Some(rest) = ql.strip_prefix("w ").or_else(|| ql.strip_prefix("win ")).map(str::trim) {
+        let mut wins: Vec<(usize, String)> = windows()
+            .into_iter()
+            .filter(|(_, title)| rest.is_empty() || title.to_lowercase().contains(rest))
+            .collect();
+        wins.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        for (hwnd, title) in wins.into_iter().take(8) {
+            v.push(row(&title, t!("Переключить окно  ·  ↵ фокус", "Switch window  ·  ↵ focus", ja: "ウィンドウ切替  ·  ↵ フォーカス", pt: "Alternar janela  ·  ↵ focar", zh: "切换窗口  ·  ↵ 聚焦"), "\u{E737}", &format!("focus:{hwnd}")));
+        }
+        return v;
+    }
+    if let Some(rows) = base_rows(q) {
+        v.extend(rows);
+        return v;
+    }
+    if let Some(rows) = color_rows(q) {
+        v.extend(rows);
+        return v;
+    }
+    if let Some((res, desc)) = convert_unit(&ql) {
+        v.push(row(&format!("= {res}"), &tf!("{desc}  ·  ↵ копировать", "{desc}  ·  ↵ copy", ja: "{desc}  ·  ↵ コピー", pt: "{desc}  ·  ↵ copiar", zh: "{desc}  ·  ↵ 复制"), "\u{E8AB}", &format!("copy:{res}")));
+    }
+    if let Some(rows) = utility_rows(&ql) {
+        v.extend(rows);
+        return v;
+    }
+    if let Some(x) = calc(q) {
+        let s = num(x);
+        v.push(row(&format!("= {s}"), t!("Калькулятор  ·  ↵ копировать", "Calculator  ·  ↵ copy", ja: "電卓  ·  ↵ コピー", pt: "Calculadora  ·  ↵ copiar", zh: "计算器  ·  ↵ 复制"), "\u{E8EF}", &format!("copy:{s}")));
     }
     if ql.chars().count() < 3 {
         return v;
@@ -149,6 +184,263 @@ fn num(x: f64) -> String {
     if s == "-0" { "0".into() } else { s.into() }
 }
 
+/// Base conversions: `0xff`, `0b1010`, `0o755`, `hex 255`, `bin 42`.
+fn base_rows(q: &str) -> Option<Vec<String>> {
+    let ql = q.trim().to_lowercase();
+    let copy_hint = t!("Система счисления  ·  ↵ копировать", "Base conversion  ·  ↵ copy", ja: "進数変換  ·  ↵ コピー", pt: "Conversão de base  ·  ↵ copiar", zh: "进制转换  ·  ↵ 复制");
+    if let Some(rest) = ql.strip_prefix("hex ").map(str::trim) {
+        let n = rest.replace('_', "").parse::<u64>().ok()?;
+        let hex = format!("0x{n:X}");
+        return Some(vec![row(&hex, copy_hint, "\u{E943}", &format!("copy:{hex}"))]);
+    }
+    if let Some(rest) = ql.strip_prefix("bin ").map(str::trim) {
+        let n = rest.replace('_', "").parse::<u64>().ok()?;
+        let bin = format!("0b{n:b}");
+        return Some(vec![row(&bin, copy_hint, "\u{E943}", &format!("copy:{bin}"))]);
+    }
+    let (radix, raw) = if let Some(r) = ql.strip_prefix("0x") {
+        (16, r)
+    } else if let Some(r) = ql.strip_prefix("0b") {
+        (2, r)
+    } else if let Some(r) = ql.strip_prefix("0o") {
+        (8, r)
+    } else {
+        return None;
+    };
+    let clean = raw.replace('_', "");
+    if clean.is_empty() {
+        return None;
+    }
+    let n = u64::from_str_radix(&clean, radix).ok()?;
+    let dec = n.to_string();
+    let mut rows = vec![row(&format!("= {dec}"), copy_hint, "\u{E943}", &format!("copy:{dec}"))];
+    if radix != 16 {
+        let hex = format!("0x{n:X}");
+        rows.push(row(&format!("= {hex}"), copy_hint, "\u{E943}", &format!("copy:{hex}")));
+    }
+    if radix != 2 && n <= u32::MAX as u64 {
+        let bin = format!("0b{n:b}");
+        rows.push(row(&format!("= {bin}"), copy_hint, "\u{E943}", &format!("copy:{bin}")));
+    }
+    Some(rows)
+}
+
+/// `#RRGGBB` or `#RGB` → `rgb(r, g, b)` and `hsl(h, s%, l%)`.
+fn color_rows(q: &str) -> Option<Vec<String>> {
+    let h = q.trim().strip_prefix('#')?;
+    let (r, g, b) = match h.len() {
+        3 => {
+            let d = |i| u8::from_str_radix(&h[i..=i], 16).ok().map(|v| v * 17);
+            (d(0)?, d(1)?, d(2)?)
+        }
+        6 => (
+            u8::from_str_radix(&h[0..2], 16).ok()?,
+            u8::from_str_radix(&h[2..4], 16).ok()?,
+            u8::from_str_radix(&h[4..6], 16).ok()?,
+        ),
+        _ => return None,
+    };
+    let rgb = format!("rgb({r}, {g}, {b})");
+    let (rf, gf, bf) = (r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    let (hue, sat) = if d == 0.0 {
+        (0.0, 0.0)
+    } else {
+        let s = d / (1.0 - (2.0 * l - 1.0).abs());
+        let raw_h = if max == rf {
+            ((gf - bf) / d).rem_euclid(6.0)
+        } else if max == gf {
+            (bf - rf) / d + 2.0
+        } else {
+            (rf - gf) / d + 4.0
+        };
+        (raw_h * 60.0, s)
+    };
+    let hsl = format!("hsl({}, {}%, {}%)", hue.round() as i32, (sat * 100.0).round() as i32, (l * 100.0).round() as i32);
+    let hint = t!("Цвет  ·  ↵ копировать", "Color  ·  ↵ copy", ja: "カラー  ·  ↵ コピー", pt: "Cor  ·  ↵ copiar", zh: "颜色转换  ·  ↵ 复制");
+    Some(vec![
+        row(&rgb, hint, "\u{E790}", &format!("copy:{rgb}")),
+        row(&hsl, hint, "\u{E790}", &format!("copy:{hsl}")),
+    ])
+}
+
+/// Unit conversion: e.g. `16gb to mb`, `100km -> mi`, `32c in f`, `2.5 kg to lb`.
+fn convert_unit(ql: &str) -> Option<(String, String)> {
+    let (lhs, dst) = ql
+        .split_once(" to ")
+        .or_else(|| ql.split_once(" in "))
+        .or_else(|| ql.split_once("->"))?;
+    let (lhs, dst) = (lhs.trim(), dst.trim());
+    if lhs.is_empty() || dst.is_empty() {
+        return None;
+    }
+    let split_at = lhs.find(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | ',' | '-' | '+' | ' '))?;
+    let val: f64 = lhs[..split_at].trim().replace(',', ".").parse().ok()?;
+    let src = lhs[split_at..].trim();
+    if src.is_empty() || src == dst {
+        return None;
+    }
+    let factor = |u: &str| -> Option<(&'static str, f64)> {
+        Some(match u {
+            "b" | "byte" | "bytes" => ("data", 1.0),
+            "kb" | "kib" => ("data", 1024.0),
+            "mb" | "mib" => ("data", 1024.0_f64.powi(2)),
+            "gb" | "gib" => ("data", 1024.0_f64.powi(3)),
+            "tb" | "tib" => ("data", 1024.0_f64.powi(4)),
+            "mm" => ("len", 0.001),
+            "cm" => ("len", 0.01),
+            "m" => ("len", 1.0),
+            "km" => ("len", 1000.0),
+            "in" | "inch" => ("len", 0.0254),
+            "ft" | "foot" => ("len", 0.3048),
+            "mi" | "mile" => ("len", 1609.344),
+            "g" => ("mass", 1.0),
+            "kg" => ("mass", 1000.0),
+            "oz" => ("mass", 28.349523125),
+            "lb" | "lbs" => ("mass", 453.59237),
+            _ => return None,
+        })
+    };
+    let out = if let (Some((k1, f1)), Some((k2, f2))) = (factor(src), factor(dst)) {
+        if k1 != k2 {
+            return None;
+        }
+        val * f1 / f2
+    } else {
+        // Temperature: c / f / k
+        let to_c = match src {
+            "c" | "°c" => val,
+            "f" | "°f" => (val - 32.0) * 5.0 / 9.0,
+            "k" => val - 273.15,
+            _ => return None,
+        };
+        match dst {
+            "c" | "°c" => to_c,
+            "f" | "°f" => to_c * 9.0 / 5.0 + 32.0,
+            "k" => to_c + 273.15,
+            _ => return None,
+        }
+    };
+    if !out.is_finite() {
+        return None;
+    }
+    let formatted = format!("{} {}", num(out), dst.to_uppercase());
+    Some((formatted, format!("{} {} → {}", num(val), src.to_uppercase(), dst.to_uppercase())))
+}
+
+/// Converts Unix seconds (UTC) into `YYYY-MM-DD HH:MM:SS UTC` using Howard Hinnant's civil-from-days formula.
+fn format_unix_utc(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + (m <= 2) as i64;
+    let (hh, mm, ss) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02} UTC")
+}
+
+/// Generates a random RFC 4122 v4 UUID using Windows `BCryptGenRandom`.
+fn gen_uuid_v4() -> String {
+    #[link(name = "bcrypt")]
+    unsafe extern "system" {
+        fn BCryptGenRandom(alg: *mut std::ffi::c_void, buf: *mut u8, len: u32, flags: u32) -> i32;
+    }
+    let mut b = [0u8; 16];
+    let ok = unsafe { BCryptGenRandom(std::ptr::null_mut(), b.as_mut_ptr(), 16, 2 /* BCRYPT_USE_SYSTEM_PREFERRED_RNG */) == 0 };
+    if !ok {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        b = t.to_le_bytes();
+    }
+    b[6] = (b[6] & 0x0F) | 0x40;
+    b[8] = (b[8] & 0x3F) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    )
+}
+
+fn local_ip() -> Option<String> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("8.8.8.8:80").ok()?;
+    Some(sock.local_addr().ok()?.ip().to_string())
+}
+
+/// Instant developer utilities: `ts` / `ts <unix>`, `uuid`, `ip`.
+fn utility_rows(ql: &str) -> Option<Vec<String>> {
+    if ql == "uuid" || ql == "guid" {
+        let u = gen_uuid_v4();
+        return Some(vec![row(&u, t!("UUID v4  ·  ↵ копировать", "UUID v4  ·  ↵ copy", ja: "UUID v4  ·  ↵ コピー", pt: "UUID v4  ·  ↵ copiar", zh: "UUID v4  ·  ↵ 复制"), "\u{E8AC}", &format!("copy:{u}"))]);
+    }
+    if ql == "ip" || ql == "myip" {
+        if let Some(ip) = local_ip() {
+            return Some(vec![row(&ip, t!("Локальный IP  ·  ↵ копировать", "Local IP  ·  ↵ copy", ja: "ローカル IP  ·  ↵ コピー", pt: "IP local  ·  ↵ copiar", zh: "本机局域网 IP  ·  ↵ 复制"), "\u{E701}", &format!("copy:{ip}"))]);
+        }
+        return None;
+    }
+    if ql == "ts" || ql == "timestamp" {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let iso = format_unix_utc(now);
+        return Some(vec![
+            row(&now.to_string(), t!("Unix-время (сек)  ·  ↵ копировать", "Unix timestamp (s)  ·  ↵ copy", ja: "Unix タイムスタンプ (秒)  ·  ↵ コピー", pt: "Timestamp Unix (s)  ·  ↵ copiar", zh: "Unix 时间戳（秒）  ·  ↵ 复制"), "\u{E823}", &format!("copy:{now}")),
+            row(&iso, t!("UTC-время  ·  ↵ копировать", "UTC time  ·  ↵ copy", ja: "UTC 時刻  ·  ↵ コピー", pt: "Hora UTC  ·  ↵ copiar", zh: "UTC 时间  ·  ↵ 复制"), "\u{E823}", &format!("copy:{iso}")),
+        ]);
+    }
+    if let Some(rest) = ql.strip_prefix("ts ").or_else(|| ql.strip_prefix("timestamp ")).map(str::trim) {
+        let raw: i64 = rest.parse().ok()?;
+        let secs = if raw.abs() >= 1_000_000_000_000 { raw / 1000 } else { raw };
+        let iso = format_unix_utc(secs);
+        return Some(vec![row(&iso, t!("Unix → UTC  ·  ↵ копировать", "Unix → UTC  ·  ↵ copy", ja: "Unix → UTC  ·  ↵ コピー", pt: "Unix → UTC  ·  ↵ copiar", zh: "时间戳转换  ·  ↵ 复制"), "\u{E823}", &format!("copy:{iso}"))]);
+    }
+    None
+}
+
+/// Enumerates visible titled top-level windows for the `w <query>` switcher.
+fn list_windows() -> Vec<(usize, String)> {
+    use windows_sys::Win32::{Foundation::*, Graphics::Dwm::DwmGetWindowAttribute, UI::WindowsAndMessaging::*};
+    unsafe extern "system" fn cb(hw: HWND, lp: LPARAM) -> i32 {
+        unsafe {
+            if IsWindowVisible(hw) == 0 || !GetWindow(hw, GW_OWNER).is_null() {
+                return 1;
+            }
+            let ex = GetWindowLongW(hw, GWL_EXSTYLE) as u32;
+            if ex & WS_EX_TOOLWINDOW != 0 {
+                return 1;
+            }
+            let mut cloaked = 0u32;
+            DwmGetWindowAttribute(hw, 14 /* DWMWA_CLOAKED */, &mut cloaked as *mut _ as *mut _, 4);
+            if cloaked != 0 {
+                return 1;
+            }
+            let len = GetWindowTextLengthW(hw);
+            if len <= 0 {
+                return 1;
+            }
+            let mut buf = vec![0u16; len as usize + 1];
+            let n = GetWindowTextW(hw, buf.as_mut_ptr(), buf.len() as i32);
+            if n > 0 {
+                let title = String::from_utf16_lossy(&buf[..n as usize]);
+                if !title.trim().is_empty() {
+                    (*(lp as *mut Vec<(usize, String)>)).push((hw as usize, title));
+                }
+            }
+            1
+        }
+    }
+    let mut out: Vec<(usize, String)> = vec![];
+    unsafe { EnumWindows(Some(cb), &mut out as *mut _ as LPARAM) };
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,6 +473,41 @@ mod tests {
         assert_eq!(split(&m[0]).map(|x| x.3), Some("run:x"));
         assert!(answers("редактор реестра", &[], Vec::new).iter().any(|r| split(r).is_some_and(|x| x.3 == "run:regedit")));
         assert_eq!(split(r"C:\a.txt"), None);
+    }
+
+    #[test]
+    fn base_color_unit_utility_and_window_commands() {
+        // Base conversion
+        let hex = answers("0xff", &[], Vec::new);
+        assert_eq!(split(&hex[0]).map(|x| x.3), Some("copy:255"));
+        assert_eq!(split(&hex[1]).map(|x| x.3), Some("copy:0b11111111"));
+        let to_hex = answers("hex 255", &[], Vec::new);
+        assert_eq!(split(&to_hex[0]).map(|x| x.3), Some("copy:0xFF"));
+
+        // Color conversion
+        let col = answers("#1e90ff", &[], Vec::new);
+        assert_eq!(split(&col[0]).map(|x| x.3), Some("copy:rgb(30, 144, 255)"));
+        assert_eq!(split(&col[1]).map(|x| x.3), Some("copy:hsl(210, 100%, 56%)"));
+
+        // Unit conversion
+        assert_eq!(convert_unit("16gb to mb").map(|x| x.0), Some("16384 MB".into()));
+        assert_eq!(convert_unit("0c to f").map(|x| x.0), Some("32 F".into()));
+        assert_eq!(convert_unit("100c -> k").map(|x| x.0), Some("373.15 K".into()));
+
+        // Timestamp & UUID
+        assert_eq!(format_unix_utc(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(format_unix_utc(1_700_000_000), "2023-11-14 22:13:20 UTC");
+        let ts = answers("ts 1700000000000", &[], Vec::new);
+        assert_eq!(split(&ts[0]).map(|x| x.3), Some("copy:2023-11-14 22:13:20 UTC"));
+        let u = answers("uuid", &[], Vec::new);
+        let u_val = split(&u[0]).unwrap().3.strip_prefix("copy:").unwrap();
+        assert_eq!(u_val.len(), 36);
+        assert_eq!(u_val.chars().nth(14), Some('4'));
+
+        // Window switcher
+        let w = answers_with("w code", &[], Vec::new, || vec![(101, "VS Code".into()), (202, "Notepad".into())]);
+        assert_eq!(w.len(), 1);
+        assert_eq!(split(&w[0]).map(|x| x.3), Some("focus:101"));
     }
 
     #[test]

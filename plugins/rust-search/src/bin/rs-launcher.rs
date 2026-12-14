@@ -556,6 +556,14 @@ unsafe fn quick_act(h: HWND, act: &str) {
         run_mod_cmd(cmd);
     } else if let Some(pid) = act.strip_prefix("kill:").and_then(|p| p.parse().ok()) {
         winrust_common::proc::kill(pid);
+    } else if let Some(raw) = act.strip_prefix("focus:").and_then(|p| p.parse::<usize>().ok()) {
+        let target = raw as HWND;
+        if IsWindow(target) != 0 {
+            if IsIconic(target) != 0 {
+                ShowWindow(target, SW_RESTORE);
+            }
+            SetForegroundWindow(target);
+        }
     } else if act == "store" {
         store_win::open(h);
     } else if act == "mods" {

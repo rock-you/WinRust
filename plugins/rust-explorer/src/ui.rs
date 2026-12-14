@@ -683,17 +683,28 @@ pub unsafe fn paint_status(h: HWND) {
                 n += 1;
                 if !r.dir { bytes += r.size; }
             }
-            (s.positions.len(), n, bytes) // one position per file or folder, excluding date headers
+            (s.positions.len(), n, bytes, s.filter.clone(), s.all_rows.as_ref().map(|v| v.iter().filter(|r| !r.hdr).count())) // one position per file or folder, excluding date headers
         })
     });
-    if let Some((n, sel, bytes)) = snap {
+    if let Some((n, sel, bytes, filter, total)) = snap {
         let selected = |s: usize| tf!("выбрано: {}", "{} selected", ja: "{} 個選択", pt: "{} selecionado(s)", zh: "已选择 {} 项", s);
-        let left = match (sel, bytes) {
-            (0, _) => items_text(n),
-            (s, 0) => format!("{}  \u{00B7}  {}", items_text(n), selected(s)),
-            (s, b) => format!("{}  \u{00B7}  {}  \u{00B7}  {}", items_text(n), selected(s), size_text(b)),
+        let left = if !filter.is_empty() {
+            let of_total = total.map_or(String::new(), |t| format!(" / {t}"));
+            tf!(
+                "Фильтр «{filter}»: {n}{of_total}  ·  Esc — сброс",
+                "Filter '{filter}': {n}{of_total}  ·  Esc to clear",
+                ja: "フィルター「{filter}」: {n}{of_total}  ·  Esc で解除",
+                pt: "Filtro '{filter}': {n}{of_total}  ·  Esc para limpar",
+                zh: "筛选「{filter}」：{n}{of_total} 项  ·  按 Esc 清除"
+            )
+        } else {
+            match (sel, bytes) {
+                (0, _) => items_text(n),
+                (s, 0) => format!("{}  \u{00B7}  {}", items_text(n), selected(s)),
+                (s, b) => format!("{}  \u{00B7}  {}  \u{00B7}  {}", items_text(n), selected(s), size_text(b)),
+            }
         };
-        let left = crate::jobs::status_text().unwrap_or(left); // a copy, packing or unpacking in progress
+        let left = crate::jobs::status_text().or_else(crate::extras::notice).unwrap_or(left); // copy/zip progress or SHA-256 / rename notice
         let by = [
             t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称"),
             t!("Дата", "Date", ja: "日付", pt: "Data", zh: "日期"),
@@ -810,6 +821,8 @@ thread_local! {
     static NAVWND: Cell<isize> = const { Cell::new(0) };
     static NAVHOT: Cell<i32> = const { Cell::new(-1) };
     static NAVSCROLL: Cell<i32> = const { Cell::new(0) }; // px the pane is scrolled down (many drives, #326)
+    static NAVSB_HOT: Cell<bool> = const { Cell::new(false) };
+    static NAVSB_DRAG: Cell<Option<(i32, i32)>> = const { Cell::new(None) }; // (start_y, start_scroll)
 }
 
 /// Folders the user pinned to Quick access: %APPDATA%\WinRust\rust-explorer-pins.txt, one path per line.
@@ -995,11 +1008,28 @@ fn nav_clamp(cur: i32, by: i32, content: i32, view: i32) -> i32 {
     (cur + by).min(content - view).max(0)
 }
 
+fn nav_content_h() -> i32 {
+    NAV.with_borrow(|n| n.iter().map(nav_h).sum::<i32>()) + sc(16)
+}
+
+/// Visible scrollbar thumb `(top, height)` inside a track of height `view`, or `None` when everything fits (#75).
+fn nav_thumb(scroll: i32, content: i32, view: i32, min_h: i32) -> Option<(i32, i32)> {
+    if content <= view || view <= 8 {
+        return None;
+    }
+    let pad = 4;
+    let track = (view - pad * 2).max(1);
+    let h = ((track as i64 * view as i64) / content as i64).clamp(min_h.min(track) as i64, track as i64) as i32;
+    let max_scroll = (content - view).max(1);
+    let max_top = (track - h).max(0);
+    let top = pad + ((scroll.clamp(0, max_scroll) as i64 * max_top as i64) / max_scroll as i64) as i32;
+    Some((top, h))
+}
+
 unsafe fn nav_scroll(hwnd: HWND, by: i32) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut cr);
-    let content = NAV.with_borrow(|n| n.iter().map(nav_h).sum::<i32>()) + sc(16);
-    let s = nav_clamp(NAVSCROLL.get(), by, content, cr.bottom);
+    let s = nav_clamp(NAVSCROLL.get(), by, nav_content_h(), cr.bottom);
     if NAVSCROLL.replace(s) != s { InvalidateRect(hwnd, ptr::null(), 0); }
 }
 
@@ -1070,6 +1100,14 @@ unsafe fn paint_nav(hwnd: HWND) {
             y += hgt;
         }
     });
+    // Visible scrollbar thumb along the right edge when the navigation list overflows (#75)
+    if let Some((top, th)) = nav_thumb(NAVSCROLL.get(), nav_content_h(), cr.bottom, sc(28)) {
+        let active = NAVSB_HOT.get() || NAVSB_DRAG.get().is_some();
+        let w = sc(if active { 6 } else { 4 });
+        let right = cr.right - sc(3);
+        let col = if active { mix(pal().dim, pal().text, 0.55) } else { mix(pal().bg, pal().dim, 0.55) };
+        fill(dc, rc(right - w, top, right, top + th), col, w);
+    }
     fill(dc, rc(cr.right - 1, 0, cr.right, cr.bottom), pal().line, 0); // hairline between the pane and the list
     BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
     SelectObject(dc, of);
@@ -1082,28 +1120,79 @@ unsafe fn paint_nav(hwnd: HWND) {
 }
 
 pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let x = (lp & 0xFFFF) as i16 as i32;
     let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
+    let on_sb = || -> bool {
+        let mut cr: RECT = std::mem::zeroed();
+        GetClientRect(h, &mut cr);
+        nav_thumb(NAVSCROLL.get(), nav_content_h(), cr.bottom, sc(28)).is_some() && x >= cr.right - sc(12)
+    };
     match m {
         WM_PAINT => paint_nav(h),
         WM_ERASEBKGND => return 1,
         WM_TIMER if wp == 4 => { InvalidateRect(h, ptr::null(), 0); }
         WM_MOUSEMOVE => {
-            let k = nav_hit(y).map_or(-1, |i| i as i32);
+            if let Some((y0, s0)) = NAVSB_DRAG.get() {
+                let mut cr: RECT = std::mem::zeroed();
+                GetClientRect(h, &mut cr);
+                let content = nav_content_h();
+                if let Some((_, th)) = nav_thumb(s0, content, cr.bottom, sc(28)) {
+                    let track = (cr.bottom - 8 - th).max(1);
+                    let max_scroll = (content - cr.bottom).max(1);
+                    let delta = ((y - y0) as i64 * max_scroll as i64 / track as i64) as i32;
+                    let s = nav_clamp(s0, delta, content, cr.bottom);
+                    if NAVSCROLL.replace(s) != s { InvalidateRect(h, ptr::null(), 0); }
+                }
+                return 0;
+            }
+            let sb = on_sb();
+            let k = if sb { -1 } else { nav_hit(y).map_or(-1, |i| i as i32) };
             let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
             TrackMouseEvent(&mut tme);
-            if NAVHOT.replace(k) != k { InvalidateRect(h, ptr::null(), 0); }
+            let dirty = (NAVHOT.replace(k) != k) | (NAVSB_HOT.replace(sb) != sb);
+            if dirty { InvalidateRect(h, ptr::null(), 0); }
         }
-        WM_MOUSELEAVE => { NAVHOT.set(-1); InvalidateRect(h, ptr::null(), 0); }
+        WM_MOUSELEAVE => {
+            NAVHOT.set(-1);
+            NAVSB_HOT.set(false);
+            InvalidateRect(h, ptr::null(), 0);
+        }
         // one wheel notch (120) = two rows
         WM_MOUSEWHEEL => nav_scroll(h, -i32::from((wp >> 16) as u16 as i16) * sc(NAV_ROW * 2) / 120),
         WM_RBUTTONUP => {
-            if let Some(i) = nav_hit(y) { PostMessageW(GetParent(h), WM_UI, 22, i as isize); }
+            if !on_sb() {
+                if let Some(i) = nav_hit(y) { PostMessageW(GetParent(h), WM_UI, 22, i as isize); }
+            }
         }
         WM_LBUTTONDOWN => {
+            if on_sb() {
+                let mut cr: RECT = std::mem::zeroed();
+                GetClientRect(h, &mut cr);
+                let content = nav_content_h();
+                if let Some((top, th)) = nav_thumb(NAVSCROLL.get(), content, cr.bottom, sc(28)) {
+                    if y < top || y > top + th {
+                        // Clicked track outside thumb: jump thumb center to pointer
+                        let track = (cr.bottom - 8 - th).max(1);
+                        let max_scroll = (content - cr.bottom).max(1);
+                        let target = (((y - 4 - th / 2).clamp(0, track) as i64) * max_scroll as i64 / track as i64) as i32;
+                        NAVSCROLL.set(nav_clamp(0, target, content, cr.bottom));
+                        InvalidateRect(h, ptr::null(), 0);
+                    }
+                    NAVSB_DRAG.set(Some((y, NAVSCROLL.get())));
+                    SetCapture(h);
+                }
+                return 0;
+            }
             if let Some(i) = nav_hit(y) {
                 PRESS.set((5000 + i as i32, now()));
                 InvalidateRect(h, ptr::null(), 0);
                 PostMessageW(GetParent(h), WM_UI, 20, i as isize);
+            }
+        }
+        WM_LBUTTONUP => {
+            if NAVSB_DRAG.take().is_some() {
+                ReleaseCapture();
+                InvalidateRect(h, ptr::null(), 0);
             }
         }
         _ => return DefWindowProcW(h, m, wp, lp),
@@ -1115,10 +1204,16 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
 mod nav_tests {
     #[test]
     fn pane_scroll_stays_inside_the_list() {
-        use super::nav_clamp;
+        use super::{nav_clamp, nav_thumb};
         assert_eq!(nav_clamp(0, -50, 900, 400), 0);
         assert_eq!(nav_clamp(0, 50, 900, 400), 50);
         assert_eq!(nav_clamp(480, 50, 900, 400), 500);
         assert_eq!(nav_clamp(500, 0, 300, 400), 0); // everything fits
+        assert_eq!(nav_thumb(0, 300, 400, 28), None); // no scrollbar when content fits
+        let (top0, h0) = nav_thumb(0, 900, 400, 28).expect("thumb when overflowing");
+        let (top1, h1) = nav_thumb(500, 900, 400, 28).expect("thumb at bottom");
+        assert_eq!(h0, h1);
+        assert_eq!(top0, 4);
+        assert_eq!(top1 + h1, 396);
     }
 }

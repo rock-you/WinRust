@@ -8,7 +8,6 @@ use crate::*;
 //   plugin-launcher uninstall <plugin>
 //   plugin-launcher rollback --yes
 //   plugin-launcher try [minutes]           (the bar for a while from a temporary folder, then everything as it was)
-//   plugin-launcher autoupdate               (what the WinRust-update task runs as SYSTEM: src/update)
 // Exit code 0 = done, 1 = failed, 2 = bad arguments or --yes missing. Run it from an elevated terminal: the manifest
 // demands admin, and from a normal one Windows opens a separate elevated console whose output is lost.
 
@@ -127,7 +126,6 @@ pub(crate) fn cli(args: &[String]) -> i32 {
             Some(i) if !(PLUGINS[i].installed)() => return { say(&tf!("{n} не установлен", "{n} is not installed", ja: "{n} はインストールされていません", pt: "{n} não está instalado", zh: "{n} 未安装")); 0 },
             Some(i) => uninstall_plugin(i),
         },
-        ["autoupdate"] => autoupdate(),
         ["try", rest @ ..] if rest.len() <= 1 => match minutes(rest.first().copied()) {
             Some(m) => trial(m),
             None => return { say(usage); 2 },

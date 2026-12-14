@@ -199,7 +199,6 @@ plugin-launcher update <plugin>|all        (exe の隣の payload\ から再イ�
 plugin-launcher uninstall <plugin>
 plugin-launcher rollback --yes           (すべて削除)
 plugin-launcher try [分]                 (一時フォルダーからバーを 15 分間試用し、その後すべて元どおり)
-plugin-launcher autoupdate               (今すぐ 1 回の更新確認: WinRust-update タスクが実行するもの)
 ```
 
 新規の一括インストールに `rust-explorer` を含めるには、`plugin-launcher install all rust-explorer --yes` を実行します。`topbar` がすでにインストールされている場合は、`rust-explorer` だけをインストールできます。

@@ -199,7 +199,6 @@ plugin-launcher update <plugin>|all        (reinstala a partir de payload\ ao la
 plugin-launcher uninstall <plugin>
 plugin-launcher rollback --yes           (remove tudo)
 plugin-launcher try [minutos]            (a barra por 15 min a partir de uma pasta temporária, depois tudo como antes)
-plugin-launcher autoupdate               (uma verificação de atualização agora: o que a tarefa WinRust-update executa)
 ```
 
 Para incluir o `rust-explorer` em uma instalação em massa nova, execute `plugin-launcher install all rust-explorer --yes`. Se a `topbar` já estiver instalada, você pode instalar o `rust-explorer` sozinho.

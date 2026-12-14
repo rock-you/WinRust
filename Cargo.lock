@@ -457,9 +457,7 @@ dependencies = [
 name = "plugin-launcher"
 version = "0.8.3"
 dependencies = [
- "ed25519-dalek",
  "embed-resource",
- "sha2",
  "windows-sys",
  "winrust-common",
 ]

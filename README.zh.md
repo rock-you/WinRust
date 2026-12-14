@@ -186,7 +186,6 @@ plugin-launcher update <plugin>|all        (从 exe 旁边的 payload\ 重装)
 plugin-launcher uninstall <plugin>
 plugin-launcher rollback --yes           (全部移除)
 plugin-launcher try [分钟]               (从临时文件夹试用任务栏 15 分钟，之后一切恢复原样)
-plugin-launcher autoupdate               (立刻检查一次更新：WinRust-update 任务跑的就是它)
 ```
 
 要在全新批量安装里带上 `rust-explorer`，运行 `plugin-launcher install all rust-explorer --yes`。如果 `topbar` 已经装好，也可以单独安装 `rust-explorer`。

@@ -259,7 +259,9 @@ fn clear_folder_binding(sid: &str, verb: &str) -> Result<(), String> {
         return Ok(());
     }
     let key = i18n::reg::for_user(verb, sid);
-    run("reg", &["delete", &key, "/f"])?;
+    if !i18n::reg::delete_tree(&key) {
+        return Err(tf!("{key}: не удалось удалить текущую привязку", "{key}: could not remove the current binding", ja: "{key}: 現在の関連付けを削除できませんでした", pt: "{key}: não foi possível remover a associação atual", zh: "{key}：无法删除当前关联"));
+    }
     if folder_verb_exists(sid, verb)? {
         return Err(tf!("{key}: не удалось удалить текущую привязку", "{key}: could not remove the current binding", ja: "{key}: 現在の関連付けを削除できませんでした", pt: "{key}: não foi possível remover a associação atual", zh: "{key}：无法删除当前关联"));
     }
@@ -373,7 +375,7 @@ pub(crate) fn rx_install() -> Result<(), String> {
         }
         fs::create_dir_all(rx_dir()).map_err(|e| e.to_string())?;
         if first_setup && !setup_pending {
-            run("reg", &["add", RX_STATE, "/f"])?;
+            reg_create_key(RX_STATE)?;
             trim_write(RX_SETUP_PENDING, 1)?;
         }
         let (fm, sh) = (rx_dir().join("rust-explorer.exe"), rx_dir().join("rs-shell.exe"));
@@ -403,22 +405,22 @@ pub(crate) fn rx_install() -> Result<(), String> {
         for k in RX_FOLDERS {
             let key = i18n::reg::for_user(k, sid);
             let c = format!(r"{key}\command");
-            run("reg", &["add", &c, "/ve", "/t", "REG_SZ", "/d", &format!("\"{}\" \"%1\"", fm.display()), "/f"])?;
-            run("reg", &["add", &c, "/v", "DelegateExecute", "/t", "REG_SZ", "/d", "", "/f"])?;
+            reg_set_sz(&c, "", &format!("\"{}\" \"%1\"", fm.display()))?;
+            reg_set_sz(&c, "DelegateExecute", "")?;
         }
         // A logon task starts the overlay right at sign-in; Explorer runs the Run key only after its own startup delay (~20 s of
         // plain Windows on screen). Limited run level: the shell side must never run elevated. Fallback: the Run key.
         let task = format!("{} Register-ScheduledTask -TaskName rs-overlay -Force -Action (New-ScheduledTaskAction -Execute '{}' -Argument '--overlay') -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited) -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)) | Out-Null", task_user(), sh.display());
         let task_ok = run("powershell", &["-NoProfile", "-Command", &task]).is_ok();
         if task_ok {
-            let _ = run("reg", &["delete", RUN_KEY, "/v", "rs-overlay", "/f"]);
+            let _ = reg_del_val(RUN_KEY, "rs-overlay");
         } else {
             WARN.lock().unwrap().push(t!("задача rs-overlay не создана: запуск через Run, с задержкой Windows", "rs-overlay task was not created: it starts via Run, with a Windows startup delay", ja: "rs-overlay タスクを作成できませんでした: Windows の起動遅延付きで Run 経由で起動します", pt: "a tarefa rs-overlay não foi criada: ela inicia pelo Run, com o atraso de inicialização do Windows", zh: "rs-overlay 计划任务未创建：它将通过 Run 启动，会有 Windows 启动延迟").into());
-            run("reg", &["add", RUN_KEY, "/v", "rs-overlay", "/t", "REG_SZ", "/d", &format!("\"{}\" --overlay", sh.display()), "/f"])?;
+            reg_set_sz(RUN_KEY, "rs-overlay", &format!("\"{}\" --overlay", sh.display()))?;
         }
         // on by default, but an update keeps the user's choice: turning it off in the gear menu must survive a reinstall
         if first_setup || winrust_common::reg::get_dword(RX_SWITCH, "ReplaceExplorer").is_none() {
-            run("reg", &["add", RX_SWITCH, "/v", "ReplaceExplorer", "/t", "REG_DWORD", "/d", "1", "/f"])?;
+            reg_set_dword(RX_SWITCH, "ReplaceExplorer", 1)?;
         }
         if first_setup || has_snapshot {
             trim_write(AUTO_RESTART_SHELL.target, 0)?;
@@ -464,9 +466,9 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     if !AUTO_RESTART_SHELL.restore(trim_read, trim_write, remove_dword)? && rx_dir().join("rust-explorer.exe").is_file() {
         WARN.lock().unwrap().push(MISSING_AUTO_RESTART_BACKUP.get().into());
     }
-    let _ = run("reg", &["delete", RUN_KEY, "/v", "rs-overlay", "/f"]);
+    let _ = reg_del_val(RUN_KEY, "rs-overlay");
     let _ = run("schtasks", &["/delete", "/tn", "rs-overlay", "/f"]);
-    let _ = run("reg", &["delete", RX_SWITCH, "/f"]);
+    let _ = reg_del_key(RX_SWITCH);
     let folder_restore = restore_folder_bindings();
     for n in ["rs-shell.exe", "rust-explorer.exe"] {
         let _ = run("taskkill", &["/f", "/im", n]);
@@ -478,7 +480,7 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     // Complete the shell hand-off even if a service failed to return to its saved state.
     service_restore?;
     let _ = fs::remove_file(start_lnk("Rust Explorer"));
-    let remove_snapshot = run("reg", &["delete", RX_STATE, "/f"]);
+    let remove_snapshot = reg_del_key(RX_STATE);
     if has_snapshot {
         remove_snapshot?;
     }

@@ -15,7 +15,7 @@ pub(crate) fn prog_dir() -> PathBuf {
 /// defaults where it saved nothing.
 pub(crate) fn journal() -> Result<Journal, String> {
     let j = Journal::open("rust-search", || {
-        if run("reg", &["query", STATE]).is_err() && !prog_dir().join("rs.exe").is_file() {
+        if !reg_exists(STATE) && !prog_dir().join("rs.exe").is_file() {
             return vec![]; // never installed
         }
         let ws = svc_mode(reg_dword(STATE, "WSearchStart"), reg_dword(STATE, "WSearchDelayed")).unwrap_or("delayed-auto");
@@ -26,13 +26,13 @@ pub(crate) fn journal() -> Result<Journal, String> {
             Entry::Reg { key: SB_KEY.into(), name: "SearchboxTaskbarMode".into(), old: Some(("REG_DWORD".into(), sb.to_string())) },
         ]
     })?;
-    let _ = run("reg", &["delete", STATE, "/f"]);
+    let _ = reg_del_key(STATE);
     Ok(j)
 }
 
 /// Stripped Windows builds (LTSC ISOs run through a debloater) have no WSearch service: nothing to switch off, not an error.
 pub(crate) fn has_wsearch() -> bool {
-    run("sc.exe", &["query", "WSearch"]).is_ok()
+    i18n::svc::exists("WSearch")
 }
 
 pub(crate) fn install() -> Result<(), String> {
@@ -43,7 +43,7 @@ pub(crate) fn install() -> Result<(), String> {
         let _ = run("taskkill", &["/f", "/im", "rs-launcher.exe"]);
         put(&src.join("rs-launcher.exe"), &dst)?;
         if logon_task("rs-launcher", &dst) {
-            let _ = run("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "rs-launcher", "/f"]);
+            let _ = reg_del_val(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "rs-launcher");
         } else {
             run(dst.to_str().unwrap(), &["--autostart"])?; // fallback: Run key
         }
@@ -52,7 +52,7 @@ pub(crate) fn install() -> Result<(), String> {
         let _ = winrust_common::launch::program(&dst.to_string_lossy());
         if has_wsearch() {
             j.set_svc("WSearch", "disabled")?;
-            let _ = run("sc.exe", &["stop", "WSearch"]);
+            let _ = i18n::svc::stop("WSearch");
         } else {
             WARN.lock().unwrap().push(t!("службы Windows Search (WSearch) нет в этой системе: шаг пропущен", "the Windows Search service (WSearch) does not exist on this system: step skipped", ja: "Windows Search サービス (WSearch) がこのシステムに存在しません: 手順をスキップしました", pt: "o serviço Pesquisa do Windows (WSearch) não existe neste sistema: etapa ignorada", zh: "此系统上不存在 Windows Search 服务（WSearch）：已跳过该步骤").into());
         }
@@ -69,11 +69,10 @@ pub(crate) fn uninstall() -> Result<(), String> {
     // Restore Windows Search before removing the launcher. An error leaves the plugin available for a retry.
     journal()?.undo()?;
     let _ = run("taskkill", &["/f", "/im", "rs-launcher.exe"]);
-    let _ = run("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "rs-launcher", "/f"]);
+    let _ = reg_del_val(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "rs-launcher");
     let _ = run("schtasks", &["/delete", "/tn", "rs-launcher", "/f"]);
-    let k = svc_key("WSearch");
-    if svc_mode(reg_dword(&k, "Start"), reg_dword(&k, "DelayedAutostart")).is_some_and(|m| m.ends_with("auto")) {
-        let _ = run("sc.exe", &["start", "WSearch"]);
+    if i18n::svc::start_mode("WSearch").is_some_and(|m| m.ends_with("auto")) {
+        let _ = i18n::svc::start("WSearch");
     }
     // run the unpacked copy: an exe cannot delete itself, so the installed one would leave its folder behind
     let files = with_payload(&["rs.exe"], |src| run(src.join("rs.exe").to_str().unwrap(), &["--uninstall"]));

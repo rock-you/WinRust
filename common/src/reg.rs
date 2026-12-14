@@ -47,12 +47,86 @@ pub fn set_dword(path: &str, name: &str, v: u32) -> bool {
     unsafe { RegSetKeyValueW(root, sub.as_ptr(), w(name).as_ptr(), REG_DWORD, b.as_ptr().cast(), 4) == 0 }
 }
 
+/// Writes a REG_SZ (or REG_EXPAND_SZ when `expand` is true) natively, creating the key when missing.
+/// An empty `name` writes the key's `(Default)` value.
+pub fn set_string(path: &str, name: &str, val: &str, expand: bool) -> bool {
+    use windows_sys::Win32::System::Registry::*;
+    let Some((root, sub)) = split(path) else { return false };
+    let v = w(val);
+    let n = (!name.is_empty()).then(|| w(name));
+    let n_ptr = n.as_ref().map_or(std::ptr::null(), |x| x.as_ptr());
+    let ty = if expand { REG_EXPAND_SZ } else { REG_SZ };
+    unsafe { RegSetKeyValueW(root, sub.as_ptr(), n_ptr, ty, v.as_ptr().cast(), (v.len() * 2) as u32) == 0 }
+}
+
+pub fn set_text(path: &str, name: &str, val: &str) -> bool {
+    set_string(path, name, val, false)
+}
+
+/// Creates a registry key (and any missing parents) natively. true on success.
+pub fn create_key(path: &str) -> bool {
+    use windows_sys::Win32::System::Registry::*;
+    let Some((root, sub)) = split(path) else { return false };
+    let mut k = std::ptr::null_mut();
+    let rc = unsafe { RegCreateKeyExW(root, sub.as_ptr(), 0, std::ptr::null(), 0, KEY_WRITE, std::ptr::null(), &mut k, std::ptr::null_mut()) };
+    if rc == 0 {
+        unsafe { RegCloseKey(k) };
+        true
+    } else {
+        false
+    }
+}
+
 /// Deletes a value natively. true when it is gone (also when it never existed).
 pub fn delete_value(path: &str, name: &str) -> bool {
     use windows_sys::Win32::{Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND}, System::Registry::*};
     let Some((root, sub)) = split(path) else { return false };
-    let rc = unsafe { RegDeleteKeyValueW(root, sub.as_ptr(), w(name).as_ptr()) };
+    let n = (!name.is_empty()).then(|| w(name));
+    let n_ptr = n.as_ref().map_or(std::ptr::null(), |x| x.as_ptr());
+    let rc = unsafe { RegDeleteKeyValueW(root, sub.as_ptr(), n_ptr) };
     rc == 0 || rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND
+}
+
+/// Deletes a registry key and all its subkeys natively. true when gone (also when already missing).
+pub fn delete_tree(path: &str) -> bool {
+    use windows_sys::Win32::{Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND}, System::Registry::*};
+    let Some((root, sub)) = split(path) else { return false };
+    let rc = unsafe { RegDeleteTreeW(root, sub.as_ptr()) };
+    if rc != 0 && rc != ERROR_FILE_NOT_FOUND && rc != ERROR_PATH_NOT_FOUND {
+        return false;
+    }
+    let rc2 = unsafe { RegDeleteKeyW(root, sub.as_ptr()) };
+    rc2 == 0 || rc2 == ERROR_FILE_NOT_FOUND || rc2 == ERROR_PATH_NOT_FOUND
+}
+
+/// Reads a value as `(reg_type, data)` matching journal format (REG_DWORD as decimal string).
+pub fn get_typed(path: &str, name: &str) -> Option<(String, String)> {
+    let (ty, b) = raw(path, Some(name))?;
+    match ty {
+        1 => Some(("REG_SZ".into(), text(1, &b)?)),
+        2 => Some(("REG_EXPAND_SZ".into(), text(2, &b)?)),
+        4 if b.len() >= 4 => Some(("REG_DWORD".into(), u32::from_le_bytes(b[..4].try_into().unwrap()).to_string())),
+        _ => None,
+    }
+}
+
+/// Writes a typed value (`REG_SZ`, `REG_EXPAND_SZ`, or `REG_DWORD` in decimal or `0x` hex) natively.
+pub fn set_typed(path: &str, name: &str, ty: &str, data: &str) -> Result<(), String> {
+    let ok = match ty {
+        "REG_SZ" => set_string(path, name, data, false),
+        "REG_EXPAND_SZ" => set_string(path, name, data, true),
+        "REG_DWORD" => {
+            let n = if let Some(hex) = data.strip_prefix("0x").or_else(|| data.strip_prefix("0X")) {
+                u32::from_str_radix(hex, 16)
+            } else {
+                data.parse::<u32>()
+            }
+            .map_err(|e| format!("invalid REG_DWORD {data}: {e}"))?;
+            set_dword(path, name, n)
+        }
+        other => return Err(format!("unsupported registry type {other}")),
+    };
+    if ok { Ok(()) } else { Err(format!("registry write failed: {path}\\{name}")) }
 }
 
 /// Every value of a key as (name, type, data); empty when the key is missing.
@@ -191,7 +265,13 @@ mod tests {
         assert_eq!(values(k), [("a".to_string(), 4, 0x8000_0001u32.to_le_bytes().to_vec())]);
         assert!(delete_value(k, "a") && get_dword(k, "a").is_none());
         assert!(delete_value(k, "a"), "already gone counts as done");
-        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(windows_sys::Win32::System::Registry::HKEY_CURRENT_USER, w(r"Software\winrust-reg-test-5c1d").as_ptr()) };
+        assert!(set_text(k, "s", "hello") && get_text(k, "s").as_deref() == Some("hello"));
+        assert_eq!(get_typed(k, "s"), Some(("REG_SZ".into(), "hello".into())));
+        assert!(set_typed(k, "d", "REG_DWORD", "42").is_ok() && get_typed(k, "d") == Some(("REG_DWORD".into(), "42".into())));
+        assert!(set_typed(k, "e", "REG_EXPAND_SZ", "%WINDIR%").is_ok() && get_typed(k, "e") == Some(("REG_EXPAND_SZ".into(), "%WINDIR%".into())));
+        assert!(create_key(&format!(r"{k}\sub")) && exists(&format!(r"{k}\sub"), None));
+        assert!(delete_tree(k) && !exists(k, None));
+        assert!(delete_tree(k), "already deleted tree counts as done");
         assert!(values(r"HKCU\Software\no-such-key-winrust").is_empty());
         let sz: Vec<u8> = w(r"C:\x.exe /s").iter().flat_map(|c| c.to_le_bytes()).collect();
         assert_eq!(text(1, &sz).as_deref(), Some(r"C:\x.exe /s"));

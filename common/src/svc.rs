@@ -66,6 +66,11 @@ pub fn set_start(name: &str, mode: &str) -> bool {
     .unwrap_or(false)
 }
 
+/// True when a service named `name` exists in the Service Control Manager.
+pub fn exists(name: &str) -> bool {
+    with(name, SERVICE_QUERY_STATUS, |_| true).unwrap_or(false)
+}
+
 /// Asks a running service to stop and does not wait. true when the request was accepted.
 pub fn stop(name: &str) -> bool {
     with(name, SERVICE_STOP, |s| unsafe {
@@ -75,14 +80,32 @@ pub fn stop(name: &str) -> bool {
     .unwrap_or(false)
 }
 
+/// Asks a stopped service to start and does not wait. true when the request was accepted.
+pub fn start(name: &str) -> bool {
+    with(name, SERVICE_START, |s| unsafe { StartServiceW(s, 0, std::ptr::null()) != 0 }).unwrap_or(false)
+}
+
+/// Asks a paused service to resume and does not wait. true when the request was accepted.
+pub fn resume(name: &str) -> bool {
+    with(name, SERVICE_PAUSE_CONTINUE, |s| unsafe {
+        let mut st: SERVICE_STATUS = std::mem::zeroed();
+        ControlService(s, SERVICE_CONTROL_CONTINUE, &mut st) != 0
+    })
+    .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn reads_live_services() {
         // the RPC endpoint mapper is always there and always automatic
+        assert!(super::exists("RpcEptMapper"));
+        assert!(!super::exists("no-such-service-winrust"));
         assert_eq!(super::start_mode("RpcEptMapper"), Some("auto"));
         assert_eq!(super::start_mode("no-such-service-winrust"), None);
         assert!(!super::set_start("no-such-service-winrust", "demand"));
         assert!(!super::set_start("RpcEptMapper", "sometimes"), "unknown mode is refused before anything is opened");
+        assert!(!super::start("no-such-service-winrust"));
+        assert!(!super::resume("no-such-service-winrust"));
     }
 }

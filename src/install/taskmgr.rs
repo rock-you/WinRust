@@ -18,7 +18,7 @@ pub(crate) fn tm_dir() -> PathBuf {
 // Image File Execution Options "Debugger": Windows starts our exe instead of taskmgr.exe (the system file stays untouched, so this is fully reversible).
 pub(crate) fn tm_install() -> Result<(), String> {
     if let Some(old) = reg_str(TM_KEY, "Debugger").filter(|_| !tm_installed() && reg_str(TM_STATE, "Debugger").is_none()) {
-        run("reg", &["add", TM_STATE, "/v", "Debugger", "/t", "REG_SZ", "/d", &old, "/f"])?;
+        reg_set_sz(TM_STATE, "Debugger", &old)?;
     }
     with_payload(&["Task manager.exe", "rs-du.exe", "debloat.exe"], |d| {
         let dst = tm_dir().join("rtaskmgr-win32.exe");
@@ -32,7 +32,7 @@ pub(crate) fn tm_install() -> Result<(), String> {
         // elevated start without a UAC prompt (the exe re-launches itself through this task), so it can end protected processes
         let task = format!("{} Register-ScheduledTask -TaskName rtaskmgr -Force -Action (New-ScheduledTaskAction -Execute '{}') -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest) -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel) | Out-Null", task_user(), dst.display());
         soft(t!("задача rtaskmgr не создана, запуск от администратора будет через UAC", "rtaskmgr task was not created, launching as administrator will go through UAC", ja: "rtaskmgr タスクを作成できませんでした。管理者として起動すると UAC が表示されます", pt: "a tarefa rtaskmgr não foi criada; abrir como administrador passará pelo UAC", zh: "rtaskmgr 计划任务未创建，以管理员身份启动时会经过 UAC"), run("powershell", &["-NoProfile", "-Command", &task]));
-        run("reg", &["add", TM_KEY, "/v", "Debugger", "/t", "REG_SZ", "/d", &format!("\"{}\"", dst.display()), "/f"])
+        reg_set_sz(TM_KEY, "Debugger", &format!("\"{}\"", dst.display()))
     })
 }
 
@@ -50,11 +50,11 @@ pub(crate) fn tm_uninstall() -> Result<(), String> {
     // registry first: with the exe gone, taskmgr.exe would not start at all. Only our value: the key may hold
     // other IFEO settings (e.g. mitigation policies) that are not ours to remove. The replacement found at install comes back.
     match reg_str(TM_STATE, "Debugger") {
-        Some(old) => run("reg", &["add", TM_KEY, "/v", "Debugger", "/t", "REG_SZ", "/d", &old, "/f"])?,
-        None if tm_installed() => run("reg", &["delete", TM_KEY, "/v", "Debugger", "/f"])?,
+        Some(old) => reg_set_sz(TM_KEY, "Debugger", &old)?,
+        None if tm_installed() => reg_del_val(TM_KEY, "Debugger")?,
         None => {}
     }
-    let _ = run("reg", &["delete", TM_STATE, "/f"]);
+    let _ = reg_del_key(TM_STATE);
     let _ = run("taskkill", &["/f", "/im", "rtaskmgr-win32.exe"]);
     let _ = fs::remove_file(tm_dir().join("rtaskmgr-win32.exe"));
     cleaner_release(bar_dir().join("topbar.exe").is_file());

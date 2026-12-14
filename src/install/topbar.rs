@@ -57,9 +57,9 @@ pub(crate) fn bar_install() -> Result<(), String> {
         let _ = run("taskkill", &["/f", "/im", "reshell.exe"]);
         put(&d.join("reshell.exe"), &rsh)?;
         if logon_task("reshell", &rsh) {
-            let _ = run("reg", &["delete", RUN_KEY, "/v", "reshell", "/f"]);
+            let _ = reg_del_val(RUN_KEY, "reshell");
         } else {
-            run("reg", &["add", RUN_KEY, "/v", "reshell", "/t", "REG_SZ", "/d", &format!("\"{}\"", rsh.display()), "/f"])?; // fallback
+            reg_set_sz(RUN_KEY, "reshell", &format!("\"{}\"", rsh.display()))?; // fallback
         }
         let _ = winrust_common::launch::program(&rsh.to_string_lossy());
         run(dst.to_str().unwrap(), &["--restore"])?; // clean state in case a killed instance left the taskbar hidden
@@ -68,10 +68,10 @@ pub(crate) fn bar_install() -> Result<(), String> {
         // Fallback when the task cannot be made: the plain Run key and a normal-rights bar.
         let task = format!("{} Register-ScheduledTask -TaskName topbar -Force -Action (New-ScheduledTaskAction -Execute '{}') -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest) -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)) | Out-Null", task_user(), dst.display());
         if run("powershell", &["-NoProfile", "-Command", &task]).is_ok() && run("schtasks", &["/run", "/tn", "topbar"]).is_ok() {
-            let _ = run("reg", &["delete", RUN_KEY, "/v", "topbar", "/f"]);
+            let _ = reg_del_val(RUN_KEY, "topbar");
         } else {
             WARN.lock().unwrap().push(t!("задача topbar не создана: запуск через Run, без прав администратора", "topbar task was not created: it starts via Run, without administrator rights", ja: "topbar タスクを作成できませんでした: 管理者権限なしで Run 経由で起動します", pt: "a tarefa topbar não foi criada: ela inicia pelo Run, sem direitos de administrador", zh: "topbar 计划任务未创建：它将通过 Run 启动，没有管理员权限").into());
-            run("reg", &["add", RUN_KEY, "/v", "topbar", "/t", "REG_SZ", "/d", &format!("\"{}\"", dst.display()), "/f"])?;
+            reg_set_sz(RUN_KEY, "topbar", &format!("\"{}\"", dst.display()))?;
             let _ = winrust_common::launch::program(&dst.to_string_lossy()); // normal user token, like rs-launcher
         }
         soft(t!("профиль PowerShell не записан", "PowerShell profile was not written", ja: "PowerShell プロファイルを書き込めませんでした", pt: "o perfil do PowerShell não foi gravado", zh: "PowerShell 配置文件未写入"), profile_install()); // a shell nicety, must not fail the bar install
@@ -80,9 +80,9 @@ pub(crate) fn bar_install() -> Result<(), String> {
 }
 
 pub(crate) fn bar_uninstall() -> Result<(), String> {
-    let _ = run("reg", &["delete", RUN_KEY, "/v", "topbar", "/f"]);
+    let _ = reg_del_val(RUN_KEY, "topbar");
     let _ = run("schtasks", &["/delete", "/tn", "topbar", "/f"]);
-    let _ = run("reg", &["delete", RUN_KEY, "/v", "reshell", "/f"]);
+    let _ = reg_del_val(RUN_KEY, "reshell");
     let _ = run("schtasks", &["/delete", "/tn", "reshell", "/f"]);
     let _ = run("taskkill", &["/f", "/im", "reshell.exe"]);
     let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);

@@ -11,10 +11,7 @@ pub(crate) fn svc_key(name: &str) -> String {
 
 /// A value as the journal stores it: (type, data), DWORD data in decimal. None = no such value.
 pub(crate) fn reg_get(key: &str, name: &str) -> Option<(String, String)> {
-    let o = out("reg", &["query", key, "/v", name]).ok()?;
-    let (ty, d) = i18n::reg::value(&o)?;
-    let d = if ty == "REG_DWORD" { i18n::reg::dword(&o)?.to_string() } else { d.to_string() };
-    Some((ty.to_string(), d))
+    i18n::reg::get_typed(&i18n::reg::user_path(key), name)
 }
 
 impl Journal {
@@ -57,14 +54,17 @@ impl Journal {
 
     pub(crate) fn set_reg(&self, key: &str, name: &str, ty: &str, data: &str) -> Result<(), String> {
         self.record(Entry::Reg { key: key.into(), name: name.into(), old: reg_get(key, name) })?;
-        run("reg", &["add", key, "/v", name, "/t", ty, "/d", data, "/f"])
+        i18n::reg::set_typed(&i18n::reg::user_path(key), name, ty, data)
     }
 
     pub(crate) fn set_svc(&self, name: &str, mode: &str) -> Result<(), String> {
-        let k = svc_key(name);
-        let old = svc_mode(reg_dword(&k, "Start"), reg_dword(&k, "DelayedAutostart")).ok_or(tf!("служба {name}: неизвестный тип запуска", "service {name}: unknown start type", ja: "サービス {name}: 開始の種類が不明です", pt: "serviço {name}: tipo de início desconhecido", zh: "服务 {name}：未知的启动类型"))?;
+        let old = i18n::svc::start_mode(name).ok_or(tf!("служба {name}: неизвестный тип запуска", "service {name}: unknown start type", ja: "サービス {name}: 開始の種類が不明です", pt: "serviço {name}: tipo de início desconhecido", zh: "服务 {name}：未知的启动类型"))?;
         self.record(Entry::Svc { name: name.into(), mode: old.into() })?;
-        run("sc.exe", &["config", name, "start=", mode])
+        if i18n::svc::set_start(name, mode) {
+            Ok(())
+        } else {
+            Err(tf!("служба {name}: не удалось установить режим {mode}", "service {name}: could not set start mode {mode}", ja: "サービス {name}: 開始モード {mode} を設定できませんでした", pt: "serviço {name}: não foi possível definir o modo {mode}", zh: "服务 {name}：无法设置启动模式 {mode}"))
+        }
     }
 
     /// Puts everything back, newest first. The journal is deleted only when every entry was restored, so a retry can finish.
@@ -82,14 +82,20 @@ impl Journal {
 fn restore(e: &Entry) -> Result<(), String> {
     match e {
         // the change itself may have failed: a value that is not there is already restored
-        Entry::Reg { key, name, old: None } => run("reg", &["delete", key, "/v", name, "/f"]).or_else(|e| if reg_get(key, name).is_none() { Ok(()) } else { Err(e) }),
-        Entry::Reg { key, name, old: Some((ty, d)) } => run("reg", &["add", key, "/v", name, "/t", ty, "/d", d, "/f"]).or_else(|e| {
+        Entry::Reg { key, name, old: None } => reg_del_val(key, name),
+        Entry::Reg { key, name, old: Some((ty, d)) } => i18n::reg::set_typed(&i18n::reg::user_path(key), name, ty, d).or_else(|e| {
             // UCPD denies this cosmetic value: never block uninstall (#299)
             if name != "SearchboxTaskbarMode" { return Err(e); }
             soft(name, Err(e));
             Ok(())
         }),
         // stripped builds may have lost the service since: nothing to restore
-        Entry::Svc { name, mode } => run("sc.exe", &["config", name, "start=", mode]).or_else(|e| if run("sc.exe", &["query", name]).is_err() { Ok(()) } else { Err(e) }),
+        Entry::Svc { name, mode } => {
+            if i18n::svc::set_start(name, mode) || !i18n::svc::exists(name) {
+                Ok(())
+            } else {
+                Err(tf!("служба {name}: не удалось восстановить режим {mode}", "service {name}: could not restore start mode {mode}", ja: "サービス {name}: 開始モード {mode} を復元できませんでした", pt: "serviço {name}: não foi possível restaurar o modo {mode}", zh: "服务 {name}：无法恢复启动模式 {mode}"))
+            }
+        }
     }
 }

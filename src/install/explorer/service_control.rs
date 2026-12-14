@@ -1,12 +1,13 @@
 //! Windows Service Control Manager operations for rust-explorer.
 use super::service_state::ServiceState;
-use crate::{run, wide};
+use crate::wide;
 use std::{ptr::{null, null_mut}, thread, time::{Duration, Instant}};
 use windows_sys::Win32::System::Services::{
-    ChangeServiceConfigW, CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatus, SC_HANDLE,
-    SC_MANAGER_CONNECT, SERVICE_CHANGE_CONFIG, SERVICE_CONTINUE_PENDING, SERVICE_NO_CHANGE,
-    SERVICE_PAUSE_PENDING, SERVICE_PAUSED, SERVICE_QUERY_STATUS, SERVICE_START_PENDING, SERVICE_STATUS,
-    SERVICE_STOP_PENDING,
+    ChangeServiceConfigW, CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
+    SC_HANDLE, SC_MANAGER_CONNECT, SERVICE_CHANGE_CONFIG, SERVICE_CONTINUE_PENDING, SERVICE_CONTROL_CONTINUE,
+    SERVICE_CONTROL_STOP, SERVICE_NO_CHANGE, SERVICE_PAUSE_PENDING, SERVICE_PAUSED, SERVICE_PAUSE_CONTINUE,
+    SERVICE_QUERY_STATUS, SERVICE_START, SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STOP, SERVICE_STOP_PENDING,
+    StartServiceW,
 };
 
 struct Handle(SC_HANDLE);
@@ -97,12 +98,20 @@ pub(super) fn ensure_state(name: &str, expected: ServiceState) -> Result<(), Str
     if current == expected as u32 {
         return Ok(());
     }
-    let command = match expected {
-        ServiceState::Stopped => "stop",
-        ServiceState::Running if current == SERVICE_PAUSED => "continue",
-        ServiceState::Running => "start",
+    let ok = match expected {
+        ServiceState::Stopped => Handle::open(name, SERVICE_STOP).and_then(|svc| {
+            let mut st: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+            if unsafe { ControlService(svc.0, SERVICE_CONTROL_STOP, &mut st) } != 0 { Ok(()) } else { Err(service_error(name)) }
+        }),
+        ServiceState::Running if current == SERVICE_PAUSED => Handle::open(name, SERVICE_PAUSE_CONTINUE).and_then(|svc| {
+            let mut st: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+            if unsafe { ControlService(svc.0, SERVICE_CONTROL_CONTINUE, &mut st) } != 0 { Ok(()) } else { Err(service_error(name)) }
+        }),
+        ServiceState::Running => Handle::open(name, SERVICE_START).and_then(|svc| {
+            if unsafe { StartServiceW(svc.0, 0, null()) } != 0 { Ok(()) } else { Err(service_error(name)) }
+        }),
     };
-    if let Err(error) = run("sc.exe", &[command, name]) {
+    if let Err(error) = ok {
         if handle.status(name)? != expected as u32 {
             return Err(error);
         }

@@ -107,13 +107,13 @@ pub(crate) fn st_install() -> Result<(), String> {
 pub(crate) fn st_uninstall() -> Result<(), String> {
     tool_remove("rust-settings.exe", &st_dir(), Some("WinRust Settings")); // also ends the night-light helper (same exe)
     // what the night-light switch left for the user: its autostart value and its setting
-    let _ = run("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "WinRustNightLight", "/f"]);
-    let _ = run("reg", &["delete", r"HKCU\Software\WinRust\NightLight", "/f"]);
+    let _ = reg_del_val(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "WinRustNightLight");
+    let _ = reg_del_key(r"HKCU\Software\WinRust\NightLight");
     // right-click menu entries turned off in Settings (data "WinRust") come back; the user's own blocks stay
     let blocked = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked";
-    if let Ok(list) = out("reg", &["query", blocked, "/f", "WinRust", "/d", "/e"]) {
-        for id in list.lines().filter_map(|l| l.split_whitespace().next()).filter(|id| id.starts_with('{')) {
-            let _ = run("reg", &["delete", blocked, "/v", id, "/f"]);
+    for (id, ty, raw) in i18n::reg::values(&i18n::reg::user_path(blocked)) {
+        if id.starts_with('{') && i18n::reg::text(ty, &raw).as_deref() == Some("WinRust") {
+            let _ = reg_del_val(blocked, &id);
         }
     }
     Ok(())
@@ -185,11 +185,11 @@ pub(crate) fn pv_install() -> Result<(), String> {
 
 pub(crate) fn pv_uninstall() -> Result<(), String> {
     for e in PV_EXTS {
-        let _ = run("reg", &["delete", &format!(r"HKLM\SOFTWARE\Classes\.{e}\OpenWithProgids"), "/v", PV_PROG, "/f"]);
+        let _ = reg_del_val(&format!(r"HKLM\SOFTWARE\Classes\.{e}\OpenWithProgids"), PV_PROG);
     }
-    let _ = run("reg", &["delete", r"HKLM\SOFTWARE\RegisteredApplications", "/v", PV_APP, "/f"]);
-    let _ = run("reg", &["delete", &format!(r"HKLM\SOFTWARE\Classes\{PV_PROG}"), "/f"]);
-    let _ = run("reg", &["delete", r"HKLM\SOFTWARE\WinRust\PhotoView", "/f"]);
+    let _ = reg_del_val(r"HKLM\SOFTWARE\RegisteredApplications", PV_APP);
+    let _ = reg_del_key(&format!(r"HKLM\SOFTWARE\Classes\{PV_PROG}"));
+    let _ = reg_del_key(r"HKLM\SOFTWARE\WinRust\PhotoView");
     tool_remove("photoview.exe", &pv_dir(), Some("Photo viewer"));
     Ok(())
 }

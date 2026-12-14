@@ -86,12 +86,41 @@ pub(crate) fn put(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn reg_dword(key: &str, name: &str) -> Option<u32> {
-    i18n::reg::dword(&out("reg", &["query", key, "/v", name]).ok()?)
+    i18n::reg::get_dword(&i18n::reg::user_path(key), name)
 }
 
-/// A REG_SZ (or any string-like) value as text.
+/// A REG_SZ (or REG_EXPAND_SZ) value as text, read natively without reg.exe.
 pub(crate) fn reg_str(key: &str, name: &str) -> Option<String> {
-    i18n::reg::value(&out("reg", &["query", key, "/v", name]).ok()?).map(|(_, d)| d.to_string())
+    i18n::reg::get_text(&i18n::reg::user_path(key), name)
+}
+
+pub(crate) fn reg_exists(key: &str) -> bool {
+    i18n::reg::exists(&i18n::reg::user_path(key), None)
+}
+
+pub(crate) fn reg_create_key(key: &str) -> Result<(), String> {
+    let k = i18n::reg::user_path(key);
+    if i18n::reg::create_key(&k) { Ok(()) } else { Err(format!("registry create failed: {k}")) }
+}
+
+pub(crate) fn reg_set_sz(key: &str, name: &str, val: &str) -> Result<(), String> {
+    let k = i18n::reg::user_path(key);
+    if i18n::reg::set_text(&k, name, val) { Ok(()) } else { Err(format!("registry write failed: {k}\\{name}")) }
+}
+
+pub(crate) fn reg_set_dword(key: &str, name: &str, val: u32) -> Result<(), String> {
+    let k = i18n::reg::user_path(key);
+    if i18n::reg::set_dword(&k, name, val) { Ok(()) } else { Err(format!("registry write failed: {k}\\{name}")) }
+}
+
+pub(crate) fn reg_del_val(key: &str, name: &str) -> Result<(), String> {
+    let k = i18n::reg::user_path(key);
+    if i18n::reg::delete_value(&k, name) { Ok(()) } else { Err(format!("registry delete failed: {k}\\{name}")) }
+}
+
+pub(crate) fn reg_del_key(key: &str) -> Result<(), String> {
+    let k = i18n::reg::user_path(key);
+    if i18n::reg::delete_tree(&k) { Ok(()) } else { Err(format!("registry delete tree failed: {k}")) }
 }
 
 include!(concat!(env!("OUT_DIR"), "/payload.rs")); // PAYLOAD: the exes listed in payload.txt, embedded by build.rs
@@ -140,8 +169,8 @@ pub(crate) fn with_payload<T>(need: &[&str], f: impl FnOnce(&Path) -> Result<T, 
 
 pub(crate) fn program_files() -> PathBuf {
     // The machine's Program Files from the registry, not the %ProgramFiles% variable: an elevated process inherits the
-    // user's environment, and a poisoned variable would aim the install and the SYSTEM update task (update::enable's
-    // home() sits under this root) at a user-writable folder. Cached: install and update paths ask for it often.
+    // user's environment, and a poisoned variable would aim the install (and any installed program's helper)
+    // at a user-writable folder. Cached: install and update paths ask for it often.
     static PF: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     PF.get_or_init(|| match reg_str(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "ProgramFilesDir") {
         Some(p) if Path::new(p.trim()).is_absolute() => PathBuf::from(p.trim()),
@@ -177,7 +206,6 @@ pub(crate) fn install_plugin(i: usize) -> Result<String, String> {
         log(&format!("{}: {rollback}", p.name));
         return Err(format!("{e} ({rollback})"));
     }
-    updater_sync(); // first install: the WinRust-update task appears (a failure is a warning)
     let w = WARN.lock().unwrap().clone();
     log(&format!("{}: {} {}", p.name, if was { t!("обновлён", "updated", ja: "更新済み", pt: "atualizado", zh: "已更新") } else { t!("установлен", "installed", ja: "インストール済み", pt: "instalado", zh: "已安装") }, w.join(" | ")));
     let note = if w.is_empty() { String::new() } else { tf!(" Предупреждений: {} (см. %ProgramData%\\plugin-launcher\\install.log).", " Warnings: {} (see %ProgramData%\\plugin-launcher\\install.log).", ja: " 警告: {} 件 (%ProgramData%\\plugin-launcher\\install.log を参照)。", pt: " Avisos: {} (veja %ProgramData%\\plugin-launcher\\install.log).", zh: " 警告：{}（见 %ProgramData%\\plugin-launcher\\install.log）。", w.len()) };
@@ -190,7 +218,6 @@ pub(crate) fn uninstall_plugin(i: usize) -> Result<String, String> {
     WARN.lock().unwrap().clear();
     init_soft();
     uninst().inspect_err(|e| log(&tf!("{}: ОШИБКА удаления {e}", "{}: uninstall ERROR {e}", ja: "{}: アンインストール エラー {e}", pt: "{}: ERRO ao desinstalar {e}", zh: "{}：卸载错误 {e}", p.name)))?;
-    updater_sync();
     let w = WARN.lock().unwrap().clone();
     log(&format!("{}: {} {}", p.name, t!("удалён", "removed", ja: "削除済み", pt: "removido", zh: "已移除"), w.join(" | ")));
     let note = if w.is_empty() { String::new() } else { tf!(" Предупреждений: {} (см. %ProgramData%\\plugin-launcher\\install.log).", " Warnings: {} (see %ProgramData%\\plugin-launcher\\install.log).", ja: " 警告: {} 件 (%ProgramData%\\plugin-launcher\\install.log を参照)。", pt: " Avisos: {} (veja %ProgramData%\\plugin-launcher\\install.log).", zh: " 警告：{}（见 %ProgramData%\\plugin-launcher\\install.log）。", w.len()) };
@@ -202,7 +229,6 @@ pub(crate) fn rollback() -> Result<String, String> {
     init_soft();
     // reverse install order: rust-explorer (which switched Explorer off) goes before topbar, else the session is left with no panel and no shell
     let errs: Vec<String> = PLUGINS.iter().rev().filter(|p| (p.installed)()).filter_map(|p| p.actions.and_then(|a| a.1().err().map(|e| format!("{}: {e}", p.name)))).collect();
-    updater_sync(); // nothing left: the update task and the installer copy go too
     let warnings = WARN.lock().unwrap().join(" | ");
     let note = if warnings.is_empty() { "" } else {
         log(&format!("rollback: {warnings}"));

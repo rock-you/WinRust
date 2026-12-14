@@ -104,6 +104,16 @@ On uninstall, `rust-explorer` restores the service startup values and the svchos
 
 Every change is reversible: uninstall puts back the values that were there before.
 
+## Productivity Suite (v0.9.0)
+
+Built directly into the native WinRust shell processes (with zero extra background residents and an on-demand **Productivity Center** at `rust-settings --productivity`):
+
+- **Persistent Clipboard & Quick Pin**: SQLite-free binary store (`WRST` + CRC32, optional DPAPI encryption), rich formats (text, PNG, RTF, HTML, files, `#HEX` color swatches), privacy filters for password managers, `Alt+V` search popup, `Alt+1..9` instant paste, merge paste, and `F3` floating pin card.
+- **Screenshot, Markup, Pin & OCR (`rust-capture`)**: On-demand region/window capture (`F1` / `Shift+F1`), annotations (rect, ellipse, arrow, pen, highlighter, mosaic, text, step numbers), floating zoomable `F3` pin windows, offline WinRT OCR, scroll stitching, and opt-in LLM translation.
+- **Search & Preview Upgrades**: `rust-search` 3-tier memory (`fast`/`balanced`/`sleep`), Pinyin initials matching, browser bookmarks (`bm:`) & workspace search (`ws:`), SIMD text search (`content:`), read-only JSON-RPC MCP server (`--mcp`), Rhai Text Expander (`;sig`), and `photoview --quicklook` (`Space` in `rs-launcher`, `rust-explorer`, or Windows Explorer/Desktop).
+- **Window & File Utilities**: Searchable `Alt+Tab` (type-to-filter, Pinyin, `1-9` jump, `W` close, `Ctrl+Tab` virtual desktop scope), `Alt+` ` same-app switcher, custom `SnapZones` (`Shift+Drag`, `Ctrl` multi-zone merge, `Win+Alt+0..9`), **Workspaces** capture/restore & `.lnk` shortcuts, Always-on-Top (`Ctrl+Win+T`), Focus Border (`Win11`), `Ctrl+Win+Wheel` opacity, File Locksmith (`rtaskmgr --unlock` + HKCU context menu), and `#32770` Dialog Jump Assistant (`Ctrl+G`).
+- **Global Input & Backup**: Remote-desktop passthrough guard & double-Right-Ctrl / `Ctrl+Alt+Backspace` unstick, opt-in Mouse Gestures & Keyboard Remapper (`0 hooks` when disabled), PBKDF2 + AES-256-GCM `.wrbak` cloud sync backup, and secret-redacted `.zip` diagnostics.
+
 ## Styles
 
 The gear at the left end of the bar opens **Bar settings**; a style picked on its **Theme** page applies at once to the bar, the file manager (rust-explorer) and the search window (Alt+Space):

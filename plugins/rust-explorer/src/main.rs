@@ -166,9 +166,9 @@ fn desk_bottom() -> i32 {
     if bar_up && winrust_common::style::style() == winrust_common::style::Style::Dock { ui::sc(52) } else { ui::sc(8) }
 }
 const THUMB: i32 = 96;
-const WM_THUMB: u32 = WM_APP + 2; // worker -> UI: wp = Box<(era, row, HBITMAP)>
+const WM_THUMB: u32 = WM_APP + 2; // worker -> UI: wp = Box<(era, file ID, HBITMAP)>
 static GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); // bumped on every new listing; stale thumbnails are dropped
-static TX: std::sync::OnceLock<std::sync::mpsc::Sender<(u32, usize, PathBuf)>> = std::sync::OnceLock::new();
+static TX: std::sync::OnceLock<std::sync::mpsc::Sender<(u32, u32, PathBuf)>> = std::sync::OnceLock::new();
 const WM_GO: u32 = WM_APP + 1; // address bar: Enter (wp 13) / Esc (wp 27)
 static EDIT_OLD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static LABEL_OLD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0); // the rename box (only one exists at a time)
@@ -195,7 +195,7 @@ fn follow_bin(list: HWND) {
     let i = ST.with_borrow_mut(|st| st.rows.iter_mut().position(|r| r.name == BIN).inspect(|&i| st.rows[i].icon = -1));
     if let Some(i) = i { put(list, LVM_REDRAWITEMS, i, i as isize); }
 }
-struct Row { name: String, dir: bool, size: u64, time: u64, icon: i32, thumb: i32, hdr: bool } // time: FILETIME ticks; thumb: -2 not asked, -1 asked, >=0 image-list index
+struct Row { id: u32, name: String, dir: bool, size: u64, time: u64, icon: i32, thumb: i32, hdr: bool } // time: FILETIME ticks; thumb: -2 not asked, -1 asked, >=0 image-list index
 
 /// Back / forward trail of visited folders (one for the whole window, not per tab).
 #[derive(Default)]
@@ -211,9 +211,25 @@ impl Hist {
     fn forward(&mut self) -> Option<PathBuf> { if self.pos + 1 < self.v.len() { self.pos += 1; Some(self.v[self.pos].clone()) } else { None } }
 }
 
-struct State { list: HWND, tab: HWND, edit: HWND, dir: PathBuf, rows: Vec<Row>, thumbs: bool, himl: isize, tabs: Vec<PathBuf>, active: usize, hist: Hist }
+struct State { list: HWND, tab: HWND, edit: HWND, dir: PathBuf, rows: Vec<Row>, positions: Vec<u32>, thumbs: bool, himl: isize, tabs: Vec<PathBuf>, active: usize, hist: Hist }
+
+impl State {
+    /// File IDs survive a sort within one listing. Date headers have no ID and can come and go.
+    fn set_rows(&mut self, mut rows: Vec<Row>) {
+        GEN.fetch_add(1, Relaxed);
+        self.positions.clear();
+        for (i, r) in rows.iter_mut().enumerate().filter(|(_, r)| !r.hdr) {
+            r.id = self.positions.len() as u32;
+            self.positions.push(i as u32);
+        }
+        self.rows = rows;
+    }
+
+    fn position(&self, id: u32) -> usize { self.positions[id as usize] as usize }
+}
+
 thread_local! {
-    static ST: RefCell<State> = RefCell::new(State { list: 0 as _, tab: 0 as _, edit: 0 as _, dir: PathBuf::new(), rows: vec![], thumbs: false, himl: 0, tabs: vec![], active: 0, hist: Hist { v: vec![], pos: 0 } });
+    static ST: RefCell<State> = RefCell::new(State { list: 0 as _, tab: 0 as _, edit: 0 as _, dir: PathBuf::new(), rows: vec![], positions: vec![], thumbs: false, himl: 0, tabs: vec![], active: 0, hist: Hist { v: vec![], pos: 0 } });
 }
 static SORT_COL: AtomicUsize = AtomicUsize::new(0); // 0 name, 1 size, 2 modified
 static SORT_ASC: AtomicBool = AtomicBool::new(true);
@@ -236,27 +252,81 @@ fn watch_desktop(hw: isize) {
         });
     }
 }
-const WM_DIRSIZE: u32 = WM_APP + 7; // folder-size worker -> UI: wp = Box<(era, folder name, bytes)> (#147)
+const WM_DIRSIZE: u32 = WM_APP + 7; // folder-size worker -> UI: wp = Box<(era, file ID, bytes)> (#147)
 const WM_SELECT: u32 = WM_APP + 8; // wp = Box<String>: the row to select once the window is up (started with /select)
 const WM_TAB: u32 = WM_APP + 10; // wp = Box<String>: "folder\0file to select" from another rust-explorer that gave way to this window
 const TAB_MAGIC: usize = 0x5258_5441; // WM_COPYDATA's dwData for it
 const WM_JOB: u32 = WM_APP + 5; // jobs.rs worker finished: wp = Box<Option<String>> (the error, if any)
 
 fn row(name: String, m: Option<&fs::Metadata>) -> Row {
-    Row { name, dir: m.is_some_and(|m| m.is_dir()), size: m.map_or(0, |m| m.len()), time: m.map_or(0, |m| m.last_write_time()), icon: -1, thumb: -2, hdr: false }
+    Row { name, dir: m.is_some_and(|m| m.is_dir()), size: m.map_or(0, |m| m.len()), time: m.map_or(0, |m| m.last_write_time()), id: 0, icon: -1, thumb: -2, hdr: false }
 }
 
-/// Folders first (unless "Folders first" is off in the folder's menu, #162); inside each group by the column (0 name, 1 size, 2 modified), ties by name.
+/// Folders first unless mixed (#162). Ties on modified, type or size always use ascending file names.
 fn sort_rows(rows: &mut [Row], col: usize, asc: bool) {
-    let key = |r: &Row| r.name.rsplit('\\').next().unwrap_or("").to_lowercase();
+    use std::cmp::Reverse;
     let mixed = !desk() && mixed_marker().exists();
-    rows.sort_by(|a, b| {
-        let o = match col { 1 => a.time.cmp(&b.time), 2 => type_text(&a.name, a.dir).cmp(&type_text(&b.name, b.dir)), 3 => a.size.cmp(&b.size), _ => key(a).cmp(&key(b)) };
-        let dirs = if mixed { std::cmp::Ordering::Equal } else { (!a.dir).cmp(&!b.dir) };
-        dirs.then(if asc { o } else { o.reverse() }).then_with(|| key(a).cmp(&key(b)))
-    });
+    let group = |r: &Row| !mixed && !r.dir;
+    let name = |r: &Row| r.name.rsplit('\\').next().unwrap_or("").to_lowercase();
+    match (col, asc) {
+        (1 | 3, _) => {
+            // Most timestamps are unique. Only build name keys for actual ties.
+            let key = |r: &Row| {
+                let n = if col == 1 { r.time } else { r.size };
+                (group(r), if asc { n } else { !n })
+            };
+            rows.sort_by_key(key);
+            for ties in rows.chunk_by_mut(|a, b| key(a) == key(b)) {
+                if ties.len() > 1 { ties.sort_by_cached_key(name); }
+            }
+        }
+        (2, true) => rows.sort_by_cached_key(|r| (group(r), type_text(&r.name, r.dir), name(r))),
+        (2, false) => rows.sort_by_cached_key(|r| (group(r), Reverse(type_text(&r.name, r.dir)), name(r))),
+        (_, true) => rows.sort_by_cached_key(|r| (group(r), name(r))),
+        (_, false) => rows.sort_by_cached_key(|r| (group(r), Reverse(name(r)))),
+    }
     // grouped by date: the groups are contiguous (the stable sort keeps the order above inside each one)
     if group_on() { bucket_refresh(); rows.sort_by_cached_key(|r| bucket(r.time)); }
+}
+
+/// The virtual list remembers row numbers. Move selection, keyboard focus and the Shift anchor with the files.
+fn resort(list: HWND, col: usize, asc: bool) {
+    let id_at = |i: isize| ST.with_borrow(|st| st.rows.get(i as usize).filter(|r| !r.hdr).map(|r| r.id));
+    let focus = id_at(put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize));
+    let anchor = id_at(put(list, LVM_GETSELECTIONMARK, 0, 0));
+    let mut selected = Vec::new();
+    let mut i = -1isize;
+    loop {
+        i = put(list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
+        if i < 0 { break; }
+        if let Some(id) = id_at(i) { selected.push(id); }
+    }
+    let (old, n) = ST.with_borrow_mut(|st| {
+        let old = st.rows.len();
+        st.rows.retain(|r| !r.hdr);
+        sort_rows(&mut st.rows, col, asc);
+        add_headers(&mut st.rows);
+        for (i, r) in st.rows.iter().enumerate().filter(|(_, r)| !r.hdr) {
+            st.positions[r.id as usize] = i as u32;
+        }
+        (old, st.rows.len())
+    });
+    // Keep the listing generation: pending thumbnails and sizes now resolve their IDs through positions.
+    if n != old { put(list, LVM_SETITEMCOUNT, n, LVSICF_NOSCROLL as isize); }
+    let pos = |id| ST.with_borrow(|st| st.position(id));
+    let set = |i, mask, state| {
+        let it = LVITEMW { stateMask: mask, state, ..unsafe { std::mem::zeroed() } };
+        put(list, LVM_SETITEMSTATE, i, &it as *const _ as isize);
+    };
+    set(usize::MAX, LVIS_SELECTED | LVIS_FOCUSED, 0);
+    if selected.len() == n && n > 0 {
+        set(usize::MAX, LVIS_SELECTED, LVIS_SELECTED);
+    } else {
+        for id in selected { set(pos(id), LVIS_SELECTED, LVIS_SELECTED); }
+    }
+    if let Some(id) = focus { set(pos(id), LVIS_FOCUSED, LVIS_FOCUSED); }
+    put(list, LVM_SETSELECTIONMARK, 0, anchor.map_or(-1, |id| pos(id) as isize));
+    if n > 0 { put(list, LVM_REDRAWITEMS, 0, n as isize - 1); }
 }
 
 // ---------- grouping by date ("Group by date" in the folder's menu): Today, Yesterday, Earlier this week, ... ----------
@@ -326,7 +396,7 @@ fn add_headers(rows: &mut Vec<Row>) {
         let b = bucket(r.time);
         if b != last {
             last = b;
-            out.push(Row { name: format!("?{}", bucket_name(b as usize)), dir: false, size: 0, time: 0, icon: -1, thumb: -1, hdr: true });
+            out.push(Row { name: format!("?{}", bucket_name(b as usize)), dir: false, size: 0, time: 0, id: 0, icon: -1, thumb: -1, hdr: true });
         }
         out.push(r);
     }
@@ -793,7 +863,7 @@ unsafe fn bg_menu(h: HWND) {
         33 | 34 => return open_admin(h, &dir, id == 34),
         35 => return winrust_common::settings::open("ms-settings:display"),
         36 => return winrust_common::settings::open("ms-settings:personalization"),
-        20..=23 => SORT_COL.store(id as usize - 20, Relaxed), // the reload below sorts again
+        20..=23 => SORT_COL.store(id as usize - 20, Relaxed),
         30 | 31 => SORT_ASC.store(id == 30, Relaxed),
         13 => flip_marker(&group_marker()),
         14 => flip_marker(&mixed_marker()),
@@ -841,7 +911,11 @@ unsafe fn bg_menu(h: HWND) {
         5 => properties(&dir),
         _ => {}
     }
-    if id != 0 { reload(h); }
+    if matches!(id, 13 | 14 | 20..=23 | 30 | 31) && !desk() {
+        resort(ST.with_borrow(|st| st.list), SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
+    } else if id != 0 {
+        reload(h);
+    }
 }
 
 /// Command line -> (folder to open, file to select there). Understands `/select,"C:\a\b.txt"` (what browsers and other
@@ -984,13 +1058,13 @@ fn label(dir: &PathBuf) -> String {
 /// None = `dir` itself is unreadable.
 fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
     if sh::is_portable(dir) {
-        let mut rows: Vec<Row> = sh::portable_rows(dir)?.into_iter().map(|(name, folder)| Row { name, dir: folder, size: 0, time: 0, icon: -1, thumb: -2, hdr: false }).collect();
+        let mut rows: Vec<Row> = sh::portable_rows(dir)?.into_iter().map(|(name, folder)| Row { name, dir: folder, size: 0, time: 0, id: 0, icon: -1, thumb: -2, hdr: false }).collect();
         sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
         return Some(rows);
     }
     if !desk() {
         if let Some((arc, inner)) = zipx::split_zip(dir) { // inside a .zip: its entries are the rows
-            let mut rows: Vec<Row> = zipx::list_dir(&arc, &inner).ok()?.into_iter().map(|i| Row { name: i.name, dir: i.dir, size: i.size, time: zipx::dos_to_filetime(i.time), icon: -1, thumb: -2, hdr: false }).collect();
+            let mut rows: Vec<Row> = zipx::list_dir(&arc, &inner).ok()?.into_iter().map(|i| Row { name: i.name, dir: i.dir, size: i.size, time: zipx::dos_to_filetime(i.time), id: 0, icon: -1, thumb: -2, hdr: false }).collect();
             sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
             add_headers(&mut rows);
             return Some(rows);
@@ -999,7 +1073,7 @@ fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
     let mut dirs = vec![dir.clone()];
     if desk() { dirs.extend(sh::desktop_dirs().into_iter().skip(1)); }
     // the desktop shows the Recycle Bin like Explorer's (#219): a row named by its shell address, opened by Explorer
-    let mut rows = if desk() { vec![Row { name: BIN.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false }] } else { vec![] };
+    let mut rows = if desk() { vec![Row { name: BIN.into(), dir: false, size: 0, time: 0, id: 0, icon: -1, thumb: -2, hdr: false }] } else { vec![] };
     for (n, d) in dirs.iter().enumerate() {
         let Ok(rd) = fs::read_dir(d) else { if n == 0 { return None } else { continue } };
         for e in rd.flatten() {
@@ -1041,7 +1115,7 @@ fn load(h: HWND, dir: PathBuf) {
     let same = ST.with_borrow(|st| st.dir == dir); // a reload keeps the scroll (#281)
     let (list, tab, edit, active, n) = ST.with_borrow_mut(|st| {
         if let Some(t) = st.tabs.get_mut(st.active) { *t = dir.clone(); }
-        st.dir = dir.clone(); st.rows = rows;
+        st.dir = dir.clone(); st.set_rows(rows);
         if !NAV.load(Relaxed) { st.hist.visit(dir.clone()); }
         (st.list, st.tab, st.edit, st.active, st.rows.len())
     });
@@ -1060,7 +1134,7 @@ fn load(h: HWND, dir: PathBuf) {
         put(list, LVM_DELETEALLITEMS, 0, 0);
         if desk() { desk::fill(list, n); } else { put(list, LVM_SETITEMCOUNT, n, 0); }
     }
-    folder_sizes(h, dir, ST.with_borrow(|st| st.rows.iter().filter(|r| r.dir && !r.hdr).map(|r| r.name.clone()).collect()));
+    folder_sizes(h, dir, ST.with_borrow(|st| st.rows.iter().filter(|r| r.dir && !r.hdr).map(|r| (r.id, r.name.clone())).collect()));
 }
 
 /// Asks the rust-search service of drive `d` (see plugins/rust-search): terms in, one path per line out.
@@ -1107,7 +1181,7 @@ fn search(h: HWND, q: &str) {
     };
     ui::set_search(Some(q.to_string()));
     unsafe { SetWindowTextW(h, w(&title).as_ptr()) };
-    let list = ST.with_borrow_mut(|st| { st.rows = rows; st.list });
+    let list = ST.with_borrow_mut(|st| { st.set_rows(rows); st.list });
     reset_thumbs();
     put(list, LVM_DELETEALLITEMS, 0, 0);
     put(list, LVM_SETITEMCOUNT, n, 0);
@@ -1145,9 +1219,8 @@ fn local_search(dir: &Path, q: &str) -> (Vec<Row>, bool, bool) {
     if out.is_empty() && !other.is_empty() { (other, cut, true) } else { (out, cut, false) }
 }
 
-/// Drops all thumbnails and invalidates in-flight ones; call whenever the rows are replaced.
+/// Drop the old image list contents after set_rows invalidated in-flight work.
 fn reset_thumbs() {
-    GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let himl = ST.with_borrow(|st| st.himl);
     unsafe { ImageList_Remove(himl as _, -1) };
 }
@@ -1168,15 +1241,19 @@ fn tree_size(p: &std::path::Path, stale: &dyn Fn() -> bool) -> u64 {
 
 /// Fills the Size column of the folders in `dir` in the background, one folder at a time; a new listing stops it.
 /// shortcut: walks with read_dir (no MFT, no cache); a drive root is skipped because that walk is the whole disk.
-fn folder_sizes(h: HWND, dir: PathBuf, names: Vec<String>) {
+fn folder_sizes(h: HWND, dir: PathBuf, names: Vec<(u32, String)>) {
     if desk() || dir.parent().is_none() || names.is_empty() { return; }
     let (era, hw) = (GEN.load(Relaxed), h as usize);
     std::thread::spawn(move || {
         let stale = || GEN.load(Relaxed) != era;
-        for name in names {
+        for (id, name) in names {
             let n = tree_size(&dir.join(&name), &stale);
             if stale() { return; }
-            unsafe { PostMessageW(hw as HWND, WM_DIRSIZE, Box::into_raw(Box::new((era, name, n))) as usize, 0) };
+            let result = Box::into_raw(Box::new((era, id, n)));
+            if unsafe { PostMessageW(hw as HWND, WM_DIRSIZE, result as usize, 0) } == 0 {
+                unsafe { drop(Box::from_raw(result)) };
+                return;
+            }
         }
     });
 }
@@ -1508,20 +1585,23 @@ mod sh {
         }
     }
 
-    /// Background thumbnail loader: GetImage for each (era, row, path) asked for, result posted to the main window.
-    pub fn start_thumbs(main: isize) -> std::sync::mpsc::Sender<(u32, usize, PathBuf)> {
-        let (tx, rx) = std::sync::mpsc::channel::<(u32, usize, PathBuf)>();
+    /// Background thumbnail loader: GetImage for each (era, file ID, path), result posted to the main window.
+    pub fn start_thumbs(main: isize) -> std::sync::mpsc::Sender<(u32, u32, PathBuf)> {
+        let (tx, rx) = std::sync::mpsc::channel::<(u32, u32, PathBuf)>();
         std::thread::spawn(move || unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            for (era, row, path) in rx {
+            for (era, id, path) in rx {
                 if era != super::GEN.load(std::sync::atomic::Ordering::Relaxed) { continue; }
                 let Ok(f) = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide(&path).as_ptr()), None) else { continue };
                 let Ok(bmp) = f.GetImage(SIZE { cx: super::THUMB, cy: super::THUMB }, SIIGBF_BIGGERSIZEOK) else { continue };
                 let padded = pad(bmp.0);
                 windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp.0 as _);
                 if padded.is_null() { continue; }
-                let b = Box::new((era, row, padded as isize));
-                let _ = PostMessageW(Some(HWND(main as *mut c_void)), super::WM_THUMB, WPARAM(Box::into_raw(b) as usize), LPARAM(0));
+                let b = Box::into_raw(Box::new((era, id, padded as isize)));
+                if PostMessageW(Some(HWND(main as *mut c_void)), super::WM_THUMB, WPARAM(b as usize), LPARAM(0)).is_err() {
+                    drop(Box::from_raw(b));
+                    windows_sys::Win32::Graphics::Gdi::DeleteObject(padded as _);
+                }
             }
         });
         tx
@@ -2890,7 +2970,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                             if it.mask & LVIF_IMAGE != 0 && *thumbs {
                                 if r.thumb == -2 {
                                     r.thumb = -1;
-                                    if let Some(tx) = TX.get() { let _ = tx.send((GEN.load(std::sync::atomic::Ordering::Relaxed), i, dir.join(&r.name))); }
+                                    if let Some(tx) = TX.get() { let _ = tx.send((GEN.load(Relaxed), r.id, dir.join(&r.name))); }
                                 }
                                 it.iImage = if r.thumb >= 0 { r.thumb } else { I_IMAGENONE };
                             } else if it.mask & LVIF_IMAGE != 0 {
@@ -2938,15 +3018,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         let asc = if SORT_COL.load(Relaxed) == c { !SORT_ASC.load(Relaxed) } else { true };
                         SORT_COL.store(c, Relaxed);
                         SORT_ASC.store(asc, Relaxed);
-                        let n = ST.with_borrow_mut(|st| {
-                            st.rows.retain(|r| !r.hdr);
-                            sort_rows(&mut st.rows, c, asc);
-                            add_headers(&mut st.rows);
-                            st.rows.iter_mut().for_each(|r| r.thumb = -2); // rows moved: thumbnails are asked for again
-                            st.rows.len()
-                        });
-                        reset_thumbs();
-                        put(list, LVM_REDRAWITEMS, 0, n as isize - 1);
+                        resort(list, c, asc);
                     }
                     LVN_BEGINDRAG => {
                         let (_, _, paths) = selected();
@@ -3069,20 +3141,26 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 0
             }
             WM_DIRSIZE => {
-                let (era, name, n) = *Box::from_raw(wp as *mut (u32, String, u64));
+                let (era, id, n) = *Box::from_raw(wp as *mut (u32, u32, u64));
                 if era == GEN.load(Relaxed) {
-                    let (list, row) = ST.with_borrow_mut(|st| (st.list, st.rows.iter_mut().position(|r| r.dir && r.name == name).inspect(|&i| st.rows[i].size = n)));
-                    if let Some(i) = row { put(list, LVM_REDRAWITEMS, i, i as isize); }
+                    let (list, i) = ST.with_borrow_mut(|st| {
+                        let i = st.position(id);
+                        st.rows[i].size = n;
+                        (st.list, i)
+                    });
+                    put(list, LVM_REDRAWITEMS, i, i as isize);
                 }
                 0
             }
             WM_THUMB => {
-                let (era, row, bmp) = *Box::from_raw(wp as *mut (u32, usize, isize));
-                let (list, himl) = ST.with_borrow(|st| (st.list, st.himl));
-                if era == GEN.load(std::sync::atomic::Ordering::Relaxed) {
+                let (era, id, bmp) = *Box::from_raw(wp as *mut (u32, u32, isize));
+                if era == GEN.load(Relaxed) {
+                    let (list, himl, row) = ST.with_borrow(|st| (st.list, st.himl, st.position(id)));
                     let idx = ImageList_Add(himl as _, bmp as _, ptr::null_mut());
-                    let ok = idx >= 0 && ST.with_borrow_mut(|st| st.rows.get_mut(row).map(|r| r.thumb = idx).is_some());
-                    if ok { put(list, LVM_REDRAWITEMS, row, row as isize); }
+                    if idx >= 0 {
+                        ST.with_borrow_mut(|st| st.rows[row].thumb = idx);
+                        put(list, LVM_REDRAWITEMS, row, row as isize);
+                    }
                 }
                 windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp as _);
                 0
@@ -3386,7 +3464,7 @@ mod tests {
 
     use super::*;
 
-    fn r(name: &str, dir: bool, size: u64, time: u64) -> Row { Row { name: name.into(), dir, size, time, icon: -1, thumb: -2 , hdr: false } }
+    fn r(name: &str, dir: bool, size: u64, time: u64) -> Row { Row { name: name.into(), dir, size, time, id: 0, icon: -1, thumb: -2 , hdr: false } }
     fn names(v: &[Row]) -> Vec<&str> { v.iter().map(|r| r.name.as_str()).collect() }
 
     /// A folder name full of what cmd and PowerShell treat as code: both consoles must land in it and run nothing else.
@@ -3420,6 +3498,82 @@ mod tests {
     }
 
     #[test]
+    fn sorting_keeps_selected_files_focus_and_shift_anchor() {
+        unsafe {
+            InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES });
+            let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_POPUP | LVS_REPORT | LVS_OWNERDATA,
+                0, 0, 400, 300, ptr::null_mut(), ptr::null_mut(), GetModuleHandleW(ptr::null()), ptr::null());
+            assert!(!list.is_null());
+            ST.with_borrow_mut(|st| {
+                st.list = list;
+                st.set_rows(vec![r(r"C:\one\a.txt", false, 2, 0), r(r"D:\two\a.txt", false, 1, 0), r("b.txt", false, 3, 0)]);
+                st.rows[0].thumb = 7;
+            });
+            put(list, LVM_SETITEMCOUNT, 3, 0);
+            let mut it: LVITEMW = std::mem::zeroed();
+            it.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+            it.state = LVIS_SELECTED;
+            put(list, LVM_SETITEMSTATE, 0, &it as *const _ as isize);
+            it.state |= LVIS_FOCUSED;
+            put(list, LVM_SETITEMSTATE, 1, &it as *const _ as isize);
+            put(list, LVM_SETSELECTIONMARK, 0, 0);
+            let before = selected().2;
+            assert_eq!(before.len(), 2);
+            resort(list, 3, false);
+            assert_eq!(selected().2, before);
+            assert_eq!(put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize), 2);
+            assert_eq!(put(list, LVM_GETSELECTIONMARK, 0, 0), 1);
+            ST.with_borrow(|st| assert_eq!(st.rows[1].thumb, 7));
+
+            // A pending folder size follows its ID through a sort that removes a date header.
+            ST.with_borrow_mut(|st| {
+                let mut header = r("Today", false, 0, 0);
+                header.hdr = true;
+                st.set_rows(vec![header, r("A", true, 0, 0), r("B", true, 0, 0)]);
+                assert_eq!(st.positions.len(), 2);
+            });
+            let era = GEN.load(Relaxed);
+            resort(list, 0, false);
+            assert_eq!(put(list, LVM_GETITEMCOUNT, 0, 0), 2);
+            let post_size = |size: u64| {
+                let result = Box::new((era, 0u32, size));
+                proc(list, WM_DIRSIZE, Box::into_raw(result) as usize, 0);
+            };
+            post_size(123);
+            ST.with_borrow(|st| {
+                assert_eq!(names(&st.rows), ["B", "A"]);
+                assert_eq!((st.rows[0].size, st.rows[1].size), (0, 123));
+            });
+            ST.with_borrow_mut(|st| st.set_rows(vec![r("Other", true, 0, 0)]));
+            post_size(456);
+            ST.with_borrow(|st| assert_eq!(st.rows[0].size, 0));
+            DestroyWindow(list);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_sort_50k_rows() {
+        use std::time::{Duration, Instant};
+        for col in [0, 2, 3, 1] {
+            let mut times = [Duration::ZERO; 7];
+            for elapsed in &mut times {
+                let mut rows: Vec<_> = (0..50_000u64).map(|i| {
+                    let n = i * 7919 % 50_000;
+                    let ext = ["txt", "pdf", "JPG", "zip"][n as usize % 4];
+                    r(&format!("Report_文档_{n}.{ext}"), i % 17 == 0, n % 128, n)
+                }).collect();
+                let start = Instant::now();
+                sort_rows(&mut rows, col, true);
+                *elapsed = start.elapsed();
+                std::hint::black_box(&rows);
+            }
+            times.sort_unstable();
+            eprintln!("50k rows, column {col}, median {:?}", times[3]);
+        }
+    }
+
+    #[test]
     fn folders_first_then_by_the_chosen_column() {
         let mut v = vec![r("b.txt", false, 5, 1), r("A", true, 0, 2), r("a.txt", false, 9, 3)];
         sort_rows(&mut v, 0, true);
@@ -3428,6 +3582,15 @@ mod tests {
         assert_eq!(names(&v), ["A", "a.txt", "b.txt"]);
         sort_rows(&mut v, 1, true); // oldest first
         assert_eq!(names(&v), ["A", "b.txt", "a.txt"]);
+    }
+
+    #[test]
+    fn descending_columns_keep_name_ties_ascending_and_stable() {
+        for col in [1, 2, 3] {
+            let mut v = vec![r("报告.TXT", false, 7, 8), r(r"D:\z\A.txt", false, 7, 8), r(r"C:\a\a.txt", false, 7, 8)];
+            sort_rows(&mut v, col, false);
+            assert_eq!(names(&v), [r"D:\z\A.txt", r"C:\a\a.txt", "报告.TXT"]);
+        }
     }
 
     #[test]

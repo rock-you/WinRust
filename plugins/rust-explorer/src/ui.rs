@@ -683,7 +683,7 @@ pub unsafe fn paint_status(h: HWND) {
                 n += 1;
                 if !r.dir { bytes += r.size; }
             }
-            (s.rows.iter().filter(|r| !r.hdr).count(), n, bytes)
+            (s.positions.len(), n, bytes) // one position per file or folder, excluding date headers
         })
     });
     if let Some((n, sel, bytes)) = snap {

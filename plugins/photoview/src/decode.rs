@@ -100,6 +100,29 @@ pub fn turned(img: &Img, cw: bool) -> Img {
     Img { w: img.h, h: img.w, bgra: out }
 }
 
+/// Flips the picture horizontally (`horizontal = true`) or vertically (`horizontal = false`).
+pub fn flipped(img: &Img, horizontal: bool) -> Img {
+    let (w, h) = (img.w as usize, img.h as usize);
+    let mut out = vec![0u8; img.bgra.len()];
+    if horizontal {
+        for y in 0..h {
+            for x in 0..w {
+                let s = (y * w + x) * 4;
+                let d = (y * w + (w - 1 - x)) * 4;
+                out[d..d + 4].copy_from_slice(&img.bgra[s..s + 4]);
+            }
+        }
+    } else {
+        let row = w * 4;
+        for y in 0..h {
+            let s = y * row;
+            let d = (h - 1 - y) * row;
+            out[d..d + row].copy_from_slice(&img.bgra[s..s + row]);
+        }
+    }
+    Img { w: img.w, h: img.h, bgra: out }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +192,15 @@ mod tests {
         let back = turned(&cw, false);
         assert_eq!((back.w, back.h), (2, 1));
         assert_eq!(back.bgra, img.bgra);
+    }
+
+    #[test]
+    fn flipping_mirrors_horizontally_and_vertically() {
+        let px = |v: u8| [v, v, v, 255];
+        let img = Img { w: 2, h: 2, bgra: [px(1), px(2), px(3), px(4)].concat() };
+        let fh = flipped(&img, true);
+        assert_eq!(fh.bgra, [px(2), px(1), px(4), px(3)].concat());
+        let fv = flipped(&img, false);
+        assert_eq!(fv.bgra, [px(3), px(4), px(1), px(2)].concat());
     }
 }

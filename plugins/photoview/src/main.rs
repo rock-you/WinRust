@@ -1,12 +1,14 @@
 #![windows_subsystem = "windows"]
 // photoview [picture]   Fast picture viewer (WIC decoder, GDI window). The other pictures of the folder are one key away.
 // Left/Right, Space, Backspace, PgUp/PgDn: previous / next    Home/End: first / last    wheel: zoom    drag: pan
-// double click, F: fit <-> 100%    1: 100%    R / Shift+R: turn right / left    Del: to the Recycle Bin    Esc: close
-// shortcuts: files sorted by plain case-insensitive name (no "2 before 10" ordering), only the shown picture is decoded
-// (no preloading of neighbours). Shown smaller than it is, the picture is scaled by WIC's high-quality filter, once per size.
+// double click, F: fit <-> 100%    1: 100%    R / Shift+R: turn right / left    H / V: flip    Ctrl+C: copy image
+// F11: fullscreen    Del: to the Recycle Bin    Esc: exit fullscreen or close
+// Files use Windows natural sort (StrCmpLogicalW) and adjacent neighbours are pre-decoded in the background.
 mod decode;
 use std::{
     cell::RefCell,
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     ptr::{null, null_mut},
     sync::atomic::{AtomicU32, Ordering::Relaxed},
@@ -14,7 +16,11 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    System::LibraryLoader::GetModuleHandleW,
+    System::{
+        DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+        LibraryLoader::GetModuleHandleW,
+        Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+    },
     UI::{
         HiDpi::GetDpiForSystem,
         Input::KeyboardAndMouse::*,
@@ -25,6 +31,7 @@ use windows_sys::Win32::{
 
 pub const EXTS: [&str; 11] = ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"];
 const WM_IMG: u32 = WM_APP + 1; // lparam = Box<(u32, Result<Img, String>)>
+const WM_PRELOAD: u32 = WM_APP + 2; // lparam = Box<(PathBuf, Img)>
 const BG: [u8; 3] = [24, 22, 22]; // BGR of rgb(22, 22, 24), the shared graphite
 
 static GEN: AtomicU32 = AtomicU32::new(0); // newest load; older decodes that finish late are dropped
@@ -34,18 +41,45 @@ struct App {
     files: Vec<PathBuf>,
     idx: usize,
     img: Option<decode::Img>,
+    file_size: Option<u64>,
     note: String,
+    copied: bool,
     zoom: Option<f64>, // None = fit
     off: (f64, f64),
     drag: Option<(i32, i32)>,
     font: isize,
     dpi: i32,
     small: Option<(i32, i32, Vec<u8>)>, // the picture scaled down to the size it is shown at, kept until that changes
+    cache: HashMap<PathBuf, decode::Img>, // pre-decoded neighbour pictures
+    inflight: HashSet<PathBuf>,           // neighbour paths currently being decoded
+    fullscreen: Option<(i32, WINDOWPLACEMENT)>, // saved window style + placement while in F11 fullscreen
 }
 thread_local! { static APP: RefCell<App> = RefCell::new(App::default()) }
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
+}
+
+fn natural_cmp(a: &Path, b: &Path) -> Ordering {
+    #[link(name = "shlwapi")]
+    unsafe extern "system" {
+        fn StrCmpLogicalW(psz1: *const u16, psz2: *const u16) -> i32;
+    }
+    let wa = wide(&a.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
+    let wb = wide(&b.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
+    unsafe { StrCmpLogicalW(wa.as_ptr(), wb.as_ptr()) }.cmp(&0)
+}
+
+fn fmt_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    if bytes as f64 >= MB {
+        format!("{:.1} MB", bytes as f64 / MB)
+    } else if bytes as f64 >= KB {
+        format!("{:.0} KB", bytes as f64 / KB)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 fn is_pic(p: &Path) -> bool {
@@ -55,31 +89,91 @@ fn is_pic(p: &Path) -> bool {
 fn open(hwnd: HWND, path: &Path) {
     let Some(dir) = path.parent() else { return };
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| is_pic(p)).collect();
-    files.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+    files.sort_by(|a, b| natural_cmp(a, b));
     let idx = files.iter().position(|p| p.as_os_str().eq_ignore_ascii_case(path.as_os_str())).unwrap_or_else(|| {
         files.insert(0, path.to_path_buf());
         0
     });
-    APP.with_borrow_mut(|a| (a.files, a.idx) = (files, idx));
+    APP.with_borrow_mut(|a| {
+        (a.files, a.idx) = (files, idx);
+        a.cache.clear();
+        a.inflight.clear();
+    });
     load(hwnd);
 }
 
+fn neighbor_paths(a: &App) -> Vec<PathBuf> {
+    let mut out = vec![];
+    if a.idx + 1 < a.files.len() {
+        out.push(a.files[a.idx + 1].clone());
+    }
+    if a.idx > 0 {
+        out.push(a.files[a.idx - 1].clone());
+    }
+    out
+}
+
+fn preload_neighbors(hwnd: HWND) {
+    let to_load: Vec<PathBuf> = APP.with_borrow_mut(|a| {
+        let keep = neighbor_paths(a);
+        a.cache.retain(|k, _| keep.contains(k));
+        a.inflight.retain(|k| keep.contains(k));
+        let mut jobs = vec![];
+        for p in keep {
+            if !a.cache.contains_key(&p) && a.inflight.insert(p.clone()) {
+                jobs.push(p);
+            }
+        }
+        jobs
+    });
+    let h = hwnd as isize;
+    for path in to_load {
+        std::thread::spawn(move || {
+            decode::com_init();
+            if let Ok(img) = decode::decode(&path.to_string_lossy(), BG) {
+                unsafe { PostMessageW(h as HWND, WM_PRELOAD, 0, Box::into_raw(Box::new((path, img))) as isize) };
+            }
+        });
+    }
+}
+
 fn load(hwnd: HWND) {
-    let Some(path) = APP.with_borrow_mut(|a| {
+    enum Next {
+        Empty,
+        Cached,
+        Decode(PathBuf),
+    }
+    let next = APP.with_borrow_mut(|a| {
         (a.zoom, a.off) = (None, (0.0, 0.0));
         a.small = None;
+        a.copied = false;
+        let Some(path) = a.files.get(a.idx).cloned() else {
+            a.img = None;
+            a.file_size = None;
+            return Next::Empty;
+        };
+        a.file_size = std::fs::metadata(&path).ok().map(|m| m.len());
+        if let Some(cached) = a.cache.remove(&path) {
+            a.img = Some(cached);
+            a.note.clear();
+            return Next::Cached;
+        }
         a.note = "...".into();
-        a.files.get(a.idx).cloned()
-    }) else {
-        return;
-    };
-    let g = GEN.fetch_add(1, Relaxed) + 1;
-    let h = hwnd as isize;
-    std::thread::spawn(move || {
-        decode::com_init();
-        let r = decode::decode(&path.to_string_lossy(), BG).map_err(|e| e.message());
-        unsafe { PostMessageW(h as HWND, WM_IMG, 0, Box::into_raw(Box::new((g, r))) as isize) };
+        Next::Decode(path)
     });
+    let g = GEN.fetch_add(1, Relaxed) + 1;
+    match next {
+        Next::Empty => {}
+        Next::Cached => preload_neighbors(hwnd),
+        Next::Decode(path) => {
+            let h = hwnd as isize;
+            std::thread::spawn(move || {
+                decode::com_init();
+                let r = decode::decode(&path.to_string_lossy(), BG).map_err(|e| e.message());
+                unsafe { PostMessageW(h as HWND, WM_IMG, 0, Box::into_raw(Box::new((g, r))) as isize) };
+            });
+        }
+    }
     unsafe { InvalidateRect(hwnd, null(), 0) };
     title(hwnd);
 }
@@ -94,6 +188,74 @@ fn go(hwnd: HWND, to: impl FnOnce(usize, usize) -> usize) {
     }
 }
 
+/// Copies the current BGRA image to the Windows clipboard as CF_DIB (32-bit top-down bitmap).
+unsafe fn copy_current(hwnd: HWND) {
+    let payload: Option<(i32, i32, Vec<u8>)> = APP.with_borrow(|a| a.img.as_ref().map(|i| (i.w, i.h, i.bgra.clone())));
+    let Some((w, h, bgra)) = payload else { return };
+    unsafe {
+        let hdr_sz = size_of::<BITMAPINFOHEADER>();
+        let total = hdr_sz + bgra.len();
+        let g = GlobalAlloc(GMEM_MOVEABLE, total);
+        if g.is_null() {
+            return;
+        }
+        let ptr = GlobalLock(g) as *mut u8;
+        if ptr.is_null() {
+            GlobalFree(g);
+            return;
+        }
+        let hdr = BITMAPINFOHEADER {
+            biSize: hdr_sz as u32,
+            biWidth: w,
+            biHeight: -h, // top-down DIB matching `bgra` row order
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            biSizeImage: bgra.len() as u32,
+            ..std::mem::zeroed()
+        };
+        std::ptr::copy_nonoverlapping(&hdr as *const _ as *const u8, ptr, hdr_sz);
+        std::ptr::copy_nonoverlapping(bgra.as_ptr(), ptr.add(hdr_sz), bgra.len());
+        GlobalUnlock(g);
+        let mut ok = false;
+        if OpenClipboard(hwnd) != 0 {
+            EmptyClipboard();
+            ok = !SetClipboardData(8 /* CF_DIB */, g as _).is_null();
+            CloseClipboard();
+        }
+        if !ok {
+            GlobalFree(g);
+        } else {
+            APP.with_borrow_mut(|a| a.copied = true);
+            title(hwnd);
+        }
+    }
+}
+
+unsafe fn toggle_fullscreen(hwnd: HWND) {
+    let prev = APP.with_borrow_mut(|a| a.fullscreen.take());
+    unsafe {
+        if let Some((style, wp)) = prev {
+            SetWindowLongW(hwnd, GWL_STYLE, style);
+            SetWindowPlacement(hwnd, &wp);
+            SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        } else {
+            let style = GetWindowLongW(hwnd, GWL_STYLE);
+            let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+            wp.length = size_of::<WINDOWPLACEMENT>() as u32;
+            GetWindowPlacement(hwnd, &mut wp);
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi) != 0 {
+                APP.with_borrow_mut(|a| a.fullscreen = Some((style, wp)));
+                SetWindowLongW(hwnd, GWL_STYLE, style & !(WS_OVERLAPPEDWINDOW as i32));
+                let r = mi.rcMonitor;
+                SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            }
+        }
+    }
+}
+
 /// (scale, x, y) of the picture inside a client area of cw x ch.
 fn view(a: &App, cw: f64, ch: f64) -> Option<(f64, f64, f64)> {
     let i = a.img.as_ref()?;
@@ -101,7 +263,7 @@ fn view(a: &App, cw: f64, ch: f64) -> Option<(f64, f64, f64)> {
     Some((z, (cw - i.w as f64 * z) / 2.0 + a.off.0, (ch - i.h as f64 * z) / 2.0 + a.off.1))
 }
 
-/// File, place in the folder, size and the zoom it is shown at.
+/// File, place in the folder, dimensions, file size and the zoom it is shown at.
 fn title(hwnd: HWND) {
     let mut rc: RECT = unsafe { std::mem::zeroed() };
     unsafe { GetClientRect(hwnd, &mut rc) };
@@ -109,8 +271,10 @@ fn title(hwnd: HWND) {
         (Some(p), img) => {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let size = img.as_ref().map_or(String::new(), |i| format!("  {}x{}", i.w, i.h));
+            let fsize = a.file_size.map_or(String::new(), |b| format!("  {}", fmt_size(b)));
             let zoom = view(a, rc.right as f64, rc.bottom as f64).map_or(String::new(), |(z, _, _)| format!("  {} %", (z * 100.0).round()));
-            format!("{name}  ({}/{}){size}{zoom}  - {}", a.idx + 1, a.files.len(), winrust_common::t!("Просмотр фото", "Photo viewer", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器"))
+            let copied = if a.copied { format!("  [{}]", winrust_common::t!("Скопировано", "Copied", ja: "コピーしました", pt: "Copiado", zh: "已复制")) } else { String::new() };
+            format!("{name}  ({}/{}){size}{fsize}{zoom}{copied}  - {}", a.idx + 1, a.files.len(), winrust_common::t!("Просмотр фото", "Photo viewer", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器"))
         }
         _ => winrust_common::t!("Просмотр фото", "Photo viewer", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器").into(),
     });
@@ -174,7 +338,9 @@ fn delete_current(hwnd: HWND) {
     (op.hwnd, op.wFunc, op.pFrom, op.fFlags) = (hwnd, FO_DELETE, from.as_ptr(), FOF_ALLOWUNDO as u16);
     if unsafe { SHFileOperationW(&mut op) } == 0 && op.fAnyOperationsAborted == 0 {
         APP.with_borrow_mut(|a| {
-            a.files.remove(a.idx);
+            let removed = a.files.remove(a.idx);
+            a.cache.remove(&removed);
+            a.inflight.remove(&removed);
             a.idx = a.idx.min(a.files.len().saturating_sub(1));
             a.img = None;
         });
@@ -224,7 +390,18 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     });
                     InvalidateRect(hwnd, null(), 0);
                     title(hwnd);
+                    preload_neighbors(hwnd);
                 }
+                0
+            }
+            WM_PRELOAD => {
+                let (path, img) = *Box::from_raw(lp as *mut (PathBuf, decode::Img));
+                APP.with_borrow_mut(|a| {
+                    a.inflight.remove(&path);
+                    if neighbor_paths(a).contains(&path) {
+                        a.cache.insert(path, img);
+                    }
+                });
                 0
             }
             WM_MOUSEWHEEL => {
@@ -275,10 +452,17 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_KEYDOWN => {
+                let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
                 match wp as u16 {
                     VK_ESCAPE => {
-                        DestroyWindow(hwnd);
+                        if APP.with_borrow(|a| a.fullscreen.is_some()) {
+                            toggle_fullscreen(hwnd);
+                        } else {
+                            DestroyWindow(hwnd);
+                        }
                     }
+                    VK_F11 => toggle_fullscreen(hwnd),
+                    k if ctrl && k == b'C' as u16 => copy_current(hwnd),
                     VK_RIGHT | VK_SPACE | VK_NEXT => go(hwnd, |i, n| (i + 1).min(n.saturating_sub(1))),
                     VK_LEFT | VK_BACK | VK_PRIOR => go(hwnd, |i, _| i.saturating_sub(1)),
                     VK_HOME => go(hwnd, |_, _| 0),
@@ -290,7 +474,18 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         APP.with_borrow_mut(|a| {
                             if let Some(i) = a.img.as_ref() {
                                 a.img = Some(decode::turned(i, cw));
-                                (a.zoom, a.off, a.small) = (None, (0.0, 0.0), None);
+                                (a.zoom, a.off, a.small, a.copied) = (None, (0.0, 0.0), None, false);
+                            }
+                        });
+                        InvalidateRect(hwnd, null(), 0);
+                        title(hwnd);
+                    }
+                    k if k == b'H' as u16 || k == b'V' as u16 => {
+                        let horiz = k == b'H' as u16;
+                        APP.with_borrow_mut(|a| {
+                            if let Some(i) = a.img.as_ref() {
+                                a.img = Some(decode::flipped(i, horiz));
+                                (a.small, a.copied) = (None, false);
                             }
                         });
                         InvalidateRect(hwnd, null(), 0);
@@ -330,5 +525,25 @@ fn main() {
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn natural_sort_orders_numbers_logically() {
+        let mut files: Vec<PathBuf> = ["img10.jpg", "img2.jpg", "img1.jpg", "a.png", "img20.jpg"].into_iter().map(PathBuf::from).collect();
+        files.sort_by(|a, b| natural_cmp(a, b));
+        let names: Vec<_> = files.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["a.png", "img1.jpg", "img2.jpg", "img10.jpg", "img20.jpg"]);
+    }
+
+    #[test]
+    fn formats_file_sizes() {
+        assert_eq!(fmt_size(512), "512 B");
+        assert_eq!(fmt_size(2048), "2 KB");
+        assert_eq!(fmt_size(3 * 1024 * 1024 / 2), "1.5 MB");
     }
 }

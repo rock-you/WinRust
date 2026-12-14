@@ -197,37 +197,51 @@ pub fn revert() {
     }
 }
 
+/// The GDI name of the display a path drives.
+fn source_name(p: &DISPLAYCONFIG_PATH_INFO) -> Option<Name> {
+    unsafe {
+        let mut n: DISPLAYCONFIG_SOURCE_DEVICE_NAME = std::mem::zeroed();
+        n.header = header(DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>(), p, false);
+        (DisplayConfigGetDeviceInfo(&mut n.header) == 0).then_some(n.viewGdiDeviceName)
+    }
+}
+
 /// Makes the selected display the main one: the others move so that it sits at (0, 0), as Windows' own Settings does.
+/// DisplayConfig, not ChangeDisplaySettingsEx: the latter refuses to move the old main display out of the origin while it is
+/// still the main one, so testing that move on its own (as the screen-mode changes do) can never succeed.
 pub fn make_primary() -> bool {
     let Some((name, primary)) = selected() else { return false };
     if primary {
         return false;
     }
-    let get = |n: &Name| {
-        let mut d = blank();
-        (unsafe { EnumDisplaySettingsW(n.as_ptr(), ENUM_CURRENT_SETTINGS, &mut d) } != 0).then_some(d)
-    };
-    let Some(me) = get(&name) else { return false };
-    let (ox, oy) = unsafe { (me.Anonymous1.Anonymous2.dmPosition.x, me.Anonymous1.Anonymous2.dmPosition.y) };
-    // moves that Windows refuses are found out first: queued (CDS_NORESET) changes cannot be taken back
-    let mut moves = vec![];
-    for (n, _) in attached() {
-        let Some(mut d) = get(&n) else { return false };
-        unsafe {
-            d.Anonymous1.Anonymous2.dmPosition.x -= ox;
-            d.Anonymous1.Anonymous2.dmPosition.y -= oy;
-        }
-        d.dmFields = DM_POSITION;
-        let flags = CDS_UPDATEREGISTRY | CDS_NORESET | if n == name { CDS_SET_PRIMARY } else { 0 };
-        if unsafe { ChangeDisplaySettingsExW(n.as_ptr(), &d, null_mut(), CDS_TEST, null()) } != DISP_CHANGE_SUCCESSFUL {
-            return false;
-        }
-        moves.push((n, d, flags));
+    let Some((paths, mut modes, _)) = paths_and_modes(QDC_ONLY_ACTIVE_PATHS) else { return false };
+    let Some(me) = paths.iter().position(|p| source_name(p) == Some(name)) else { return false };
+    let mode_of = |p: &DISPLAYCONFIG_PATH_INFO| unsafe { p.sourceInfo.Anonymous.modeInfoIdx } as usize;
+    let Some(m) = modes.get_mut(mode_of(&paths[me])) else { return false };
+    if m.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+        return false;
     }
-    for (n, d, flags) in &moves {
-        unsafe { ChangeDisplaySettingsExW(n.as_ptr(), d, null_mut(), *flags, null()) };
+    let (ox, oy) = unsafe { (m.Anonymous.sourceMode.position.x, m.Anonymous.sourceMode.position.y) };
+    if ox == 0 && oy == 0 {
+        return false;
     }
-    unsafe { ChangeDisplaySettingsExW(null(), null(), null_mut(), 0, null()) == DISP_CHANGE_SUCCESSFUL }
+    for p in &paths {
+        if let Some(m) = modes.get_mut(mode_of(p)) {
+            if m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+                unsafe {
+                    m.Anonymous.sourceMode.position.x -= ox;
+                    m.Anonymous.sourceMode.position.y -= oy;
+                }
+            }
+        }
+    }
+    // SDC_ALLOW_CHANGES lets Windows adjust the desktop image to the moved sources; VALIDATE refuses before anything changes
+    let flags = SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
+    let (np, nm) = (paths.len() as u32, modes.len() as u32);
+    unsafe {
+        SetDisplayConfig(np, paths.as_ptr(), nm, modes.as_ptr(), flags | SDC_VALIDATE) == 0
+            && SetDisplayConfig(np, paths.as_ptr(), nm, modes.as_ptr(), flags | SDC_APPLY | SDC_SAVE_TO_DATABASE) == 0
+    }
 }
 
 // ---- scale and HDR of the selected display (DisplayConfig) ----
@@ -249,6 +263,11 @@ fn active_paths() -> Vec<DISPLAYCONFIG_PATH_INFO> {
 
 /// The paths for `flags` and, for QDC_DATABASE_CURRENT, the current screen mode.
 fn paths_of(flags: u32) -> Option<(Vec<DISPLAYCONFIG_PATH_INFO>, i32)> {
+    paths_and_modes(flags).map(|p| (p.0, p.2))
+}
+
+/// The paths and their modes for `flags`, and for QDC_DATABASE_CURRENT the current screen mode.
+fn paths_and_modes(flags: u32) -> Option<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>, i32)> {
     unsafe {
         let (mut np, mut nm) = (0u32, 0u32);
         if GetDisplayConfigBufferSizes(flags, &mut np, &mut nm) != 0 {
@@ -262,18 +281,15 @@ fn paths_of(flags: u32) -> Option<(Vec<DISPLAYCONFIG_PATH_INFO>, i32)> {
             return None;
         }
         paths.truncate(np as usize);
-        Some((paths, topo))
+        modes.truncate(nm as usize);
+        Some((paths, modes, topo))
     }
 }
 
 /// The active path whose source is the selected display.
 fn selected_path() -> Option<DISPLAYCONFIG_PATH_INFO> {
     let want = selected()?.0;
-    active_paths().into_iter().find(|p| unsafe {
-        let mut n: DISPLAYCONFIG_SOURCE_DEVICE_NAME = std::mem::zeroed();
-        n.header = header(DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>(), p, false);
-        DisplayConfigGetDeviceInfo(&mut n.header) == 0 && n.viewGdiDeviceName == want
-    })
+    active_paths().into_iter().find(|p| source_name(p) == Some(want))
 }
 
 #[repr(C)]
@@ -464,6 +480,35 @@ mod tests {
     #[ignore = "reads this machine's display; run with --ignored --nocapture"]
     fn live_primary_display() {
         println!("scale {:?}, hdr {:?}, monitor {:?}, topology {:?}, connected {}", scale(), hdr(), monitor_info(), topology(), connected());
+    }
+
+    /// Makes the second display the main one and goes back. Needs two displays; changes this machine's screen layout.
+    #[test]
+    #[ignore = "changes this machine's display setup; run with --ignored --nocapture"]
+    fn live_make_primary_round_trip() {
+        let keep = SEL.get();
+        assert!(layout().len() > 1, "needs two displays");
+        let before = layout();
+        let other = (0..before.len()).find(|&i| !before[i].primary).expect("a display that is not the main one");
+        SEL.set(other);
+        assert!(make_primary(), "make_primary was refused");
+        let after = layout();
+        let main = after.iter().find(|m| m.primary).expect("a main display");
+        assert_eq!((main.x, main.y), (0, 0), "the new main display is not at the origin");
+        // the picture keeps every display next to the others (no overlaps, no gaps)
+        for (i, a) in after.iter().enumerate() {
+            for b in after.iter().skip(i + 1) {
+                assert!(!overlaps((a.x, a.y, a.w, a.h), b), "displays overlap");
+            }
+        }
+        println!("after make_primary: {after:?}");
+        // go back: make the display that was the main one the main one again
+        SEL.set((0..after.len()).find(|&i| !after[i].primary).expect("the old main display"));
+        assert!(make_primary(), "the trip back was refused");
+        let back = layout();
+        println!("back: {back:?}");
+        assert_eq!(back.iter().find(|m| m.primary).map(|m| (m.x, m.y)), Some((0, 0)));
+        SEL.set(keep);
     }
 
     const fn m(w: u32, h: u32, hz: u32) -> Mode {

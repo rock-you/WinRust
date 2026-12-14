@@ -1367,11 +1367,16 @@ unsafe fn finish_confirm(hwnd: HWND, keep: bool) {
 }
 
 /// The rows that act on a click (the others open a list, see `choose`).
-unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
+unsafe fn display_or_mute(hwnd: HWND, op: Op) {
     match op {
         Op::Mute => audio::set_mute(false, !audio::muted(false).unwrap_or(false)),
         Op::MicMute => audio::set_mute(true, !audio::muted(true).unwrap_or(false)),
-        Op::Primary => drop(display::make_primary()),
+        Op::Primary => {
+            if !display::make_primary() {
+                APP.with_borrow_mut(|a| a.msg = Some(t!("Windows не смогла сменить основной дисплей", "Windows did not change the main display", ja: "Windows はメイン ディスプレイを変更できませんでした", pt: "O Windows não alterou a tela principal", zh: "Windows 未能更改主显示器").into()));
+            }
+            unsafe { refresh_page(hwnd) };
+        }
         Op::Hdr => {
             if let Some(on) = display::hdr() {
                 display::set_hdr(!on);
@@ -1392,10 +1397,10 @@ unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
                 hotspot::set(!on, ping);
             }
         }
-        Op::HotName => unsafe { open_prompt(_hwnd, Prompt::HotName) },
-        Op::HotPass => unsafe { open_prompt(_hwnd, Prompt::HotPass) },
-        Op::Proxy => unsafe { open_prompt(_hwnd, Prompt::Proxy(false)) },
-        Op::Pac => unsafe { open_prompt(_hwnd, Prompt::Proxy(true)) },
+        Op::HotName => unsafe { open_prompt(hwnd, Prompt::HotName) },
+        Op::HotPass => unsafe { open_prompt(hwnd, Prompt::HotPass) },
+        Op::Proxy => unsafe { open_prompt(hwnd, Prompt::Proxy(false)) },
+        Op::Pac => unsafe { open_prompt(hwnd, Prompt::Proxy(true)) },
         _ => {}
     }
 }

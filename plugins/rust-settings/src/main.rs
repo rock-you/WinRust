@@ -124,6 +124,8 @@ enum Cmd {
     Check,
     Install,
     Wallpaper,
+    FlushDns,
+    CopySpecs(String),
 }
 
 const CONFIRM_SECS: u32 = 15;
@@ -582,6 +584,12 @@ fn network_rows() -> Vec<Row> {
     rows.push(toggle_row(t!("Использовать прокси-сервер", "Use a proxy server", ja: "プロキシ サーバーを使う", pt: "Usar um servidor proxy", zh: "使用代理服务器"), ext::INET, "ProxyEnable", 1, 0));
     rows.push(Row::Cycle(t!("Адрес прокси-сервера", "Proxy address", ja: "プロキシ アドレス", pt: "Endereço do proxy", zh: "代理地址").into(), ext::proxy_text, Op::Proxy));
     rows.push(Row::Cycle(t!("Скрипт настройки (PAC)", "Setup script (PAC)", ja: "セットアップ スクリプト (PAC)", pt: "Script de configuração (PAC)", zh: "设置脚本 (PAC)").into(), ext::pac_text, Op::Pac));
+    rows.push(Row::Header(t!("Инструменты", "Tools", ja: "ツール", pt: "Ferramentas", zh: "网络工具").into()));
+    rows.push(Row::Item(
+        t!("Очистить кэш DNS", "Flush DNS cache", ja: "DNS キャッシュをクリア", pt: "Limpar cache DNS", zh: "刷新 DNS 缓存").into(),
+        t!("Очистить", "Flush", ja: "クリア", pt: "Limpar", zh: "立即刷新").into(),
+        Cmd::FlushDns,
+    ));
     rows
 }
 
@@ -787,15 +795,31 @@ fn pages() -> Vec<Page> {
         Page { title: t!("Меню правой кнопки", "Right-click menu", ja: "右クリック メニュー", pt: "Menu do botão direito", zh: "右键菜单").into(), rows: menu_rows() },
         Page {
             title: t!("О системе", "About", ja: "バージョン情報", pt: "Sobre", zh: "关于").into(),
-            rows: vec![
-                head(t!("Устройство", "Device", ja: "デバイス", pt: "Dispositivo", zh: "设备")),
-                Row::Info(t!("Имя компьютера", "Computer name", ja: "コンピューター名", pt: "Nome do computador", zh: "计算机名").into(), std::env::var("COMPUTERNAME").unwrap_or_default()),
-                Row::Info(t!("Оперативная память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存").into(), ram),
-                head("Windows"),
-                Row::Info(t!("Выпуск", "Edition", ja: "エディション", pt: "Edição", zh: "发行版").into(), os_name(&reg("ProductName"), build)),
-                Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本").into(), reg("DisplayVersion")),
-                Row::Info(t!("Сборка", "Build", ja: "ビルド", pt: "Compilação", zh: "内部版本").into(), reg("CurrentBuild")),
-            ],
+            rows: {
+                let comp = std::env::var("COMPUTERNAME").unwrap_or_default();
+                let cpu = sys::cpu_name();
+                let ed = os_name(&reg("ProductName"), build);
+                let ver = reg("DisplayVersion");
+                let bld = reg("CurrentBuild");
+                let up = sys::format_uptime(sys::uptime_ms());
+                let summary = format!("Computer: {comp}\nCPU: {cpu}\nRAM: {ram}\nOS: {ed} {ver} (Build {bld})\nUptime: {up}");
+                vec![
+                    head(t!("Устройство", "Device", ja: "デバイス", pt: "Dispositivo", zh: "设备")),
+                    Row::Info(t!("Имя компьютера", "Computer name", ja: "コンピューター名", pt: "Nome do computador", zh: "计算机名").into(), comp),
+                    Row::Info(t!("Процессор", "Processor", ja: "プロセッサ", pt: "Processador", zh: "处理器").into(), cpu),
+                    Row::Info(t!("Оперативная память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存").into(), ram),
+                    Row::Info(t!("Время работы", "Uptime", ja: "稼働時間", pt: "Tempo de atividade", zh: "已运行时间").into(), up),
+                    head("Windows"),
+                    Row::Info(t!("Выпуск", "Edition", ja: "エディション", pt: "Edição", zh: "发行版").into(), ed),
+                    Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本").into(), ver),
+                    Row::Info(t!("Сборка", "Build", ja: "ビルド", pt: "Compilação", zh: "内部版本").into(), bld),
+                    Row::Item(
+                        t!("Копировать характеристики системы", "Copy system specifications", ja: "システム仕様をコピー", pt: "Copiar especificações do sistema", zh: "复制系统配置摘要").into(),
+                        t!("Копировать", "Copy", ja: "コピー", pt: "Copiar", zh: "复制").into(),
+                        Cmd::CopySpecs(summary),
+                    ),
+                ]
+            },
         },
     ]
 }
@@ -1518,7 +1542,19 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                     }
                     Cmd::Wallpaper => {
                         if sys::pick_wallpaper(hwnd).is_ok() {
-                            say(t!("Обои изменены", "Wallpaper changed", ja: "壁紙を変更しました", pt: "Plano de fundo alterado").into());
+                            say(t!("Обои изменены", "Wallpaper changed", ja: "壁紙を変更しました", pt: "Plano de fundo alterado", zh: "壁纸已更改").into());
+                        }
+                    }
+                    Cmd::FlushDns => {
+                        if sys::flush_dns() {
+                            say(t!("Кэш DNS очищен", "DNS cache flushed", ja: "DNS キャッシュをクリアしました", pt: "Cache DNS limpo", zh: "DNS 缓存已刷新").into());
+                        } else {
+                            say(t!("Не удалось очистить кэш DNS", "Could not flush DNS cache", ja: "DNS キャッシュをクリアできませんでした", pt: "Não foi possível limpar o cache DNS", zh: "无法刷新 DNS 缓存").into());
+                        }
+                    }
+                    Cmd::CopySpecs(text) => {
+                        if sys::copy_text(hwnd, &text) {
+                            say(t!("Характеристики скопированы в буфер обмена", "System specs copied to clipboard", ja: "システム仕様をクリップボードにコピーしました", pt: "Especificações copiadas para a área de transferência", zh: "已复制系统配置到剪贴板").into());
                         }
                     }
                     Cmd::EmptyBin => {

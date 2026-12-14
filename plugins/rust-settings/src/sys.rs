@@ -104,3 +104,81 @@ pub fn pick_wallpaper(owner: HWND) -> Result<(), ()> {
     let ok = unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, file.as_mut_ptr() as _, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) };
     if ok != 0 { Ok(()) } else { Err(()) }
 }
+
+/// Flushes the Windows DNS client resolver cache directly via `dnsapi.dll` (no ipconfig/cmd process).
+pub fn flush_dns() -> bool {
+    #[link(name = "dnsapi")]
+    unsafe extern "system" {
+        fn DnsFlushResolverCache() -> i32;
+    }
+    unsafe { DnsFlushResolverCache() != 0 }
+}
+
+/// Processor brand string from the hardware registry.
+pub fn cpu_name() -> String {
+    string(HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString")
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
+}
+
+pub fn uptime_ms() -> u64 {
+    unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() }
+}
+
+pub fn format_uptime(ms: u64) -> String {
+    let total_min = ms / 60_000;
+    let days = total_min / (24 * 60);
+    let hours = (total_min % (24 * 60)) / 60;
+    let mins = total_min % 60;
+    if days > 0 {
+        winrust_common::tf!("{days} д {hours} ч {mins} м", "{days} d {hours} h {mins} m", ja: "{days}日 {hours}時間 {mins}分", pt: "{days} d {hours} h {mins} m", zh: "{days} 天 {hours} 小时 {mins} 分钟")
+    } else if hours > 0 {
+        winrust_common::tf!("{hours} ч {mins} м", "{hours} h {mins} m", ja: "{hours}時間 {mins}分", pt: "{hours} h {mins} m", zh: "{hours} 小时 {mins} 分钟")
+    } else {
+        winrust_common::tf!("{mins} м", "{mins} m", ja: "{mins}分", pt: "{mins} m", zh: "{mins} 分钟")
+    }
+}
+
+pub fn copy_text(hwnd: HWND, text: &str) -> bool {
+    use windows_sys::Win32::System::{
+        DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+        Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+    };
+    let w = wide(text);
+    unsafe {
+        let g = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
+        if g.is_null() {
+            return false;
+        }
+        let p = GlobalLock(g) as *mut u16;
+        if p.is_null() {
+            GlobalFree(g);
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+        GlobalUnlock(g);
+        let mut ok = false;
+        if OpenClipboard(hwnd) != 0 {
+            EmptyClipboard();
+            ok = !SetClipboardData(13 /* CF_UNICODETEXT */, g as _).is_null();
+            CloseClipboard();
+        }
+        if !ok {
+            GlobalFree(g);
+        }
+        ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_uptime_and_reads_cpu_name() {
+        assert!(format_uptime(5 * 60_000).contains('5'));
+        assert!(format_uptime((2 * 60 + 15) * 60_000).contains("15"));
+        assert!(format_uptime((3 * 24 * 60 + 4 * 60 + 9) * 60_000).contains('3'));
+        assert!(!cpu_name().is_empty());
+    }
+}

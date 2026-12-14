@@ -5,6 +5,7 @@
 // F11: fullscreen    Del: to the Recycle Bin    Esc: exit fullscreen or close
 // Files use Windows natural sort (StrCmpLogicalW) and adjacent neighbours are pre-decoded in the background.
 mod decode;
+mod quicklook;
 use std::{
     cell::RefCell,
     cmp::Ordering,
@@ -29,9 +30,13 @@ use windows_sys::Win32::{
     },
 };
 
-pub const EXTS: [&str; 11] = ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"];
+pub const EXTS: [&str; 20] = [
+    "jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif",
+    "svg", "tga", "qoi", "ico", "cr2", "nef", "arw", "dng", "raf",
+];
 const WM_IMG: u32 = WM_APP + 1; // lparam = Box<(u32, Result<Img, String>)>
 const WM_PRELOAD: u32 = WM_APP + 2; // lparam = Box<(PathBuf, Img)>
+const WM_ANIM: u32 = WM_APP + 3; // lparam = Box<(u32, Vec<decode::AnimFrame>)>
 const BG: [u8; 3] = [24, 22, 22]; // BGR of rgb(22, 22, 24), the shared graphite
 
 static GEN: AtomicU32 = AtomicU32::new(0); // newest load; older decodes that finish late are dropped
@@ -53,6 +58,11 @@ struct App {
     cache: HashMap<PathBuf, decode::Img>, // pre-decoded neighbour pictures
     inflight: HashSet<PathBuf>,           // neighbour paths currently being decoded
     fullscreen: Option<(i32, WINDOWPLACEMENT)>, // saved window style + placement while in F11 fullscreen
+    anim: Vec<decode::AnimFrame>,
+    anim_idx: usize,
+    anim_paused: bool,
+    hover_filmstrip: bool,
+    filmstrip_rects: Vec<(usize, RECT)>,
 }
 thread_local! { static APP: RefCell<App> = RefCell::new(App::default()) }
 
@@ -147,6 +157,10 @@ fn load(hwnd: HWND) {
         (a.zoom, a.off) = (None, (0.0, 0.0));
         a.small = None;
         a.copied = false;
+        a.anim.clear();
+        a.anim_idx = 0;
+        a.anim_paused = false;
+        unsafe { KillTimer(hwnd, 2) };
         let Some(path) = a.files.get(a.idx).cloned() else {
             a.img = None;
             a.file_size = None;
@@ -171,6 +185,9 @@ fn load(hwnd: HWND) {
                 decode::com_init();
                 let r = decode::decode(&path.to_string_lossy(), BG).map_err(|e| e.message());
                 unsafe { PostMessageW(h as HWND, WM_IMG, 0, Box::into_raw(Box::new((g, r))) as isize) };
+                if let Some(frames) = decode::decode_animation(&path.to_string_lossy(), BG) {
+                    unsafe { PostMessageW(h as HWND, WM_ANIM, 0, Box::into_raw(Box::new((g, frames))) as isize) };
+                }
             });
         }
     }
@@ -312,6 +329,40 @@ unsafe fn paint(hwnd: HWND) {
                 SetStretchBltMode(mem, if z < 1.0 { HALFTONE } else { COLORONCOLOR } as _);
                 SetBrushOrgEx(mem, 0, 0, null_mut());
                 StretchDIBits(mem, x as i32, y as i32, dw, dh, 0, 0, sw, sh, px.as_ptr() as _, &bi, DIB_RGB_COLORS, SRCCOPY);
+                // Bottom hover filmstrip bar (shows +-4 neighbors when cursor is near bottom)
+                a.filmstrip_rects.clear();
+                if a.hover_filmstrip && a.files.len() > 1 && ch > 140 {
+                    let bar_top = ch - 78;
+                    let bg_strip = CreateSolidBrush(0x0012_1212);
+                    FillRect(mem, &RECT { left: 0, top: bar_top, right: cw, bottom: ch }, bg_strip);
+                    DeleteObject(bg_strip as _);
+                    let start = a.idx.saturating_sub(4);
+                    let end = (a.idx + 5).min(a.files.len());
+                    let count = (end - start) as i32;
+                    let tw = 74;
+                    let th = 56;
+                    let gap = 8;
+                    let mut tx = (cw - (count * (tw + gap) - gap)) / 2;
+                    for fi in start..end {
+                        let r = RECT { left: tx, top: bar_top + 10, right: tx + tw, bottom: bar_top + 10 + th };
+                        if fi == a.idx {
+                            let ab = CreateSolidBrush(0x00FF_9900);
+                            FrameRect(mem, &RECT { left: r.left - 2, top: r.top - 2, right: r.right + 2, bottom: r.bottom + 2 }, ab);
+                            DeleteObject(ab as _);
+                        }
+                        if let Some(thumb) = if fi == a.idx { a.img.as_ref() } else { a.cache.get(&a.files[fi]) } {
+                            let mut tbi: BITMAPINFO = std::mem::zeroed();
+                            tbi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: thumb.w, biHeight: -thumb.h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
+                            StretchDIBits(mem, r.left, r.top, tw, th, 0, 0, thumb.w, thumb.h, thumb.bgra.as_ptr() as _, &tbi, DIB_RGB_COLORS, SRCCOPY);
+                        } else {
+                            let ph = CreateSolidBrush(0x0026_2626);
+                            FillRect(mem, &r, ph);
+                            DeleteObject(ph as _);
+                        }
+                        a.filmstrip_rects.push((fi, r));
+                        tx += tw + gap;
+                    }
+                }
             } else {
                 SelectObject(mem, a.font as _);
                 SetBkMode(mem, TRANSPARENT as _);
@@ -394,6 +445,35 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 0
             }
+            WM_ANIM => {
+                let (g, frames) = *Box::from_raw(lp as *mut (u32, Vec<decode::AnimFrame>));
+                if g == GEN.load(Relaxed) && !frames.is_empty() {
+                    let delay = frames[0].delay_ms.max(25);
+                    APP.with_borrow_mut(|a| {
+                        a.anim = frames;
+                        a.anim_idx = 0;
+                        a.anim_paused = false;
+                    });
+                    SetTimer(hwnd, 2, delay, None);
+                }
+                0
+            }
+            WM_TIMER if wp == 2 => {
+                let next_delay = APP.with_borrow_mut(|a| {
+                    if a.anim.len() <= 1 || a.anim_paused {
+                        return None;
+                    }
+                    a.anim_idx = (a.anim_idx + 1) % a.anim.len();
+                    a.img = Some(a.anim[a.anim_idx].img.clone());
+                    a.small = None;
+                    Some(a.anim[a.anim_idx].delay_ms.max(25))
+                });
+                if let Some(d) = next_delay {
+                    SetTimer(hwnd, 2, d, None);
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                0
+            }
             WM_PRELOAD => {
                 let (path, img) = *Box::from_raw(lp as *mut (PathBuf, decode::Img));
                 APP.with_borrow_mut(|a| {
@@ -423,19 +503,33 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_LBUTTONDOWN => {
+                let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
+                let film_hit = APP.with_borrow(|a| a.filmstrip_rects.iter().find(|(_, r)| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom).map(|(i, _)| *i));
+                if let Some(target_idx) = film_hit {
+                    go(hwnd, |_, _| target_idx);
+                    return 0;
+                }
                 SetCapture(hwnd);
-                APP.with_borrow_mut(|a| a.drag = Some(((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32)));
+                APP.with_borrow_mut(|a| a.drag = Some((x, y)));
                 0
             }
             WM_MOUSEMOVE => {
                 let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
-                let moved = APP.with_borrow_mut(|a| {
-                    let Some((px, py)) = a.drag else { return false };
-                    a.off = (a.off.0 + (x - px) as f64, a.off.1 + (y - py) as f64);
-                    a.drag = Some((x, y));
-                    true
+                let (_, ch) = client();
+                let show_strip = y >= (ch as i32 - 90);
+                let mut need_paint = false;
+                APP.with_borrow_mut(|a| {
+                    if a.hover_filmstrip != show_strip {
+                        a.hover_filmstrip = show_strip;
+                        need_paint = true;
+                    }
+                    if let Some((px, py)) = a.drag {
+                        a.off = (a.off.0 + (x - px) as f64, a.off.1 + (y - py) as f64);
+                        a.drag = Some((x, y));
+                        need_paint = true;
+                    }
                 });
-                if moved {
+                if need_paint {
                     InvalidateRect(hwnd, null(), 0);
                 }
                 0
@@ -496,6 +590,24 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         InvalidateRect(hwnd, null(), 0);
                         title(hwnd);
                     }
+                    k if k == b'P' as u16 => {
+                        APP.with_borrow_mut(|a| a.anim_paused = !a.anim_paused);
+                    }
+                    0xBC /* , */ | 0xBE /* . */ => {
+                        let fwd = wp as u16 == 0xBE;
+                        APP.with_borrow_mut(|a| {
+                            if !a.anim.is_empty() {
+                                a.anim_paused = true;
+                                a.anim_idx = if fwd { (a.anim_idx + 1) % a.anim.len() } else { (a.anim_idx + a.anim.len() - 1) % a.anim.len() };
+                                a.img = Some(a.anim[a.anim_idx].img.clone());
+                                a.small = None;
+                            }
+                        });
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    k if k == b'A' as u16 => {
+                        toggle_format_associations(hwnd);
+                    }
                     _ => {}
                 }
                 0
@@ -509,7 +621,64 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
+fn assoc_backup_path() -> PathBuf {
+    winrust_common::config::data_dir().join("photoview-assoc-bak.json")
+}
+
+/// Reversible HKCU file association manager (toggles associating EXTS with WinRust PhotoView and restores previous ProgIDs on off).
+unsafe fn toggle_format_associations(hwnd: HWND) {
+    let bak_path = assoc_backup_path();
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    if bak_path.is_file() {
+        if let Ok(raw) = std::fs::read_to_string(&bak_path) {
+            for line in raw.lines() {
+                if let Some((ext, prev)) = line.split_once('=') {
+                    let key = format!(r"HKCU\Software\Classes\.{ext}");
+                    if prev.is_empty() {
+                        let _ = winrust_common::reg::delete_value(&key, "");
+                    } else {
+                        let _ = winrust_common::reg::set_text(&key, "", prev);
+                    }
+                }
+            }
+            let _ = winrust_common::reg::delete_tree(r"HKCU\Software\Classes\WinRust.PhotoView");
+            let _ = std::fs::remove_file(&bak_path);
+            let msg = wide(winrust_common::t!("Ассоциации форматов восстановлены.", "Previous image file associations restored.", zh: "已恢复原有的图片格式关联。"));
+            unsafe { MessageBoxW(hwnd, msg.as_ptr(), wide("WinRust PhotoView").as_ptr(), MB_OK) };
+            return;
+        }
+    }
+    let mut bak_lines = Vec::new();
+    winrust_common::reg::set_text(r"HKCU\Software\Classes\WinRust.PhotoView\shell\open\command", "", &format!("\"{}\" \"%1\"", exe.display()));
+    for ext in EXTS {
+        let key = format!(r"HKCU\Software\Classes\.{ext}");
+        let prev = winrust_common::reg::get_text(&key, "").unwrap_or_default();
+        bak_lines.push(format!("{ext}={prev}"));
+        let _ = winrust_common::reg::set_text(&key, "", "WinRust.PhotoView");
+    }
+    if let Some(p) = bak_path.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    let _ = std::fs::write(&bak_path, bak_lines.join("\n"));
+    let msg = wide(winrust_common::t!(
+        "Все 20 форматов привязаны к WinRust PhotoView (повторное нажатие A отменит).",
+        "Associated all 20 image formats with WinRust PhotoView (press A again to revert).",
+        zh: "已将全部 20 种图片格式关联到 WinRust PhotoView（再按一次 A 可一键还原）。"
+    ));
+    unsafe { MessageBoxW(hwnd, msg.as_ptr(), wide("WinRust PhotoView").as_ptr(), MB_OK) };
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--quicklook") {
+        if let Some(p) = args.get(1) {
+            quicklook::run(PathBuf::from(p));
+        }
+        return;
+    }
     unsafe {
         decode::com_init();
         SetProcessDPIAware();

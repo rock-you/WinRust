@@ -9,6 +9,12 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 #[path = "../common.rs"]
 mod common;
+#[path = "../bookmarks.rs"]
+mod bookmarks;
+#[path = "../content.rs"]
+mod content;
+#[path = "../expander.rs"]
+mod expander;
 #[path = "../regsweep.rs"]
 mod regsweep;
 #[path = "../run.rs"]
@@ -140,6 +146,7 @@ struct St {
     menu: Option<MenuSt>,
     purge: Option<Purge>,
     run: bool,              // Run mode (Win+R through the topbar): rows are commands, Enter starts the selected one
+    browsing_list: bool,    // true after Up/Down navigation so Space can trigger QuickLook without breaking multi-word typing
     run_src: Vec<run::Src>, // where each row of `results` comes from, in Run mode
     programs: Vec<String>,  // what Run can start by name (PATH, App Paths): read when Run mode opens
     mods: Vec<winrust_common::mods::Mod>, // the user's mods, re-read on every open
@@ -329,7 +336,20 @@ unsafe fn refresh(h: HWND) {
     std::thread::spawn(move || {
         let mut res = quick::answers(&q, &mods, winrust_common::proc::list);
         res.extend(mods_rt::search_rows(&q, &scripts));
-        res.extend(ask(&q));
+        if let Some(rest) = q.trim().strip_prefix("content:") {
+            let cq_str = format!("CONTENT {rest}");
+            for line in ask(&cq_str) {
+                if let Some(hit) = line.strip_prefix("CONTENT_HIT\t") {
+                    let mut p = hit.splitn(3, '\t');
+                    if let (Some(path), Some(lno), Some(snip)) = (p.next(), p.next(), p.next()) {
+                        let fname = path.rsplit('\\').next().unwrap_or(path);
+                        res.push(quick::row(&format!("{fname}:{lno}"), snip, "\u{E8A5}", &format!("open_file:{path}")));
+                    }
+                }
+            }
+        } else {
+            res.extend(ask(&q));
+        }
         if QUERY_SEQ.load(SeqCst) == seq {
             *ANSWER.lock().unwrap() = Some((seq, res));
             unsafe { PostMessageW(hw as HWND, WM_RESULTS, 0, 0) };
@@ -548,6 +568,15 @@ unsafe fn quick_act(h: HWND, act: &str) {
     }
     if let Some(text) = act.strip_prefix("copy:") {
         set_clip(text);
+    } else if let Some(url) = act.strip_prefix("url:") {
+        ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(url).as_ptr(), null(), null(), SW_SHOWNORMAL);
+    } else if let Some(ws) = act.strip_prefix("ws:") {
+        let bar = winrust_common::program_files().join(r"topbar\topbar.exe");
+        if bar.is_file() {
+            let _ = std::process::Command::new(bar).args(["--restore-workspace", ws]).spawn();
+        }
+    } else if let Some(path) = act.strip_prefix("open_file:") {
+        open_path(path.to_string());
     } else if let Some(url) = act.strip_prefix("sopen:") {
         if script::may_open(url) {
             ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(url).as_ptr(), null(), null(), SW_SHOWNORMAL); // a mod's search row: sandbox rules
@@ -704,7 +733,12 @@ fn row_at(y: i32) -> Option<usize> {
 
 unsafe fn on_char(h: HWND, c: u16) {
     if c >= 0x20 && c != 0x7f && st(|s| s.menu.is_none() && s.purge.is_none()) {
+        if c == 0x20 && st(|s| s.browsing_list && !s.run && s.rename.is_none()) {
+            trigger_quicklook();
+            return;
+        }
         st(|s| {
+            s.browsing_list = false;
             if std::mem::take(&mut s.all) {
                 s.text.clear(); // typing replaces the selection
             }
@@ -713,6 +747,28 @@ unsafe fn on_char(h: HWND, c: u16) {
             }
         });
         text_changed(h);
+    }
+}
+
+unsafe fn trigger_quicklook() {
+    if !winrust_common::config::load().quicklook.enabled {
+        return;
+    }
+    let sel = st(|s| s.results.get(s.sel).cloned());
+    let Some(raw) = sel else { return };
+    let path = if let Some((.., act)) = quick::split(&raw) {
+        act.strip_prefix("open_file:").map(str::to_string)
+    } else {
+        Some(raw)
+    };
+    let Some(p) = path else { return };
+    if !std::path::Path::new(&p).exists() {
+        return;
+    }
+    let pv = winrust_common::program_files().join(r"photoview\photoview.exe");
+    let beside = std::env::current_exe().ok().map(|e| e.with_file_name("photoview.exe"));
+    if let Some(exe) = if pv.is_file() { Some(pv) } else { beside.filter(|x| x.is_file()) } {
+        let _ = std::process::Command::new(exe).args(["--quicklook", &p]).spawn();
     }
 }
 
@@ -794,6 +850,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         winrust_common::style::reload();
         apply_style(h);
         InvalidateRect(h, null(), 0);
+        return 0;
+    }
+    if m == winrust_common::config::msg() {
+        winrust_common::config::reload();
+        mods_rt::reset(h);
         return 0;
     }
     match m {
@@ -904,11 +965,12 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 VK_RETURN => {
                     if st(|s| s.rename.is_some()) { finish_rename(h) } else { open(h, ctrl) }
                 }
-                VK_DOWN => move_sel(1),
-                VK_UP => move_sel(-1),
-                VK_NEXT => move_sel(MAX_ROWS as isize),
-                VK_PRIOR => move_sel(-(MAX_ROWS as isize)),
-                VK_BACK => backspace(h, ctrl),
+                VK_DOWN => { st(|s| s.browsing_list = true); move_sel(1); }
+                VK_UP => { st(|s| s.browsing_list = true); move_sel(-1); }
+                VK_NEXT => { st(|s| s.browsing_list = true); move_sel(MAX_ROWS as isize); }
+                VK_PRIOR => { st(|s| s.browsing_list = true); move_sel(-(MAX_ROWS as isize)); }
+                0x50 if GetKeyState(VK_MENU as i32) < 0 => trigger_quicklook(), // Alt+P QuickLook
+                VK_BACK => { st(|s| s.browsing_list = false); backspace(h, ctrl); }
                 // shortcut: no partial selection: copy/cut take the whole field (#289)
                 0x41 if ctrl => {
                     st(|s| s.all = !s.text.is_empty());

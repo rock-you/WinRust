@@ -30,9 +30,15 @@ fn rt<R>(f: impl FnOnce(&mut Rt) -> R) -> R {
     RT.with(|r| f(&mut r.borrow_mut()))
 }
 
+#[derive(Clone)]
+enum ExpandAction {
+    Rhai(usize, usize),
+    Decl(winrust_common::config::SnippetRule),
+}
+
 static MAIN: AtomicIsize = AtomicIsize::new(0);
 static WIDGETS: Mutex<Vec<(usize, usize, String)>> = Mutex::new(Vec::new());
-static EXPAND: Mutex<Vec<(String, usize, usize)>> = Mutex::new(Vec::new()); // (trigger, script, block)
+static EXPAND: Mutex<Vec<(String, ExpandAction)>> = Mutex::new(Vec::new());
 static TYPED: Mutex<String> = Mutex::new(String::new());
 
 fn scripts() -> Scripts {
@@ -71,19 +77,33 @@ pub unsafe fn reset(h: HWND) {
     MAIN.store(h as isize, Relaxed);
     let all = scripts();
     let now = Instant::now();
-    let (mut every, mut at, mut widgets, mut expand) = (vec![], vec![], vec![], vec![]);
+    let (mut every, mut at, mut widgets) = (vec![], vec![], vec![]);
+    let mut expand: Vec<(String, ExpandAction)> = Vec::new();
     let (mut win_events, mut battery, mut clip) = (false, false, false);
     for (si, sc) in all.iter().enumerate() {
         let Some(sc) = sc else { continue };
         every.extend(sc.every.iter().enumerate().map(|(i, (s, _))| (si, i, now + Duration::from_secs_f64(*s))));
         at.extend((0..sc.at.len()).map(|i| (si, i, String::new())));
         widgets.extend((0..sc.widgets.len()).map(|i| (si, i, now)));
-        expand.extend(sc.expand.iter().enumerate().map(|(i, (t, _))| (t.clone(), si, i)));
+        expand.extend(sc.expand.iter().enumerate().map(|(i, (t, _))| (t.clone(), ExpandAction::Rhai(si, i))));
         for (ev, _) in &sc.on {
             match ev.as_str() {
                 "battery" => battery = true,
                 "clipboard" => clip = true,
                 _ => win_events = true,
+            }
+        }
+    }
+    let te_cfg = winrust_common::config::load().text_expander;
+    if te_cfg.enabled {
+        for rule in te_cfg.snippets {
+            if rule.enabled && !rule.trigger.is_empty() {
+                let trig = if te_cfg.cjk_width_compat {
+                    crate::expander::normalize_cjk_width(&rule.trigger)
+                } else {
+                    rule.trigger.clone()
+                };
+                expand.push((trig, ExpandAction::Decl(rule)));
             }
         }
     }
@@ -266,7 +286,23 @@ unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         typed.push_str(&s);
                         let cut = typed.char_indices().rev().nth(63).map_or(0, |(i, _)| i);
                         typed.drain(..cut);
-                        let hit = EXPAND.lock().unwrap().iter().position(|(t, _, _)| typed.ends_with(t.as_str()));
+                        let cfg_te = winrust_common::config::load().text_expander;
+                        if cfg_te.pause_in_password_managers && crate::expander::is_password_manager_foreground() {
+                            return CallNextHookEx(null_mut(), n, w, l);
+                        }
+                        let norm_typed = if cfg_te.cjk_width_compat {
+                            crate::expander::normalize_cjk_width(&typed)
+                        } else {
+                            typed.clone()
+                        };
+                        let hit = EXPAND.lock().unwrap().iter().position(|(t, act)| match act {
+                            ExpandAction::Decl(rule) if !rule.immediate => {
+                                // Trigger followed by whitespace/punctuation delimiter
+                                norm_typed.chars().last().is_some_and(|c| c.is_whitespace() || matches!(c, ',' | '.' | ';' | '!' | '?'))
+                                    && norm_typed[..norm_typed.len() - norm_typed.chars().last().unwrap().len_utf8()].ends_with(t.as_str())
+                            }
+                            _ => norm_typed.ends_with(t.as_str()),
+                        });
                         if let Some(i) = hit {
                             typed.clear();
                             PostMessageW(MAIN.load(Relaxed) as HWND, WM_EXPAND, i, 0);
@@ -280,19 +316,114 @@ unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     CallNextHookEx(null_mut(), n, w, l)
 }
 
-/// WM_EXPAND: the trigger was just typed; erase it and type the block's text.
+/// WM_EXPAND: the trigger was just typed; erase it and type or privacy-paste the expanded text.
 pub fn expand(i: usize) {
-    let Some((trigger, si, bi)) = EXPAND.lock().unwrap().get(i).cloned() else { return };
-    let Some(sc) = scripts().get(si).cloned().flatten() else { return };
-    std::thread::spawn(move || {
-        let Some(f) = sc.expand.get(bi).map(|x| x.1.clone()) else { return };
-        if let Ok(v) = sc.call(&f, ()) {
-            let text = if v.is_unit() { String::new() } else { v.to_string() };
-            std::thread::sleep(Duration::from_millis(30)); // let the trigger's last key reach the app first
-            script_host::backspaces(trigger.chars().count());
-            script_host::type_unicode(&text);
+    let Some((trigger, action)) = EXPAND.lock().unwrap().get(i).cloned() else { return };
+    match action {
+        ExpandAction::Rhai(si, bi) => {
+            let Some(sc) = scripts().get(si).cloned().flatten() else { return };
+            std::thread::spawn(move || {
+                let Some(f) = sc.expand.get(bi).map(|x| x.1.clone()) else { return };
+                if let Ok(v) = sc.call(&f, ()) {
+                    let text = if v.is_unit() { String::new() } else { v.to_string() };
+                    std::thread::sleep(Duration::from_millis(30));
+                    script_host::backspaces(trigger.chars().count());
+                    script_host::type_unicode(&text);
+                }
+            });
         }
-    });
+        ExpandAction::Decl(rule) => {
+            std::thread::spawn(move || {
+                let prev_clip = unsafe { get_clip() };
+                let (rendered, cursor_back) = crate::expander::render_macros(&rule.expansion, &prev_clip);
+                std::thread::sleep(Duration::from_millis(30));
+                let extra = if !rule.immediate && !rule.keep_delimiter { 1 } else { 0 };
+                script_host::backspaces(trigger.chars().count() + extra);
+                if rendered.len() > 24 || rendered.contains('\n') {
+                    unsafe { paste_private_and_restore(&rendered, &prev_clip) };
+                } else {
+                    script_host::type_unicode(&rendered);
+                }
+                if cursor_back > 0 {
+                    std::thread::sleep(Duration::from_millis(15));
+                    for _ in 0..cursor_back {
+                        unsafe { send_vk(VK_LEFT) };
+                    }
+                }
+            });
+        }
+    }
+}
+
+unsafe fn send_vk(vk: u16) {
+    let mk = |flags: u32| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+    };
+    let seq = [mk(0), mk(KEYEVENTF_KEYUP)];
+    SendInput(2, seq.as_ptr(), size_of::<INPUT>() as i32);
+}
+
+unsafe fn paste_private_and_restore(text: &str, prev_clip: &str) {
+    use windows_sys::Win32::System::{DataExchange::*, Memory::*};
+    let reg = |n: &str| {
+        let w: Vec<u16> = n.encode_utf16().chain([0]).collect();
+        RegisterClipboardFormatW(w.as_ptr())
+    };
+    if OpenClipboard(null_mut()) != 0 {
+        EmptyClipboard();
+        let u: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        let h = GlobalAlloc(GMEM_MOVEABLE, u.len() * 2);
+        if !h.is_null() {
+            std::ptr::copy_nonoverlapping(u.as_ptr(), GlobalLock(h) as *mut u16, u.len());
+            GlobalUnlock(h);
+            if SetClipboardData(13, h).is_null() { GlobalFree(h); }
+        }
+        // Attach privacy markers so Windows Win+V and WinRust clipboard history skip this transient paste
+        for fmt in [
+            reg("ExcludeClipboardContentFromMonitorProcessing"),
+            reg("CanIncludeInClipboardHistory"),
+            reg("WinRustInternalClipboard"),
+        ] {
+            if fmt != 0 {
+                let d = GlobalAlloc(GMEM_MOVEABLE, 4);
+                if !d.is_null() {
+                    *(GlobalLock(d) as *mut u32) = 0;
+                    GlobalUnlock(d);
+                    if SetClipboardData(fmt, d).is_null() { GlobalFree(d); }
+                }
+            }
+        }
+        CloseClipboard();
+    }
+    let ctrl_v = [
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_CONTROL, wScan: 0, dwFlags: 0, time: 0, dwExtraInfo: 0 } } },
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: b'V' as u16, wScan: 0, dwFlags: 0, time: 0, dwExtraInfo: 0 } } },
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: b'V' as u16, wScan: 0, dwFlags: KEYEVENTF_KEYUP, time: 0, dwExtraInfo: 0 } } },
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_CONTROL, wScan: 0, dwFlags: KEYEVENTF_KEYUP, time: 0, dwExtraInfo: 0 } } },
+    ];
+    SendInput(4, ctrl_v.as_ptr(), size_of::<INPUT>() as i32);
+    std::thread::sleep(Duration::from_millis(80));
+    if !prev_clip.is_empty() && OpenClipboard(null_mut()) != 0 {
+        EmptyClipboard();
+        let u: Vec<u16> = prev_clip.encode_utf16().chain([0]).collect();
+        let h = GlobalAlloc(GMEM_MOVEABLE, u.len() * 2);
+        if !h.is_null() {
+            std::ptr::copy_nonoverlapping(u.as_ptr(), GlobalLock(h) as *mut u16, u.len());
+            GlobalUnlock(h);
+            if SetClipboardData(13, h).is_null() { GlobalFree(h); }
+        }
+        let f = reg("WinRustInternalClipboard");
+        if f != 0 {
+            let d = GlobalAlloc(GMEM_MOVEABLE, 4);
+            if !d.is_null() {
+                *(GlobalLock(d) as *mut u32) = 1;
+                GlobalUnlock(d);
+                if SetClipboardData(f, d).is_null() { GlobalFree(d); }
+            }
+        }
+        CloseClipboard();
+    }
 }
 
 /// `rs-launcher --check <file.rhai>`: loads the mod in a sandbox that does nothing and prints what it registers or

@@ -156,7 +156,10 @@ pub(crate) fn wz_uninstall() -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) const PV_EXTS: [&str; 11] = ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"]; // keep in step with photoview's EXTS
+pub(crate) const PV_EXTS: [&str; 20] = [
+    "jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif",
+    "svg", "tga", "qoi", "ico", "cr2", "nef", "arw", "dng", "raf",
+]; // keep in step with photoview's EXTS
 pub(crate) const PV_PROG: &str = "WinRustPhoto";
 pub(crate) const PV_APP: &str = "WinRust Photo Viewer";
 
@@ -190,6 +193,22 @@ pub(crate) fn pv_uninstall() -> Result<(), String> {
     let _ = reg_del_val(r"HKLM\SOFTWARE\RegisteredApplications", PV_APP);
     let _ = reg_del_key(&format!(r"HKLM\SOFTWARE\Classes\{PV_PROG}"));
     let _ = reg_del_key(r"HKLM\SOFTWARE\WinRust\PhotoView");
+    // Revert any HKCU user-level associations created via PhotoView's `A` toggle
+    let bak = winrust_common::config::data_dir().join("photoview-assoc-bak.json");
+    if let Ok(raw) = fs::read_to_string(&bak) {
+        for line in raw.lines() {
+            if let Some((ext, prev)) = line.split_once('=') {
+                let key = format!(r"HKCU\Software\Classes\.{ext}");
+                if prev.is_empty() {
+                    let _ = winrust_common::reg::delete_value(&key, "");
+                } else {
+                    let _ = winrust_common::reg::set_text(&key, "", prev);
+                }
+            }
+        }
+        let _ = winrust_common::reg::delete_tree(r"HKCU\Software\Classes\WinRust.PhotoView");
+        let _ = fs::remove_file(&bak);
+    }
     tool_remove("photoview.exe", &pv_dir(), Some("Photo viewer"));
     Ok(())
 }

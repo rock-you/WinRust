@@ -16,7 +16,10 @@ use std::{
     time::{Duration, Instant},
 };
 mod common;
+mod content;
+mod mcp;
 use common::*;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use windows_sys::Win32::{
     Foundation::*,
     Security::{Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES},
@@ -112,6 +115,7 @@ impl Index {
     /// Count every match, but keep only a bounded heap per worker even for a one-letter query.
     fn candidates(&self, terms: &[String]) -> (Vec<Hit>, usize) {
         let ascii_terms = terms.iter().all(|t| t.is_ascii());
+        let pinyin_on = winrust_common::config::load().search.enable_pinyin;
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
         let chunk = self.ents.len().div_ceil(threads).max(1);
         std::thread::scope(|s| {
@@ -125,7 +129,7 @@ impl Index {
                         let mut total = 0;
                         for (i, e) in c.iter().enumerate().filter(|(_, e)| e.len > 0) {
                             let rec = (ci * chunk + i) as u32;
-                            let Some(hit) = name_hit(self.name(e), rec, terms, ascii_terms) else { continue };
+                            let Some(hit) = name_hit(self.name(e), rec, terms, ascii_terms, pinyin_on) else { continue };
                             total += 1;
                             if best.len() < CAND {
                                 best.push(hit);
@@ -313,6 +317,13 @@ struct Shared {
     jid: u64,
     usn: i64,
     dirty: bool, // changed since the last snapshot
+    sleeping: bool,
+}
+
+static LAST_QUERY_SECS: AtomicU64 = AtomicU64::new(0);
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Applies journal changes to the shared index. Returns only when the journal can no longer be followed.
@@ -341,7 +352,7 @@ fn tail(drive: char, sh: &Mutex<Shared>) {
         let b = &buf[..n as usize];
         usn = i64::from_le_bytes(b[..8].try_into().unwrap());
         let mut g = sh.lock().unwrap();
-        if b.len() > 8 {
+        if !g.sleeping && b.len() > 8 {
             records(b, |frn, parent, reason, name| {
                 if reason & USN_REASON_FILE_DELETE != 0 {
                     g.idx.remove(frn);
@@ -369,7 +380,7 @@ fn maintain(drive: char, sh: Arc<Mutex<Shared>>) {
                 r
             }) {
                 Ok((idx, j)) => {
-                    *sh.lock().unwrap() = Shared { idx, jid: j.UsnJournalID, usn: j.NextUsn, dirty: true };
+                    *sh.lock().unwrap() = Shared { idx, jid: j.UsnJournalID, usn: j.NextUsn, dirty: true, sleeping: false };
                     eprintln!("index rebuilt");
                     break;
                 }
@@ -398,7 +409,7 @@ fn load_saved(drive: char, j: &USN_JOURNAL_DATA_V0) -> Option<(Index, i64)> {
 fn save(drive: char, sh: &Mutex<Shared>) {
     let Some(path) = index_path(drive) else { return };
     let mut g = sh.lock().unwrap();
-    if !g.dirty {
+    if !g.dirty || g.sleeping {
         return;
     }
     let tmp = path.with_extension("tmp");
@@ -458,7 +469,7 @@ const CAND: usize = 1000;
 // Prefer shortcuts and executables, then exact/prefix matches, shorter names and lower record numbers.
 type Hit = (bool, u8, usize, u32);
 
-fn name_hit(name: &str, rec: u32, terms: &[String], ascii_terms: bool) -> Option<Hit> {
+fn name_hit(name: &str, rec: u32, terms: &[String], ascii_terms: bool, pinyin_on: bool) -> Option<Hit> {
     let lower;
     let n = if name.is_ascii() {
         if !ascii_terms || !terms.iter().all(|t| contains_ascii_ci(name, t)) {
@@ -467,8 +478,11 @@ fn name_hit(name: &str, rec: u32, terms: &[String], ascii_terms: bool) -> Option
         name
     } else {
         lower = name.to_lowercase();
-        if !terms.iter().all(|t| lower.contains(t)) {
-            return None;
+        let sub_ok = terms.iter().all(|t| lower.contains(t));
+        if !sub_ok {
+            if !(pinyin_on && ascii_terms && terms.len() == 1 && winrust_common::pinyin::matches_pinyin(name, &terms[0])) {
+                return None;
+            }
         }
         &lower
     };
@@ -529,7 +543,8 @@ fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
     };
     unsafe { CloseHandle(h) };
     eprintln!("{how} {} entries in {:?}, serving {}", idx.len(), t.elapsed(), pipe_name(drive));
-    let idx = Arc::new(Mutex::new(Shared { idx, jid: j.UsnJournalID, usn, dirty: how == "scanned" }));
+    let idx = Arc::new(Mutex::new(Shared { idx, jid: j.UsnJournalID, usn, dirty: how == "scanned", sleeping: false }));
+    LAST_QUERY_SECS.store(now_secs(), Relaxed);
 
     let sh = idx.clone();
     thread::spawn(move || maintain(drive, sh));
@@ -538,6 +553,8 @@ fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
         save(drive, &sh);
         thread::sleep(SAVE_EVERY);
     });
+    let sh = idx.clone();
+    thread::spawn(move || memory_governor(drive, sh));
 
     let name: Vec<u16> = pipe_name(drive).encode_utf16().chain([0]).collect();
     // the index names every file on the drive, other users' too: it is answered on this PC only, never over the network
@@ -554,16 +571,156 @@ fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
             let mut f = ManuallyDrop::new(unsafe { File::from_raw_handle(pipe as _) });
             let mut buf = [0u8; 4096];
             if let Ok(n) = f.read(&mut buf) {
-                let terms = split_terms(&String::from_utf8_lossy(&buf[..n]));
-                if !terms.is_empty() {
-                    let out = render(&idx.lock().unwrap().idx, drive, &terms);
+                LAST_QUERY_SECS.store(now_secs(), Relaxed);
+                let raw_req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let req_trim = raw_req.trim();
+                if req_trim == "WAKE" {
+                    wake_if_needed(drive, &idx);
+                    let _ = f.write_all(b"OK\n");
+                    let _ = f.sync_all();
+                } else if let Some(dir_q) = req_trim.strip_prefix("DIR_ONLY ") {
+                    wake_if_needed(drive, &idx);
+                    let terms = split_terms(dir_q);
+                    let out = if terms.is_empty() {
+                        String::new()
+                    } else {
+                        let g = idx.lock().unwrap();
+                        let (hits, _) = g.idx.candidates(&terms);
+                        let dirs: Vec<String> = hits
+                            .into_iter()
+                            .map(|(_, _, _, rec)| full_path(&g.idx, drive, rec))
+                            .filter(|p| std::path::Path::new(p).is_dir())
+                            .take(30)
+                            .collect();
+                        if dirs.is_empty() { String::new() } else { format!("{}\n", dirs.join("\n")) }
+                    };
                     let _ = f.write_all(out.as_bytes());
-                    let _ = f.sync_all(); // FlushFileBuffers: wait until the client has read the reply
+                    let _ = f.sync_all();
+                } else if let Some(cq_raw) = req_trim.strip_prefix("CONTENT ") {
+                    wake_if_needed(drive, &idx);
+                    let out = handle_content_query(drive, &idx, cq_raw);
+                    let _ = f.write_all(out.as_bytes());
+                    let _ = f.sync_all();
+                } else {
+                    let terms = split_terms(req_trim);
+                    if !terms.is_empty() {
+                        wake_if_needed(drive, &idx);
+                        let out = render(&idx.lock().unwrap().idx, drive, &terms);
+                        let _ = f.write_all(out.as_bytes());
+                        let _ = f.sync_all(); // FlushFileBuffers: wait until the client has read the reply
+                    }
                 }
             }
         }
         unsafe { DisconnectNamedPipe(pipe) };
     }
+}
+
+fn memory_governor(drive: char, sh: Arc<Mutex<Shared>>) {
+    loop {
+        thread::sleep(Duration::from_secs(15));
+        let cfg = winrust_common::config::load().search;
+        let idle = now_secs().saturating_sub(LAST_QUERY_SECS.load(Relaxed));
+        if cfg.memory_tier == "sleep" && idle >= cfg.idle_sleep_sec {
+            let need_sleep = { !sh.lock().unwrap().sleeping };
+            if need_sleep {
+                save(drive, &sh);
+                let mut g = sh.lock().unwrap();
+                g.idx = Index::new();
+                g.idx.ents.shrink_to_fit();
+                g.idx.arena.shrink_to_fit();
+                g.sleeping = true;
+                g.dirty = false;
+                unsafe {
+                    windows_sys::Win32::System::Memory::SetProcessWorkingSetSizeEx(
+                        windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                        usize::MAX,
+                        usize::MAX,
+                        0,
+                    );
+                }
+            }
+        } else if cfg.memory_tier == "balanced" && idle >= cfg.idle_trim_sec {
+            unsafe {
+                windows_sys::Win32::System::Memory::SetProcessWorkingSetSizeEx(
+                    windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                    usize::MAX,
+                    usize::MAX,
+                    0,
+                );
+            }
+        }
+    }
+}
+
+fn wake_if_needed(drive: char, sh: &Mutex<Shared>) {
+    let is_sleeping = sh.lock().unwrap().sleeping;
+    if !is_sleeping {
+        return;
+    }
+    if let Ok(h) = open_volume(drive) {
+        if let Ok(j) = journal(h) {
+            let loaded = match load_saved(drive, &j) {
+                Some((idx, usn)) => Ok((idx, usn, false)),
+                None => scan(h).map(|idx| (idx, j.NextUsn, true)),
+            };
+            unsafe { CloseHandle(h) };
+            if let Ok((idx, usn, dirty)) = loaded {
+                let mut g = sh.lock().unwrap();
+                g.idx = idx;
+                g.jid = j.UsnJournalID;
+                g.usn = usn;
+                g.dirty = dirty;
+                g.sleeping = false;
+                return;
+            }
+        } else {
+            unsafe { CloseHandle(h) };
+        }
+    }
+}
+
+fn handle_content_query(drive: char, sh: &Mutex<Shared>, raw: &str) -> String {
+    let Some(cq) = content::parse_query(&format!("content:{raw}")) else {
+        return String::new();
+    };
+    let max_mb = winrust_common::config::load().search.content_max_file_mb.max(1);
+    let mut paths: Vec<PathBuf> = {
+        let g = sh.lock().unwrap();
+        let mut out = Vec::new();
+        for (i, e) in g.idx.ents.iter().enumerate() {
+            if e.len == 0 {
+                continue;
+            }
+            let name = g.idx.name(e);
+            let p_tmp = PathBuf::from(name);
+            if !content::is_text_or_doc_ext(&p_tmp) {
+                continue;
+            }
+            if let Some(ref ext) = cq.ext_filter {
+                if !p_tmp.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case(ext)) {
+                    continue;
+                }
+            }
+            let full = full_path(&g.idx, drive, i as u32);
+            if let Some(ref scope) = cq.scope {
+                if !full.to_ascii_lowercase().starts_with(scope) {
+                    continue;
+                }
+            }
+            out.push(PathBuf::from(full));
+            if out.len() >= 1500 {
+                break;
+            }
+        }
+        out
+    };
+    paths.truncate(1500);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let hits = content::search_paths(&paths, &cq.needle, max_mb * 1024 * 1024, 40, &cancel);
+    hits.into_iter()
+        .map(|h| format!("CONTENT_HIT\t{}\t{}\t{}\n", h.path, h.line_no, h.snippet.replace('\t', " ")))
+        .collect()
 }
 
 /// rs --bench <term>: scan once, then time the query 5 times (separates query cost from pipe/process overhead).
@@ -691,6 +848,10 @@ fn main() {
         args.drain(..2);
     }
     let cmd = args.first().map(String::as_str);
+    if cmd == Some("--mcp") {
+        mcp::run_stdio();
+        return;
+    }
     if cmd == Some("--serve") {
         serve_log(drive);
     }

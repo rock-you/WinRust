@@ -55,6 +55,27 @@ pub fn answers_with(
         }
         return v;
     }
+    if let Some(rest) = ql.strip_prefix("bm:").or_else(|| ql.strip_prefix("b:")).map(str::trim) {
+        if winrust_common::config::load().search.enable_bookmarks {
+            for b in crate::bookmarks::search(rest, 8) {
+                v.push(row(&format!("{} ({})", b.title, b.browser), &b.url, "\u{E728}", &format!("url:{}", b.url)));
+            }
+        }
+        return v;
+    }
+    if let Some(rest) = ql.strip_prefix("ws:").map(str::trim) {
+        for ws in winrust_common::config::load().window_kit.workspaces {
+            if rest.is_empty() || winrust_common::pinyin::matches_pinyin(&ws.name, rest) {
+                v.push(row(
+                    &ws.name,
+                    t!("Рабочее пространство · ↵ восстановить", "Workspace · ↵ restore", zh: "工作区快照 · ↵ 恢复"),
+                    "\u{E7F4}",
+                    &format!("ws:{}", ws.name),
+                ));
+            }
+        }
+        return v;
+    }
     if let Some(rows) = base_rows(q) {
         v.extend(rows);
         return v;

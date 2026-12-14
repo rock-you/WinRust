@@ -3169,8 +3169,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                             0x1B if jobs::busy() => { jobs::cancel(); return 0; } // Esc stops packing / unpacking
                             0x1B if !desk() && ST.with_borrow(|st| !st.filter.is_empty()) => { clear_local_filter(h); return 0; }
                             0x2E if !paths.is_empty() && !in_zip() => { let _ = sh::fileop(h, sh::Op::Delete, &paths, &dir); }
-                            // Space: a quick look. Pictures open in photoview, videos / text / anything else in its default app
-                            0x20 if !desk() => if let Some(p) = paths.first().filter(|p| p.is_file()) { activate(h, p.clone(), false); },
+                            // Space: QuickLook preview (when enabled), falling back to default open
+                            0x20 if !desk() => if let Some(p) = paths.first().filter(|p| p.is_file() || p.is_dir()) {
+                                if winrust_common::config::load().quicklook.enabled {
+                                    let pv = winrust_common::program_files().join(r"photoview\photoview.exe");
+                                    let beside = std::env::current_exe().ok().map(|e| e.with_file_name("photoview.exe"));
+                                    if let Some(exe) = if pv.is_file() { Some(pv) } else { beside.filter(|x| x.is_file()) } {
+                                        let _ = std::process::Command::new(exe).args(["--quicklook", &p.to_string_lossy()]).spawn();
+                                        return 0;
+                                    }
+                                }
+                                if p.is_file() { activate(h, p.clone(), false); }
+                            },
                             0x71 if !in_zip() => {
                                 if paths.len() >= 2 {
                                     run_batch_rename(h, &paths);

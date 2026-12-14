@@ -20,6 +20,8 @@ extern crate winrust_common;
 use winrust_common as i18n;
 use winrust_common::style::{Style, card, on_accent, pal, rgb, style, ui_face};
 mod clip;
+mod emoji; // Win+. / Win+; emoji & symbol picker without Explorer (#65)
+mod snap; // Windows 11-style Snap Assist drag preview overlay and 7-zone snapping (#78)
 mod widgets; // the mods' widgets on the bar
 mod hist;
 mod fly;
@@ -144,9 +146,7 @@ const TAPP: i32 = -1000;
 const SHOWDESK: i32 = -13; // the thin strip right of the clock: show desktop (#87)
 const GEAR: i32 = -12; // the gear at the left end: the bar's settings window
 const GEAR_X: (i32, i32) = (6, 36); // its left edge and width, before scaling (sc() is applied where used)
-const POW_R: i32 = -15; // Restart button next to the clock (#173)
-const POW_S: i32 = -16; // Shut down button
-const KEYB: i32 = -17; // touch keyboard button, in the same pill (#195)
+const KEYB: i32 = -17; // touch keyboard button, next to the clock (#195)
 // The right group: the language label, then one pill with the wifi, the volume and (on a laptop) the battery with its
 // percentage. layout() adds these up and paint() draws them at the same offsets, so the group is as wide as it draws.
 const SYS_LANG: i32 = 42; // the language label's slot
@@ -174,6 +174,8 @@ const NEXT_LANG: u32 = WM_APP + 16; // posted by the keyboard hook: Win+Space wi
 const TILE_WINDOWS: u32 = WM_APP + 19; // posted by the keyboard hook: Ctrl+Alt+T
 const VOLKEY: u32 = WM_APP + 14; // posted by the keyboard hook: a volume key (wp 0 up, 1 down, 2 mute)
 const WIN_V: u32 = WM_APP + 18; // posted by the keyboard hook: Win+V with no explorer (our clipboard history, #171)
+const WIN_DOT: u32 = WM_APP + 21; // posted by the keyboard hook: Win+. / Win+; with no explorer (our emoji picker, #65)
+const WIN_SNAP: u32 = WM_APP + 22; // posted by the keyboard hook: Win+Arrow keyboard snapping without explorer (wp 0=L 1=R 2=U 3=D)
 const SNIP: u32 = WM_APP + 13; // posted by the keyboard hook: PrtSc / Win+Shift+S with no explorer to handle them
 static EXPLORER_UP: AtomicBool = AtomicBool::new(true); // explorer's taskbar exists (it handles PrtSc itself then); refreshed by the bar
 static SHELL_EXPLORER: AtomicBool = AtomicBool::new(true); // Explorer is the shell, even without a taskbar of its own
@@ -696,8 +698,6 @@ unsafe fn tip_text(h: i32) -> String {
     match h {
         SEARCH => "Search".into(),
         TASKVIEW => t!("Представление задач", "Task View", ja: "タスク ビュー", pt: "Visão de Tarefas").into(),
-        POW_R => t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启").into(),
-        POW_S => t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机").into(),
         KEYB => t!("Сенсорная клавиатура", "Touch keyboard", ja: "タッチ キーボード", pt: "Teclado virtual", zh: "触摸键盘").into(),
         0 => "Start".into(),
         TAPP => "Hidden icons".into(),
@@ -1932,58 +1932,14 @@ fn refresh_status() {
 
 // ---------- layout / hit-testing ----------
 
-// ---------- Restart and Shut down on the bar (#173): one pill between the system group and the clock ----------
+// ---------- Touch keyboard button next to the clock (#195) ----------
 
-fn power_off_marker() -> PathBuf {
-    appdata_file("topbar-no-power.txt")
-}
-
-/// The buttons of the pill; none when switched off in the bar's settings (#208), and the pill takes no room then.
+/// The buttons next to the clock: touch keyboard only when enabled in the bar's settings.
 fn power_keys() -> &'static [i32] {
-    match (opt(Opt::Keyboard) != 0, power_shown()) {
-        (true, true) => &[KEYB, POW_R, POW_S],
-        (true, false) => &[KEYB],
-        (false, true) => &[POW_R, POW_S],
-        (false, false) => &[],
+    match opt(Opt::Keyboard) != 0 {
+        true => &[KEYB],
+        false => &[],
     }
-}
-
-pub(crate) fn power_shown() -> bool {
-    !power_off_marker().exists()
-}
-
-pub(crate) fn set_power_shown(on: bool) {
-    let _ = if on { std::fs::remove_file(power_off_marker()) } else { std::fs::write(power_off_marker(), "1") };
-}
-
-/// Restart or shut down after a confirmation, so a stray click does not end the session.
-unsafe fn power_click(key: i32) {
-    let (q, arg) = if key == POW_R {
-        (t!("Перезагрузить компьютер?", "Restart the computer?", ja: "コンピューターを再起動しますか?", pt: "Reiniciar o computador?", zh: "要重启计算机吗？"), "/r")
-    } else {
-        (t!("Выключить компьютер?", "Shut down the computer?", ja: "コンピューターをシャットダウンしますか?", pt: "Desligar o computador?", zh: "要关闭计算机吗？"), "/s")
-    };
-    if MessageBoxW(BAR.load(Relaxed) as HWND, wide(q).as_ptr(), wide("WinRust").as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES {
-        let _ = Command::new(winrust_common::sys_exe("shutdown.exe")).args([arg, "/t", "0"]).creation_flags(NO_WINDOW).spawn();
-    }
-}
-
-/// Right click on Restart (#270): Windows' own startup options hold Safe Mode (three kinds) and "disable driver signature
-/// enforcement" for one boot, so nothing in the boot configuration has to be changed and put back.
-pub(crate) unsafe fn restart_menu(x: i32) {
-    let items = vec![
-        fly::MItem::new(t!("Особые варианты загрузки", "Advanced startup", ja: "起動オプション", pt: "Inicialização avançada", zh: "高级启动")),
-        fly::MItem::new(t!("Настройки UEFI (BIOS)", "UEFI (BIOS) settings", ja: "UEFI (BIOS) 設定", pt: "Configurações UEFI (BIOS)", zh: "UEFI (BIOS) 设置")),
-    ];
-    let sub = t!("Безопасный режим, отключение проверки драйверов", "Safe Mode, driver signature off", ja: "セーフ モード、ドライバー署名の無効化", pt: "Modo de segurança, assinatura de drivers", zh: "安全模式、禁用驱动签名");
-    fly::menu(x, Some((null_mut(), "\u{E777}", t!("Перезагрузить в…", "Restart to…", ja: "再起動先…", pt: "Reiniciar em…", zh: "重启到…").to_string(), sub.to_string())), items, |i| {
-        let args: &[&str] = if i == 0 { &["/r", "/o", "/t", "0"] } else { &["/r", "/fw", "/t", "0"] };
-        let ok = Command::new(winrust_common::sys_exe("shutdown.exe")).args(args).creation_flags(NO_WINDOW).status().is_ok_and(|s| s.success());
-        if !ok {
-            let t = t!("Windows отказала в такой перезагрузке (нужны UEFI и права администратора)", "Windows refused this restart (it needs UEFI and administrator rights)", ja: "この再起動は拒否されました (UEFI と管理者権限が必要です)", pt: "O Windows recusou (precisa de UEFI e direitos de administrador)", zh: "Windows 拒绝了此重启（需要 UEFI 和管理员权限）");
-            MessageBoxW(BAR.load(Relaxed) as HWND, wide(t).as_ptr(), wide("WinRust").as_ptr(), MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
-        }
-    });
 }
 
 /// "Close the bar" (#302): under rs-shell the bar came straight back, and without Explorer there was no taskbar to go back to.
@@ -2009,7 +1965,7 @@ pub(crate) fn close_bar() {
     });
 }
 
-/// Draws the power buttons; `cell(start, len)` is the button's rectangle along the bar.
+/// Draws the touch keyboard button; the closure is the button's rectangle along the bar.
 unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl Fn(i32, i32) -> RECT) {
     let pill = cell(l.power.0, l.power.1 - l.power.0);
     fill(dc, pill, mix(pal().bg, pal().hover, 0.6), sc(8));
@@ -2017,7 +1973,7 @@ unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl 
     for (i, &k) in power_keys().iter().enumerate() {
         let rc = cell(l.power.0 + i as i32 * sc(32), sc(32));
         glow(dc, k, hot == k, rc, mix(pal().bg, pal().hover, 0.6), mix(pal().hover, pal().accent, 0.35), sc(8));
-        text(dc, match k { POW_R => "\u{E777}", POW_S => "\u{E7E8}", _ => "\u{E765}" }, rc, pal().text, DT_CENTER);
+        text(dc, "\u{E765}", rc, pal().text, DT_CENTER);
     }
 }
 
@@ -2138,6 +2094,15 @@ fn move_item<T>(items: &mut Vec<T>, from: usize, to: usize) -> bool {
     let item = items.remove(from);
     items.insert(to, item);
     true
+}
+
+/// True when a dragged pinned button has been pulled clearly away from the bar perpendicular to its length (#6).
+fn dragged_off_bar(x: i32, y: i32, bar_w: i32, bar_h: i32, vertical: bool, margin: i32) -> bool {
+    if vertical {
+        x < -margin || x > bar_w + margin
+    } else {
+        y < -margin || y > bar_h + margin
+    }
 }
 
 fn button_key(index: i32) -> Option<DragButton> {
@@ -2287,9 +2252,6 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     }
     if x >= l.clock.0 {
         return CLOCK;
-    }
-    if x >= l.power.0 {
-        return power_keys().get(((x - l.power.0) / sc(32)) as usize).copied().unwrap_or(NONE);
     }
     if x >= l.sys.0 {
         let d = x - l.sys.0;
@@ -3801,43 +3763,28 @@ unsafe extern "system" fn snap_proc(_: windows_sys::Win32::UI::Accessibility::HW
     if id != 0 || w.is_null() {
         return;
     }
+    let bar = BAR.load(Relaxed) as HWND;
     drag_watch(ev == 0x000A);
     if ev == 0x000A {
-        // the drag starts: its size, so that the end can tell a move (magnet) from a resize (left alone)
+        // the drag starts: its size, so that the end can tell a move from a resize (left alone)
         let r = frame(w);
         DRAG_SIZE.set((r.right - r.left, r.bottom - r.top));
+        snap::begin_drag(bar, w);
         return;
     }
+    snap::end_watch(bar);
     if IsWindowVisible(w) == 0 || IsZoomed(w) != 0 {
         return;
     }
-    if stick() && !edge_snap(w) {
-        let r = frame(w);
-        if DRAG_SIZE.get() == (r.right - r.left, r.bottom - r.top) {
-            magnet_window(w, r);
-        }
+    let r = frame(w);
+    if DRAG_SIZE.get() != (r.right - r.left, r.bottom - r.top) {
+        return; // user resized the window, do not snap or magnetize
+    }
+    if stick() && !snap::has_zone(w) {
+        magnet_window(w, r);
         return;
     }
-    if GetWindowLongW(w, GWL_STYLE) as u32 & WS_THICKFRAME == 0 {
-        return;
-    }
-    let mut pt: POINT = zeroed();
-    GetCursorPos(&mut pt);
-    let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-    let mut mi: MONITORINFO = zeroed();
-    mi.cbSize = size_of::<MONITORINFO>() as u32;
-    if GetMonitorInfoW(mon, &mut mi) == 0 {
-        return;
-    }
-    let (m, a) = (mi.rcMonitor, mi.rcWork);
-    let half = (a.right - a.left) / 2;
-    if pt.y <= m.top + 1 {
-        ShowWindow(w, SW_MAXIMIZE);
-    } else if pt.x <= m.left + 1 {
-        SetWindowPos(w, null_mut(), a.left, a.top, half, a.bottom - a.top, SWP_NOZORDER | SWP_NOACTIVATE);
-    } else if pt.x >= m.right - 2 {
-        SetWindowPos(w, null_mut(), a.left + half, a.top, half, a.bottom - a.top, SWP_NOZORDER | SWP_NOACTIVATE);
-    }
+    snap::apply_drop(w);
 }
 
 // ---------- window magnet (#133): a dragged window that ends near a screen edge or another window's edge sticks to it ----------
@@ -3863,19 +3810,8 @@ pub(crate) fn set_stick(on: bool) {
     let _ = std::fs::write(stick_file(), if on { "1" } else { "0" });
 }
 
-/// Would the edge snap above take this drop (the pointer on a screen edge)?
-unsafe fn edge_snap(w: HWND) -> bool {
-    let mut pt: POINT = zeroed();
-    GetCursorPos(&mut pt);
-    let mut mi: MONITORINFO = zeroed();
-    mi.cbSize = size_of::<MONITORINFO>() as u32;
-    GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut mi) != 0
-        && GetWindowLongW(w, GWL_STYLE) as u32 & WS_THICKFRAME != 0
-        && (pt.y <= mi.rcMonitor.top + 1 || pt.x <= mi.rcMonitor.left + 1 || pt.x >= mi.rcMonitor.right - 2)
-}
-
 /// The window's visible frame (without the invisible resize borders Windows 10/11 add around it).
-unsafe fn frame(w: HWND) -> RECT {
+pub(crate) unsafe fn frame(w: HWND) -> RECT {
     let mut r: RECT = zeroed();
     if DwmGetWindowAttribute(w, 9, &mut r as *mut _ as *mut _, size_of::<RECT>() as u32) != 0 {
         GetWindowRect(w, &mut r); // DWMWA_EXTENDED_FRAME_BOUNDS failed
@@ -4020,8 +3956,6 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
             });
         }
         SHOWDESK if left => winrust_common::desktop::toggle(),
-        POW_R | POW_S if left => power_click(h),
-        POW_R => restart_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), POW_R)),
         KEYB if left => fly::touch_keyboard(),
         GEAR => bar_settings(),
         TAPP..=-900 => {
@@ -4110,7 +4044,7 @@ unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
         SEARCH | TASKVIEW => l.lead_pos(h).unwrap_or(l.x0) + l.bw / 2,
         CLOCK => (l.clock.0 + l.clock.1) / 2,
         SHOWDESK => l.clock.1 + sc(3),
-        POW_R | POW_S | KEYB => l.power.0 + power_keys().iter().position(|&k| k == h).unwrap_or(0) as i32 * sc(32) + sc(16),
+        KEYB => l.power.0 + power_keys().iter().position(|&k| k == h).unwrap_or(0) as i32 * sc(32) + sc(16),
         LANG => l.sys.0 + sc(21),
         WIFI_I => l.sys.0 + sc(58),
         VOL_I => l.sys.0 + sc(90),
@@ -4199,6 +4133,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             InvalidateRect(hwnd, null(), 0);
         }
         WM_TIMER if wp == 5 => bar_step(hwnd),
+        WM_TIMER if wp == snap::TIMER_ID => snap::tick(hwnd, DRAG_SIZE.get()),
         WIN_START => fly::toggle(fly::Kind::Start),
         ALT_TAB => alt_tab(wp == 1),
         WIN_NUM => win_num(wp),
@@ -4207,6 +4142,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let (x, w) = bar_x_w();
             hist::show(hwnd, x + w / 2);
         }
+        WIN_DOT => emoji::show(hwnd),
+        WIN_SNAP => snap::key_snap(wp),
         0x031D => hist::on_update(hwnd), // WM_CLIPBOARDUPDATE
         NEXT_LANG => next_lang(hwnd, wp == 1),
         TILE_WINDOWS => tile_windows(),
@@ -4221,6 +4158,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         SNIP if wp == 1 && opt(Opt::PrtScRegion) == 0 => screenshot_notice(hwnd),
         SNIP if wp == 2 => clip_notice(hwnd),
+        SNIP if wp == 3 => screenshot_window_notice(hwnd),
         SNIP => clip::start(),
         VOLKEY => {
             if wp == 2 { toggle_mute() } else { add_volume(if wp == 0 { 4 } else { -4 }) }
@@ -4260,8 +4198,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             BUTTON_DRAG.with_borrow_mut(|d| if let Some(d) = d { if (x - d.start_x).abs() >= sc(4) || (y - d.start_y).abs() >= sc(4) { d.moved = true; } });
             let moving = BUTTON_DRAG.with_borrow(|d| d.as_ref().filter(|d| d.moved).map(|d| d.button.clone()));
             if let Some(from) = moving {
-                if let Some(to) = drag_target(hwnd, x, y) { reorder_buttons(from, to); }
-                hide_tip(hwnd);
+                let mut cr: RECT = zeroed();
+                GetClientRect(hwnd, &mut cr);
+                if matches!(from, DragButton::Pin(_)) && dragged_off_bar(x, y, cr.right, cr.bottom, vert(), sc(52)) {
+                    let cx = if vert() { y } else { x };
+                    show_tip(t!("Отпустите, чтобы открепить", "Release to unpin", ja: "離してピン留めを解除", pt: "Solte para desafixar", zh: "松开以取消固定").into(), cx);
+                } else {
+                    if let Some(to) = drag_target(hwnd, x, y) { reorder_buttons(from, to); }
+                    hide_tip(hwnd);
+                }
                 InvalidateRect(hwnd, null(), 0);
                 return 0;
             }
@@ -4324,10 +4269,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let drag = BUTTON_DRAG.take();
             if let Some(drag) = drag {
                 ReleaseCapture();
-                let target = hit(hwnd, (lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
+                let (x, y) = ((lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
+                let target = hit(hwnd, x, y);
                 if drag.moved {
-                    if let Some(to) = drag_target(hwnd, (lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32) { reorder_buttons(drag.button, to); }
-                    save_button_order();
+                    let mut cr: RECT = zeroed();
+                    GetClientRect(hwnd, &mut cr);
+                    let unpinned = match &drag.button {
+                        DragButton::Pin(lnk) if dragged_off_bar(x, y, cr.right, cr.bottom, vert(), sc(52)) => {
+                            let idx = PINS.with_borrow(|pins| pins.iter().position(|p| p.lnk == *lnk));
+                            if let Some(i) = idx {
+                                unpin(i);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        _ => false,
+                    };
+                    hide_tip(hwnd);
+                    if !unpinned {
+                        if let Some(to) = drag_target(hwnd, x, y) { reorder_buttons(drag.button, to); }
+                        save_button_order();
+                    }
                 } else if button_key(target).as_ref() == Some(&drag.button) {
                     click(target, true, false);
                 }
@@ -4889,5 +4852,18 @@ mod monitor_tests {
         // Heavy crowding: both compact and labeled shrink together down to icon_min
         assert_eq!(super::compute_widths(150, 4, 3, 2, 16, 44, 160), (26, 26));
         assert_eq!(super::compute_widths(60, 4, 3, 2, 16, 44, 160), (16, 16));
+    }
+
+    #[test]
+    fn dragged_off_bar_requires_clear_perpendicular_pull() {
+        // Horizontal bar (1920x48), margin 52
+        assert!(!super::dragged_off_bar(500, 20, 1920, 48, false, 52));
+        assert!(!super::dragged_off_bar(500, -40, 1920, 48, false, 52)); // slight jitter stays pinned
+        assert!(super::dragged_off_bar(500, -60, 1920, 48, false, 52));  // pulled up off bottom bar
+        assert!(super::dragged_off_bar(500, 110, 1920, 48, false, 52));  // pulled down off top bar
+        // Vertical bar (56x1080), margin 52
+        assert!(!super::dragged_off_bar(28, 300, 56, 1080, true, 52));
+        assert!(super::dragged_off_bar(120, 300, 56, 1080, true, 52));   // pulled right off left bar
+        assert!(super::dragged_off_bar(-60, 300, 56, 1080, true, 52));   // pulled left off right bar
     }
 }

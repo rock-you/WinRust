@@ -90,6 +90,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 }
             }
             let snip_key = !EXPLORER_UP.load(Relaxed) && k.vkCode == VK_SNAPSHOT as u32;
+            let alt_snip = snip_key && held(VK_MENU) && !held(VK_LWIN) && !held(VK_RWIN);
             let win_shift_s = k.vkCode == b'S' as u32 && down0 && (held(VK_LWIN) || held(VK_RWIN)) && held(VK_SHIFT);
             if snip_key || win_shift_s {
                 if down0 {
@@ -99,7 +100,8 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                         keybd_event(0xE8, 0, 0, 0);
                         keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
                     }
-                    PostMessageW(BAR.load(Relaxed) as HWND, SNIP, snip_key as usize, 0); // wp 1: PrtSc, 0: Win+Shift+S
+                    let wp = if alt_snip { 3 } else { snip_key as usize }; // wp 3: Alt+PrtSc, 1: PrtSc, 0: Win+Shift+S
+                    PostMessageW(BAR.load(Relaxed) as HWND, SNIP, wp, 0);
                 }
                 return 1;
             }
@@ -158,6 +160,33 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                     keybd_event(0xE8, 0, 0, 0); // a key between Win down and up: no Start menu on release
                     keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
                     PostMessageW(BAR.load(Relaxed) as HWND, WIN_V, 0, 0);
+                }
+                return 1;
+            }
+            // Win+. / Win+;: emoji & symbol panel is Explorer's; without it, ours (#65)
+            if !EXPLORER_UP.load(Relaxed) && matches!(k.vkCode, 0xBE | 0xBA) && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
+                if down0 {
+                    WIN_ALONE.store(false, Relaxed);
+                    keybd_event(0xE8, 0, 0, 0);
+                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                    PostMessageW(BAR.load(Relaxed) as HWND, WIN_DOT, 0, 0);
+                }
+                return 1;
+            }
+            // Win+Left/Right/Up/Down: keyboard window snapping without Explorer
+            let arrow = match k.vkCode as u16 {
+                VK_LEFT => Some(0usize),
+                VK_RIGHT => Some(1),
+                VK_UP => Some(2),
+                VK_DOWN => Some(3),
+                _ => None,
+            };
+            if !EXPLORER_UP.load(Relaxed) && arrow.is_some() && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
+                if down0 {
+                    WIN_ALONE.store(false, Relaxed);
+                    keybd_event(0xE8, 0, 0, 0);
+                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                    PostMessageW(BAR.load(Relaxed) as HWND, WIN_SNAP, arrow.unwrap(), 0);
                 }
                 return 1;
             }

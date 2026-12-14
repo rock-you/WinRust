@@ -1,25 +1,82 @@
 //! topbar: shot (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
+/// Clamps a window rectangle to the virtual screen bounds and returns `(x, y, w, h)` if non-empty.
+fn clamp_rect(r: RECT, bounds: RECT) -> Option<(i32, i32, i32, i32)> {
+    let left = r.left.max(bounds.left);
+    let top = r.top.max(bounds.top);
+    let right = r.right.min(bounds.right);
+    let bottom = r.bottom.min(bounds.bottom);
+    let (w, h) = (right - left, bottom - top);
+    (w > 0 && h > 0).then_some((left, top, w, h))
+}
+
+unsafe fn capture_rect(x: i32, y: i32, w: i32, h: i32) -> Option<String> {
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let scr = GetDC(null_mut());
+    if scr.is_null() {
+        return None;
+    }
+    let mem = CreateCompatibleDC(scr);
+    if mem.is_null() {
+        ReleaseDC(null_mut(), scr);
+        return None;
+    }
+    let bmp = CreateCompatibleBitmap(scr, w, h);
+    if bmp.is_null() {
+        DeleteDC(mem);
+        ReleaseDC(null_mut(), scr);
+        return None;
+    }
+    let old = SelectObject(mem, bmp);
+    let ok = BitBlt(mem, 0, 0, w, h, scr, x, y, SRCCOPY | 0x4000_0000) != 0; // CAPTUREBLT: layered windows too
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    ReleaseDC(null_mut(), scr);
+    if !ok {
+        DeleteObject(bmp);
+        return None;
+    }
+    save_bitmap(bmp)
+}
+
 /// PrtSc without explorer: the whole desktop (all monitors) to the clipboard and to Pictures\Screenshots\<date time>.png.
 /// The system's own capture overlay (ms-screenclip:) does not come up without explorer as the shell. Returns the file name.
 /// `topbar --shot` does the same from a command line.
 pub(crate) unsafe fn screenshot() -> Option<String> {
     let prev = windows_sys::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(-4isize as _); // real pixels of every monitor (#77)
     let (x, y, w, h) = (GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79)); // virtual screen
-    if w <= 0 || h <= 0 {
-        windows_sys::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(prev);
-        return None;
-    }
-    let (scr, mem) = (GetDC(null_mut()), CreateCompatibleDC(GetDC(null_mut())));
-    let bmp = CreateCompatibleBitmap(scr, w, h);
-    let old = SelectObject(mem, bmp);
-    BitBlt(mem, 0, 0, w, h, scr, x, y, SRCCOPY | 0x4000_0000); // CAPTUREBLT: layered windows (the wallpaper, overlays) too
-    SelectObject(mem, old);
-    DeleteDC(mem);
-    ReleaseDC(null_mut(), scr);
+    let res = capture_rect(x, y, w, h);
     windows_sys::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(prev);
-    save_bitmap(bmp)
+    res
+}
+
+/// Alt+PrtSc without explorer: captures the active foreground window using its DWM extended frame bounds
+/// (excluding invisible drop-shadow borders), clamped to the virtual screen. Falls back to full-screen capture
+/// if there is no suitable foreground window.
+pub(crate) unsafe fn screenshot_window() -> Option<String> {
+    let fg = GetForegroundWindow();
+    if fg.is_null() || fg == BAR.load(Relaxed) as HWND || IsIconic(fg) != 0 {
+        return screenshot();
+    }
+    let prev = windows_sys::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(-4isize as _);
+    let (vx, vy, vw, vh) = (GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79));
+    let bounds = RECT { left: vx, top: vy, right: vx + vw, bottom: vy + vh };
+    let mut r: RECT = zeroed();
+    if DwmGetWindowAttribute(fg, 9, &mut r as *mut _ as *mut _, size_of::<RECT>() as u32) != 0 {
+        if GetWindowRect(fg, &mut r) == 0 {
+            windows_sys::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(prev);
+            return screenshot();
+        }
+    }
+    let res = match clamp_rect(r, bounds) {
+        Some((x, y, w, h)) => capture_rect(x, y, w, h),
+        None => capture_rect(vx, vy, vw, vh),
+    };
+    windows_sys::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(prev);
+    res
 }
 
 /// Saves a screen bitmap as Pictures\Screenshots\Screenshot <date time>.png and puts it on the clipboard (which then owns it).
@@ -42,10 +99,16 @@ pub(crate) unsafe fn save_bitmap(bmp: HBITMAP) -> Option<String> {
         GdipDisposeImage(gb as *mut GpImage);
     }
     let mut clip = false;
-    if OpenClipboard(null_mut()) != 0 {
-        EmptyClipboard();
-        clip = !SetClipboardData(2, bmp as _).is_null(); // CF_BITMAP: the clipboard owns the bitmap from here on
-        CloseClipboard();
+    for attempt in 0..4 {
+        if OpenClipboard(null_mut()) != 0 {
+            EmptyClipboard();
+            clip = !SetClipboardData(2, bmp as _).is_null(); // CF_BITMAP: the clipboard owns the bitmap from here on
+            CloseClipboard();
+            break;
+        }
+        if attempt < 3 {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
     }
     if !clip {
         DeleteObject(bmp);
@@ -70,4 +133,28 @@ pub(crate) unsafe fn screenshot_notice(bar: HWND) {
     KillTimer(bar, 2);
     show_tip(msg, GetSystemMetrics(SM_CXSCREEN) / 2);
     SetTimer(bar, 6, 2500, None); // timer 6 hides the tip
+}
+
+/// Alt+PrtSc pressed: capture the foreground window and show the same confirmation toast.
+pub(crate) unsafe fn screenshot_window_notice(bar: HWND) {
+    let msg = match screenshot_window() {
+        Some(n) => tf!("Скриншот окна сохранён: {n}\nи скопирован в буфер обмена", "Window screenshot saved: {n}\nand copied to the clipboard", ja: "ウィンドウのスクリーンショットを保存しました: {n}\nクリップボードにもコピーしました", pt: "Captura da janela salva: {n}\ne copiada para a área de transferência", zh: "窗口截图已保存：{n}\n并已复制到剪贴板"),
+        None => t!("Не удалось сделать скриншот", "Could not take a screenshot", ja: "スクリーンショットを撮影できませんでした", pt: "Não foi possível capturar a tela", zh: "无法截图").to_string(),
+    };
+    KillTimer(bar, 2);
+    show_tip(msg, GetSystemMetrics(SM_CXSCREEN) / 2);
+    SetTimer(bar, 6, 2500, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_rect_clips_to_virtual_screen_and_rejects_empty() {
+        let bounds = RECT { left: -1920, top: 0, right: 1920, bottom: 1080 };
+        assert_eq!(clamp_rect(RECT { left: -100, top: -20, right: 500, bottom: 400 }, bounds), Some((-100, 0, 600, 400)));
+        assert_eq!(clamp_rect(RECT { left: 2000, top: 0, right: 2400, bottom: 400 }, bounds), None);
+        assert_eq!(clamp_rect(RECT { left: 100, top: 100, right: 100, bottom: 200 }, bounds), None);
+    }
 }

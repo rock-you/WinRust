@@ -23,6 +23,7 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 struct St {
     orig: HBITMAP,
     dim: HBITMAP,
+    font: HFONT,
     w: i32,
     h: i32,
     from: Option<(i32, i32)>,
@@ -36,6 +37,26 @@ thread_local! {
 /// The rectangle between two corners, whichever way it was dragged.
 fn rect(a: (i32, i32), b: (i32, i32)) -> RECT {
     RECT { left: a.0.min(b.0), top: a.1.min(b.1), right: a.0.max(b.0), bottom: a.1.max(b.1) }
+}
+
+/// Places the live "W × H" dimension pill just above the selection when there is room,
+/// otherwise inside its top-left corner, clamped inside the screen `(sw, sh)`.
+fn badge_rect(sel: RECT, sw: i32, sh: i32, bw: i32, bh: i32) -> RECT {
+    let gap = 6;
+    let top = if sel.top >= bh + gap { sel.top - bh - gap } else { (sel.top + gap).min((sh - bh).max(0)) };
+    let left = sel.left.clamp(0, (sw - bw).max(0));
+    RECT { left, top, right: left + bw, bottom: top + bh }
+}
+
+/// Bounding box of the selection frame plus its dimension badge, used for clean invalidation.
+fn dirty_bounds(r: RECT, sw: i32, sh: i32) -> RECT {
+    let b = badge_rect(r, sw, sh, 160, 32);
+    RECT {
+        left: (r.left - 3).min(b.left - 2),
+        top: (r.top - 3).min(b.top - 2),
+        right: (r.right + 3).max(b.right + 2),
+        bottom: (r.bottom + 3).max(b.bottom + 2),
+    }
 }
 
 fn sel() -> Option<RECT> {
@@ -75,7 +96,8 @@ unsafe fn run() {
     }
     DeleteObject(black);
     ReleaseDC(null_mut(), scr);
-    ST.set(Some(St { orig, dim, w, h, from: None, to: (0, 0) }));
+    let font = CreateFontW(-14, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, super::wide("Segoe UI").as_ptr());
+    ST.set(Some(St { orig, dim, font, w, h, from: None, to: (0, 0) }));
 
     let (cls, hi) = (super::wide("WinRustClip"), GetModuleHandleW(null()));
     let mut wc: WNDCLASSW = std::mem::zeroed();
@@ -93,6 +115,9 @@ unsafe fn run() {
             DispatchMessageW(&m);
         }
     }
+    if !font.is_null() {
+        DeleteObject(font as _);
+    }
     DeleteObject(orig);
     DeleteObject(dim);
     ST.set(None);
@@ -107,7 +132,7 @@ unsafe fn paint(hw: HWND) {
     let old_back = SelectObject(hdc, back);
     SetWindowOrgEx(hdc, p.left, p.top, null_mut());
     let mem = CreateCompatibleDC(hdc);
-    let (dim, orig) = ST.with_borrow(|s| s.as_ref().map(|s| (s.dim, s.orig))).unwrap_or((null_mut(), null_mut()));
+    let (dim, orig, font, sw, sh) = ST.with_borrow(|s| s.as_ref().map(|s| (s.dim, s.orig, s.font, s.w, s.h))).unwrap_or((null_mut(), null_mut(), null_mut(), 0, 0));
     let old = SelectObject(mem, dim);
     BitBlt(hdc, p.left, p.top, p.right - p.left, p.bottom - p.top, mem, p.left, p.top, SRCCOPY);
     if let Some(r) = sel() {
@@ -118,6 +143,27 @@ unsafe fn paint(hw: HWND) {
             BitBlt(hdc, l, t, rr - l, b - t, mem, l, t, SRCCOPY);
         }
         FrameRect(hdc, &RECT { left: r.left - 1, top: r.top - 1, right: r.right + 1, bottom: r.bottom + 1 }, GetStockObject(WHITE_BRUSH) as HBRUSH);
+        let (rw, rh) = (r.right - r.left, r.bottom - r.top);
+        if rw > 0 && rh > 0 {
+            let label = format!("{rw} × {rh}");
+            let mut wide: Vec<u16> = label.encode_utf16().collect();
+            let old_f = if !font.is_null() { SelectObject(hdc, font as _) } else { null_mut() };
+            let mut sz: SIZE = std::mem::zeroed();
+            GetTextExtentPoint32W(hdc, wide.as_ptr(), wide.len() as i32, &mut sz);
+            let mut br = badge_rect(r, sw, sh, (sz.cx + 16).min(156), (sz.cy + 8).min(30));
+            let bg = CreateSolidBrush(0x001E_1A1A);
+            let border = CreateSolidBrush(0x0080_8080);
+            FillRect(hdc, &br, bg);
+            FrameRect(hdc, &br, border);
+            DeleteObject(bg);
+            DeleteObject(border);
+            SetBkMode(hdc, TRANSPARENT as i32);
+            SetTextColor(hdc, 0x00FF_FFFF);
+            DrawTextW(hdc, wide.as_mut_ptr(), wide.len() as i32, &mut br, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            if !old_f.is_null() {
+                SelectObject(hdc, old_f);
+            }
+        }
     }
     SelectObject(mem, old);
     DeleteDC(mem);
@@ -128,15 +174,16 @@ unsafe fn paint(hw: HWND) {
     EndPaint(hw, &ps);
 }
 
-/// Repaint what the selection covered before and covers now.
+/// Repaint what the selection and its dimension badge covered before and cover now.
 unsafe fn dirty(hw: HWND, before: Option<RECT>) {
     let now = sel();
-    let r = match (before, now) {
+    let (sw, sh) = ST.with_borrow(|s| s.as_ref().map(|s| (s.w, s.h))).unwrap_or((0, 0));
+    let r = match (before.map(|b| dirty_bounds(b, sw, sh)), now.map(|n| dirty_bounds(n, sw, sh))) {
         (Some(a), Some(b)) => RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) },
         (Some(a), None) | (None, Some(a)) => a,
         _ => return,
     };
-    InvalidateRect(hw, &RECT { left: r.left - 3, top: r.top - 3, right: r.right + 3, bottom: r.bottom + 3 }, 0);
+    InvalidateRect(hw, &r, 0);
 }
 
 /// Cuts the selected region out of the desktop copy and hands it on.
@@ -221,5 +268,21 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             0
         }
         _ => DefWindowProcW(hw, msg, wp, lp),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn badge_stays_above_selection_when_room_and_inside_near_top_edge() {
+        let above = badge_rect(RECT { left: 100, top: 80, right: 400, bottom: 300 }, 1920, 1080, 90, 24);
+        assert_eq!((above.left, above.top, above.right, above.bottom), (100, 50, 190, 74));
+
+        let near_top = badge_rect(RECT { left: 1880, top: 10, right: 1920, bottom: 200 }, 1920, 1080, 90, 24);
+        assert_eq!(near_top.left, 1830);
+        assert_eq!(near_top.top, 16);
+        assert!(near_top.right <= 1920 && near_top.bottom <= 1080);
     }
 }

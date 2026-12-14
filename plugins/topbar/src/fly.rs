@@ -1,4 +1,4 @@
-// Own flyouts instead of the stock Windows ones: Start (search + all apps + power), Wi-Fi, volume, battery
+// Own flyouts instead of the stock Windows ones: Start (search + all apps + lock/sleep), Wi-Fi, volume, battery
 // (+ brightness), calendar. One popup window; what it shows depends on `Kind`.
 use super::*;
 use std::sync::Mutex;
@@ -37,7 +37,7 @@ enum Act {
     NoteOpen(u32), // read it in full (#339)
     NoteClear,
     App(usize), // index into the filtered list
-    Power(u8),  // 0 lock, 1 sleep, 2 restart, 3 shut down
+    Power(u8),  // 0 lock, 1 sleep (restart and shut down were removed)
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
     Store,      // the mod store banner, always at the top of Start
@@ -148,7 +148,6 @@ thread_local! {
     static OVER: Cell<Option<Act>> = const { Cell::new(None) };
     static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider
     static MENU_X: Cell<i32> = const { Cell::new(0) };
-    static CONFIRM: Cell<i32> = const { Cell::new(-1) };
     static FIN: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // where the open flyout rests
     static T0: Cell<u64> = const { Cell::new(0) }; // when it started opening
     static JUST: RefCell<(String, u64)> = const { RefCell::new((String::new(), 0)) }; // the app pinned last and when: its row pulses
@@ -980,7 +979,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             if crate::opt(crate::Opt::NoStore) == 0 {
                 v.push((r(20, 66, w - 20, 118), Act::Store));
             }
-            v.extend((0..4u8).map(|i| (r(w - 16 - 4 * 44 + 44 * i as i32, h - 52, w - 16 - 4 * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(i))));
+            v.extend((0..2u8).map(|i| (r(w - 16 - 2 * 44 + 44 * i as i32, h - 52, w - 16 - 2 * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(i))));
             v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); // inside the search field, at its right end
             v
         }
@@ -1276,7 +1275,6 @@ pub fn toggle(k: Kind) {
         SEL.set(0);
         PASS.set(None);
         NOTE.set(String::new());
-        CONFIRM.set(-1);
         OVER.set(None);
         let mut t: SYSTEMTIME = zeroed();
         GetLocalTime(&mut t);
@@ -1573,25 +1571,12 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             }
         }
         Act::Power(p) => {
-            if p >= 2 && CONFIRM.get() != p as i32 {
-                CONFIRM.set(p as i32); // first click only arms it
-                return;
-            }
             close();
-            match p {
-                0 => {
-                    let _ = Command::new(winrust_common::sys_exe("rundll32.exe")).args(["user32.dll,LockWorkStation"]).creation_flags(NO_WINDOW).spawn();
-                }
-                1 => {
-                    // on its own thread: the call returns only after wake-up
-                    std::thread::spawn(|| sleep_now());
-                }
-                2 => {
-                    let _ = Command::new(winrust_common::sys_exe("shutdown")).args(["/r", "/t", "0"]).creation_flags(NO_WINDOW).spawn();
-                }
-                _ => {
-                    let _ = Command::new(winrust_common::sys_exe("shutdown")).args(["/s", "/t", "0"]).creation_flags(NO_WINDOW).spawn();
-                }
+            if p == 0 {
+                let _ = Command::new(winrust_common::sys_exe("rundll32.exe")).args(["user32.dll,LockWorkStation"]).creation_flags(NO_WINDOW).spawn();
+            } else {
+                // on its own thread: the call returns only after wake-up
+                std::thread::spawn(|| sleep_now());
             }
         }
     }
@@ -2199,22 +2184,16 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         SelectObject(dc, f_txt);
                     }
                     Act::Power(p) => {
-                        let armed = CONFIRM.get() == p as i32;
-                        glow(dc, rc.top * 4096 + rc.left + 1_000_000, armed || hot(*a), *rc, pal().bg, if armed { BAD } else { pal().hover }, sc(8));
+                        glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(*a), *rc, pal().bg, pal().hover, sc(8));
                         SelectObject(dc, f_glyph);
-                        text(dc, ["\u{E72E}", "\u{E708}", "\u{E777}", "\u{E7E8}"][p as usize], *rc, pal().text, DT_CENTER);
+                        text(dc, ["\u{E72E}", "\u{E708}"][(p as usize).min(1)], *rc, pal().text, DT_CENTER);
                     }
                     _ => {}
                 }
             }
             SelectObject(dc, f_small);
             let note = NOTE.with_borrow(|n| n.clone());
-            let hint = match CONFIRM.get() {
-                2 => t!("Нажмите ещё раз для перезагрузки", "Click again to restart", ja: "もう一度クリックで再起動", pt: "Clique de novo para reiniciar", zh: "再次点击以重启").to_string(),
-                3 => t!("Нажмите ещё раз для выключения", "Click again to shut down", ja: "もう一度クリックでシャットダウン", pt: "Clique de novo para desligar", zh: "再次点击以关机").to_string(),
-                _ if !note.is_empty() => note,
-                _ => std::env::var("USERNAME").unwrap_or_default(),
-            };
+            let hint = if !note.is_empty() { note } else { std::env::var("USERNAME").unwrap_or_default() };
             text(dc, &hint, r(24, h - 52, w - 200, h - 12), pal().dim, DT_LEFT);
         }
     }
@@ -2324,12 +2303,6 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_RBUTTONUP => {
             match (k, act_at(k, x, y)) {
                 (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
-                (Kind::Start, Some((_, Act::Power(2)))) => {
-                    let mut at = POINT { x, y };
-                    ClientToScreen(hw, &mut at);
-                    crate::restart_menu(if vert() { at.y } else { at.x });
-                    return 0;
-                }
                 (Kind::Wifi, Some((_, Act::Net(_) | Act::NetOff))) if PASS.with_borrow(|p| p.is_none()) => {
                     let i = if let Some((_, Act::Net(i))) = act_at(k, x, y) { i } else { NETS.with_borrow(|n| n.iter().position(|n| n.connected)).unwrap_or(0) };
                     if let Some(ssid) = NETS.with_borrow(|n| n.get(i).map(|n| n.ssid.clone())) {

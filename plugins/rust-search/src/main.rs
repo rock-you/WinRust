@@ -3,6 +3,7 @@
 // With a server running, `rs <term>` answers in milliseconds; without one it scans the volume itself.
 // rs --install / --uninstall   (admin) run the server at every boot as a SYSTEM scheduled task.
 use std::{
+    collections::BinaryHeap,
     env,
     fs::{self, File},
     io::{self, BufWriter, Read, Write},
@@ -107,24 +108,47 @@ impl Index {
         self.ents.get(rec as usize).filter(|e| e.len > 0).map(|e| (e.parent, self.name(e)))
     }
 
-    /// `f(record number, name)` over every live entry, split across all cores; results keep record order.
-    fn par_filter_map<T: Send>(&self, f: impl Fn(u32, &str) -> Option<T> + Sync) -> Vec<T> {
+    /// A hit outside its chunk's best CAND cannot be in the global best CAND either.
+    /// Count every match, but keep only a bounded heap per worker even for a one-letter query.
+    fn candidates(&self, terms: &[String]) -> (Vec<Hit>, usize) {
+        let ascii_terms = terms.iter().all(|t| t.is_ascii());
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
         let chunk = self.ents.len().div_ceil(threads).max(1);
         std::thread::scope(|s| {
-            let f = &f;
             let jobs: Vec<_> = self
                 .ents
                 .chunks(chunk)
                 .enumerate()
                 .map(|(ci, c)| {
                     s.spawn(move || {
-                        let live = c.iter().enumerate().filter(|(_, e)| e.len > 0);
-                        live.filter_map(|(i, e)| f((ci * chunk + i) as u32, self.name(e))).collect::<Vec<T>>()
+                        let mut best = BinaryHeap::new();
+                        let mut total = 0;
+                        for (i, e) in c.iter().enumerate().filter(|(_, e)| e.len > 0) {
+                            let rec = (ci * chunk + i) as u32;
+                            let Some(hit) = name_hit(self.name(e), rec, terms, ascii_terms) else { continue };
+                            total += 1;
+                            if best.len() < CAND {
+                                best.push(hit);
+                            } else if hit < *best.peek().unwrap() {
+                                *best.peek_mut().unwrap() = hit;
+                            }
+                        }
+                        (best, total)
                     })
                 })
                 .collect();
-            jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+            let mut hits = Vec::new();
+            let mut total = 0;
+            for job in jobs {
+                let (best, count) = job.join().unwrap();
+                hits.extend(best);
+                total += count;
+            }
+            if hits.len() > CAND {
+                hits.select_nth_unstable(CAND - 1);
+                hits.truncate(CAND);
+            }
+            (hits, total)
         })
     }
 
@@ -406,73 +430,66 @@ fn full_path(idx: &Index, drive: char, mut rec: u32) -> String {
     format!("{drive}:\\{}", parts.join("\\"))
 }
 
-/// Case-insensitive `name.contains(t)` for an already-lowercase `t`. Names are scanned millions of times
-/// per query, so the ASCII case (nearly all names) must not allocate.
-fn contains_ci(name: &str, t: &str) -> bool {
-    if name.is_ascii() && t.is_ascii() {
-        let (h, n) = (name.as_bytes(), t.as_bytes());
-        if n.is_empty() {
-            return true;
-        }
-        if n.len() > h.len() {
-            return false;
-        }
-        // hand-rolled: the first-byte test rejects almost every position without a call
-        'at: for i in 0..=h.len() - n.len() {
-            if h[i].to_ascii_lowercase() != n[0] {
-                continue;
-            }
-            for j in 1..n.len() {
-                if h[i + j].to_ascii_lowercase() != n[j] {
-                    continue 'at;
-                }
-            }
-            return true;
-        }
-        false
-    } else {
-        name.to_lowercase().contains(t)
+/// Case-insensitive ASCII match for an already-lowercase term.
+fn contains_ascii_ci(name: &str, t: &str) -> bool {
+    let (h, n) = (name.as_bytes(), t.as_bytes());
+    if n.is_empty() {
+        return true;
     }
+    if n.len() > h.len() {
+        return false;
+    }
+    // The first-byte test rejects almost every position without a call.
+    'at: for i in 0..=h.len() - n.len() {
+        if h[i].to_ascii_lowercase() != n[0] {
+            continue;
+        }
+        for j in 1..n.len() {
+            if h[i + j].to_ascii_lowercase() != n[j] {
+                continue 'at;
+            }
+        }
+        return true;
+    }
+    false
 }
 
-/// Ranked paths (exact name, then name starts with first term, then the rest; shorter names first) and total hit count.
-fn query(idx: &Index, drive: char, terms: &[String]) -> (Vec<String>, usize) {
-    // Shortcuts (.lnk) are candidates first: Start Menu entries are how apps get found, and a plain
-    // name-length cut could drop "Google Chrome.lnk" behind hundreds of chrome_*.pak files.
-    let mut hits: Vec<(u8, u8, usize, u32)> = idx.par_filter_map(|rec, n| {
-        if !terms.iter().all(|t| contains_ci(n, t)) {
+const CAND: usize = 1000;
+// Prefer shortcuts and executables, then exact/prefix matches, shorter names and lower record numbers.
+type Hit = (bool, u8, usize, u32);
+
+fn name_hit(name: &str, rec: u32, terms: &[String], ascii_terms: bool) -> Option<Hit> {
+    let lower;
+    let n = if name.is_ascii() {
+        if !ascii_terms || !terms.iter().all(|t| contains_ascii_ci(name, t)) {
             return None;
         }
-        let n = n.to_lowercase(); // only for the few hits
-        let rank = if n == terms[0] { 0 } else if n.starts_with(&terms[0]) { 1 } else { 2 };
-        Some((!(n.ends_with(".lnk") || n.ends_with(".exe")) as u8, rank, n.len(), rec))
-    });
-    let total = hits.len();
-    // shortcut: ties beyond the best CAND candidates are cut in arbitrary order; raise CAND if that ever shows.
-    const CAND: usize = 1000;
-    if hits.len() > CAND {
-        hits.select_nth_unstable(CAND - 1);
-        hits.truncate(CAND);
-    }
-    // Order: Start Menu apps, other shortcuts (.lnk), .exe files, everything else; inside a tier by name match rank;
-    // ties: OS component stores (WinSxS, WindowsApps) last, then shorter paths first.
-    let mut paths: Vec<(u8, u8, u8, usize, String)> = hits
-        .into_iter()
-        .map(|(_, rank, _, f)| {
-            let p = full_path(idx, drive, f);
-            let l = p.to_lowercase();
-            let tier = if l.ends_with(".lnk") { if l.contains(START_MENU) { 0 } else { 1 } } else if l.ends_with(".exe") { 2 } else { 3 };
-            let junk = JUNK.iter().any(|j| l.contains(j)) as u8;
-            (tier, rank, junk, p.len(), p)
-        })
-        .collect();
-    paths.sort_unstable();
-    (paths.into_iter().take(SHOW).map(|t| t.4).collect(), total)
+        name
+    } else {
+        lower = name.to_lowercase();
+        if !terms.iter().all(|t| lower.contains(t)) {
+            return None;
+        }
+        &lower
+    };
+    let first = &terms[0];
+    let prefix = n.get(..first.len()).is_some_and(|s| s.eq_ignore_ascii_case(first));
+    let rank = if !prefix { 2 } else if n.len() == first.len() { 0 } else { 1 };
+    let app = n.as_bytes().last_chunk::<4>().is_some_and(|ext| ext.eq_ignore_ascii_case(b".lnk") || ext.eq_ignore_ascii_case(b".exe"));
+    Some((!app, rank, n.len(), rec))
 }
 
-const START_MENU: &str = "\\start menu\\programs\\";
-
-const JUNK: [&str; 2] = ["\\winsxs\\", "\\windowsapps\\"];
+fn query(idx: &Index, drive: char, terms: &[String]) -> (Vec<String>, usize) {
+    if terms.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let (hits, total) = idx.candidates(terms);
+    let mut paths: Vec<_> = hits.into_iter().map(|(_, _, _, rec)| full_path(idx, drive, rec)).collect();
+    // Use the client's ranking before cutting to SHOW: it cannot recover a discarded app.
+    winrust_common::search::sort_paths(&mut paths, &terms.join(" "));
+    paths.truncate(SHOW);
+    (paths, total)
+}
 
 fn render(idx: &Index, drive: char, terms: &[String]) -> String {
     let (paths, total) = query(idx, drive, terms);
@@ -808,11 +825,66 @@ mod tests {
     }
 
     #[test]
-    fn contains_ci_handles_ascii_and_unicode() {
-        assert!(contains_ci("Report Final.TXT", "final"));
-        assert!(!contains_ci("abc", "abcd"));
-        assert!(contains_ci("ÄPFEL.txt", "äpfel")); // non-ASCII falls back to to_lowercase
-        assert!(contains_ci("anything", ""));
+    fn contains_ascii_ci_handles_case_and_length() {
+        assert!(contains_ascii_ci("Report Final.TXT", "final"));
+        assert!(!contains_ascii_ci("abc", "abcd"));
+        assert!(contains_ascii_ci("anything", ""));
+    }
+
+    #[test]
+    fn bounded_candidates_match_a_full_sort() {
+        let mut idx = Index::new();
+        let mut expected = Vec::new();
+        for i in 1..=24_000u32 {
+            let name = match i % 101 {
+                0 => "Tool.EXE",
+                1 => "My Tool.LNK",
+                2 => "tool",
+                3 => "工具 TOOL.txt",
+                4 => "unrelated",
+                _ => "Tool README.md",
+            };
+            idx.insert(i as u64, 0, name);
+            let n = name.to_lowercase();
+            if n.contains("tool") {
+                let rank = if n == "tool" { 0 } else if n.starts_with("tool") { 1 } else { 2 };
+                expected.push((!(n.ends_with(".lnk") || n.ends_with(".exe")), rank, n.len(), i));
+            }
+        }
+        let (mut hits, total) = idx.candidates(&split_terms("Tool"));
+        assert_eq!(total, expected.len());
+        expected.sort_unstable();
+        hits.sort_unstable();
+        assert_eq!(hits, &expected[..CAND]);
+    }
+
+    #[test]
+    fn recent_shortcuts_do_not_push_apps_out_of_the_reply() {
+        let mut idx = Index::new();
+        idx.insert(1, 0, "Windows");
+        idx.insert(2, 1, "Recent");
+        for i in 0..SHOW as u64 {
+            idx.insert(i + 3, 2, &format!("Code {i}.lnk"));
+        }
+        idx.insert(1001, 0, "Code.EXE");
+        let reply = render(&idx, 'C', &split_terms("CODE"));
+        assert_eq!(reply.lines().next(), Some(r"C:\Code.EXE"));
+        assert_eq!(reply.lines().count(), SHOW + 1);
+        assert!(reply.ends_with("... 1 more\n"));
+    }
+
+    #[test]
+    fn mixed_terms_match_the_lowercased_name_and_keep_original_spelling() {
+        let mut idx = Index::new();
+        idx.insert(1, 0, "报告 ÄPFEL.TXT");
+        idx.insert(2, 0, "Äpfel.txt");
+        idx.insert(3, 0, "报告.txt");
+        idx.insert(4, 0, "REPORT.TXT");
+        idx.insert(5, 0, "Kelvin.exe");
+        let (paths, total) = query(&idx, 'D', &split_terms("  TXT  报告 Äpfel "));
+        assert_eq!(total, 1);
+        assert_eq!(paths, [r"D:\报告 ÄPFEL.TXT"]);
+        assert_eq!(query(&idx, 'D', &split_terms("kelvin")).1, 1);
     }
 
     // cargo test --release -- --ignored --nocapture
@@ -820,12 +892,23 @@ mod tests {
     #[ignore]
     fn bench_query_over_1_5m_names() {
         let mut idx = Index::new();
-        for i in 1..1_500_000u64 {
-            idx.insert(i, 5, &format!("Some_File_Name_{i}.dat"));
+        for i in 1..=1_500_000u64 {
+            let prefix = if i % 100 == 0 { "报告" } else { "Some" };
+            idx.insert(i, 0, &format!("{prefix}_File_Name_{i}.dat"));
         }
-        let t = std::time::Instant::now();
-        let (_, total) = query(&idx, 'C', &["name_77".into()]);
-        eprintln!("query over {} names: {:?}, {total} hits", idx.len(), t.elapsed());
+        for q in ["name_77", "报告", "file 报告", "dat"] {
+            let terms = split_terms(q);
+            let (_, total) = query(&idx, 'C', &terms);
+            let mut times = [Duration::ZERO; 9];
+            for elapsed in &mut times {
+                let t = Instant::now();
+                let (_, hits) = query(&idx, 'C', &terms);
+                *elapsed = t.elapsed();
+                assert_eq!(hits, total);
+            }
+            times.sort_unstable();
+            eprintln!("{q:?} over {} names: median {:?}, {total} hits", idx.len(), times[times.len() / 2]);
+        }
     }
 
     #[test]

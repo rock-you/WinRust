@@ -98,6 +98,7 @@ pub enum Act {
     EndTask,
     EndTree,
     Efficiency,
+    TrimMemory,
     Suspend(bool),
     Prio(u32),
     Affinity(bool),
@@ -709,9 +710,12 @@ impl App {
     }
 
     pub fn tick(&self) {
+        let vis = !self.hidden();
         {
             let ui = self.ui.borrow();
-            self.data.borrow_mut().want_gpu_temp = ui.page == Page::Performance && matches!(ui.perf_sel, PerfKind::Gpu(_));
+            let mut d = self.data.borrow_mut();
+            d.visible = vis;
+            d.want_gpu_temp = vis && ui.page == Page::Performance && matches!(ui.perf_sel, PerfKind::Gpu(_));
         }
         let mut notes = self.data.borrow_mut().refresh();
         notes.extend(crate::boost::take_done()); // фоновые действия страницы «Ускорение»
@@ -821,6 +825,7 @@ impl App {
                     MI::Item(t!("Снять задачу", "End task", ja: "タスクの終了", pt: "Finalizar tarefa", zh: "结束任务"), Act::EndTask),
                     MI::Item(t!("Завершить дерево процессов", "End process tree", ja: "プロセス ツリーの終了", pt: "Finalizar árvore de processos", zh: "结束进程树"), Act::EndTree),
                     MI::Item(t!("Режим эффективности", "Efficiency mode", ja: "効率モード", pt: "Modo de eficiência", zh: "能效模式"), Act::Efficiency),
+                    MI::Item(t!("Очистить рабочий набор (память)", "Trim working set (memory)", ja: "ワーキング セットを整理 (メモリ)", pt: "Reduzir conjunto de trabalho (memória)", zh: "整理内存工作集"), Act::TrimMemory),
                     MI::Item(t!("Приостановить", "Suspend", ja: "中断", pt: "Suspender", zh: "挂起"), Act::Suspend(true)),
                     MI::Item(t!("Возобновить", "Resume", ja: "再開", pt: "Retomar", zh: "继续"), Act::Suspend(false)),
                     MI::Sep,
@@ -1058,6 +1063,7 @@ impl App {
                 }
                 report(if on { t!("Режим эффективности включён", "Efficiency mode on", ja: "効率モードをオンにしました", pt: "Modo de eficiência ligado", zh: "能效模式已开启") } else { t!("Режим эффективности выключен", "Efficiency mode off", ja: "効率モードをオフにしました", pt: "Modo de eficiência desligado", zh: "能效模式已关闭") }, ok.len());
             }
+            Act::TrimMemory => report(t!("Рабочий набор очищен", "Working set trimmed", ja: "ワーキング セットを整理しました", pt: "Conjunto de trabalho reduzido", zh: "已整理内存工作集"), pids.iter().filter(|&&p| sys::trim_working_set(p)).count()),
             Act::Affinity(half) => report(t!("Привязка к ядрам", "Core affinity", ja: "コア アフィニティ", pt: "Afinidade de núcleos", zh: "CPU 相关性"), pids.iter().filter(|&&p| sys::set_affinity(p, half)).count()),
             Act::OpenDir => {
                 let d = self.data.borrow();

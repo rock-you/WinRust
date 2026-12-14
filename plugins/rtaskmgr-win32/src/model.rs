@@ -178,7 +178,22 @@ fn child_name(d: &Data, p: &Proc) -> String {
     friendly(d, p)
 }
 
-fn tip_for(procs: &[&Proc], group: bool) -> String {
+fn ports_summary(d: &Data, procs: &[&Proc]) -> Vec<u16> {
+    let mut ports: Vec<u16> = procs.iter().filter_map(|p| d.ports.get(&p.pid)).flatten().copied().collect();
+    ports.sort_unstable();
+    ports.dedup();
+    ports
+}
+
+fn fmt_ports(ports: &[u16], max: usize) -> String {
+    let mut s = ports.iter().take(max).map(|p| format!(":{p}")).collect::<Vec<_>>().join(", ");
+    if ports.len() > max {
+        s.push_str(&format!(" +{}", ports.len() - max));
+    }
+    s
+}
+
+fn tip_for(d: &Data, procs: &[&Proc], group: bool) -> String {
     let mut by_text: Vec<(u8, String, Vec<u32>)> = vec![];
     for p in procs {
         for r in &p.reasons {
@@ -188,18 +203,25 @@ fn tip_for(procs: &[&Proc], group: bool) -> String {
             }
         }
     }
-    if by_text.is_empty() {
-        return String::new();
+    let mut s = String::new();
+    if !by_text.is_empty() {
+        by_text.sort_by_key(|e| std::cmp::Reverse(e.0));
+        let total = by_text.len();
+        s.push_str(t!("Почему помечено:", "Why flagged:", ja: "フラグが付いた理由:", pt: "Por que foi sinalizado:", zh: "标记原因："));
+        for (sev, t, pids) in by_text.into_iter().take(6) {
+            let who = if pids.len() > 1 { tf!(" (процессов: {})", " (processes: {})", ja: " (プロセス: {})", pt: " (processos: {})", zh: " （进程数：{}）", pids.len()) } else if group && procs.len() > 1 { format!(" [PID {}]", pids[0]) } else { String::new() };
+            s += &format!("\n{} — {t}{who}", suspect::sev_word(sev));
+        }
+        if total > 6 {
+            s += &tf!("\n… и ещё причин: {}", "\n… and {} more reasons", ja: "\n… ほか {} 件の理由", pt: "\n… e mais {} motivos", zh: "\n…以及另外 {} 个原因", total - 6);
+        }
     }
-    by_text.sort_by_key(|e| std::cmp::Reverse(e.0));
-    let total = by_text.len();
-    let mut s = String::from(t!("Почему помечено:", "Why flagged:", ja: "フラグが付いた理由:", pt: "Por que foi sinalizado:", zh: "标记原因："));
-    for (sev, t, pids) in by_text.into_iter().take(6) {
-        let who = if pids.len() > 1 { tf!(" (процессов: {})", " (processes: {})", ja: " (プロセス: {})", pt: " (processos: {})", zh: " （进程数：{}）", pids.len()) } else if group && procs.len() > 1 { format!(" [PID {}]", pids[0]) } else { String::new() };
-        s += &format!("\n{} — {t}{who}", suspect::sev_word(sev));
-    }
-    if total > 6 {
-        s += &tf!("\n… и ещё причин: {}", "\n… and {} more reasons", ja: "\n… ほか {} 件の理由", pt: "\n… e mais {} motivos", zh: "\n…以及另外 {} 个原因", total - 6);
+    let ports = ports_summary(d, procs);
+    if !ports.is_empty() {
+        if !s.is_empty() {
+            s.push('\n');
+        }
+        s += &tf!("Порты: {}", "Listening ports: {}", ja: "待ち受けポート: {}", pt: "Portas em escuta: {}", zh: "监听端口：{}", fmt_ports(&ports, 10));
     }
     s
 }
@@ -211,12 +233,13 @@ fn proc_row(d: &Data, key: String, depth: u8, name: String, members: &[&Proc], e
     let net: f64 = members.iter().map(|p| p.net).sum();
     let gpu: f32 = members.iter().map(|p| p.gpu).fold(0.0, f32::max);
     let sev = members.iter().flat_map(|p| p.reasons.iter()).map(|r| r.sev).max().unwrap_or(0);
-    let status = if members.iter().all(|p| d.suspended.contains(&p.pid)) {
-        t!("Приостановлен", "Suspended", ja: "中断中", pt: "Suspenso", zh: "已挂起")
+    let status: String = if members.iter().all(|p| d.suspended.contains(&p.pid)) {
+        t!("Приостановлен", "Suspended", ja: "中断中", pt: "Suspenso", zh: "已挂起").into()
     } else if members.iter().all(|p| d.efficiency.contains(&p.pid)) {
-        t!("Эффективность", "Efficiency", ja: "効率", pt: "Eficiência", zh: "能效")
+        t!("Эффективность", "Efficiency", ja: "効率", pt: "Eficiência", zh: "能效").into()
     } else {
-        ""
+        let ports = ports_summary(d, members);
+        if ports.is_empty() { String::new() } else { fmt_ports(&ports, 2) }
     };
     let etw = d.etw.is_some();
     Row {
@@ -225,11 +248,11 @@ fn proc_row(d: &Data, key: String, depth: u8, name: String, members: &[&Proc], e
         expandable,
         expanded,
         icon_path: members.iter().find_map(|p| p.exe.clone()),
-        cells: vec![name, status.into(), fmt_cpu(cpu), fmt_mem_ru(mem), fmt_disk_ru(disk), fmt_net_ru(net, etw), if gpu >= 0.05 { format!("{}%", dec(gpu as f64, 0)) } else { "0%".into() }, suspect::label(sev).to_string()],
+        cells: vec![name, status, fmt_cpu(cpu), fmt_mem_ru(mem), fmt_disk_ru(disk), fmt_net_ru(net, etw), if gpu >= 0.05 { format!("{}%", dec(gpu as f64, 0)) } else { "0%".into() }, suspect::label(sev).to_string()],
         heat: vec![None, None, Some((cpu as f64, 40.0)), Some((mem as f64, 1.5e9)), Some((disk, 5e6)), Some((net, 5e6)), Some((gpu as f64, 40.0)), None],
         sortv: vec![f64::NAN, f64::NAN, cpu as f64, mem as f64, disk, net, gpu as f64, sev as f64],
         sev,
-        tip: tip_for(members, members.len() > 1),
+        tip: tip_for(d, members, members.len() > 1),
         pids: members.iter().map(|p| p.pid).collect(),
         aux: String::new(),
     }
@@ -242,9 +265,19 @@ pub struct BuildCtx<'a> {
     pub sort: (usize, bool),
 }
 
+fn matches_port(ports: Option<&Vec<u16>>, q: &str) -> bool {
+    let Some(ports) = ports else { return false };
+    let needle = q.strip_prefix("port:").or_else(|| q.strip_prefix(':')).map(str::trim);
+    if let Some(n) = needle {
+        return !n.is_empty() && ports.iter().any(|p| p.to_string().starts_with(n));
+    }
+    q.parse::<u16>().is_ok_and(|port| ports.contains(&port))
+}
+
 fn matches(d: &Data, p: &Proc, q: &str) -> bool {
     p.name.to_lowercase().contains(q)
         || p.pid.to_string() == q
+        || matches_port(d.ports.get(&p.pid), q)
         || friendly(d, p).to_lowercase().contains(q)
         || p.exe.as_deref().and_then(|e| d.res.get(e)).is_some_and(|r| r.company.to_lowercase().contains(q))
         || p.title.as_deref().is_some_and(|t| t.to_lowercase().contains(q))
@@ -314,6 +347,7 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
                 sortv: vec![f64::NAN, p.pid as f64, f64::NAN, p.cpu as f64, p.mem as f64, p.commit as f64, p.disk, f64::NAN],
                 pids: vec![p.pid],
                 heat: vec![None; 8],
+                tip: tip_for(d, &[p], false),
                 ..Default::default()
             })
             .collect(),
@@ -531,5 +565,19 @@ mod tests {
         let pid = std::process::id().to_string();
         let ctx3 = BuildCtx { page: Page::Processes, search: &pid, expanded: &exp, sort: default_sort(Page::Processes) };
         assert!(build_rows(&d, &ctx3).iter().any(|r| r.pids.contains(&std::process::id())));
+    }
+
+    #[test]
+    fn search_by_listening_port_finds_owning_process() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        let mut d = Data::new(crate::store::Settings::default());
+        d.refresh();
+        let exp: HashSet<String> = HashSet::new();
+        for query in [format!(":{port}"), format!("port:{port}"), port.to_string()] {
+            let rows = build_rows(&d, &BuildCtx { page: Page::Details, search: &query, expanded: &exp, sort: default_sort(Page::Details) });
+            let mine = rows.iter().find(|r| r.pids == [std::process::id()]).unwrap_or_else(|| panic!("port query {query} should match current PID"));
+            assert!(mine.tip.contains(&format!(":{port}")));
+        }
     }
 }

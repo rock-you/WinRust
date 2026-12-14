@@ -110,9 +110,10 @@ pub struct Data {
     pub sys: System,
     nets: Networks,
     pub procs: Vec<Proc>,
-    ema: HashMap<u32, f32>,
+    ema: HashMap<(u32, u64), f32>,
     pub svcs: Vec<sys::Svc>,
     pub svc_pids: HashMap<u32, Vec<String>>,
+    pub ports: HashMap<u32, Vec<u16>>,
     pub startup: Vec<startup::Item>,
     pub hist: Vec<Vec<String>>,
     pub series: Series,
@@ -121,7 +122,7 @@ pub struct Data {
     acc: HistAcc,
     pub cfg: store::Settings,
     sig: suspect::SigCache,
-    susp_info: HashMap<u32, (u8, u32)>,
+    susp_info: HashMap<(u32, u64), (u8, u32)>,
     pub net: HashMap<u32, f64>,
     pub etw: Option<net::Session>,
     pub perf: Option<perf::Perf>,
@@ -136,6 +137,7 @@ pub struct Data {
     pub is_admin: bool,
     pub efficiency: std::collections::HashSet<u32>, // процессы, которым мы включили режим эффективности
     pub suspended: std::collections::HashSet<u32>,  // процессы, которые мы приостановили
+    pid_starts: HashMap<u32, u64>,                  // start_time последнего замера PID (защита от повторного использования PID)
     pub disk_total: u64,
     pub hw_mem: hw::MemHw,
     pub gpus: Vec<GpuState>,
@@ -143,7 +145,9 @@ pub struct Data {
     pub nics: Vec<NicState>,
     nvml: Option<hw::Nvml>,
     nvml_tried: bool,
-    user_cache: HashMap<u32, String>,
+    user_cache: HashMap<(u32, u64), String>,
+    /// Видимо ли окно: когда оно скрыто в трее, пропускаем перечисление окон, портов и зависших окон.
+    pub visible: bool,
     /// Температуру GPU читаем, пока открыта страница GPU (или всегда, если включено в параметрах):
     /// опрос драйвера может будить дискретную видеокарту ноутбука.
     pub want_gpu_temp: bool,
@@ -183,6 +187,7 @@ impl Data {
             ema: HashMap::new(),
             svcs: vec![],
             svc_pids: HashMap::new(),
+            ports: HashMap::new(),
             startup: vec![],
             hist: vec![],
             series: Series::default(),
@@ -206,6 +211,7 @@ impl Data {
             is_admin,
             efficiency: Default::default(),
             suspended: Default::default(),
+            pid_starts: HashMap::new(),
             disk_total: 0,
             hw_mem: hw::memory_hw(),
             gpus: vec![],
@@ -214,6 +220,7 @@ impl Data {
             nvml: None,
             nvml_tried: false,
             user_cache: HashMap::new(),
+            visible: true,
             want_gpu_temp: false,
             cpu_times: None,
             dpc_pct: 0.0,
@@ -247,13 +254,17 @@ impl Data {
             .with_exe(UpdateKind::OnlyIfNotSet)
             .with_cmd(UpdateKind::OnlyIfNotSet);
         self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
-        self.nets.refresh(true);
 
         self.cpu_total = if first { 0.0 } else { self.sys.global_cpu_usage() };
         let (used, total) = (self.sys.used_memory(), self.sys.total_memory().max(1));
         self.mem_pct = (100.0 * used as f64 / total as f64) as f32;
         let cores = self.sys.cpus().len().max(1) as f32;
-        let cur: HashMap<u32, f32> = self.sys.processes().values().map(|p| (p.pid().as_u32(), p.cpu_usage() / cores)).collect();
+        let cur: HashMap<(u32, u64), f32> = self
+            .sys
+            .processes()
+            .values()
+            .map(|p| ((p.pid().as_u32(), p.start_time()), p.cpu_usage() / cores))
+            .collect();
         self.ema.retain(|k, _| cur.contains_key(k));
         for (k, v) in &cur {
             let e = self.ema.entry(*k).or_insert(*v);
@@ -263,13 +274,20 @@ impl Data {
             self.net = net::drain().into_iter().map(|(pid, (rx, tx))| (pid, (rx + tx) as f64 / dt)).collect();
         }
         self.sample = self.perf.as_mut().map(|p| p.sample()).unwrap_or_default();
+        if self.sample.net.is_none() {
+            self.nets.refresh(true);
+        }
         self.meminfo = perf::mem_info();
         let now = sys::cpu_times();
         if let (Some(a), Some(b)) = (self.cpu_times, now) {
             (self.dpc_pct, self.intr_pct) = sys::dpc_share(a, b);
         }
         self.cpu_times = now;
-        self.hung = sys::hung_windows();
+        if self.visible {
+            self.hung = sys::hung_windows();
+        } else {
+            self.hung.clear();
+        }
         if self.want_gpu_temp || self.cfg.gpu_temp_always {
             for g in self.gpus.iter_mut() {
                 g.temp = gpu::temperature(g.adapter.luid).or_else(|| {
@@ -300,17 +318,26 @@ impl Data {
                 self.svc_pids.entry(s.pid).or_default().push(s.name.clone());
             }
         }
-        let titles = if self.ticks % 2 == 1 { Some(sys::window_titles()) } else { None };
+        if self.visible && (self.ticks == 1 || self.ticks % 3 == 1) {
+            self.ports = sys::listening_ports();
+        }
+        let titles = if self.visible && self.ticks % 2 == 1 { Some(sys::window_titles()) } else { None };
 
-        // ---- подозрительность ----
+        // ---- подозрительность и список процессов (один проход без дублирования аллокаций) ----
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
         let windir_lc = windir.to_lowercase();
-        let mut reasons: HashMap<u32, Vec<suspect::Reason>> = HashMap::new();
+        let old_titles: HashMap<u32, String> = self.procs.iter().filter_map(|p| p.title.clone().map(|t| (p.pid, t))).collect();
+        let mut new_starts: HashMap<u32, u64> = HashMap::with_capacity(cur.len());
+        let mut procs: Vec<Proc> = Vec::with_capacity(cur.len());
         for p in self.sys.processes().values() {
             let pid = p.pid().as_u32();
+            let start = p.start_time();
+            let key = (pid, start);
+            new_starts.insert(pid, start);
+            let name = p.name().to_string_lossy().into_owned();
             let exe = p.exe().map(|e| e.display().to_string()).filter(|e| !e.is_empty());
             let parent = p.parent().and_then(|pp| self.sys.process(pp)).map(|x| x.name().to_string_lossy().into_owned());
-            let entry = self.susp_info.entry(pid).or_insert((0, 0));
+            let entry = self.susp_info.entry(key).or_insert((0, 0));
             if self.ticks >= entry.1 {
                 // «файла нет» подтверждаем двумя проверками подряд (через 3 такта), иначе проверяем раз в минуту
                 let missing = exe.as_deref().is_some_and(suspect::file_missing);
@@ -322,49 +349,42 @@ impl Data {
                 Some(e) if !e.to_lowercase().starts_with(&windir_lc) => self.sig.get(e),
                 _ => suspect::Sig::Unknown,
             };
-            let name = p.name().to_string_lossy().into_owned();
-            let r = suspect::assess(&suspect::Facts { name: &name, exe: exe.as_deref(), parent: parent.as_deref(), exists, sig, windir: &windir });
-            if !r.is_empty() {
-                reasons.insert(pid, r);
-            }
+            let reasons = suspect::assess(&suspect::Facts { name: &name, exe: exe.as_deref(), parent: parent.as_deref(), exists, sig, windir: &windir });
+            let d = p.disk_usage();
+            let user = self
+                .user_cache
+                .entry(key)
+                .or_insert_with(|| sys::process_user(pid).unwrap_or_else(|| t!("СИСТЕМА", "SYSTEM", ja: "SYSTEM", pt: "SYSTEM", zh: "SYSTEM").into()))
+                .clone();
+            let title = match &titles {
+                Some(t) => t.get(&pid).cloned(),
+                None => old_titles.get(&pid).cloned(),
+            };
+            procs.push(Proc {
+                pid,
+                ppid: p.parent().map_or(0, |x| x.as_u32()),
+                name,
+                exe,
+                cpu: cur.get(&key).copied().unwrap_or(0.0),
+                avg: self.ema.get(&key).copied().unwrap_or(0.0),
+                mem: p.memory(),
+                commit: p.virtual_memory(), // sysinfo reads PrivateUsage there on Windows
+                disk: if first { 0.0 } else { (d.read_bytes + d.written_bytes) as f64 / dt },
+                net: self.net.get(&pid).copied().unwrap_or(0.0),
+                gpu: self.sample.gpu_by_pid.get(&pid).copied().unwrap_or(0.0),
+                reasons,
+                user,
+                title,
+            });
         }
-        self.susp_info.retain(|k, _| cur.contains_key(k));
-
-        // ---- список процессов ----
-        let old_titles: HashMap<u32, String> = self.procs.iter().filter_map(|p| p.title.clone().map(|t| (p.pid, t))).collect();
-        let user_cache = &mut self.user_cache;
-        let procs: Vec<Proc> = self
-            .sys
-            .processes()
-            .values()
-            .map(|p| {
-                let pid = p.pid().as_u32();
-                let d = p.disk_usage();
-                Proc {
-                    pid,
-                    ppid: p.parent().map_or(0, |x| x.as_u32()),
-                    name: p.name().to_string_lossy().into_owned(),
-                    exe: p.exe().map(|e| e.display().to_string()).filter(|e| !e.is_empty()),
-                    cpu: cur.get(&pid).copied().unwrap_or(0.0),
-                    avg: self.ema.get(&pid).copied().unwrap_or(0.0),
-                    mem: p.memory(),
-                    commit: p.virtual_memory(), // sysinfo reads PrivateUsage there on Windows
-                    disk: if first { 0.0 } else { (d.read_bytes + d.written_bytes) as f64 / dt },
-                    net: self.net.get(&pid).copied().unwrap_or(0.0),
-                    gpu: self.sample.gpu_by_pid.get(&pid).copied().unwrap_or(0.0),
-                    reasons: reasons.get(&pid).cloned().unwrap_or_default(),
-                    user: user_cache.entry(pid).or_insert_with(|| sys::process_user(pid).unwrap_or_else(|| t!("СИСТЕМА", "SYSTEM", ja: "SYSTEM", pt: "SYSTEM", zh: "SYSTEM").into())).clone(),
-                    title: match &titles {
-                        Some(t) => t.get(&pid).cloned(),
-                        None => old_titles.get(&pid).cloned(),
-                    },
-                }
-            })
-            .collect();
         self.procs = procs;
+        self.susp_info.retain(|k, _| cur.contains_key(k));
         self.user_cache.retain(|k, _| cur.contains_key(k));
-        self.efficiency.retain(|p| cur.contains_key(p));
-        self.suspended.retain(|p| cur.contains_key(p));
+        let same_instance = |pid: &u32| new_starts.get(pid).is_some_and(|s| self.pid_starts.get(pid).is_none_or(|old| old == s));
+        self.efficiency.retain(same_instance);
+        self.suspended.retain(same_instance);
+        self.rule_cnt.retain(|(_, pid), _| same_instance(pid));
+        self.pid_starts = new_starts;
 
         // ---- ряды для графиков ----
         let (rx, tx) = self.sample.net.as_ref().map_or_else(
@@ -482,7 +502,7 @@ impl Data {
                 }
             }
         }
-        self.rule_cnt.retain(|(_, pid), _| cur.contains_key(pid));
+        self.rule_cnt.retain(|(_, pid), _| self.pid_starts.contains_key(pid));
 
         // ---- история: одна запись в минуту ----
         if !first {

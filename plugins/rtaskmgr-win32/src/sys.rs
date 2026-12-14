@@ -507,6 +507,96 @@ pub fn run_unelevated(donors: &[u32], cmdline: &str) -> bool {
     false
 }
 
+/// Освобождает неиспользуемые страницы рабочего набора процесса (EmptyWorkingSet).
+pub fn trim_working_set(pid: u32) -> bool {
+    use winapi::um::{
+        psapi::EmptyWorkingSet,
+        winnt::{PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA},
+    };
+    with_proc(pid, PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, |h| unsafe { EmptyWorkingSet(h) != 0 }).unwrap_or(false)
+}
+
+fn port_from_be(raw: u32) -> u16 {
+    u16::from_be((raw & 0xFFFF) as u16)
+}
+
+/// Локальные слушающие порты TCP/UDP (IPv4 + IPv6), сгруппированные по PID.
+pub fn listening_ports() -> std::collections::HashMap<u32, Vec<u16>> {
+    use std::collections::HashMap;
+    const AF_INET: u32 = 2;
+    const AF_INET6: u32 = 23;
+    const TCP_TABLE_OWNER_PID_LISTENER: u32 = 3;
+    const UDP_TABLE_OWNER_PID: u32 = 1;
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+
+    #[repr(C)]
+    struct Tcp4Row { _state: u32, _laddr: u32, lport: u32, _raddr: u32, _rport: u32, pid: u32 }
+    #[repr(C)]
+    struct Tcp6Row { _laddr: [u8; 16], _lscope: u32, lport: u32, _raddr: [u8; 16], _rscope: u32, _rport: u32, _state: u32, pid: u32 }
+    #[repr(C)]
+    struct Udp4Row { _laddr: u32, lport: u32, pid: u32 }
+    #[repr(C)]
+    struct Udp6Row { _laddr: [u8; 16], _lscope: u32, lport: u32, pid: u32 }
+
+    #[link(name = "iphlpapi")]
+    unsafe extern "system" {
+        fn GetExtendedTcpTable(buf: *mut u8, size: *mut u32, order: i32, af: u32, class: u32, reserved: u32) -> u32;
+        fn GetExtendedUdpTable(buf: *mut u8, size: *mut u32, order: i32, af: u32, class: u32, reserved: u32) -> u32;
+    }
+
+    fn fetch<F: Fn(*mut u8, *mut u32) -> u32>(f: F) -> Option<Vec<u8>> {
+        let mut size = 0u32;
+        if f(std::ptr::null_mut(), &mut size) != ERROR_INSUFFICIENT_BUFFER || size < 4 {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize + 64];
+        size = buf.len() as u32;
+        if f(buf.as_mut_ptr(), &mut size) == 0 {
+            buf.truncate(size as usize);
+            Some(buf)
+        } else {
+            None
+        }
+    }
+
+    fn parse_rows<T>(buf: &[u8], out: &mut HashMap<u32, Vec<u16>>, extract: impl Fn(&T) -> (u32, u32)) {
+        if buf.len() < 4 {
+            return;
+        }
+        let count = u32::from_ne_bytes(buf[..4].try_into().unwrap()) as usize;
+        let row_sz = size_of::<T>();
+        let avail = (buf.len() - 4) / row_sz;
+        let n = count.min(avail);
+        for i in 0..n {
+            let row = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(4 + i * row_sz) as *const T) };
+            let (pid, raw_port) = extract(&row);
+            let port = port_from_be(raw_port);
+            if pid > 0 && port > 0 {
+                out.entry(pid).or_default().push(port);
+            }
+        }
+    }
+
+    let mut map: HashMap<u32, Vec<u16>> = HashMap::new();
+    if let Some(b) = fetch(|p, s| unsafe { GetExtendedTcpTable(p, s, 0, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0) }) {
+        parse_rows::<Tcp4Row>(&b, &mut map, |r| (r.pid, r.lport));
+    }
+    if let Some(b) = fetch(|p, s| unsafe { GetExtendedTcpTable(p, s, 0, AF_INET6, TCP_TABLE_OWNER_PID_LISTENER, 0) }) {
+        parse_rows::<Tcp6Row>(&b, &mut map, |r| (r.pid, r.lport));
+    }
+    if let Some(b) = fetch(|p, s| unsafe { GetExtendedUdpTable(p, s, 0, AF_INET, UDP_TABLE_OWNER_PID, 0) }) {
+        parse_rows::<Udp4Row>(&b, &mut map, |r| (r.pid, r.lport));
+    }
+    if let Some(b) = fetch(|p, s| unsafe { GetExtendedUdpTable(p, s, 0, AF_INET6, UDP_TABLE_OWNER_PID, 0) }) {
+        parse_rows::<Udp6Row>(&b, &mut map, |r| (r.pid, r.lport));
+    }
+    for v in map.values_mut() {
+        v.sort_unstable();
+        v.dedup();
+    }
+    map
+}
+
 #[cfg(test)]
 mod diag_tests {
     use super::*;
@@ -518,6 +608,17 @@ mod diag_tests {
         let t = cpu_times().expect("NtQuerySystemInformation(8)");
         assert!(t.0 > 0 && t.1 >= 0 && t.2 >= 0);
         let _ = hung_windows();
+    }
+
+    #[test]
+    fn listening_ports_finds_bound_tcp_socket_of_current_process() {
+        assert_eq!(port_from_be(0x901F), 8080);
+        assert_eq!(port_from_be(0x5000), 80);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        let ports = listening_ports();
+        let mine = ports.get(&std::process::id()).expect("current PID in listening_ports");
+        assert!(mine.contains(&port), "expected port {port} in {mine:?}");
     }
 }
 

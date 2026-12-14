@@ -1,23 +1,34 @@
 #![windows_subsystem = "windows"]
 // wiztree [X:]  Disk usage treemap on the NTFS MFT (the same reader as rs-du, from winrust-common).
-// Click a folder: go in. Right click / Backspace: up. Click a file: show it in Explorer. Tab: next drive. F5: rescan. Esc: quit.
+// Click a folder: go in. Click a file / Ctrl+click: reveal in Explorer. Right click: menu (or up on empty space).
+// Del / Shift+Del: Recycle Bin / delete permanently. Ctrl+C: copy path. Backspace: up. Tab / header chips: switch drive. F5: rescan. Esc: quit.
 // Needs admin (raw volume); starts itself elevated (UAC) when it is not.
 // shortcuts: one level of the tree at a time, the 300 biggest items; a folder's own index size is not counted (see common/src/mft.rs).
 use winrust_common::{t, tf};
 use winrust_common::mft::*;
-use std::{cell::RefCell, collections::HashMap, ptr::{null, null_mut}};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, ptr::{null, null_mut}};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Dwm::*,
     Graphics::Gdi::*,
     Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives},
-    System::LibraryLoader::GetModuleHandleW,
-    UI::{HiDpi::GetDpiForSystem, Input::KeyboardAndMouse::*, Shell::{IsUserAnAdmin, ShellExecuteW}, WindowsAndMessaging::*},
+    System::{
+        DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+        LibraryLoader::GetModuleHandleW,
+        Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+    },
+    UI::{
+        HiDpi::GetDpiForSystem,
+        Input::KeyboardAndMouse::*,
+        Shell::{FOF_ALLOWUNDO, FO_DELETE, IsUserAnAdmin, SHFileOperationW, SHFILEOPSTRUCTW, ShellExecuteW},
+        WindowsAndMessaging::*,
+    },
 };
 
 const WM_DONE: u32 = WM_APP + 1; // lparam = Box<Result<Tree, String>>
 const DRIVE_FIXED: u32 = 3;
 const MAX_CELLS: usize = 300;
+const CF_UNICODETEXT: u32 = 13;
 
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
@@ -27,6 +38,48 @@ struct Tree {
     recs: HashMap<u32, Rec>,
     tot: HashMap<u32, u64>,
     kids: HashMap<u32, Vec<u32>>,
+}
+
+impl Tree {
+    /// Removes a deleted file or directory subtree from the in-memory MFT tree and updates ancestor totals immediately.
+    fn remove(&mut self, id: u32) {
+        if id == ROOT {
+            return;
+        }
+        let delta = self.tot.get(&id).copied().unwrap_or(0);
+        let parent = self.recs.get(&id).map(|r| r.parent);
+        let mut stack = vec![id];
+        let mut removed = HashSet::new();
+        while let Some(cur) = stack.pop() {
+            if !removed.insert(cur) {
+                continue;
+            }
+            if let Some(children) = self.kids.remove(&cur) {
+                stack.extend(children);
+            }
+            self.recs.remove(&cur);
+            self.tot.remove(&cur);
+        }
+        if let Some(mut anc) = parent {
+            if let Some(v) = self.kids.get_mut(&anc) {
+                v.retain(|&x| x != id);
+            }
+            let mut seen = HashSet::new();
+            while seen.insert(anc) {
+                if let Some(t) = self.tot.get_mut(&anc) {
+                    *t = t.saturating_sub(delta);
+                }
+                if let Some(v) = self.kids.get_mut(&anc) {
+                    v.sort_by_key(|x| std::cmp::Reverse(self.tot.get(x).copied().unwrap_or(0)));
+                }
+                if anc == ROOT {
+                    break;
+                }
+                let Some(next) = self.recs.get(&anc).map(|r| r.parent) else { break };
+                anc = next;
+            }
+        }
+    }
 }
 
 fn build(recs: HashMap<u32, Rec>) -> Tree {
@@ -43,14 +96,33 @@ fn build(recs: HashMap<u32, Rec>) -> Tree {
     Tree { recs, tot, kids }
 }
 
+/// Builds clickable breadcrumb segments from `ROOT` down to `cur`.
+fn breadcrumbs(recs: &HashMap<u32, Rec>, mut cur: u32, drive: char) -> Vec<(u32, String)> {
+    let mut chain = vec![];
+    let mut seen = HashSet::new();
+    while cur != ROOT && seen.insert(cur) {
+        let Some(r) = recs.get(&cur) else { break };
+        chain.push((cur, r.name.clone()));
+        cur = r.parent;
+    }
+    chain.push((ROOT, format!("{drive}:\\")));
+    chain.reverse();
+    chain
+}
+
 #[derive(Default)]
 struct App {
     tree: Option<Tree>,
+    drives: Vec<char>,
     drive: char,
     cur: u32,
     status: String,
     cells: Vec<(RECT, u32)>,
+    drive_rects: Vec<(RECT, char)>,
+    crumb_rects: Vec<(RECT, u32)>,
     hot: Option<usize>,
+    hot_drive: Option<char>,
+    hot_crumb: Option<u32>,
     dpi: i32,
     font: isize,
 }
@@ -127,8 +199,9 @@ fn fixed_drives() -> Vec<char> {
 }
 
 fn rescan(hwnd: HWND, drive: char) {
+    let drives = fixed_drives();
     APP.with_borrow_mut(|a| {
-        (a.tree, a.drive, a.cur, a.hot, a.cells) = (None, drive, ROOT, None, vec![]);
+        (a.tree, a.drives, a.drive, a.cur, a.hot, a.cells) = (None, drives, drive, ROOT, None, vec![]);
         a.status = tf!("Чтение MFT диска {drive}: ...", "Reading the MFT of {drive}: ...", ja: "ドライブ {drive}: の MFT を読み込んでいます...", pt: "Lendo a MFT de {drive}: ...", zh: "正在读取 {drive}: 的 MFT…");
     });
     unsafe { InvalidateRect(hwnd, null(), 0) };
@@ -137,6 +210,130 @@ fn rescan(hwnd: HWND, drive: char) {
         let r: Result<Tree, String> = scan(drive).map(build);
         unsafe { PostMessageW(h as HWND, WM_DONE, 0, Box::into_raw(Box::new(r)) as isize) };
     });
+}
+
+unsafe fn copy_text(hwnd: HWND, s: &str) -> bool {
+    let w = wide(s);
+    unsafe {
+        let g = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
+        if g.is_null() {
+            return false;
+        }
+        let p = GlobalLock(g) as *mut u16;
+        if p.is_null() {
+            GlobalFree(g);
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+        GlobalUnlock(g);
+        let mut ok = false;
+        if OpenClipboard(hwnd) != 0 {
+            EmptyClipboard();
+            ok = !SetClipboardData(CF_UNICODETEXT, g as _).is_null();
+            CloseClipboard();
+        }
+        if !ok {
+            GlobalFree(g);
+        }
+        ok
+    }
+}
+
+/// Deletes a file or folder (Recycle Bin by default, or permanent with confirmation when `permanent` is true)
+/// and immediately updates the in-memory treemap.
+fn delete_item(hwnd: HWND, id: u32, permanent: bool) {
+    let info = APP.with_borrow(|a| {
+        let t = a.tree.as_ref()?;
+        let r = t.recs.get(&id)?;
+        let path = path_of(&t.recs, id, a.drive).0;
+        let size = t.tot.get(&id).copied().unwrap_or(0);
+        Some((path, r.name.clone(), size))
+    });
+    let Some((path, name, size)) = info else { return };
+    if permanent {
+        let sz = human(size);
+        let prompt = tf!(
+            "Удалить «{name}» ({sz}) безвозвратно?\n\n{path}",
+            "Delete '{name}' ({sz}) permanently?\n\n{path}",
+            ja: "'{name}' ({sz}) を完全に削除しますか？\n\n{path}",
+            pt: "Excluir '{name}' ({sz}) permanentemente?\n\n{path}",
+            zh: "确定要永久删除“{name}”（{sz}）吗？\n\n{path}"
+        );
+        let ok = unsafe { MessageBoxW(hwnd, wide(&prompt).as_ptr(), wide("WinRust Disk").as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) };
+        if ok != IDYES {
+            return;
+        }
+    }
+    let mut from = wide(&path);
+    from.push(0); // double NUL terminator for SHFileOperationW
+    let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+    op.hwnd = hwnd;
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.as_ptr();
+    op.fFlags = if permanent { 0x0010 /* FOF_NOCONFIRMATION: already confirmed above */ } else { FOF_ALLOWUNDO as u16 };
+    if unsafe { SHFileOperationW(&mut op) } == 0 && op.fAnyOperationsAborted == 0 {
+        APP.with_borrow_mut(|a| {
+            if let Some(t) = a.tree.as_mut() {
+                t.remove(id);
+            }
+            a.hot = None;
+        });
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+    }
+}
+
+unsafe fn show_context_menu(hwnd: HWND, id: u32, screen_pt: POINT) {
+    let info = APP.with_borrow(|a| {
+        let t = a.tree.as_ref()?;
+        let r = t.recs.get(&id)?;
+        let path = path_of(&t.recs, id, a.drive).0;
+        Some((r.dir, path, a.cur != ROOT))
+    });
+    let Some((is_dir, path, can_up)) = info else { return };
+    const ID_OPEN: usize = 1;
+    const ID_REVEAL: usize = 2;
+    const ID_COPY: usize = 3;
+    const ID_RECYCLE: usize = 4;
+    const ID_PERM: usize = 5;
+    const ID_UP: usize = 6;
+    unsafe {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        let add = |id: usize, label: &str| {
+            AppendMenuW(menu, MF_STRING, id, wide(label).as_ptr());
+        };
+        if is_dir {
+            add(ID_OPEN, t!("Открыть папку", "Open folder", ja: "フォルダーを開く", pt: "Abrir pasta", zh: "打开文件夹"));
+        }
+        add(ID_REVEAL, t!("Показать в проводнике", "Reveal in Explorer", ja: "エクスプローラーで表示", pt: "Mostrar no Explorer", zh: "在资源管理器中定位"));
+        add(ID_COPY, t!("Копировать путь\tCtrl+C", "Copy path\tCtrl+C", ja: "パスをコピー\tCtrl+C", pt: "Copiar caminho\tCtrl+C", zh: "复制路径\tCtrl+C"));
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        add(ID_RECYCLE, t!("Удалить в корзину\tDel", "Move to Recycle Bin\tDel", ja: "ごみ箱へ移動\tDel", pt: "Mover para a Lixeira\tDel", zh: "移至回收站\tDel"));
+        add(ID_PERM, t!("Удалить безвозвратно\tShift+Del", "Delete permanently\tShift+Del", ja: "完全に削除\tShift+Del", pt: "Excluir permanentemente\tShift+Del", zh: "永久删除\tShift+Del"));
+        if can_up {
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            add(ID_UP, t!("Вверх\tBackspace", "Go up\tBackspace", ja: "上へ\tBackspace", pt: "Subir\tBackspace", zh: "返回上一层\tBackspace"));
+        }
+        SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen_pt.x, screen_pt.y, hwnd, null_mut()) as usize;
+        DestroyMenu(menu);
+        match cmd {
+            ID_OPEN => {
+                APP.with_borrow_mut(|a| (a.cur, a.hot) = (id, None));
+                InvalidateRect(hwnd, null(), 0);
+            }
+            ID_REVEAL => winrust_common::reveal(&path),
+            ID_COPY => {
+                copy_text(hwnd, &path);
+            }
+            ID_RECYCLE => delete_item(hwnd, id, false),
+            ID_PERM => delete_item(hwnd, id, true),
+            ID_UP => up(hwnd),
+            _ => {}
+        }
+    }
 }
 
 /// A dark caption on the dark styles (#301).
@@ -173,11 +370,70 @@ unsafe fn paint(hwnd: HWND) {
                 DrawTextW(mem, t.as_ptr(), -1, &mut r, fmt);
             };
             let one = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
+            let measure = |s: &str| -> i32 {
+                let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                let t = wide(s);
+                DrawTextW(mem, t.as_ptr(), -1, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+                r.right
+            };
             a.cells.clear();
-            let mut head = format!("{}:", a.drive);
+            a.drive_rects.clear();
+            a.crumb_rects.clear();
+            let mut x = (12.0 * k) as i32;
+            let chip_pad = (8.0 * k) as i32;
+            let chip_top = (8.0 * k) as i32;
+            let chip_bot = top - (8.0 * k) as i32;
+            // Drive selector chips
+            for &d in &a.drives {
+                let label = format!("{d}:");
+                let cw = measure(&label) + chip_pad * 2;
+                let r = RECT { left: x, top: chip_top, right: x + cw, bottom: chip_bot };
+                let active = d == a.drive;
+                let hovered = a.hot_drive == Some(d);
+                if active {
+                    fill(&r, pal.accent);
+                } else if hovered {
+                    fill(&r, pal.hover);
+                } else {
+                    let b = CreateSolidBrush(pal.line);
+                    FrameRect(mem, &r, b);
+                    DeleteObject(b as _);
+                }
+                text(&label, r, if active { rgb(255, 255, 255) } else { pal.text }, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                a.drive_rects.push((r, d));
+                x += cw + (6.0 * k) as i32;
+            }
+            x += (8.0 * k) as i32;
             let mut foot = a.status.clone();
             if let Some(t) = &a.tree {
-                head = path_of(&t.recs, a.cur, a.drive).0;
+                // Clickable breadcrumb segments + current folder size
+                let crumbs = breadcrumbs(&t.recs, a.cur, a.drive);
+                let size = if a.cur == ROOT { t.tot.get(&ROOT).copied().unwrap_or_else(|| t.tot.values().max().copied().unwrap_or(0)) } else { t.tot.get(&a.cur).copied().unwrap_or(0) };
+                let size_str = human(size);
+                let size_w = measure(&size_str) + (16.0 * k) as i32;
+                let max_x = (w - size_w - (12.0 * k) as i32).max(x);
+                for (idx, (cid, seg)) in crumbs.iter().enumerate() {
+                    if idx > 0 {
+                        let sep_w = measure("›") + (6.0 * k) as i32;
+                        if x + sep_w < max_x {
+                            text("›", RECT { left: x, top: 0, right: x + sep_w, bottom: top }, pal.dim, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                        }
+                        x += sep_w;
+                    }
+                    let sw = (measure(seg) + (10.0 * k) as i32).min((max_x - x).max(0));
+                    if sw <= (12.0 * k) as i32 {
+                        break;
+                    }
+                    let r = RECT { left: x, top: chip_top, right: x + sw, bottom: chip_bot };
+                    if a.hot_crumb == Some(*cid) {
+                        fill(&r, pal.hover);
+                    }
+                    let col = if idx + 1 == crumbs.len() { pal.accent } else { pal.text };
+                    text(seg, RECT { left: r.left + (4.0 * k) as i32, top: r.top, right: r.right - (4.0 * k) as i32, bottom: r.bottom }, col, one);
+                    a.crumb_rects.push((r, *cid));
+                    x += sw + (2.0 * k) as i32;
+                }
+                text(&size_str, RECT { left: w - size_w - (12.0 * k) as i32, top: 0, right: w - (12.0 * k) as i32, bottom: top }, pal.dim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                 let items: Vec<(u32, u64)> = t.kids.get(&a.cur).map_or(vec![], |v| v.iter().take(MAX_CELLS).map(|&id| (id, t.tot[&id])).collect());
                 let pad = 8.0 * k;
                 for (id, r) in squarify(&items, (pad, top as f64, w as f64 - 2.0 * pad, (h - top - bot) as f64 - pad)) {
@@ -197,14 +453,17 @@ unsafe fn paint(hwnd: HWND) {
                         text(&format!("{}\n{}", rec.name, human(t.tot[id])), r, rgb(255, 255, 255), DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
                     }
                 }
-                let size = if a.cur == ROOT { t.tot.values().max().copied().unwrap_or(0) } else { t.tot.get(&a.cur).copied().unwrap_or(0) };
-                head = format!("{head}    {}", human(size));
                 foot = match a.hot.and_then(|n| a.cells.get(n)) {
                     Some((_, id)) => format!("{}    {}", path_of(&t.recs, *id, a.drive).0, human(t.tot[id])),
-                    None => t!("Щелчок: открыть папку / показать файл    Ctrl+щелчок: открыть в проводнике    ПКМ, Backspace: вверх    Tab: диск    F5: обновить", "Click: open folder / show file    Ctrl+click: reveal in Explorer    Right click, Backspace: up    Tab: drive    F5: rescan", ja: "クリック: フォルダーを開く / ファイルを表示    Ctrl+クリック: エクスプローラーで開く    右クリック、Backspace: 上へ    Tab: ドライブ    F5: 再スキャン", pt: "Clique: abrir pasta / mostrar arquivo    Ctrl+clique: abrir no Explorer    Botão direito, Backspace: subir    Tab: unidade    F5: examinar", zh: "单击：打开文件夹 / 定位文件    Ctrl+单击：在资源管理器中定位    右键、Backspace：上一层    Tab：磁盘    F5：重新扫描").into(),
+                    None => t!(
+                        "Щелчок: папка / проводник    ПКМ: меню    Del: в корзину    Ctrl+C: путь    Backspace: вверх    F5: обновить",
+                        "Click: open / reveal    Right click: menu    Del: recycle    Ctrl+C: copy path    Backspace: up    F5: rescan",
+                        ja: "クリック: 開く / 表示    右クリック: メニュー    Del: ごみ箱    Ctrl+C: パス    Backspace: 上へ    F5: 再スキャン",
+                        pt: "Clique: abrir / mostrar    Botão direito: menu    Del: lixeira    Ctrl+C: caminho    Backspace: subir    F5: atualizar",
+                        zh: "单击：进入 / 定位    右键：菜单    Del：回收站    Ctrl+C：复制路径    Backspace：上一层    F5：重扫"
+                    ).into(),
                 };
             }
-            text(&head, RECT { left: (12.0 * k) as i32, top: 0, right: w - 12, bottom: top }, pal.accent, one);
             text(&foot, RECT { left: (12.0 * k) as i32, top: h - bot, right: w - 12, bottom: h }, pal.dim, one);
         });
         BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
@@ -258,9 +517,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             WM_MOUSEMOVE => {
                 let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
+                let hit = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
                 let changed = APP.with_borrow_mut(|a| {
-                    let n = a.cells.iter().position(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom);
-                    std::mem::replace(&mut a.hot, n) != n
+                    let n = a.cells.iter().position(|(r, _)| hit(r));
+                    let hd = a.drive_rects.iter().find(|(r, _)| hit(r)).map(|&(_, d)| d);
+                    let hc = a.crumb_rects.iter().find(|(r, _)| hit(r)).map(|&(_, id)| id);
+                    (std::mem::replace(&mut a.hot, n) != n)
+                        | (std::mem::replace(&mut a.hot_drive, hd) != hd)
+                        | (std::mem::replace(&mut a.hot_crumb, hc) != hc)
                 });
                 if changed {
                     InvalidateRect(hwnd, null(), 0);
@@ -268,6 +532,31 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_LBUTTONDOWN => {
+                let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
+                let hit = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+                let header_hit = APP.with_borrow_mut(|a| {
+                    if let Some(&(_, d)) = a.drive_rects.iter().find(|(r, _)| hit(r)) {
+                        return (Some(d), false);
+                    }
+                    if let Some(&(_, cid)) = a.crumb_rects.iter().find(|(r, _)| hit(r)) {
+                        if cid != a.cur {
+                            (a.cur, a.hot) = (cid, None);
+                            return (None, true);
+                        }
+                        return (None, true);
+                    }
+                    (None, false)
+                });
+                if let Some(d) = header_hit.0 {
+                    if d != APP.with_borrow(|a| a.drive) {
+                        rescan(hwnd, d);
+                    }
+                    return 0;
+                }
+                if header_hit.1 {
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
                 let act = APP.with_borrow_mut(|a| {
                     let id = a.hot.and_then(|n| a.cells.get(n))?.1;
@@ -278,7 +567,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         (a.cur, a.hot) = (id, None);
                         None
                     } else {
-                        // Ctrl+Click: reveal in Explorer
+                        // Ctrl+Click or file: reveal in Explorer
                         Some(path)
                     }
                 });
@@ -288,17 +577,45 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 InvalidateRect(hwnd, null(), 0);
                 0
             }
-            WM_RBUTTONDOWN => {
-                up(hwnd);
+            WM_RBUTTONUP => {
+                let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
+                let hit_id = APP.with_borrow(|a| {
+                    a.cells.iter().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|&(_, id)| id)
+                });
+                if let Some(id) = hit_id {
+                    let mut pt = POINT { x, y };
+                    ClientToScreen(hwnd, &mut pt);
+                    show_context_menu(hwnd, id, pt);
+                } else {
+                    up(hwnd);
+                }
                 0
             }
             WM_KEYDOWN => {
+                let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+                let shift = GetKeyState(VK_SHIFT as i32) < 0;
                 match wp as u16 {
                     VK_ESCAPE => {
                         DestroyWindow(hwnd);
                     }
                     VK_BACK => up(hwnd),
                     VK_F5 => rescan(hwnd, APP.with_borrow(|a| a.drive)),
+                    VK_DELETE => {
+                        let id = APP.with_borrow(|a| a.hot.and_then(|n| a.cells.get(n)).map(|&(_, id)| id));
+                        if let Some(id) = id {
+                            delete_item(hwnd, id, shift);
+                        }
+                    }
+                    k if ctrl && k == b'C' as u16 => {
+                        let path = APP.with_borrow(|a| {
+                            let t = a.tree.as_ref()?;
+                            let id = a.hot.and_then(|n| a.cells.get(n)).map_or(a.cur, |&(_, id)| id);
+                            Some(path_of(&t.recs, id, a.drive).0)
+                        });
+                        if let Some(p) = path {
+                            copy_text(hwnd, &p);
+                        }
+                    }
                     VK_TAB => {
                         let (d, all) = (APP.with_borrow(|a| a.drive), fixed_drives());
                         if let Some(n) = all.iter().position(|&c| c == d) {
@@ -424,5 +741,28 @@ mod tests {
         let total: f64 = (1..=5).map(a).sum();
         assert!((total - 120_000.0).abs() < 1.0, "area {total}");
         assert!((a(1) / a(2) - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn tree_remove_updates_ancestors_and_breadcrumbs() {
+        let mut recs = HashMap::new();
+        recs.insert(ROOT, Rec { parent: ROOT, name: String::new(), alloc: 0, logical: 0, dir: true });
+        recs.insert(10, Rec { parent: ROOT, name: "Users".into(), alloc: 0, logical: 0, dir: true });
+        recs.insert(11, Rec { parent: 10, name: "Admin".into(), alloc: 0, logical: 0, dir: true });
+        recs.insert(12, Rec { parent: 11, name: "big.bin".into(), alloc: 800, logical: 800, dir: false });
+        recs.insert(13, Rec { parent: 11, name: "small.txt".into(), alloc: 200, logical: 200, dir: false });
+        recs.insert(20, Rec { parent: ROOT, name: "Windows".into(), alloc: 500, logical: 500, dir: false });
+        let mut tree = build(recs);
+
+        assert_eq!(breadcrumbs(&tree.recs, 11, 'C'), vec![(ROOT, "C:\\".into()), (10, "Users".into()), (11, "Admin".into())]);
+        assert_eq!(tree.tot[&ROOT], 1500);
+        assert_eq!(tree.kids[&ROOT], vec![10, 20]); // Users (1000) > Windows (500)
+
+        tree.remove(12); // remove big.bin (800)
+        assert!(!tree.recs.contains_key(&12));
+        assert_eq!(tree.tot[&11], 200);
+        assert_eq!(tree.tot[&10], 200);
+        assert_eq!(tree.tot[&ROOT], 700);
+        assert_eq!(tree.kids[&ROOT], vec![20, 10]); // Windows (500) now > Users (200)
     }
 }

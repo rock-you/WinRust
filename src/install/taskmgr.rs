@@ -32,6 +32,10 @@ pub(crate) fn tm_install() -> Result<(), String> {
         // elevated start without a UAC prompt (the exe re-launches itself through this task), so it can end protected processes
         let task = format!("{} Register-ScheduledTask -TaskName rtaskmgr -Force -Action (New-ScheduledTaskAction -Execute '{}') -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest) -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel) | Out-Null", task_user(), dst.display());
         soft(t!("задача rtaskmgr не создана, запуск от администратора будет через UAC", "rtaskmgr task was not created, launching as administrator will go through UAC", ja: "rtaskmgr タスクを作成できませんでした。管理者として起動すると UAC が表示されます", pt: "a tarefa rtaskmgr não foi criada; abrir como administrador passará pelo UAC", zh: "rtaskmgr 计划任务未创建，以管理员身份启动时会经过 UAC"), run("powershell", &["-NoProfile", "-Command", &task]));
+        let cfg = winrust_common::config::load();
+        if cfg.file_locksmith.enabled && cfg.file_locksmith.register_explorer_context_menu {
+            let _ = winrust_common::locksmith::register_explorer_context_menu(&dst);
+        }
         reg_set_sz(TM_KEY, "Debugger", &format!("\"{}\"", dst.display()))
     })
 }
@@ -54,6 +58,7 @@ pub(crate) fn tm_uninstall() -> Result<(), String> {
         None if tm_installed() => reg_del_val(TM_KEY, "Debugger")?,
         None => {}
     }
+    let _ = winrust_common::locksmith::unregister_explorer_context_menu();
     let _ = reg_del_key(TM_STATE);
     let _ = run("taskkill", &["/f", "/im", "rtaskmgr-win32.exe"]);
     let _ = fs::remove_file(tm_dir().join("rtaskmgr-win32.exe"));

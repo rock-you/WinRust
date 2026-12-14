@@ -16,6 +16,7 @@ mod store;
 mod suspect;
 mod sys;
 mod ui;
+mod unlock;
 
 use app::*;
 use data::*;
@@ -97,6 +98,11 @@ fn main() {
             return net_selftest(&out);
         }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--unlock") {
+        let targets: Vec<std::path::PathBuf> = args[1..].iter().map(std::path::PathBuf::from).collect();
+        unlock::run(targets);
+        return;
+    }
     // установщик при удалении: вернуть всё, что включили на странице «Ускорение» (код выхода 1 = что-то не вернулось)
     if args.first().is_some_and(|a| a == "--undo-speed") {
         let errs = boost::undo_all();

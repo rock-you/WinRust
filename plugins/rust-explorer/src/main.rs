@@ -505,6 +505,7 @@ const MENU_NAV_HIDE: u32 = 0x900A;
 const MENU_NAV_RESTORE: u32 = 0x900B;
 const MENU_SHA256: u32 = 0x900C;
 const MENU_BATCH_RENAME: u32 = 0x900D;
+const MENU_LOCKSMITH: u32 = 0x900E;
 
 /// True while the window shows the inside of a .zip: read-only, its rows are no files on disk.
 fn in_zip() -> bool { zipx::split_zip(&cur_dir()).is_some() }
@@ -694,6 +695,9 @@ fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf]) {
         if p.is_file() { extra.push((MENU_SHA256, t!("Копировать SHA-256", "Copy SHA-256", ja: "SHA-256 をコピー", pt: "Copiar SHA-256", zh: "复制 SHA-256 校验和"))); }
         if p.is_dir() { extra.push((MENU_PIN, if ui::pins().contains(p) { t!("Открепить от быстрого доступа", "Unpin from Quick access", ja: "クイック アクセスからピン留めを解除", pt: "Desafixar do Acesso rápido", zh: "从快速访问取消固定") } else { t!("Закрепить в быстром доступе", "Pin to Quick access", ja: "クイック アクセスにピン留め", pt: "Fixar no Acesso rápido", zh: "固定到快速访问") })); }
     }
+    if winrust_common::config::load().file_locksmith.enabled && !paths.is_empty() {
+        extra.push((MENU_LOCKSMITH, t!("Кто занимает файл? (Разблокировать)", "File Locksmith (Unlock)…", zh: "查看文件占用 / 解锁…")));
+    }
     let picked = sh::show(h, paths, if jobs::busy() || paths.iter().any(sh::is_portable) { &[] } else { &extra }).ok().flatten();
     match picked {
         Some(MENU_CMD) => open_cmd(here),
@@ -712,6 +716,13 @@ fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf]) {
         },
         Some(MENU_BATCH_RENAME) => run_batch_rename(h, paths),
         Some(MENU_SHA256) => start_sha256(h, paths[0].clone()),
+        Some(MENU_LOCKSMITH) => {
+            let tm = winrust_common::program_files().join(r"rtaskmgr\rtaskmgr-win32.exe");
+            let beside = std::env::current_exe().ok().map(|e| e.with_file_name("rtaskmgr-win32.exe"));
+            if let Some(exe) = if tm.is_file() { Some(tm) } else { beside.filter(|p| p.is_file()) } {
+                let _ = winrust_common::locksmith::spawn_unlock(&exe, paths);
+            }
+        }
         Some(MENU_ZIP) => {
             let base = if paths.len() == 1 { paths[0].file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { dir.file_name().map_or("Archive".into(), |n| n.to_string_lossy().into_owned()) };
             let dest = jobs::free_name(dir, &format!("{base}.zip"), false);

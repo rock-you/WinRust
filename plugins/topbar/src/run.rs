@@ -75,32 +75,69 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             }
         }
         if k.flags & LLKHF_INJECTED == 0 {
-            // Win+Shift+S is our own region clipper (also under Explorer); without explorer nobody opens the screen
-            // capture either: PrtSc (when Windows is set to snip with it; otherwise it copies the screen by itself) does it here
             let held = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
-            // Ctrl+Alt+T runs the same tiling action as the bar settings window, once per key press.
-            if k.vkCode == b'T' as u32 {
+            let cfg = winrust_common::config::load();
+            let match_hk = |spec: &str| -> bool {
+                let Some((mods, vk)) = winrust_common::config::parse_hotkey(spec) else { return false };
+                if k.vkCode != vk { return false; }
+                let ctrl = held(VK_CONTROL);
+                let alt = held(VK_MENU);
+                let shift = held(VK_SHIFT);
+                let win = held(VK_LWIN) || held(VK_RWIN);
+                ctrl == (mods & MOD_CONTROL != 0)
+                    && alt == (mods & MOD_ALT != 0)
+                    && shift == (mods & MOD_SHIFT != 0)
+                    && win == (mods & MOD_WIN != 0)
+            };
+
+            // Configurable tile windows hotkey (default Ctrl+Alt+T)
+            if match_hk(&cfg.hotkeys.tile_windows) {
                 if !down0 {
                     if TILE_KEY_DOWN.swap(false, Relaxed) { return 1; }
-                } else if held(VK_CONTROL) && held(VK_MENU) && !held(VK_SHIFT) && !held(VK_LWIN) && !held(VK_RWIN) {
-                    if !TILE_KEY_DOWN.swap(true, Relaxed) {
-                        PostMessageW(BAR.load(Relaxed) as HWND, TILE_WINDOWS, 0, 0);
-                    }
+                } else if !TILE_KEY_DOWN.swap(true, Relaxed) {
+                    PostMessageW(BAR.load(Relaxed) as HWND, TILE_WINDOWS, 0, 0);
+                    return 1;
+                }
+            }
+            // Configurable universal clipboard shortcut (default Alt+V)
+            if cfg.clipboard.enabled && match_hk(&cfg.hotkeys.clipboard_open) {
+                if down0 {
+                    PostMessageW(BAR.load(Relaxed) as HWND, WIN_V, 0, 0);
+                }
+                return 1;
+            }
+            // Configurable capture / repeat / F3 pin shortcuts
+            if cfg.capture.enabled {
+                if match_hk(&cfg.hotkeys.capture_region) {
+                    if down0 { PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 0, 0); }
+                    return 1;
+                }
+                if match_hk(&cfg.hotkeys.capture_repeat) {
+                    if down0 { PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 4, 0); }
+                    return 1;
+                }
+                if match_hk(&cfg.hotkeys.pin_clipboard) {
+                    if down0 { PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 5, 0); }
                     return 1;
                 }
             }
             let snip_key = !EXPLORER_UP.load(Relaxed) && k.vkCode == VK_SNAPSHOT as u32;
             let alt_snip = snip_key && held(VK_MENU) && !held(VK_LWIN) && !held(VK_RWIN);
-            let win_shift_s = k.vkCode == b'S' as u32 && down0 && (held(VK_LWIN) || held(VK_RWIN)) && held(VK_SHIFT);
+            let win_shift_s = (!EXPLORER_UP.load(Relaxed) || cfg.hotkeys.takeover_win_shift_s_in_express)
+                && k.vkCode == b'S' as u32
+                && down0
+                && (held(VK_LWIN) || held(VK_RWIN))
+                && held(VK_SHIFT)
+                && !held(VK_CONTROL)
+                && !held(VK_MENU);
             if snip_key || win_shift_s {
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
                     if win_shift_s {
-                        // a key between Win down and up, so Windows does not open its Start menu on the release
                         keybd_event(0xE8, 0, 0, 0);
                         keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
                     }
-                    let wp = if alt_snip { 3 } else { snip_key as usize }; // wp 3: Alt+PrtSc, 1: PrtSc, 0: Win+Shift+S
+                    let wp = if alt_snip { 3 } else { snip_key as usize }; // wp 3: Alt+PrtSc, 1: PrtSc, 0: region
                     PostMessageW(BAR.load(Relaxed) as HWND, SNIP, wp, 0);
                 }
                 return 1;
@@ -153,8 +190,8 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                     return 1;
                 }
             }
-            // Win+V: clipboard history is Explorer's; without it, ours (#171)
-            if !EXPLORER_UP.load(Relaxed) && k.vkCode == b'V' as u32 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
+            // Win+V: clipboard history is Explorer's; without it or when takeover enabled, ours (#171)
+            if (!EXPLORER_UP.load(Relaxed) || cfg.hotkeys.takeover_win_v_in_express) && cfg.clipboard.enabled && k.vkCode == b'V' as u32 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
                     keybd_event(0xE8, 0, 0, 0); // a key between Win down and up: no Start menu on release

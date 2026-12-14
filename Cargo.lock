@@ -555,6 +555,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust-capture"
+version = "0.1.0"
+dependencies = [
+ "embed-resource",
+ "windows",
+ "windows-sys",
+ "winrust-common",
+]
+
+[[package]]
 name = "rust-explorer"
 version = "0.1.0"
 dependencies = [
@@ -800,6 +810,8 @@ name = "topbar"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "serde",
+ "serde_json",
  "windows",
  "windows-sys",
  "winrust-common",

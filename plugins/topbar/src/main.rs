@@ -964,6 +964,10 @@ unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_MOUSEWHEEL => alt_tab((wp >> 16) as i16 > 0),
         WM_TIMER if wp == SW_CLIP_TIMER => { ClipCursor(null()); }
+        _ if msg == winrust_common::config::msg() => {
+            winrust_common::config::reload();
+            return 0;
+        }
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     0
@@ -3676,6 +3680,21 @@ unsafe extern "system" fn find_launcher(h: HWND, lp: LPARAM) -> i32 {
     1
 }
 
+unsafe fn launch_rust_capture(arg: &str) {
+    let installed = winrust_common::program_files().join("topbar").join("rust-capture.exe");
+    let beside = std::env::current_exe().ok().map(|e| e.with_file_name("rust-capture.exe"));
+    let exe = if installed.is_file() {
+        Some(installed)
+    } else {
+        beside.filter(|p| p.is_file())
+    };
+    if let Some(p) = exe {
+        let _ = winrust_common::launch::program(&format!("\"{}\" {arg}", p.display()));
+    } else if arg == "--region" || arg == "--repeat" {
+        clip::start();
+    }
+}
+
 /// Asks the running rs-launcher to show itself by sending the message its Alt+Space hotkey produces.
 /// Faking the key presses did not reliably reach it from this (elevated) process. false = it is not running.
 unsafe fn open_launcher() -> bool {
@@ -4159,7 +4178,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         SNIP if wp == 1 && opt(Opt::PrtScRegion) == 0 => screenshot_notice(hwnd),
         SNIP if wp == 2 => clip_notice(hwnd),
         SNIP if wp == 3 => screenshot_window_notice(hwnd),
-        SNIP => clip::start(),
+        SNIP if wp == 4 => launch_rust_capture("--repeat"),
+        SNIP if wp == 5 => launch_rust_capture("--pin-clipboard"),
+        SNIP => launch_rust_capture("--region"),
         VOLKEY => {
             if wp == 2 { toggle_mute() } else { add_volume(if wp == 0 { 4 } else { -4 }) }
             KillTimer(hwnd, 2);
@@ -4321,6 +4342,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             DestroyWindow(HOST.replace(null_mut()));
             announce(); // icons go back to explorer's tray
             PostQuitMessage(0);
+        }
+        _ if msg == winrust_common::config::msg() => {
+            winrust_common::config::reload();
+            return 0;
         }
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }

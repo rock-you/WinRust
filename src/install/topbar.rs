@@ -46,11 +46,13 @@ pub(crate) fn shells_run(script: &str) -> Result<(), String> {
 }
 
 pub(crate) fn bar_install() -> Result<(), String> {
-    with_payload(&["topbar.exe", "rs-du.exe", "reshell.exe"], |d| {
+    with_payload(&["topbar.exe", "rust-capture.exe", "rs-du.exe", "reshell.exe"], |d| {
         let dst = bar_dir().join("topbar.exe");
         let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);
+        let _ = run("taskkill", &["/f", "/im", "rust-capture.exe"]);
         fs::create_dir_all(bar_dir()).map_err(|e| e.to_string())?;
         put(&d.join("topbar.exe"), &dst)?;
+        put(&d.join("rust-capture.exe"), &bar_dir().join("rust-capture.exe"))?;
         fs::create_dir_all(tm_dir()).map_err(|e| e.to_string())?;
         put(&d.join("rs-du.exe"), &tm_dir().join("rs-du.exe"))?; // topbar menu "Чистильщик диска"
         let rsh = bar_dir().join("reshell.exe"); // Win+1/2/3 desktop hotkeys, no args = hotkeys
@@ -85,6 +87,7 @@ pub(crate) fn bar_uninstall() -> Result<(), String> {
     let _ = reg_del_val(RUN_KEY, "reshell");
     let _ = run("schtasks", &["/delete", "/tn", "reshell", "/f"]);
     let _ = run("taskkill", &["/f", "/im", "reshell.exe"]);
+    let _ = run("taskkill", &["/f", "/im", "rust-capture.exe"]);
     let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);
     let _ = profile_uninstall();
     let r = run(bar_dir().join("topbar.exe").to_str().unwrap(), &["--restore"]); // a killed bar cannot restore the taskbar itself

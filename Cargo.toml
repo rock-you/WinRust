@@ -30,6 +30,7 @@ members = [
     "common",
     "ReShell",
     "plugins/topbar",
+    "plugins/rust-capture",
     "plugins/rtaskmgr-win32",
     "plugins/rs-du",
     "plugins/rust-explorer",

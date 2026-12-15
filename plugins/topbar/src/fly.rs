@@ -36,6 +36,7 @@ enum Act {
     CalNext,
     CalToday,
     CalDay(i32), // a day of the shown month: the reminders below are for it
+    RemInput,
     RemAdd,
     RemDel(usize), // the picked day's reminder, by row
     Note(u32), // dismiss this notification
@@ -238,6 +239,10 @@ thread_local! {
     static SELDAY: Cell<(i32, i32, i32)> = const { Cell::new((0, 0, 0)) }; // the day clicked in the month; 0 = today
     static REM_TEXT: RefCell<String> = const { RefCell::new(String::new()) }; // the reminder being typed
     static REM_PAST: Cell<bool> = const { Cell::new(false) }; // the last Add was refused: that time has passed
+    static REM_EDIT: Cell<HWND> = const { Cell::new(null_mut()) }; // native child EDIT for calendar reminders & IME
+    static REM_EDIT_OLD: Cell<isize> = const { Cell::new(0) };
+    static REM_FONT: Cell<HFONT> = const { Cell::new(null_mut()) };
+    static REM_BRUSH: Cell<(u32, HBRUSH)> = const { Cell::new((0, null_mut())) };
     static NETS: RefCell<Vec<Net>> = const { RefCell::new(Vec::new()) };
     static CONN: RefCell<Option<Conn>> = const { RefCell::new(None) };
     static NO_ACCESS: Cell<bool> = const { Cell::new(false) };
@@ -1113,9 +1118,221 @@ fn rem_input(w: i32) -> RECT { r(16, CAL_H + 38, w - 72, CAL_H + 68) }
 fn rem_add(w: i32) -> RECT { r(w - 66, CAL_H + 38, w - 16, CAL_H + 68) }
 fn rem_del(w: i32, i: i32) -> RECT { r(w - 44, CAL_H + 74 + 30 * i, w - 18, CAL_H + 100 + 30 * i) }
 
+const ID_REM_EDIT: usize = 201;
+
+fn rem_pill_bg() -> u32 {
+    mix(card(), pal().text, 0.06)
+}
+
+fn rem_placeholder() -> &'static str {
+    t!(
+        "Напр. 15:30 позвонить — Enter",
+        "e.g. 15:30 call mum, then Enter",
+        ja: "例: 15:30 電話 — Enter",
+        pt: "ex.: 15:30 ligar — Enter",
+        zh: "例如 15:30 打电话，回车"
+    )
+}
+
+fn rem_edit_rect(w: i32) -> RECT {
+    let inp = rem_input(w);
+    RECT {
+        left: inp.left + sc(10),
+        top: inp.top + sc(6),
+        right: inp.right - sc(8),
+        bottom: inp.bottom - sc(6),
+    }
+}
+
+unsafe fn read_rem_edit() -> Option<String> {
+    let ed = REM_EDIT.get();
+    if ed.is_null() || IsWindow(ed) == 0 {
+        return None;
+    }
+    let len = GetWindowTextLengthW(ed).max(0) as usize;
+    let mut buf = vec![0u16; len + 1];
+    let got = GetWindowTextW(ed, buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
+    Some(String::from_utf16_lossy(&buf[..got]))
+}
+
+unsafe fn set_rem_edit_text(s: &str) {
+    let ed = REM_EDIT.get();
+    if ed.is_null() || IsWindow(ed) == 0 {
+        return;
+    }
+    SetWindowTextW(ed, wide(s).as_ptr());
+    InvalidateRect(ed, null(), 1);
+}
+
+unsafe fn focus_rem_edit() {
+    let ed = REM_EDIT.get();
+    if ed.is_null() || IsWindow(ed) == 0 {
+        return;
+    }
+    SetFocus(ed);
+    let len = GetWindowTextLengthW(ed).max(0) as isize;
+    SendMessageW(ed, 0x00B1 /* EM_SETSEL */, len as usize, len);
+}
+
+unsafe fn destroy_rem_edit() {
+    let ed = REM_EDIT.replace(null_mut());
+    let old = REM_EDIT_OLD.replace(0);
+    if !ed.is_null() && IsWindow(ed) != 0 {
+        if old != 0 {
+            SetWindowLongPtrW(ed, GWLP_WNDPROC, old);
+        }
+        DestroyWindow(ed);
+    }
+    let f = REM_FONT.replace(null_mut());
+    if !f.is_null() {
+        DeleteObject(f as _);
+    }
+    let (_, b) = REM_BRUSH.replace((0, null_mut()));
+    if !b.is_null() {
+        DeleteObject(b as _);
+    }
+}
+
+unsafe extern "system" fn rem_edit_proc(ed: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let old = REM_EDIT_OLD.get();
+    let call_old = |m: u32, w: WPARAM, l: LPARAM| -> LRESULT {
+        if old != 0 {
+            CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(old), ed, m, w, l)
+        } else {
+            DefWindowProcW(ed, m, w, l)
+        }
+    };
+    match msg {
+        WM_MOUSEACTIVATE => return MA_ACTIVATE as LRESULT,
+        WM_LBUTTONDOWN => {
+            let parent = FH.get();
+            if !parent.is_null() && GetForegroundWindow() != parent {
+                force_fg(parent);
+            }
+            SetFocus(ed);
+            return call_old(msg, wp, lp);
+        }
+        WM_KEYDOWN => match wp as u16 {
+            VK_RETURN => {
+                REM_PAST.set(false);
+                rem_commit();
+                focus_rem_edit();
+                let parent = FH.get();
+                if !parent.is_null() {
+                    InvalidateRect(parent, null(), 0);
+                }
+                return 0;
+            }
+            VK_ESCAPE => {
+                if read_rem_edit().is_some_and(|s| !s.is_empty()) {
+                    REM_TEXT.set(String::new());
+                    REM_PAST.set(false);
+                    set_rem_edit_text("");
+                    let parent = FH.get();
+                    if !parent.is_null() {
+                        InvalidateRect(parent, null(), 0);
+                    }
+                } else {
+                    close();
+                }
+                return 0;
+            }
+            _ => {}
+        },
+        WM_CHAR => {
+            if wp == 13 || wp == 27 {
+                return 0;
+            }
+        }
+        WM_SETFOCUS | WM_KILLFOCUS => {
+            let r = call_old(msg, wp, lp);
+            InvalidateRect(ed, null(), 1);
+            let parent = FH.get();
+            if !parent.is_null() {
+                InvalidateRect(parent, null(), 0);
+            }
+            return r;
+        }
+        WM_PAINT => {
+            let r = call_old(msg, wp, lp);
+            if GetWindowTextLengthW(ed) == 0 {
+                let dc = GetDC(ed);
+                if !dc.is_null() {
+                    let mut rc: RECT = zeroed();
+                    GetClientRect(ed, &mut rc);
+                    rc.left += sc(2);
+                    let f = REM_FONT.get();
+                    let of = if !f.is_null() { SelectObject(dc, f as _) } else { null_mut() };
+                    SetBkMode(dc, TRANSPARENT as i32);
+                    SetTextColor(dc, pal().dim);
+                    let mut wtxt = wide(rem_placeholder());
+                    wtxt.pop();
+                    DrawTextW(dc, wtxt.as_mut_ptr(), wtxt.len() as i32, &mut rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    if !of.is_null() {
+                        SelectObject(dc, of);
+                    }
+                    ReleaseDC(ed, dc);
+                }
+            }
+            return r;
+        }
+        _ => {}
+    }
+    call_old(msg, wp, lp)
+}
+
+unsafe fn create_rem_edit(hw: HWND) {
+    destroy_rem_edit();
+    let rc = rem_edit_rect(size(Kind::Cal).0);
+    let hi = GetModuleHandleW(null());
+    let ed = CreateWindowExW(
+        0,
+        wide("EDIT").as_ptr(),
+        null(),
+        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
+        rc.left,
+        rc.top,
+        (rc.right - rc.left).max(20),
+        (rc.bottom - rc.top).max(16),
+        hw,
+        ID_REM_EDIT as HMENU,
+        hi,
+        null(),
+    );
+    if ed.is_null() {
+        return;
+    }
+    let font = CreateFontW(
+        -sc(13),
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        0,
+        0,
+        CLEARTYPE_QUALITY as u32,
+        0,
+        wide(ui_face()).as_ptr(),
+    );
+    REM_FONT.set(font);
+    if !font.is_null() {
+        SendMessageW(ed, WM_SETFONT, font as usize, 1);
+    }
+    SendMessageW(ed, 0x00C5 /* EM_LIMITTEXT */, 80, 0);
+    let cue = wide(rem_placeholder());
+    SendMessageW(ed, 0x1501 /* EM_SETCUEBANNER */, 1, cue.as_ptr() as isize);
+    let old = SetWindowLongPtrW(ed, GWLP_WNDPROC, rem_edit_proc as *const () as isize);
+    REM_EDIT_OLD.set(old);
+    REM_EDIT.set(ed);
+}
+
 /// Adds what is typed as a reminder for the picked day (Enter / the Add button).
 fn rem_commit() {
-    let text = REM_TEXT.take();
+    let text = unsafe { read_rem_edit() }.unwrap_or_else(|| REM_TEXT.take());
     let now = crate::rem::now();
     match crate::rem::parse(&text, pick_day(), now) {
         // a time already gone would fire at once and vanish: refuse it and say so
@@ -1123,7 +1340,11 @@ fn rem_commit() {
             REM_TEXT.set(text);
             REM_PAST.set(true);
         }
-        Some(r) => crate::rem::add(r),
+        Some(r) => {
+            crate::rem::add(r);
+            REM_TEXT.set(String::new());
+            unsafe { set_rem_edit_text("") };
+        }
         None => REM_TEXT.set(text),
     }
 }
@@ -1392,6 +1613,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 let (col, row) = ((first + d - 1) % 7, (first + d - 1) / 7);
                 (r(18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row), Act::CalDay(d))
             }));
+            v.push((rem_input(w), Act::RemInput));
             v.push((rem_add(w), Act::RemAdd));
             v.extend((0..crate::rem::on_day(pick_day()).len().min(REM_ROWS)).map(|i| (rem_del(w, i as i32), Act::RemDel(i))));
             if let Some(list) = crate::notif::LIST.lock().unwrap().as_ref().filter(|l| !l.is_empty()) {
@@ -1621,6 +1843,7 @@ pub fn close() {
         return;
     }
     unsafe {
+        destroy_rem_edit();
         repaint_bar(); // the search pill drops the typed text
         kill_ghost();
         GHOST.set((h, now_ms(), FIN.get()));
@@ -1828,7 +2051,7 @@ pub fn toggle(k: Kind) {
         // min/max, not clamp: a page taller than the screen (the bar page at 150 %) made clamp panic and the menu never
         // showed on a side bar (#271)
         let fy = if vert() && k == Kind::Menu { (MENU_X.get() - h / 2).min(GetSystemMetrics(SM_CYSCREEN) - h - sc(8)).max(sc(8)) } else { pop_y(h) }; // above the bar (below it at the top of the screen)
-        let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, x, fy + sc(14), w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+        let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP | WS_CLIPCHILDREN, x, fy + sc(14), w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
         if hw.is_null() { return; }
         SetLayeredWindowAttributes(hw, 0, 0, LWA_ALPHA); // starts invisible, anim_step fades it in
         if k == Kind::Start {
@@ -1846,6 +2069,9 @@ pub fn toggle(k: Kind) {
         SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
         FH.set(hw);
         FLY.set(Some(k));
+        if k == Kind::Cal {
+            create_rem_edit(hw);
+        }
         if k == Kind::Start {
             start_changed();
         }
@@ -1856,6 +2082,10 @@ pub fn toggle(k: Kind) {
             RedrawWindow(hw, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);
         }
         force_fg(hw);
+        PostMessageW(hw, winrust_common::fg::WM_FORCE, 0, 0);
+        if k == Kind::Cal {
+            focus_rem_edit();
+        }
         if matches!(k, Kind::Quick | Kind::Wifi | Kind::Cal) {
             SetTimer(hw, 1, 1000, None);
         }
@@ -2118,14 +2348,21 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             GetLocalTime(&mut t);
             CAL.set((t.wYear as i32, t.wMonth as i32));
             SELDAY.set((0, 0, 0));
+            focus_rem_edit();
         }
         Act::CalDay(d) => {
             let (y, m) = CAL.get();
             SELDAY.set((y, m, d));
+            focus_rem_edit();
+        }
+        Act::RemInput => {
+            force_fg(FH.get());
+            focus_rem_edit();
         }
         Act::RemAdd => {
             REM_PAST.set(false);
             rem_commit();
+            focus_rem_edit();
         }
         Act::RemDel(i) => {
             if let Some(r) = crate::rem::on_day(pick_day()).get(i) {
@@ -2514,14 +2751,26 @@ unsafe fn paint(hw: HWND, k: Kind) {
             let rems = crate::rem::on_day(picked);
             text(dc, &format!("{} · {} {}", t!("Напоминания", "Reminders", ja: "リマインダー", pt: "Lembretes", zh: "提醒"), picked.2, month_title(picked.0, picked.1)), r(20, CAL_H + 6, w - 20, CAL_H + 34), pal().text, DT_LEFT);
             let (inp, add) = (rem_input(w), rem_add(w));
-            fill(dc, inp, mix(card, pal().text, 0.06), sc(10));
+            fill(dc, inp, rem_pill_bg(), sc(10));
+            let ed = REM_EDIT.get();
+            if !ed.is_null() && GetFocus() == ed {
+                let pen = CreatePen(PS_SOLID, sc(1).max(1), pal().accent);
+                let op = SelectObject(dc, pen as _);
+                let ob = SelectObject(dc, GetStockObject(NULL_BRUSH as _));
+                RoundRect(dc, inp.left, inp.top, inp.right, inp.bottom, sc(10), sc(10));
+                SelectObject(dc, ob);
+                SelectObject(dc, op);
+                DeleteObject(pen as _);
+            }
             SelectObject(dc, f_small);
-            let typed = REM_TEXT.with_borrow(|t| t.clone());
-            let inner = RECT { left: inp.left + sc(10), right: inp.right - sc(8), ..inp };
-            if typed.is_empty() {
-                text(dc, t!("Напр. 15:30 позвонить — Enter", "e.g. 15:30 call mum, then Enter", ja: "例: 15:30 電話 — Enter", pt: "ex.: 15:30 ligar — Enter", zh: "例如 15:30 打电话，回车"), inner, pal().dim, DT_LEFT);
-            } else {
-                text(dc, &format!("{typed}|"), inner, pal().text, DT_LEFT);
+            if ed.is_null() {
+                let typed = REM_TEXT.with_borrow(|t| t.clone());
+                let inner = RECT { left: inp.left + sc(10), right: inp.right - sc(8), ..inp };
+                if typed.is_empty() {
+                    text(dc, rem_placeholder(), inner, pal().dim, DT_LEFT);
+                } else {
+                    text(dc, &format!("{typed}|"), inner, pal().text, DT_LEFT);
+                }
             }
             fill(dc, add, pal().accent, sc(10)); // g() only paints while hovered, so the button itself is drawn first
             g(Act::RemAdd, add, pal().accent, mix(pal().accent, pal().text, 0.25), sc(10));
@@ -3007,7 +3256,24 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_APP_APPS => {
             InvalidateRect(hw, null(), 0);
         }
+        msg if msg == winrust_common::fg::WM_FORCE => {
+            winrust_common::fg::take_foreground(hw);
+            if k == Kind::Cal {
+                focus_rem_edit();
+            }
+            return 0;
+        }
+        WM_MOUSEACTIVATE => return MA_ACTIVATE as LRESULT,
+        WM_ACTIVATE if wp & 0xffff != 0 => {
+            if k == Kind::Cal {
+                focus_rem_edit();
+            }
+        }
         WM_ACTIVATE if wp & 0xffff == 0 && !PREVIEW.load(Relaxed) => {
+            let other = lp as HWND;
+            if !other.is_null() && IsChild(hw, other) != 0 {
+                return 0;
+            }
             // A file drag that began elsewhere (desktop icon, folder window) deactivates this panel with the button still
             // down: keep Start open so the drop can land on it, and close once the button is up (timer 6).
             if k == Kind::Start && GetAsyncKeyState(VK_LBUTTON as i32) < 0 {
@@ -3016,6 +3282,30 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 DEACT.set((Some(k), now_ms()));
                 close();
             }
+        }
+        WM_COMMAND if k == Kind::Cal && (wp & 0xFFFF) == ID_REM_EDIT && ((wp >> 16) & 0xFFFF) == 0x0300 /* EN_CHANGE */ => {
+            if let Some(s) = read_rem_edit() {
+                REM_TEXT.set(s);
+            }
+            REM_PAST.set(false);
+            InvalidateRect(hw, null(), 0);
+        }
+        WM_CTLCOLOREDIT if k == Kind::Cal && !REM_EDIT.get().is_null() && lp as HWND == REM_EDIT.get() => {
+            let bg = rem_pill_bg();
+            SetTextColor(wp as HDC, pal().text);
+            SetBkColor(wp as HDC, bg);
+            let (col, mut br) = REM_BRUSH.get();
+            if br.is_null() || col != bg {
+                if !br.is_null() {
+                    DeleteObject(br as _);
+                }
+                br = CreateSolidBrush(bg);
+                REM_BRUSH.set((bg, br));
+            }
+            return br as LRESULT;
+        }
+        WM_DESTROY => {
+            destroy_rem_edit();
         }
         WM_TIMER if wp == 6 => {
             if GetAsyncKeyState(VK_LBUTTON as i32) >= 0 {
@@ -3061,6 +3351,9 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
         }
         WM_LBUTTONDOWN => {
+            if GetForegroundWindow() != hw {
+                force_fg(hw);
+            }
             let hit = act_at(k, x, y);
             if CTX.with_borrow(|c| c.is_some()) && !matches!(hit, Some((_, Act::Ctx(_)))) {
                 CTX.set(None); // a click beside the open menu only closes it

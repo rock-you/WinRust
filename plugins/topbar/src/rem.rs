@@ -43,7 +43,7 @@ pub fn parse(input: &str, day: (i32, i32, i32), now: (i32, i32, i32, i32, i32)) 
         return None;
     }
     let (first, rest) = s.split_once(' ').unwrap_or((s, ""));
-    let timed = first.split_once(':').and_then(|(h, m)| Some((h.parse::<i32>().ok()?, m.parse::<i32>().ok()?))).filter(|&(h, m)| (0..24).contains(&h) && (0..60).contains(&m));
+    let timed = first.split_once([':', '：']).and_then(|(h, m)| Some((h.parse::<i32>().ok()?, m.parse::<i32>().ok()?))).filter(|&(h, m)| (0..24).contains(&h) && (0..60).contains(&m));
     let ((h, m), text) = match timed {
         Some(hm) => (hm, if rest.trim().is_empty() { "Reminder" } else { rest.trim() }),
         None => {
@@ -110,6 +110,9 @@ mod tests {
     #[test]
     fn timed_untimed_and_junk() {
         assert_eq!(parse("15:30 call mum", (2026, 12, 10), NOW).unwrap().at, (2026, 12, 10, 15, 30));
+        let fullwidth = parse("15：30 开会", (2026, 12, 10), NOW).unwrap();
+        assert_eq!(fullwidth.at, (2026, 12, 10, 15, 30));
+        assert_eq!(fullwidth.text, "开会");
         assert_eq!(parse("buy milk", (2026, 12, 10), NOW).unwrap().at, (2026, 12, 10, 9, 0)); // other day: 09:00
         assert_eq!(parse("buy milk", (2026, 12, 9), NOW).unwrap().at, (2026, 12, 9, 15, 30)); // today: in an hour
         assert_eq!(parse("25:00 x", (2026, 12, 10), NOW).unwrap().text, "25:00 x"); // not a time: all text

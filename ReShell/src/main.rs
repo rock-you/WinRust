@@ -1,6 +1,7 @@
 mod dialog;
 mod gestures;
 mod hotkeys;
+mod presentation;
 mod quicklook_hook;
 mod remapper;
 mod remote;

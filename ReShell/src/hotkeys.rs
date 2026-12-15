@@ -135,6 +135,7 @@ unsafe extern "system" fn hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             if unsafe { crate::quicklook_hook::handle_space(k.vkCode, down, ctrl || alt || shift || win) } {
                 return 1;
             }
+            unsafe { crate::presentation::handle_key(k.vkCode, down, ctrl, alt, shift, win) };
         }
         if let (Some(act), true) = (win_action(k.vkCode), win && k.flags & LLKHF_INJECTED == 0) {
             // swallow it so Explorer's own handler (if it still answers) does not act as well
@@ -165,6 +166,7 @@ unsafe extern "system" fn msg_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         winrust_common::config::reload();
         crate::gestures::sync();
         crate::dialog::sync();
+        crate::presentation::sync();
         return 0;
     }
     unsafe { DefWindowProcW(hw, msg, wp, lp) }
@@ -188,6 +190,7 @@ pub fn run() -> i32 {
     }
     crate::gestures::sync();
     crate::dialog::sync();
+    crate::presentation::sync();
     // Windows silently drops a slow low-level hook: set it again now and then
     unsafe { SetTimer(std::ptr::null_mut(), 0, 30_000, None) };
     let mut m: MSG = unsafe { std::mem::zeroed() };

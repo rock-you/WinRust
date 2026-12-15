@@ -141,6 +141,71 @@ pub fn memory_hw() -> MemHw {
 }
 
 // ======================= диск =======================
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct DiskHealth {
+    pub driver: String,
+    pub serial: String,
+    pub firmware: String,
+    pub temp_c: Option<i16>,
+    pub wear_pct: Option<u8>,
+    pub spare_pct: Option<u8>,
+    pub critical_warning: Option<u8>,
+    pub power_on_hours: Option<u64>,
+    pub data_written_gb: Option<u64>,
+    pub data_read_gb: Option<u64>,
+}
+
+impl DiskHealth {
+    pub fn health_status(&self) -> &'static str {
+        if self.critical_warning.is_some_and(|w| w != 0)
+            || self.wear_pct.is_some_and(|w| w >= 95)
+            || self.spare_pct.is_some_and(|s| s <= 10)
+        {
+            "Critical"
+        } else if self.wear_pct.is_some_and(|w| w >= 80) || self.temp_c.is_some_and(|t| t >= 70) {
+            "Warning"
+        } else if self.temp_c.is_some()
+            || self.wear_pct.is_some()
+            || self.spare_pct.is_some()
+            || self.power_on_hours.is_some()
+        {
+            "Healthy"
+        } else {
+            "Unknown"
+        }
+    }
+}
+
+pub fn is_safe_temp_driver(drv: &str) -> bool {
+    matches!(
+        drv.trim().to_ascii_lowercase().as_str(),
+        "stornvme" | "storahci" | "atapi" | "usbstor" | "uaspstor"
+    )
+}
+
+pub fn is_nvme_smart_driver(drv: &str) -> bool {
+    drv.trim().eq_ignore_ascii_case("stornvme")
+}
+
+/// Разбор 512-байтовой страницы NVMe Health / SMART Log (Log Page 0x02).
+pub fn parse_nvme_smart_log(log: &[u8], out: &mut DiskHealth) {
+    if log.len() < 144 {
+        return;
+    }
+    out.critical_warning = Some(log[0]);
+    let kelvin = u16::from_le_bytes([log[1], log[2]]) as i32;
+    if (240..=400).contains(&kelvin) {
+        out.temp_c = Some((kelvin - 273) as i16);
+    }
+    out.spare_pct = Some(log[3].min(100));
+    out.wear_pct = Some(log[5].min(100));
+    let u128_at = |o: usize| u128::from_le_bytes(log[o..o + 16].try_into().unwrap());
+    let units_to_gb = |u: u128| -> u64 { ((u.saturating_mul(512_000)) / 1_000_000_000) as u64 };
+    out.data_read_gb = Some(units_to_gb(u128_at(32)));
+    out.data_written_gb = Some(units_to_gb(u128_at(48)));
+    out.power_on_hours = Some(u128_at(128).min(u64::MAX as u128) as u64);
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct DiskInfo {
     pub number: u32,
@@ -149,6 +214,7 @@ pub struct DiskInfo {
     pub bus: String,  // NVMe / SATA / USB ...
     pub capacity: u64,
     pub formatted: u64,
+    pub health: DiskHealth,
 }
 
 fn open_device(path: &str) -> Option<winapi::um::winnt::HANDLE> {
@@ -200,9 +266,143 @@ pub fn disk_info() -> DiskInfo {
     disk_info_for(number)
 }
 
+/// Определяет имя драйвера родительского контроллера диска (например, `stornvme`, `storahci`) через SetupAPI + `cfgmgr32.dll`.
+pub fn controller_driver_for_disk(number: u32) -> String {
+    use winapi::shared::guiddef::GUID;
+    use winapi::um::setupapi::*;
+    const GUID_DEVINTERFACE_DISK: GUID = GUID { Data1: 0x53f56307, Data2: 0xb6bf, Data3: 0x11d0, Data4: [0x94, 0xf2, 0x00, 0xa0, 0xc9, 0x1e, 0xfb, 0x8b] };
+    const CM_DRP_SERVICE: u32 = 5;
+
+    let cfg = unsafe { LoadLibraryW(wide("cfgmgr32.dll").as_ptr()) };
+    if cfg.is_null() {
+        return String::new();
+    }
+    let get_parent = unsafe { GetProcAddress(cfg, c"CM_Get_Parent".as_ptr()) };
+    let get_prop = unsafe { GetProcAddress(cfg, c"CM_Get_DevNode_Registry_PropertyW".as_ptr()) };
+    if get_parent.is_null() || get_prop.is_null() {
+        return String::new();
+    }
+    let cm_get_parent: unsafe extern "system" fn(*mut u32, u32, u32) -> u32 = unsafe { std::mem::transmute(get_parent) };
+    let cm_get_prop: unsafe extern "system" fn(u32, u32, *mut u32, *mut u8, *mut u32, u32) -> u32 = unsafe { std::mem::transmute(get_prop) };
+
+    let set = unsafe { SetupDiGetClassDevsW(&GUID_DEVINTERFACE_DISK, std::ptr::null(), null_mut(), DIGCF_PRESENT | DIGCF_DEVICEINTERFACE) };
+    if set as isize == -1 {
+        return String::new();
+    }
+    let mut found = String::new();
+    let mut idx = 0u32;
+    loop {
+        let mut ifdata: SP_DEVICE_INTERFACE_DATA = unsafe { std::mem::zeroed() };
+        ifdata.cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
+        if unsafe { SetupDiEnumDeviceInterfaces(set, null_mut(), &GUID_DEVINTERFACE_DISK, idx, &mut ifdata) } == 0 {
+            break;
+        }
+        idx += 1;
+        let mut need = 0u32;
+        unsafe { SetupDiGetDeviceInterfaceDetailW(set, &mut ifdata, null_mut(), 0, &mut need, null_mut()) };
+        if need < 8 {
+            continue;
+        }
+        let mut buf = vec![0u8; need as usize + 4];
+        // x64 SP_DEVICE_INTERFACE_DETAIL_DATA_W cbSize == 8
+        let cb = if cfg!(target_pointer_width = "64") { 8u32 } else { 6u32 };
+        buf[..4].copy_from_slice(&cb.to_le_bytes());
+        let mut devinfo: SP_DEVINFO_DATA = unsafe { std::mem::zeroed() };
+        devinfo.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
+        if unsafe { SetupDiGetDeviceInterfaceDetailW(set, &mut ifdata, buf.as_mut_ptr() as *mut _, buf.len() as u32, &mut need, &mut devinfo) } == 0 {
+            continue;
+        }
+        let wslice: Vec<u16> = buf[4..need as usize]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&c| c != 0)
+            .collect();
+        let path = String::from_utf16_lossy(&wslice);
+        if let Some(h) = open_device(&path) {
+            let mut devnum = [0u8; 12];
+            let ok = ioctl(h, 0x002D_1080 /* IOCTL_STORAGE_GET_DEVICE_NUMBER */, &[], &mut devnum);
+            unsafe { CloseHandle(h) };
+            if ok && u32::from_le_bytes([devnum[4], devnum[5], devnum[6], devnum[7]]) == number {
+                let mut parent = 0u32;
+                if unsafe { cm_get_parent(&mut parent, devinfo.DevInst, 0) } == 0 {
+                    let mut ty = 0u32;
+                    let mut svc_buf = [0u8; 256];
+                    let mut sz = svc_buf.len() as u32;
+                    if unsafe { cm_get_prop(parent, CM_DRP_SERVICE, &mut ty, svc_buf.as_mut_ptr(), &mut sz, 0) } == 0 {
+                        let ws: Vec<u16> = svc_buf[..(sz as usize).min(svc_buf.len())]
+                            .chunks_exact(2)
+                            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                            .take_while(|&c| c != 0)
+                            .collect();
+                        found = String::from_utf16_lossy(&ws);
+                    }
+                }
+                break;
+            }
+        }
+    }
+    unsafe { SetupDiDestroyDeviceInfoList(set) };
+    found
+}
+
+/// Читает температуру и SMART-сведения физического диска только для проверенных встроенных драйверов Windows.
+pub fn query_disk_health(number: u32, serial: String, firmware: String) -> DiskHealth {
+    let driver = controller_driver_for_disk(number);
+    let mut out = DiskHealth { driver, serial, firmware, ..Default::default() };
+    if !is_safe_temp_driver(&out.driver) {
+        return out;
+    }
+    let Some(h) = open_device(&format!(r"\\.\PhysicalDrive{number}")) else {
+        return out;
+    };
+
+    // 1) Температура через StorageDeviceTemperatureProperty (PropertyId = 52)
+    let mut tq = [0u8; 12];
+    tq[..4].copy_from_slice(&52u32.to_le_bytes());
+    let mut tout = [0u8; 64];
+    if ioctl(h, 0x002D_1400 /* IOCTL_STORAGE_QUERY_PROPERTY */, &tq, &mut tout) {
+        let info_count = u16::from_le_bytes([tout[12], tout[13]]);
+        if info_count >= 1 {
+            let t = i16::from_le_bytes([tout[26], tout[27]]);
+            if (-20..=120).contains(&t) {
+                out.temp_c = Some(t);
+            }
+        }
+    }
+
+    // 2) NVMe SMART / Health Information Log (Log Page 0x02) — строго только на stornvme
+    if is_nvme_smart_driver(&out.driver) {
+        const SPEC_SIZE: usize = 44; // sizeof(STORAGE_PROTOCOL_SPECIFIC_DATA)
+        let mut req = vec![0u8; 8 + SPEC_SIZE + 512];
+        // Try StorageDeviceProtocolSpecificProperty (50), fallback to StorageAdapterProtocolSpecificProperty (49)
+        for prop_id in [50u32, 49u32] {
+            req.fill(0);
+            req[..4].copy_from_slice(&prop_id.to_le_bytes());
+            req[4..8].copy_from_slice(&0u32.to_le_bytes()); // PropertyStandardQuery
+            req[8..12].copy_from_slice(&3u32.to_le_bytes()); // ProtocolTypeNvme = 3
+            req[12..16].copy_from_slice(&2u32.to_le_bytes()); // NVMeDataTypeLogPage = 2
+            req[16..20].copy_from_slice(&0x02u32.to_le_bytes()); // Health / SMART Log
+            req[28..32].copy_from_slice(&(SPEC_SIZE as u32).to_le_bytes()); // ProtocolDataOffset
+            req[32..36].copy_from_slice(&512u32.to_le_bytes()); // ProtocolDataLength
+            let mut resp = vec![0u8; 8 + SPEC_SIZE + 512];
+            if ioctl(h, 0x002D_1400, &req, &mut resp) {
+                let data_off = 8 + u32::from_le_bytes([resp[28], resp[29], resp[30], resp[31]]) as usize;
+                let data_len = u32::from_le_bytes([resp[32], resp[33], resp[34], resp[35]]) as usize;
+                if data_off + 144 <= resp.len() && data_len >= 144 {
+                    parse_nvme_smart_log(&resp[data_off..data_off + data_len.min(resp.len() - data_off)], &mut out);
+                    break;
+                }
+            }
+        }
+    }
+    unsafe { CloseHandle(h) };
+    out
+}
+
 /// Модель, тип (SSD/HDD), шина и ёмкость физического диска по его номеру.
 pub fn disk_info_for(number: u32) -> DiskInfo {
     let mut d = DiskInfo { number, ..Default::default() };
+    let (mut serial, mut firmware) = (String::new(), String::new());
     if let Some(h) = open_device(&format!(r"\\.\PhysicalDrive{}", d.number)) {
         // STORAGE_PROPERTY_QUERY { PropertyId, QueryType(0 = StandardQuery), 1 байт параметров }
         let query = |prop: u32| -> Vec<u8> {
@@ -215,6 +415,8 @@ pub fn disk_info_for(number: u32) -> DiskInfo {
         if dev.len() >= 36 {
             let off = |o: usize| u32::from_le_bytes([dev[o], dev[o + 1], dev[o + 2], dev[o + 3]]);
             let (vendor, product) = (cstr_at(&dev, off(12)), cstr_at(&dev, off(16)));
+            firmware = cstr_at(&dev, off(20));
+            serial = cstr_at(&dev, off(24));
             d.model = if vendor.is_empty() || product.to_lowercase().starts_with(&vendor.to_lowercase()) { product } else { format!("{vendor} {product}") };
             d.bus = match off(28) {
                 17 => "NVMe",
@@ -238,6 +440,7 @@ pub fn disk_info_for(number: u32) -> DiskInfo {
         }
         unsafe { CloseHandle(h) };
     }
+    d.health = query_disk_health(number, serial, firmware);
     let (mut free, mut total, mut total_free) = (0u64, 0u64, 0u64);
     unsafe {
         use winapi::shared::ntdef::ULARGE_INTEGER;
@@ -251,6 +454,135 @@ pub fn disk_info_for(number: u32) -> DiskInfo {
     let _ = (free, total_free);
     d.formatted = total;
     d
+}
+
+// ======================= батарея =======================
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct BatteryInfo {
+    pub ac_online: bool,
+    pub charging: bool,
+    pub percent: u8,
+    pub remaining_secs: Option<u32>,
+    pub design_mwh: u32,
+    pub full_mwh: u32,
+    pub current_mwh: u32,
+    pub rate_mw: i32,
+    pub voltage_mv: u32,
+    pub cycle_count: u32,
+}
+
+impl BatteryInfo {
+    pub fn health_pct(&self) -> Option<f32> {
+        (self.design_mwh > 0 && self.full_mwh > 0)
+            .then(|| (self.full_mwh as f32 / self.design_mwh as f32 * 100.0).min(100.0))
+    }
+}
+
+pub fn battery_info() -> Option<BatteryInfo> {
+    use winapi::shared::guiddef::GUID;
+    use winapi::um::setupapi::*;
+    #[repr(C)]
+    struct SystemPowerStatus {
+        ac_line_status: u8,
+        battery_flag: u8,
+        battery_life_percent: u8,
+        system_status_flag: u8,
+        battery_life_time: u32,
+        battery_full_life_time: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetSystemPowerStatus(status: *mut SystemPowerStatus) -> i32;
+    }
+
+    let mut sps: SystemPowerStatus = unsafe { std::mem::zeroed() };
+    if unsafe { GetSystemPowerStatus(&mut sps) } == 0 {
+        return None;
+    }
+    if (sps.battery_flag & 128) != 0 || sps.battery_flag == 255 {
+        return None;
+    }
+
+    let mut info = BatteryInfo {
+        ac_online: sps.ac_line_status == 1,
+        charging: (sps.battery_flag & 8) != 0,
+        percent: sps.battery_life_percent.min(100),
+        remaining_secs: (sps.battery_life_time != u32::MAX).then_some(sps.battery_life_time),
+        ..Default::default()
+    };
+
+    const GUID_DEVCLASS_BATTERY: GUID = GUID { Data1: 0x72631e54, Data2: 0x78a4, Data3: 0x11d0, Data4: [0xbc, 0xf7, 0x00, 0xaa, 0x00, 0xb7, 0xb3, 0x2a] };
+    const IOCTL_BATTERY_QUERY_TAG: u32 = 2703424;
+    const IOCTL_BATTERY_QUERY_INFORMATION: u32 = 2703428;
+    const IOCTL_BATTERY_QUERY_STATUS: u32 = 2703436;
+
+    let set = unsafe { SetupDiGetClassDevsW(&GUID_DEVCLASS_BATTERY, std::ptr::null(), null_mut(), DIGCF_PRESENT | DIGCF_DEVICEINTERFACE) };
+    if set as isize == -1 {
+        return Some(info);
+    }
+
+    let mut ifdata: SP_DEVICE_INTERFACE_DATA = unsafe { std::mem::zeroed() };
+    ifdata.cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
+    if unsafe { SetupDiEnumDeviceInterfaces(set, null_mut(), &GUID_DEVCLASS_BATTERY, 0, &mut ifdata) } != 0 {
+        let mut need = 0u32;
+        unsafe { SetupDiGetDeviceInterfaceDetailW(set, &mut ifdata, null_mut(), 0, &mut need, null_mut()) };
+        if need >= 8 {
+            let mut buf = vec![0u8; need as usize + 4];
+            let cb = if cfg!(target_pointer_width = "64") { 8u32 } else { 6u32 };
+            buf[..4].copy_from_slice(&cb.to_le_bytes());
+            if unsafe { SetupDiGetDeviceInterfaceDetailW(set, &mut ifdata, buf.as_mut_ptr() as *mut _, buf.len() as u32, &mut need, null_mut()) } != 0 {
+                let wslice: Vec<u16> = buf[4..need as usize]
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .take_while(|&c| c != 0)
+                    .collect();
+                let path = String::from_utf16_lossy(&wslice);
+                if let Some(h) = open_device(&path) {
+                    let wait_ms = 0u32.to_le_bytes();
+                    let mut tag_buf = [0u8; 4];
+                    if ioctl(h, IOCTL_BATTERY_QUERY_TAG, &wait_ms, &mut tag_buf) {
+                        let tag = u32::from_le_bytes(tag_buf);
+                        if tag != 0 {
+                            let mut bqi = [0u8; 12];
+                            bqi[..4].copy_from_slice(&tag.to_le_bytes());
+                            bqi[4..8].copy_from_slice(&0i32.to_le_bytes()); // BatteryInformation = 0
+                            let mut bi = [0u8; 40];
+                            if ioctl(h, IOCTL_BATTERY_QUERY_INFORMATION, &bqi, &mut bi) {
+                                let design = u32::from_le_bytes([bi[12], bi[13], bi[14], bi[15]]);
+                                let full = u32::from_le_bytes([bi[16], bi[17], bi[18], bi[19]]);
+                                let cycles = u32::from_le_bytes([bi[36], bi[37], bi[38], bi[39]]);
+                                if design != u32::MAX { info.design_mwh = design; }
+                                if full != u32::MAX { info.full_mwh = full; }
+                                info.cycle_count = cycles;
+                            }
+                            bqi[4..8].copy_from_slice(&8i32.to_le_bytes()); // BatteryEstimatedTime = 8
+                            let mut est = [0u8; 4];
+                            if info.remaining_secs.is_none() && ioctl(h, IOCTL_BATTERY_QUERY_INFORMATION, &bqi, &mut est) {
+                                let s = u32::from_le_bytes(est);
+                                if s != u32::MAX { info.remaining_secs = Some(s); }
+                            }
+                            let mut bws = [0u8; 20];
+                            bws[..4].copy_from_slice(&tag.to_le_bytes());
+                            let mut bs = [0u8; 16];
+                            if ioctl(h, IOCTL_BATTERY_QUERY_STATUS, &bws, &mut bs) {
+                                let pstate = u32::from_le_bytes([bs[0], bs[1], bs[2], bs[3]]);
+                                let cap = u32::from_le_bytes([bs[4], bs[5], bs[6], bs[7]]);
+                                let volt = u32::from_le_bytes([bs[8], bs[9], bs[10], bs[11]]);
+                                let rate = i32::from_le_bytes([bs[12], bs[13], bs[14], bs[15]]);
+                                info.charging = (pstate & 4) != 0;
+                                if cap != u32::MAX { info.current_mwh = cap; }
+                                if volt != u32::MAX { info.voltage_mv = volt; }
+                                if rate != i32::MIN { info.rate_mw = rate; }
+                            }
+                        }
+                    }
+                    unsafe { CloseHandle(h) };
+                }
+            }
+        }
+    }
+    unsafe { SetupDiDestroyDeviceInfoList(set) };
+    Some(info)
 }
 
 // ======================= GPU: реестр и NVML =======================
@@ -392,6 +724,37 @@ mod tests {
     fn smbios_parser_survives_garbage() {
         assert_eq!(parse_smbios(&[]), MemHw::default());
         assert_eq!(parse_smbios(&[17, 200, 0, 0, 1, 2, 3]), MemHw::default());
+    }
+
+    #[test]
+    fn nvme_smart_log_parser_reads_fields() {
+        let mut log = vec![0u8; 512];
+        log[0] = 0; // no critical warning
+        log[1..3].copy_from_slice(&315u16.to_le_bytes()); // 42 °C
+        log[3] = 98; // available spare 98%
+        log[5] = 4; // 4% used -> 96% remaining
+        log[32..48].copy_from_slice(&2_000_000u128.to_le_bytes()); // 1,024 GB read
+        log[48..64].copy_from_slice(&4_000_000u128.to_le_bytes()); // 2,048 GB written
+        log[128..144].copy_from_slice(&1234u128.to_le_bytes()); // 1234 power-on hours
+        let mut h = DiskHealth::default();
+        parse_nvme_smart_log(&log, &mut h);
+        assert_eq!(h.temp_c, Some(42));
+        assert_eq!(h.spare_pct, Some(98));
+        assert_eq!(h.wear_pct, Some(4));
+        assert_eq!(h.data_read_gb, Some(1024));
+        assert_eq!(h.data_written_gb, Some(2048));
+        assert_eq!(h.power_on_hours, Some(1234));
+        assert_eq!(h.health_status(), "Healthy");
+    }
+
+    #[test]
+    fn storage_driver_allowlist_blocks_third_party_raid() {
+        assert!(is_safe_temp_driver("stornvme"));
+        assert!(is_safe_temp_driver("StorAHCI"));
+        assert!(is_nvme_smart_driver("stornvme"));
+        assert!(!is_nvme_smart_driver("storahci"));
+        assert!(!is_safe_temp_driver("iaStorVD"));
+        assert!(!is_safe_temp_driver("megaraid"));
     }
 
     #[test]

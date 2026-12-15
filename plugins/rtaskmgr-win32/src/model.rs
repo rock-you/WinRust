@@ -15,10 +15,11 @@ pub enum Page {
     Rules,
     Settings,
     Boost,
+    Connections,
 }
 
 /// Пункты боковой панели: страница, символ значка, подпись.
-pub static NAV: std::sync::LazyLock<[(Page, char, &'static str); 11]> = std::sync::LazyLock::new(|| [
+pub static NAV: std::sync::LazyLock<[(Page, char, &'static str); 12]> = std::sync::LazyLock::new(|| [
     (Page::Processes, '\u{E9D9}', t!("Процессы", "Processes", ja: "プロセス", pt: "Processos", zh: "进程", es: "Procesos", de: "Prozesse", fr: "Processus", tr: "İşlemler", tw: "處理程序")),
     (Page::Performance, '\u{E9D2}', t!("Производительность", "Performance", ja: "パフォーマンス", pt: "Desempenho", zh: "性能", es: "Rendimiento", de: "Leistung", fr: "Performances", tr: "Performans", tw: "效能")),
     (Page::History, '\u{E81C}', t!("Журнал приложений", "App history", ja: "アプリの履歴", pt: "Histórico de apps", zh: "应用历史记录", es: "Historial de aplicaciones", de: "App-Verlauf", fr: "Historique des applications", tr: "Uygulama geçmişi", tw: "應用程式歷程記錄")),
@@ -31,7 +32,40 @@ pub static NAV: std::sync::LazyLock<[(Page, char, &'static str); 11]> = std::syn
     (Page::Settings, '\u{E713}', t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定")),
     // последней: настройки хранят номер открытой страницы, вставка в середину сдвинула бы его
     (Page::Boost, '\u{E945}', t!("Ускорение", "Speed", ja: "速度", pt: "Velocidade", zh: "速度", es: "Velocidad", de: "Beschleunigung", fr: "Vitesse", tr: "Hız", tw: "速度")),
+    (Page::Connections, '\u{E774}', t!("Подключения", "Connections", ja: "接続", pt: "Conexões", zh: "连接", es: "Conexiones", de: "Verbindungen", fr: "Connexions", tr: "Bağlantılar", tw: "連線")),
 ]);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ConnFilter {
+    #[default]
+    All,
+    Listening,
+    Established,
+    Tcp,
+    Udp,
+}
+
+impl ConnFilter {
+    pub fn next(self) -> Self {
+        match self {
+            ConnFilter::All => ConnFilter::Listening,
+            ConnFilter::Listening => ConnFilter::Established,
+            ConnFilter::Established => ConnFilter::Tcp,
+            ConnFilter::Tcp => ConnFilter::Udp,
+            ConnFilter::Udp => ConnFilter::All,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ConnFilter::All => t!("Все", "All", ja: "すべて", pt: "Tudo", zh: "全部", tw: "全部"),
+            ConnFilter::Listening => t!("Слушает", "Listening", ja: "待ち受け", pt: "Ouvindo", zh: "监听中", tw: "監聽中"),
+            ConnFilter::Established => t!("Активно", "Established", ja: "確立済み", pt: "Estabelecido", zh: "已连接", tw: "已連線"),
+            ConnFilter::Tcp => "TCP",
+            ConnFilter::Udp => "UDP",
+        }
+    }
+}
 
 pub fn page_title(p: Page) -> &'static str {
     NAV.iter().find(|n| n.0 == p).map_or("", |n| n.2)
@@ -96,6 +130,14 @@ pub fn columns(p: Page) -> Vec<Col> {
         Page::History => vec![col(t!("Время", "Time", ja: "時刻", pt: "Hora", zh: "时间", es: "Hora", de: "Zeit", fr: "Durée", tr: "Süre", tw: "時間"), 150.0, Left), col(t!("ЦП %", "CPU %", ja: "CPU %", pt: "CPU %", zh: "CPU %", fr: "Processeur %"), 80.0, Right), col(t!("Память %", "Memory %", ja: "メモリ %", pt: "Memória %", zh: "内存 %", es: "Memoria %", de: "Arbeitsspeicher %", fr: "Mémoire %", tr: "Bellek %", tw: "記憶體 %"), 90.0, Right), col(t!("Ввод-вывод КБ/с", "I/O KB/s", ja: "I/O KB/秒", pt: "E/S KB/s", zh: "I/O KB/s", es: "E/S KB/s", de: "E/A KB/s", fr: "E/S Ko/s", tr: "G/Ç KB/sn"), 130.0, Right), col(t!("Сеть КБ/с", "Network KB/s", ja: "ネットワーク KB/秒", pt: "Rede KB/s", zh: "网络 KB/s", es: "Red KB/s", de: "Netzwerk KB/s", fr: "Réseau Ko/s", tr: "Ağ KB/sn", tw: "網路 KB/s"), 110.0, Right), col(t!("Основной потребитель", "Top consumer", ja: "最大の使用元", pt: "Maior consumidor", zh: "占用最多", es: "Mayor consumidor", de: "Größter Verbraucher", fr: "Plus gros consommateur", tr: "En çok kullanan", tw: "耗用最多"), 0.0, Left)],
         Page::Boost => vec![col(t!("Что", "What", ja: "対象", pt: "O quê", zh: "项目", es: "Qué", de: "Was", fr: "Élément", tr: "Ne?", tw: "項目"), 320.0, Left), col(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态", es: "Estado", fr: "État", tr: "Durum", tw: "狀態"), 220.0, Left), col(t!("Что делает", "What it does", ja: "動作", pt: "O que faz", zh: "作用", es: "Qué hace", de: "Was es tut", fr: "Description", tr: "Ne yapıyor?", tw: "用途"), 0.0, Left)],
         Page::Rules => vec![col(t!("Процесс", "Process", ja: "プロセス", pt: "Processo", zh: "进程", es: "Proceso", de: "Prozess", fr: "Processus", tr: "İşlem", tw: "處理程序"), 220.0, Left), col(t!("Условие", "Condition", ja: "条件", pt: "Condição", zh: "条件", es: "Condición", de: "Bedingung", tr: "Koşul", tw: "條件"), 280.0, Left), col(t!("Действие", "Action", ja: "操作", pt: "Ação", zh: "操作", es: "Acción", de: "Aktion", tr: "Eylem", tw: "動作"), 200.0, Left), col(t!("Сработало, раз", "Times triggered", ja: "発動回数", pt: "Vezes acionada", zh: "触发次数", es: "Veces activada", de: "Ausgelöst (Anzahl)", fr: "Nombre de déclenchements", tr: "Tetiklenme sayısı", tw: "觸發次數"), 130.0, Right)],
+        Page::Connections => vec![
+            col(t!("Процесс", "Process", ja: "プロセス", pt: "Processo", zh: "进程", es: "Proceso", de: "Prozess", fr: "Processus", tr: "İşlem", tw: "處理程序"), 200.0, Left),
+            col("PID", 70.0, Right),
+            col(t!("Протокол", "Proto", ja: "プロトコル", pt: "Protocolo", zh: "协议", tw: "通訊協定"), 76.0, Left),
+            col(t!("Локальный адрес", "Local address", ja: "ローカル アドレス", pt: "Endereço local", zh: "本地地址", tw: "本機位址"), 210.0, Left),
+            col(t!("Удалённый адрес", "Remote address", ja: "リモート アドレス", pt: "Endereço remoto", zh: "远程地址", tw: "遠端位址"), 210.0, Left),
+            col(t!("Состояние", "State", ja: "状態", pt: "Estado", zh: "状态", tw: "狀態"), 0.0, Left),
+        ],
         _ => vec![],
     }
 }
@@ -265,6 +307,43 @@ pub struct BuildCtx<'a> {
     pub search: &'a str,
     pub expanded: &'a HashSet<String>,
     pub sort: (usize, bool),
+    pub hide_system: bool,
+    pub conn_filter: ConnFilter,
+}
+
+pub fn is_system_proc(p: &Proc) -> bool {
+    p.pid <= 4
+        || CRITICAL.contains(&p.name.to_lowercase().as_str())
+        || matches!(p.user.as_str(), "SYSTEM" | "СИСТЕМА" | "LOCAL SERVICE" | "NETWORK SERVICE")
+}
+
+fn fmt_endpoint(addr: std::net::IpAddr, port: u16) -> String {
+    match addr {
+        std::net::IpAddr::V4(v4) => format!("{v4}:{port}"),
+        std::net::IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+    }
+}
+
+fn conn_matches_query(proc_name: &str, c: &crate::sys::Conn, local: &str, remote: &str, state: &str, q: &str) -> bool {
+    let proto = c.proto.label().to_lowercase();
+    let pid_s = c.pid.to_string();
+    let needle = q.strip_prefix("port:").or_else(|| q.strip_prefix(':')).map(str::trim);
+    if let Some(n) = needle
+        && !n.is_empty()
+    {
+        return c.local_port.to_string().starts_with(n) || c.remote_port.to_string().starts_with(n);
+    }
+    if let Ok(port) = q.parse::<u16>()
+        && (c.local_port == port || c.remote_port == port)
+    {
+        return true;
+    }
+    proc_name.to_lowercase().contains(q)
+        || pid_s == q
+        || proto.contains(q)
+        || local.to_lowercase().contains(q)
+        || remote.to_lowercase().contains(q)
+        || state.to_lowercase().contains(q)
 }
 
 fn matches_port(ports: Option<&Vec<u16>>, q: &str) -> bool {
@@ -291,6 +370,9 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
         Page::Processes => {
             let mut groups: HashMap<String, Vec<&Proc>> = HashMap::new();
             for p in &d.procs {
+                if c.hide_system && is_system_proc(p) {
+                    continue;
+                }
                 groups.entry(group_key(&p.name)).or_default().push(p);
             }
             let mut out: Vec<(Row, Vec<Row>)> = vec![];
@@ -341,6 +423,7 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
         Page::Details => d
             .procs
             .iter()
+            .filter(|p| !c.hide_system || !is_system_proc(p))
             .filter(|p| q.is_empty() || matches(d, p, &q))
             .map(|p| Row {
                 key: p.pid.to_string(),
@@ -430,19 +513,81 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
             .rules
             .iter()
             .enumerate()
-            .map(|(i, r)| Row {
-                key: i.to_string(),
-                cells: vec![
-                    if r.proc == "*" { t!("любой", "any", ja: "任意", pt: "qualquer", zh: "任意", es: "cualquiera", de: "beliebig", fr: "toute", tr: "herhangi biri", tw: "任意").into() } else { r.proc.clone() },
-                    tf!("ЦП > {:.0}% дольше {} с", "CPU > {:.0}% for over {} s", ja: "CPU {:.0}% 超が {} 秒を超えて継続", pt: "CPU > {:.0}% por mais de {} s", zh: "CPU 超过 {:.0}% 持续 {} 秒以上", es: "CPU > {:.0}% durante más de {} s", de: "CPU > {:.0} % länger als {} s", fr: "Processeur > { :.0} % pendant plus de {} s", tr: "CPU %{:.0} düzeyini {} sn boyunca aştı", tw: "CPU 超過 {:.0}% 持續 {} 秒以上", r.cpu, r.secs),
-                    (if r.act == crate::store::RuleAct::Lower { t!("Понизить приоритет", "Lower priority", ja: "優先度を下げる", pt: "Reduzir a prioridade", zh: "降低优先级", es: "Bajar prioridad", de: "Priorität senken", fr: "Réduire la priorité", tr: "Önceliği düşür", tw: "降低優先順序") } else { t!("Уведомить", "Notify", ja: "通知", pt: "Avisar", zh: "通知", es: "Avisar", de: "Benachrichtigen", fr: "Avertir", tr: "Bildir", tw: "通知") }).into(),
-                    r.hits.to_string(),
-                ],
-                sortv: vec![f64::NAN, f64::NAN, f64::NAN, r.hits as f64],
-                heat: vec![None; 4],
-                ..Default::default()
+            .map(|(i, r)| {
+                let cond: String = if r.act.is_persistent() {
+                    t!("При запуске процесса", "On process start", zh: "进程启动时", tw: "處理程序啟動時").into()
+                } else {
+                    tf!("ЦП > {:.0}% дольше {} с", "CPU > {:.0}% for over {} s", ja: "CPU {:.0}% 超が {} 秒を超えて継続", pt: "CPU > {:.0}% por mais de {} s", zh: "CPU 超过 {:.0}% 持续 {} 秒以上", es: "CPU > {:.0}% durante más de {} s", de: "CPU > {:.0} % länger als {} s", fr: "Processeur > { :.0} % pendant plus de {} s", tr: "CPU %{:.0} düzeyini {} sn boyunca aştı", tw: "CPU 超過 {:.0}% 持續 {} 秒以上", r.cpu, r.secs)
+                };
+                let act_txt: String = match r.act {
+                    crate::store::RuleAct::Lower => t!("Понизить приоритет", "Lower priority", ja: "優先度を下げる", pt: "Reduzir a prioridade", zh: "降低优先级", es: "Bajar prioridad", de: "Priorität senken", fr: "Réduire la priorité", tr: "Önceliği düşür", tw: "降低優先順序").into(),
+                    crate::store::RuleAct::Notify => t!("Уведомить", "Notify", ja: "通知", pt: "Avisar", zh: "通知", es: "Avisar", de: "Benachrichtigen", fr: "Avertir", tr: "Bildir", tw: "通知").into(),
+                    crate::store::RuleAct::SetPrio(cl) => {
+                        let p = crate::sys::PRIORITIES.iter().find(|x| x.1 == cl).map_or("—", |x| x.0);
+                        tf!("Приоритет: {p}", "Priority: {p}", zh: "优先级：{p}", tw: "優先順序：{p}")
+                    }
+                    crate::store::RuleAct::Efficiency => t!("Режим эффективности", "Efficiency mode", ja: "効率モード", pt: "Modo de eficiência", zh: "能效模式", es: "Modo de eficiencia", de: "Effizienzmodus", fr: "Mode d’efficacité", tr: "Verimlilik modu", tw: "效率模式").into(),
+                    crate::store::RuleAct::AffinityHalf => t!("Только половина ядер", "Half of the cores only", ja: "コアの半分のみ", pt: "Apenas metade dos núcleos", zh: "仅一半核心", es: "Solo la mitad de los núcleos", de: "Nur die Hälfte der Kerne", fr: "La moitié des cœurs uniquement", tr: "Çekirdeklerin yalnızca yarısı", tw: "僅使用一半核心").into(),
+                };
+                Row {
+                    key: i.to_string(),
+                    cells: vec![
+                        if r.proc == "*" { t!("любой", "any", ja: "任意", pt: "qualquer", zh: "任意", es: "cualquiera", de: "beliebig", fr: "toute", tr: "herhangi biri", tw: "任意").into() } else { r.proc.clone() },
+                        cond,
+                        act_txt,
+                        r.hits.to_string(),
+                    ],
+                    sortv: vec![f64::NAN, f64::NAN, f64::NAN, r.hits as f64],
+                    heat: vec![None; 4],
+                    ..Default::default()
+                }
             })
             .collect(),
+        Page::Connections => {
+            let proc_map: HashMap<u32, &Proc> = d.procs.iter().map(|p| (p.pid, p)).collect();
+            d.conns
+                .iter()
+                .enumerate()
+                .filter(|(_, cn)| match c.conn_filter {
+                    ConnFilter::All => true,
+                    ConnFilter::Listening => cn.state == 2 || !cn.proto.is_tcp(),
+                    ConnFilter::Established => cn.state == 5,
+                    ConnFilter::Tcp => cn.proto.is_tcp(),
+                    ConnFilter::Udp => !cn.proto.is_tcp(),
+                })
+                .filter(|(_, cn)| {
+                    if !c.hide_system {
+                        return true;
+                    }
+                    cn.pid > 4 && proc_map.get(&cn.pid).is_none_or(|p| !is_system_proc(p))
+                })
+                .filter_map(|(idx, cn)| {
+                    let proc_info = proc_map.get(&cn.pid).copied();
+                    let pname = proc_info.map_or_else(
+                        || if cn.pid == 0 { "System Idle".into() } else if cn.pid == 4 { "System".into() } else { format!("PID {}", cn.pid) },
+                        |p| p.name.clone(),
+                    );
+                    let local = fmt_endpoint(cn.local_addr, cn.local_port);
+                    let remote = cn.remote_addr.map_or_else(|| "—".into(), |a| {
+                        if cn.remote_port == 0 && a.is_unspecified() { "—".into() } else { fmt_endpoint(a, cn.remote_port) }
+                    });
+                    let state = crate::sys::tcp_state_name(cn.state);
+                    if !q.is_empty() && !conn_matches_query(&pname, cn, &local, &remote, state, &q) {
+                        return None;
+                    }
+                    Some(Row {
+                        key: format!("{}|{local}|{remote}|{}|{idx}", cn.proto.label(), cn.pid),
+                        icon_path: proc_info.and_then(|p| p.exe.clone()),
+                        cells: vec![pname, cn.pid.to_string(), cn.proto.label().into(), local, remote, state.into()],
+                        sortv: vec![f64::NAN, cn.pid as f64, f64::NAN, f64::NAN, f64::NAN, f64::NAN],
+                        heat: vec![None; 6],
+                        pids: vec![cn.pid],
+                        aux: idx.to_string(),
+                        ..Default::default()
+                    })
+                })
+                .collect()
+        }
         _ => vec![],
     };
     if !matches!(c.page, Page::Processes | Page::Users | Page::Boost) {
@@ -513,7 +658,7 @@ mod tests {
 
     #[test]
     fn every_page_with_table_has_valid_default_sort() {
-        for p in [Page::Processes, Page::Users, Page::Details, Page::Services, Page::Startup, Page::History, Page::Rules] {
+        for p in [Page::Processes, Page::Users, Page::Details, Page::Services, Page::Startup, Page::History, Page::Rules, Page::Connections] {
             assert!(default_sort(p).0 < columns(p).len(), "{p:?}");
         }
     }
@@ -526,7 +671,7 @@ mod tests {
         assert!(me.commit > 0, "a running process holds some commit charge");
         let cols = columns(Page::Details);
         let at = cols.iter().position(|c| c.title == "Выделено").expect("the Commit size column");
-        let rows = build_rows(&d, &BuildCtx { page: Page::Details, search: "", expanded: &HashSet::new(), sort: default_sort(Page::Details) });
+        let rows = build_rows(&d, &BuildCtx { page: Page::Details, search: "", expanded: &HashSet::new(), sort: default_sort(Page::Details), hide_system: false, conn_filter: ConnFilter::All });
         assert!(rows.iter().all(|r| r.cells.len() == cols.len() && r.sortv.len() == cols.len() && r.heat.len() == cols.len()));
         let row = rows.iter().find(|r| r.pids == [std::process::id()]).expect("своя строка");
         assert_eq!(row.cells[at], fmt_mem_ru(me.commit));
@@ -539,12 +684,12 @@ mod tests {
         let me = d.procs.iter().find(|p| p.pid == std::process::id()).expect("свой процесс").user.clone();
         assert!(!me.is_empty() && me != "СИСТЕМА", "свой токен должен читаться: {me}");
         let mut exp = HashSet::new();
-        let rows = build_rows(&d, &BuildCtx { page: Page::Users, search: "", expanded: &exp, sort: default_sort(Page::Users) });
+        let rows = build_rows(&d, &BuildCtx { page: Page::Users, search: "", expanded: &exp, sort: default_sort(Page::Users), hide_system: false, conn_filter: ConnFilter::All });
         assert!(rows.iter().all(|r| r.depth == 0 && r.expandable));
         let mine = rows.iter().find(|r| r.cells[0] == me).expect("строка текущего пользователя");
         assert!(mine.pids.contains(&std::process::id()));
         exp.insert(mine.key.clone());
-        let rows2 = build_rows(&d, &BuildCtx { page: Page::Users, search: "", expanded: &exp, sort: default_sort(Page::Users) });
+        let rows2 = build_rows(&d, &BuildCtx { page: Page::Users, search: "", expanded: &exp, sort: default_sort(Page::Users), hide_system: false, conn_filter: ConnFilter::All });
         assert!(rows2.iter().filter(|r| r.depth == 1).count() == mine.pids.len());
     }
 
@@ -553,19 +698,19 @@ mod tests {
         let mut d = Data::new(crate::store::Settings::default());
         d.refresh();
         let exp: HashSet<String> = HashSet::new();
-        let ctx = BuildCtx { page: Page::Processes, search: "", expanded: &exp, sort: default_sort(Page::Processes) };
+        let ctx = BuildCtx { page: Page::Processes, search: "", expanded: &exp, sort: default_sort(Page::Processes), hide_system: false, conn_filter: ConnFilter::All };
         let rows = build_rows(&d, &ctx);
         assert!(!rows.is_empty() && rows.iter().all(|r| r.depth == 0));
         let multi = rows.iter().find(|r| r.expandable).expect("есть группа из нескольких процессов");
         let mut exp2 = HashSet::new();
         exp2.insert(multi.key.clone());
-        let ctx2 = BuildCtx { page: Page::Processes, search: "", expanded: &exp2, sort: default_sort(Page::Processes) };
+        let ctx2 = BuildCtx { page: Page::Processes, search: "", expanded: &exp2, sort: default_sort(Page::Processes), hide_system: false, conn_filter: ConnFilter::All };
         let rows2 = build_rows(&d, &ctx2);
         assert!(rows2.len() > rows.len());
         assert!(rows2.iter().any(|r| r.depth == 1));
         // поиск по PID находит нужную группу
         let pid = std::process::id().to_string();
-        let ctx3 = BuildCtx { page: Page::Processes, search: &pid, expanded: &exp, sort: default_sort(Page::Processes) };
+        let ctx3 = BuildCtx { page: Page::Processes, search: &pid, expanded: &exp, sort: default_sort(Page::Processes), hide_system: false, conn_filter: ConnFilter::All };
         assert!(build_rows(&d, &ctx3).iter().any(|r| r.pids.contains(&std::process::id())));
     }
 
@@ -577,9 +722,22 @@ mod tests {
         d.refresh();
         let exp: HashSet<String> = HashSet::new();
         for query in [format!(":{port}"), format!("port:{port}"), port.to_string()] {
-            let rows = build_rows(&d, &BuildCtx { page: Page::Details, search: &query, expanded: &exp, sort: default_sort(Page::Details) });
+            let rows = build_rows(&d, &BuildCtx { page: Page::Details, search: &query, expanded: &exp, sort: default_sort(Page::Details), hide_system: false, conn_filter: ConnFilter::All });
             let mine = rows.iter().find(|r| r.pids == [std::process::id()]).unwrap_or_else(|| panic!("port query {query} should match current PID"));
             assert!(mine.tip.contains(&format!(":{port}")));
         }
+    }
+
+    #[test]
+    fn connections_page_filters_and_searches_ports() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        let mut d = Data::new(crate::store::Settings::default());
+        d.refresh();
+        d.load_connections();
+        let exp = HashSet::new();
+        let q = format!(":{port}");
+        let rows = build_rows(&d, &BuildCtx { page: Page::Connections, search: &q, expanded: &exp, sort: default_sort(Page::Connections), hide_system: false, conn_filter: ConnFilter::Listening });
+        assert!(rows.iter().any(|r| r.pids == [std::process::id()] && r.cells[2] == "TCP"));
     }
 }

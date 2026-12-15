@@ -6,7 +6,10 @@ mod boost;
 mod data;
 mod draw;
 mod gpu;
+mod history;
 mod hw;
+mod inspector;
+mod leaks;
 mod model;
 mod net;
 mod perf;
@@ -191,6 +194,7 @@ fn main() {
     // метка окна: по ней второй запуск находит это окно, не открывая доступ к процессу (UAC-граница)
     if let Some(h) = win.handle.hwnd() {
         single::mark_window(h);
+        enable_file_drop(h as _);
     }
     let mut search = nwg::TextInput::default();
     nwg::TextInput::builder()
@@ -224,6 +228,7 @@ fn main() {
         th: theme(true),
         rows: vec![],
         sel: None,
+        multi_sel: HashSet::new(),
         expanded: HashSet::new(),
         sorts: HashMap::from([(Page::Processes, (cfg.sort.min(7), cfg.desc))]),
         search: String::new(),
@@ -238,6 +243,14 @@ fn main() {
         last_click: None,
         col_drag: None,
         run: false,
+        conn_filter: ConnFilter::All,
+        picking_window: false,
+        paused: false,
+        inspect_tab: inspector::InspectTab::Overview,
+        inspect_cache: None,
+        detail_scroll: 0.0,
+        hist_mode: app::HistMode::Timeline,
+        hist_hover: None,
     };
     let app = Rc::new(App {
         win,
@@ -262,6 +275,7 @@ fn main() {
         match page {
             Page::Startup => d.load_startup(),
             Page::History => d.load_history(),
+            Page::Connections => d.load_connections(),
             _ => {}
         }
     }
@@ -347,10 +361,31 @@ fn main() {
                 a.show_window();
                 Some(0)
             }
+            WM_DROPFILES => {
+                let paths = collect_dropped_files(w as _);
+                a.on_drop_files(paths);
+                Some(0)
+            }
+            WM_CAPTURECHANGED => {
+                if let Ok(mut ui) = a.ui.try_borrow_mut()
+                    && ui.picking_window
+                {
+                    ui.picking_window = false;
+                    drop(ui);
+                    a.invalidate();
+                }
+                None
+            }
             WM_SETCURSOR => {
-                // над границей колонки — курсор «тянуть влево-вправо», иначе обычная стрелка от nwg
-                let over = matches!(a.ui.try_borrow().map(|u| u.hit), Ok(Hit::ColResize(_)));
-                if over {
+                let (picking, over_col) = a
+                    .ui
+                    .try_borrow()
+                    .map(|u| (u.picking_window, matches!(u.hit, Hit::ColResize(_))))
+                    .unwrap_or((false, false));
+                if picking {
+                    unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_CROSS)) };
+                    Some(1)
+                } else if over_col {
                     unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_SIZEWE)) };
                     Some(1)
                 } else {
@@ -421,4 +456,40 @@ fn main() {
     })
     .unwrap();
     nwg::dispatch_thread_events();
+}
+
+fn enable_file_drop(hwnd: winapi::shared::windef::HWND) {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn ChangeWindowMessageFilterEx(hwnd: winapi::shared::windef::HWND, msg: u32, action: u32, info: *mut std::ffi::c_void) -> i32;
+    }
+    const MSGFLT_ALLOW: u32 = 1;
+    const WM_COPYGLOBALDATA: u32 = 0x0049;
+    const WM_COPYDATA: u32 = 0x004A;
+    unsafe {
+        winapi::um::shellapi::DragAcceptFiles(hwnd, 1);
+        for msg in [WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA] {
+            ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, std::ptr::null_mut());
+        }
+    }
+}
+
+fn collect_dropped_files(hdrop: winapi::um::shellapi::HDROP) -> Vec<std::path::PathBuf> {
+    use winapi::um::shellapi::{DragFinish, DragQueryFileW};
+    let mut paths = Vec::new();
+    unsafe {
+        let count = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0);
+        for i in 0..count {
+            let len = DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0);
+            if len > 0 {
+                let mut buf = vec![0u16; len as usize + 1];
+                let got = DragQueryFileW(hdrop, i, buf.as_mut_ptr(), buf.len() as u32);
+                if got > 0 {
+                    paths.push(std::path::PathBuf::from(String::from_utf16_lossy(&buf[..got as usize])));
+                }
+            }
+        }
+        DragFinish(hdrop);
+    }
+    paths
 }

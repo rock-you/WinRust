@@ -53,6 +53,43 @@ pub fn draw_graph(g: &G, r: R, series: &[(&VecDeque<f32>, Rgb)], ymax: f32, grid
     g.frame(r, th.bg.lerp(first, 0.75));
 }
 
+pub fn draw_timeline_graph(g: &G, r: R, series: &[(&[f32], Rgb)], ymax: f32) {
+    let th = g.th;
+    g.fill(r, th.bg.lerp(if th.dark { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) }, 0.12));
+    let (cols, rows) = (12, 5);
+    let gc = th.border.lerp(th.bg, 0.25);
+    for i in 1..cols {
+        g.vline(r.l + r.w() * i / cols, r.t, r.b, gc);
+    }
+    for i in 1..rows {
+        g.hline(r.l, r.r, r.t + r.h() * i / rows, gc);
+    }
+    g.clip(r.inset(1));
+    for (data, color) in series {
+        let n = data.len();
+        if n < 2 {
+            continue;
+        }
+        let span = (n - 1).max(1) as i32;
+        let pts: Vec<POINT> = data
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| POINT {
+                x: r.l + (i as i32 * r.w()) / span,
+                y: r.b - 1 - ((v / ymax.max(0.001)).clamp(0.0, 1.0) * (r.h() - 2) as f32) as i32,
+            })
+            .collect();
+        let mut poly = pts.clone();
+        poly.push(POINT { x: pts[n - 1].x, y: r.b });
+        poly.push(POINT { x: pts[0].x, y: r.b });
+        g.polygon(&poly, th.bg.lerp(*color, 0.22));
+        g.polyline(&pts, *color, g.px(1.5).max(1));
+    }
+    g.unclip();
+    let first = series.first().map_or(th.border, |s| s.1);
+    g.frame(r, th.bg.lerp(first, 0.75));
+}
+
 impl App {
     // ---------------- боковая панель ----------------
     pub fn draw_nav(&self, g: &G, ui: &Ui, lay: &Lay) {
@@ -85,7 +122,14 @@ impl App {
     pub fn draw_band(&self, g: &G, ui: &Ui, d: &Data, lay: &Lay) {
         let th = g.th;
         g.fill(lay.band, th.bg);
-        g.text(lay.title, page_title(ui.page), Font::Title, th.text);
+        let title_str;
+        let title = if ui.paused && matches!(ui.page, Page::Processes | Page::Details | Page::Connections) {
+            title_str = format!("{} · {}", page_title(ui.page), t!("Пауза", "Paused", zh: "已暂停", tw: "已暫停"));
+            title_str.as_str()
+        } else {
+            page_title(ui.page)
+        };
+        g.text(lay.title, title, Font::Title, th.text);
         if ui.page_has_search() {
             g.round(lay.search, g.px(5.0), Some(th.panel), Some(th.border));
             g.hline(lay.search.l + g.px(5.0), lay.search.r - g.px(5.0), lay.search.b - 1, th.accent.lerp(th.panel, 0.4));
@@ -93,11 +137,23 @@ impl App {
         }
         for (r, btn, label, glyph) in &lay.buttons {
             let enabled = self.btn_enabled(ui, d, *btn);
+            let active = (*btn == Btn::Pause && ui.paused)
+                || (*btn == Btn::HideSys && d.cfg.hide_system)
+                || (*btn == Btn::PickWin && ui.picking_window)
+                || (*btn == Btn::Panel && d.cfg.details_panel);
             let hov = enabled && ui.hit == Hit::Button(*btn);
-            if hov {
+            if active {
+                g.round(*r, g.px(5.0), Some(th.sel), Some(th.accent));
+            } else if hov {
                 g.round(*r, g.px(5.0), Some(th.hover), None);
             }
-            let c = if enabled { th.text } else { th.dim.lerp(th.bg, 0.35) };
+            let c = if !enabled {
+                th.dim.lerp(th.bg, 0.35)
+            } else if active {
+                th.accent
+            } else {
+                th.text
+            };
             let gr = R::new(r.l + g.px(8.0), r.t, r.l + g.px(30.0), r.b);
             g.glyph(gr, *glyph, if enabled && *btn == Btn::Efficiency { Rgb(48, 209, 88) } else { c }, true);
             if !label.is_empty() {
@@ -177,7 +233,7 @@ impl App {
         let last = ((ui.scroll + area.h() as f64) / row_h as f64).ceil() as usize + 1;
         for (i, row) in ui.rows.iter().enumerate().skip(first).take(last.saturating_sub(first)) {
             let y = area.t + i as i32 * row_h - ui.scroll as i32;
-            let selected = ui.sel.as_deref() == Some(row.key.as_str());
+            let selected = ui.is_selected(&row.key);
             let hovered = matches!(ui.hit, Hit::Row(j) | Hit::Chevron(j) if j == i);
             let base = if selected { th.sel } else if hovered { th.hover } else { th.bg };
             g.fill(R::new(area.l, y, xs[cols.len()].min(area.r), y + row_h), base);
@@ -245,6 +301,456 @@ impl App {
             let w = if active { g.px(6.0) } else { g.px(3.0) };
             g.round(R::new(track.r - w - g.px(2.0), ty as i32, track.r - g.px(2.0), (ty + thumb_h) as i32), g.px(2.0), Some(th.dim.lerp(th.bg, if active { 0.0 } else { 0.35 })), None);
         }
+    }
+
+    // ---------------- панель сведений (инспектор) ----------------
+    pub fn draw_detail_panel(&self, g: &G, ui: &Ui, d: &Data, lay: &Lay) {
+        let th = g.th;
+        let p = lay.detail_panel;
+        if p.w() <= 0 {
+            return;
+        }
+        g.fill(p, th.nav);
+        g.vline(p.l, p.t, p.b, th.border);
+        let pad = g.px(12.0);
+        let copy_hov = ui.hit == Hit::DetailCopy;
+        g.round(lay.detail_copy, g.px(4.0), Some(if copy_hov { th.hover } else { th.panel }), Some(th.border));
+        g.text_center(lay.detail_copy, t!("Копир.", "Copy", zh: "复制", tw: "複製"), Font::Small, th.text);
+
+        let rows = ui.selected_rows();
+        if !rows.is_empty() {
+            let whov = ui.hit == Hit::DetailWatch;
+            g.round(lay.detail_watch, g.px(4.0), Some(if whov { th.hover } else { th.panel }), Some(th.border));
+            g.text_center(lay.detail_watch, t!("След.", "Watch", zh: "追踪", tw: "追蹤"), Font::Small, th.accent);
+        }
+        let draw_kv = |y: &mut i32, k: &str, v: &str| {
+            let rh = g.px(22.0);
+            let kw = g.px(108.0);
+            g.text(R::new(p.l + pad, *y, p.l + pad + kw, *y + rh), k, Font::Small, th.dim);
+            g.text_right(R::new(p.l + pad + kw, *y, p.r - pad, *y + rh), v, Font::Small, th.text);
+            *y += rh;
+        };
+
+        if rows.is_empty() {
+            g.text(R::new(p.l + pad, p.t + g.px(10.0), lay.detail_copy.l - g.px(8.0), p.t + g.px(32.0)), t!("Обзор системы", "System overview", zh: "系统概览", tw: "系統概覽"), Font::Semibold, th.text);
+            g.text(R::new(p.l + pad, p.t + g.px(30.0), p.r - pad, p.t + g.px(48.0)), t!("Выберите процесс для деталей", "Select a process for details", zh: "选择一个进程以查看详情", tw: "選取處理程序以檢視詳細資料"), Font::Small, th.dim);
+            g.hline(p.l, p.r, p.t + g.px(54.0), th.border);
+            let body = R::new(p.l, p.t + g.px(60.0), p.r, p.b);
+            g.clip(body);
+            let mut y = body.t + g.px(6.0) - ui.detail_scroll as i32;
+            let total_handles: u64 = d.procs.iter().map(|x| x.handles as u64).sum();
+            let total_threads: u64 = d.procs.iter().map(|x| x.threads as u64).sum();
+            draw_kv(&mut y, t!("ЦП", "CPU", zh: "CPU", tw: "CPU"), &format!("{:.1}%", d.cpu_total));
+            draw_kv(&mut y, t!("Память", "Memory", zh: "内存", tw: "記憶體"), &format!("{:.1}%", d.mem_pct));
+            draw_kv(&mut y, t!("Диск", "Disk", zh: "磁盘", tw: "磁碟"), &format!("{:.0}% ({})", d.sample.disk_active, fmt_disk_ru(d.sample.disk_read + d.sample.disk_write)));
+            draw_kv(&mut y, t!("Процессы", "Processes", zh: "进程数", tw: "處理程序"), &d.procs.len().to_string());
+            draw_kv(&mut y, t!("Дескрипторы", "Handles", zh: "句柄总数", tw: "控制代碼"), &group_thousands(total_handles));
+            draw_kv(&mut y, t!("Потоки", "Threads", zh: "线程总数", tw: "執行緒"), &group_thousands(total_threads));
+            if let Some(gpu0) = d.gpus.first() {
+                let mut gs = format!("{:.0}%", gpu0.util);
+                if gpu0.low_power {
+                    gs += " (D3)";
+                } else if let Some(t) = gpu0.temp {
+                    gs += &format!(" ({t:.0} °C)");
+                }
+                draw_kv(&mut y, "GPU 0", &gs);
+            }
+            if let Some(npu0) = d.npus.first() {
+                draw_kv(&mut y, "NPU 0", &format!("{:.0}%", npu0.util));
+            }
+            if let Some(bat) = &d.battery {
+                draw_kv(&mut y, t!("Батарея", "Battery", zh: "电池", tw: "電池"), &format!("{}%", bat.percent));
+            }
+            draw_kv(&mut y, t!("Утечки", "Leak alerts", zh: "疑似泄漏", tw: "疑似洩漏"), &d.leaks.alerts().len().to_string());
+            g.unclip();
+            return;
+        }
+
+        if rows.len() > 1 {
+            let mut pids: Vec<u32> = rows.iter().flat_map(|r| r.pids.iter().copied()).filter(|&x| x > 0).collect();
+            pids.sort_unstable();
+            pids.dedup();
+            let matched: Vec<&Proc> = d.procs.iter().filter(|x| pids.contains(&x.pid)).collect();
+            let cpu: f32 = matched.iter().map(|x| x.cpu).sum();
+            let mem: u64 = matched.iter().map(|x| x.mem).sum();
+            let disk: f64 = matched.iter().map(|x| x.disk).sum();
+            let handles: u32 = matched.iter().map(|x| x.handles).sum();
+            let threads: u32 = matched.iter().map(|x| x.threads).sum();
+            g.text(R::new(p.l + pad, p.t + g.px(10.0), lay.detail_watch.l - g.px(8.0), p.t + g.px(32.0)), t!("Выбрано несколько", "Multiple selected", zh: "多项已选", tw: "已選取多項"), Font::Semibold, th.text);
+            g.text(R::new(p.l + pad, p.t + g.px(30.0), p.r - pad, p.t + g.px(48.0)), &tf!("Строк: {} · PID: {}", "Rows: {} · PIDs: {}", zh: "行数：{} · 进程数：{}", tw: "列數：{} · 處理程序：{}", rows.len(), pids.len()), Font::Small, th.dim);
+            g.hline(p.l, p.r, p.t + g.px(54.0), th.border);
+            let body = R::new(p.l, p.t + g.px(60.0), p.r, p.b);
+            g.clip(body);
+            let mut y = body.t + g.px(6.0) - ui.detail_scroll as i32;
+            draw_kv(&mut y, t!("ЦП", "CPU", zh: "CPU", tw: "CPU"), &fmt_cpu(cpu));
+            draw_kv(&mut y, t!("Память", "Memory", zh: "内存", tw: "記憶體"), &fmt_mem(mem));
+            draw_kv(&mut y, t!("Диск", "Disk", zh: "磁盘", tw: "磁碟"), &fmt_disk_ru(disk));
+            draw_kv(&mut y, t!("Дескрипторы", "Handles", zh: "句柄数", tw: "控制代碼"), &group_thousands(handles as u64));
+            draw_kv(&mut y, t!("Потоки", "Threads", zh: "线程数", tw: "執行緒"), &group_thousands(threads as u64));
+            g.unclip();
+            return;
+        }
+
+        let row = &rows[0];
+        let title = row.cells.first().map(String::as_str).unwrap_or("");
+        let sub = if row.pids.len() == 1 {
+            format!("PID {}", row.pids[0])
+        } else {
+            tf!("Процессов: {}", "{} processes", zh: "进程数：{}", tw: "處理程序數：{}", row.pids.len())
+        };
+        g.text(R::new(p.l + pad, p.t + g.px(8.0), lay.detail_watch.l - g.px(8.0), p.t + g.px(30.0)), title, Font::Semibold, th.text);
+        g.text(R::new(p.l + pad, p.t + g.px(30.0), p.r - pad, p.t + g.px(48.0)), &sub, Font::Small, th.dim);
+
+        for (r, tab) in &lay.detail_tabs {
+            let sel = ui.inspect_tab == *tab;
+            let hov = ui.hit == Hit::DetailTab(*tab);
+            if sel || hov {
+                g.round(*r, g.px(4.0), Some(if sel { th.sel } else { th.hover }), None);
+            }
+            if sel {
+                g.hline(r.l + g.px(4.0), r.r - g.px(4.0), r.b - g.px(2.0), th.accent);
+            }
+            g.text_center(*r, tab.label(), Font::Small, if sel { th.accent } else { th.text });
+        }
+        let tab_bot = lay.detail_tabs.first().map_or(p.t + g.px(84.0), |(r, _)| r.b + g.px(4.0));
+        g.hline(p.l, p.r, tab_bot, th.border);
+
+        let body = R::new(p.l, tab_bot + g.px(4.0), p.r, p.b - g.px(6.0));
+        g.clip(body);
+        let mut y = body.t + g.px(4.0) - ui.detail_scroll as i32;
+        let single = (row.pids.len() == 1).then(|| d.procs.iter().find(|x| x.pid == row.pids[0])).flatten();
+
+        match ui.inspect_tab {
+            crate::inspector::InspectTab::Overview => {
+                if let Some(pr) = single {
+                    let st = if d.suspended.contains(&pr.pid) {
+                        t!("Приостановлен", "Suspended", zh: "已挂起", tw: "已暫停")
+                    } else if d.efficiency.contains(&pr.pid) {
+                        t!("Эффективность", "Efficiency", zh: "能效模式", tw: "效率模式")
+                    } else {
+                        t!("Работает", "Running", zh: "运行中", tw: "執行中")
+                    };
+                    draw_kv(&mut y, "PID / PPID", &format!("{} / {}", pr.pid, pr.ppid));
+                    draw_kv(&mut y, t!("Пользователь", "User", zh: "用户", tw: "使用者"), &pr.user);
+                    draw_kv(&mut y, t!("Состояние", "Status", zh: "状态", tw: "狀態"), st);
+                    draw_kv(&mut y, t!("ЦП / Средн.", "CPU / Avg", zh: "CPU / 均值", tw: "CPU / 平均"), &format!("{} / {}", fmt_cpu(pr.cpu), fmt_cpu(pr.avg)));
+                    draw_kv(&mut y, t!("Память", "Memory", zh: "内存", tw: "記憶體"), &fmt_mem(pr.mem));
+                    draw_kv(&mut y, t!("Выделено", "Commit", zh: "提交大小", tw: "認可大小"), &fmt_mem(pr.commit));
+                    draw_kv(&mut y, t!("Диск", "Disk", zh: "磁盘", tw: "磁碟"), &fmt_disk_ru(pr.disk));
+                    draw_kv(&mut y, t!("Сеть", "Network", zh: "网络", tw: "網路"), &fmt_net_ru(pr.net, d.etw.is_some()));
+                    draw_kv(&mut y, t!("Дескрипторы", "Handles", zh: "句柄数", tw: "控制代碼"), &group_thousands(pr.handles as u64));
+                    draw_kv(&mut y, t!("Потоки", "Threads", zh: "线程数", tw: "執行緒"), &group_thousands(pr.threads as u64));
+                    let inner_w = p.w() - pad * 2;
+                    if let Some(svcs) = d.svc_pids.get(&pr.pid)
+                        && !svcs.is_empty()
+                    {
+                        y += g.px(6.0);
+                        g.text(R::new(p.l + pad, y, p.r - pad, y + g.px(18.0)), t!("Службы", "Services", zh: "承载服务", tw: "承載服務"), Font::Small, th.dim);
+                        y += g.px(18.0);
+                        let txt = svcs.join(", ");
+                        let h = g.wrap_h(&txt, Font::Small, inner_w);
+                        g.text_wrapped(R::new(p.l + pad, y, p.r - pad, y + h), &txt, Font::Small, th.text);
+                        y += h + g.px(4.0);
+                    }
+                    if let Some(exe) = &pr.exe {
+                        y += g.px(6.0);
+                        g.text(R::new(p.l + pad, y, p.r - pad, y + g.px(18.0)), t!("Путь", "Executable", zh: "可执行路径", tw: "執行檔路徑"), Font::Small, th.dim);
+                        y += g.px(18.0);
+                        let h = g.wrap_h(exe, Font::Small, inner_w);
+                        g.text_wrapped(R::new(p.l + pad, y, p.r - pad, y + h), exe, Font::Small, th.text);
+                        y += h + g.px(4.0);
+                    }
+                    let cmd = process_cmd(d, pr.pid);
+                    if !cmd.is_empty()
+                    {
+                        y += g.px(6.0);
+                        g.text(R::new(p.l + pad, y, p.r - pad, y + g.px(18.0)), t!("Командная строка", "Command line", zh: "命令行", tw: "命令列"), Font::Small, th.dim);
+                        y += g.px(18.0);
+                        let h = g.wrap_h(&cmd, Font::Small, inner_w);
+                        g.text_wrapped(R::new(p.l + pad, y, p.r - pad, y + h), &cmd, Font::Small, th.text);
+                        y += h + g.px(4.0);
+                    }
+                    if !pr.reasons.is_empty() {
+                        y += g.px(6.0);
+                        g.text(R::new(p.l + pad, y, p.r - pad, y + g.px(18.0)), t!("Предупреждения", "Flags", zh: "风险提示", tw: "風險提示"), Font::Small, th.warn);
+                        y += g.px(18.0);
+                        for rsn in &pr.reasons {
+                            let h = g.wrap_h(&rsn.text, Font::Small, inner_w);
+                            g.text_wrapped(R::new(p.l + pad, y, p.r - pad, y + h), &rsn.text, Font::Small, if rsn.sev >= 3 { th.bad } else { th.warn });
+                            y += h + g.px(2.0);
+                        }
+                    }
+                } else {
+                    let grp: Vec<&Proc> = d.procs.iter().filter(|x| row.pids.contains(&x.pid)).collect();
+                    let cpu: f32 = grp.iter().map(|x| x.cpu).sum();
+                    let mem: u64 = grp.iter().map(|x| x.mem).sum();
+                    let disk: f64 = grp.iter().map(|x| x.disk).sum();
+                    let handles: u32 = grp.iter().map(|x| x.handles).sum();
+                    let threads: u32 = grp.iter().map(|x| x.threads).sum();
+                    draw_kv(&mut y, t!("Процессы", "Processes", zh: "进程数", tw: "處理程序"), &row.pids.len().to_string());
+                    draw_kv(&mut y, t!("ЦП", "CPU", zh: "CPU", tw: "CPU"), &fmt_cpu(cpu));
+                    draw_kv(&mut y, t!("Память", "Memory", zh: "内存", tw: "記憶體"), &fmt_mem(mem));
+                    draw_kv(&mut y, t!("Диск", "Disk", zh: "磁盘", tw: "磁碟"), &fmt_disk_ru(disk));
+                    draw_kv(&mut y, t!("Дескрипторы", "Handles", zh: "句柄数", tw: "控制代碼"), &group_thousands(handles as u64));
+                    draw_kv(&mut y, t!("Потоки", "Threads", zh: "线程数", tw: "執行緒"), &group_thousands(threads as u64));
+                    y += g.px(8.0);
+                    let pids_txt = row.pids.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ");
+                    let h = g.wrap_h(&pids_txt, Font::Small, p.w() - pad * 2);
+                    g.text(R::new(p.l + pad, y, p.r - pad, y + g.px(18.0)), "PIDs", Font::Small, th.dim);
+                    y += g.px(18.0);
+                    g.text_wrapped(R::new(p.l + pad, y, p.r - pad, y + h), &pids_txt, Font::Small, th.text);
+                }
+            }
+            crate::inspector::InspectTab::Modules => {
+                let Some(pr) = single else {
+                    g.text_wrapped(R::new(p.l + pad, y, p.r - pad, y + g.px(60.0)), t!("Разверните группу и выберите один процесс.", "Expand the group and select a single process.", zh: "请展开分组并选择单个进程。", tw: "請展開群組並選取單一處理程序。"), Font::Small, th.dim);
+                    g.unclip();
+                    return;
+                };
+                if let Some(deep) = ui.inspect_cache.as_ref().filter(|c| c.pid == pr.pid && c.birth == pr.birth_ticks) {
+                    if deep.modules.is_empty() {
+                        g.text(R::new(p.l + pad, y, p.r - pad, y + g.px(24.0)), t!("Модули недоступны (нет прав)", "Modules unavailable (access denied)", zh: "无法枚举模块（权限不足）", tw: "無法列舉模組（權限不足）"), Font::Small, th.dim);
+                    } else {
+                        for m in &deep.modules {
+                            let rh = g.px(20.0);
+                            g.text(R::new(p.l + pad, y, p.r - pad - g.px(64.0), y + rh), &m.name, Font::Small, th.text);
+                            g.text_right(R::new(p.r - pad - g.px(64.0), y, p.r - pad, y + rh), &format!("{} KB", m.size_kb), Font::Small, th.dim);
+                            y += rh;
+                            if y > body.b {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            crate::inspector::InspectTab::Threads => {
+                let Some(pr) = single else {
+                    g.text_wrapped(R::new(p.l + pad, y, p.r - pad, y + g.px(60.0)), t!("Разверните группу и выберите один процесс.", "Expand the group and select a single process.", zh: "请展开分组并选择单个进程。", tw: "請展開群組並選取單一處理程序。"), Font::Small, th.dim);
+                    g.unclip();
+                    return;
+                };
+                if let Some(deep) = ui.inspect_cache.as_ref().filter(|c| c.pid == pr.pid && c.birth == pr.birth_ticks) {
+                    if deep.threads.is_empty() {
+                        g.text(R::new(p.l + pad, y, p.r - pad, y + g.px(24.0)), t!("Нет доступных потоков", "No threads enumerated", zh: "未读取到线程列表", tw: "未讀取到執行緒清單"), Font::Small, th.dim);
+                    } else {
+                        for t_ent in &deep.threads {
+                            let rh = g.px(20.0);
+                            g.text(R::new(p.l + pad, y, p.r - pad - g.px(80.0), y + rh), &format!("TID {}", t_ent.tid), Font::Small, th.text);
+                            g.text_right(R::new(p.r - pad - g.px(80.0), y, p.r - pad, y + rh), &format!("Prio {}", t_ent.prio), Font::Small, th.dim);
+                            y += rh;
+                            if y > body.b {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            crate::inspector::InspectTab::Network => {
+                let Some(pr) = single else {
+                    g.text_wrapped(R::new(p.l + pad, y, p.r - pad, y + g.px(60.0)), t!("Разверните группу и выберите один процесс.", "Expand the group and select a single process.", zh: "请展开分组并选择单个进程。", tw: "請展開群組並選取單一處理程序。"), Font::Small, th.dim);
+                    g.unclip();
+                    return;
+                };
+                let conns = ui
+                    .inspect_cache
+                    .as_ref()
+                    .filter(|c| c.pid == pr.pid && c.birth == pr.birth_ticks)
+                    .map(|c| &c.conns);
+                if let Some(list) = conns {
+                    if list.is_empty() {
+                        g.text(R::new(p.l + pad, y, p.r - pad, y + g.px(24.0)), t!("Активных соединений нет", "No active sockets", zh: "暂无活动网络连接", tw: "目前無使用中的網路連線"), Font::Small, th.dim);
+                    } else {
+                        for line in list {
+                            let h = g.wrap_h(line, Font::Small, p.w() - pad * 2);
+                            g.text_wrapped(R::new(p.l + pad, y, p.r - pad, y + h), line, Font::Small, th.text);
+                            y += h + g.px(4.0);
+                            if y > body.b {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        g.unclip();
+    }
+
+    // ---------------- «Журнал» (5-секундная шкала и слежение) ----------------
+    pub fn draw_history(&self, g: &G, ui: &Ui, d: &Data, lay: &Lay) {
+        let th = g.th;
+        let area = lay.hist_graph;
+        if area.w() <= 0 || area.h() <= 0 {
+            return;
+        }
+        g.clip(area);
+        match ui.hist_mode {
+            HistMode::Timeline => {
+                if d.frames5.len() < 2 {
+                    let msg = if d.frames5.is_empty() {
+                        t!("Сбор 5-секундной истории… Первая точка появится через ~5 с.", "Collecting 5-second history… First sample arrives in ~5 s.", zh: "正在采集 5 秒精度历史… 约 5 秒后出现首条采样点。", tw: "正在收集 5 秒精度歷程… 約 5 秒後顯示第一筆取樣。")
+                    } else {
+                        t!("Ожидание следующей 5-секундной точки…", "Waiting for second 5-second sample…", zh: "等待下一条 5 秒采样点…", tw: "等待下一筆 5 秒取樣…")
+                    };
+                    let card = R::new(area.l, area.t + g.px(12.0), area.r, area.t + g.px(74.0));
+                    g.round(card, g.px(6.0), Some(th.panel), Some(th.border));
+                    g.text_center(card, msg, Font::Ui, th.dim);
+                    g.unclip();
+                    return;
+                }
+                let start = d.frames5.len().saturating_sub(360);
+                let win: Vec<&crate::history::Frame5s> = d.frames5.iter().skip(start).collect();
+                let n = win.len();
+                let banner_h = g.px(36.0);
+                let banner = R::new(area.l, area.t, area.r, area.t + banner_h);
+                g.round(banner, g.px(6.0), Some(th.panel), Some(th.border));
+
+                let mut cpu = Vec::with_capacity(n);
+                let mut mem = Vec::with_capacity(n);
+                let mut gpu = Vec::with_capacity(n);
+                let mut disk_k = Vec::with_capacity(n);
+                let mut net_k = Vec::with_capacity(n);
+                for f in &win {
+                    cpu.push(f.cpu_pct());
+                    mem.push(f.mem_pct());
+                    gpu.push(f.gpu_pct());
+                    disk_k.push(f.disk_kbs as f32);
+                    net_k.push(f.net_kbs as f32);
+                }
+
+                let top_t = banner.b + g.px(26.0);
+                let gap = g.px(34.0);
+                let half_h = ((area.b - top_t - gap) / 2).max(g.px(80.0));
+                let g1 = R::new(area.l, top_t, area.r, top_t + half_h);
+                let g2 = R::new(area.l, g1.b + gap, area.r, (g1.b + gap + half_h).min(area.b));
+
+                let hover_idx = ui.hist_hover.and_then(|hx| {
+                    (hx >= area.l && hx <= area.r && area.w() > 0 && n > 1).then(|| {
+                        let rel = ((hx - area.l) as f64 / area.w() as f64).clamp(0.0, 1.0);
+                        (rel * (n - 1) as f64).round() as usize
+                    })
+                });
+                let focus = hover_idx.unwrap_or(n - 1);
+                let fr = win[focus];
+                let tstr = crate::history::fmt_local_hms(fr.ts);
+                let top_lbl = if fr.top_name.is_empty() {
+                    "—".to_string()
+                } else {
+                    format!("{} ({:.1}%)", fr.top_name, fr.top_cpu_x10 as f32 / 10.0)
+                };
+                let summary = format!(
+                    "{}  ·  CPU {:.1}%  ·  Mem {:.1}%  ·  GPU {:.1}%  ·  Disk {:.0}% ({} KB/s)  ·  Net {} KB/s  ·  Top: {}",
+                    tstr,
+                    fr.cpu_pct(),
+                    fr.mem_pct(),
+                    fr.gpu_pct(),
+                    fr.disk_active_pct(),
+                    fr.disk_kbs,
+                    fr.net_kbs,
+                    top_lbl
+                );
+                g.text(banner.inset(g.px(10.0)), &summary, Font::Small, th.text);
+
+                let c_cpu = series_color(0, th.dark);
+                let c_mem = series_color(2, th.dark);
+                let c_gpu = series_color(4, th.dark);
+                g.text(R::new(g1.l, g1.t - g.px(22.0), g1.r, g1.t), &tf!("ЦП / Память / GPU (окно: {} точек × 5с)", "CPU / Memory / GPU ({} × 5s frames)", zh: "CPU / 内存 / GPU（{} 个 5秒点）", tw: "CPU / 記憶體 / GPU（{} 個 5秒取樣）", n), Font::Small, th.dim);
+                g.text_right(R::new(g1.l, g1.t - g.px(22.0), g1.r, g1.t), "100%", Font::Small, th.dim);
+                draw_timeline_graph(g, g1, &[(&cpu, c_cpu), (&mem, c_mem), (&gpu, c_gpu)], 100.0);
+
+                let io_max = disk_k.iter().chain(net_k.iter()).copied().fold(128.0f32, f32::max) * 1.15;
+                g.text(R::new(g2.l, g2.t - g.px(22.0), g2.r - g.px(120.0), g2.t), t!("Диск / Сеть (КБ/с)", "Disk / Network throughput (KB/s)", zh: "磁盘 / 网络吞吐 (KB/s)", tw: "磁碟 / 網路輸送量 (KB/s)"), Font::Small, th.dim);
+                g.text_right(R::new(g2.r - g.px(120.0), g2.t - g.px(22.0), g2.r, g2.t), &format!("{:.0} KB/s", io_max), Font::Small, th.dim);
+                draw_timeline_graph(g, g2, &[(&disk_k, series_color(3, th.dark)), (&net_k, series_color(1, th.dark))], io_max);
+
+                if hover_idx.is_some() && n > 1 {
+                    let cx = area.l + (focus as i32 * area.w()) / (n - 1) as i32;
+                    g.vline(cx, g1.t, g1.b, th.accent);
+                    g.vline(cx, g2.t, g2.b, th.accent);
+                }
+            }
+            HistMode::Watch => {
+                let Some(w) = &d.watch else {
+                    let card = R::new(area.l, area.t + g.px(12.0), area.r, area.t + g.px(74.0));
+                    g.round(card, g.px(6.0), Some(th.panel), Some(th.border));
+                    g.text_center(card, t!("Слежение не выбрано. Выберите процесс на вкладке «Процессы»/«Подробности» и нажмите «След.».", "No process watched yet. Select a process in Processes/Details and click Watch.", zh: "尚未选择追踪目标。请在「进程」或「详细信息」页选中进程并点击「追踪」。", tw: "尚未選取追蹤目標。請在「處理程序」或「詳細資料」頁選取處理程序並點擊「追蹤」。"), Font::Ui, th.dim);
+                    g.unclip();
+                    return;
+                };
+                let banner_h = g.px(48.0);
+                let banner = R::new(area.l, area.t, area.r, area.t + banner_h);
+                g.round(banner, g.px(6.0), Some(th.panel), Some(th.border));
+
+                let n = w.points.len();
+                let hover_idx = ui.hist_hover.and_then(|hx| {
+                    (hx >= area.l && hx <= area.r && area.w() > 0 && n > 1).then(|| {
+                        let rel = ((hx - area.l) as f64 / area.w() as f64).clamp(0.0, 1.0);
+                        (rel * (n - 1) as f64).round() as usize
+                    })
+                });
+                let focus = hover_idx.unwrap_or_else(|| n.saturating_sub(1));
+                let cur = w.points.get(focus).copied().unwrap_or_default();
+                let head = format!(
+                    "{}  ·  PIDs: {}  ·  @ {} (started {})",
+                    w.display_name,
+                    cur.pids,
+                    crate::history::fmt_local_hms(cur.ts),
+                    crate::history::fmt_local_hms(w.started_ts)
+                );
+                let stats = format!(
+                    "CPU: {:.1}%  ·  Mem: {:.1} MB  ·  Disk: {:.0} KB/s  ·  Net: {:.0} KB/s  ·  Handles: {}  ·  Threads: {}",
+                    cur.cpu, cur.mem_mb, cur.disk_kbs, cur.net_kbs, cur.handles, cur.threads
+                );
+                g.text(R::new(banner.l + g.px(12.0), banner.t + g.px(4.0), banner.r - g.px(12.0), banner.t + g.px(24.0)), &head, Font::Semibold, th.text);
+                g.text(R::new(banner.l + g.px(12.0), banner.t + g.px(24.0), banner.r - g.px(12.0), banner.b - g.px(4.0)), &stats, Font::Small, th.dim);
+
+                if n < 2 {
+                    g.text_center(R::new(area.l, banner.b + g.px(20.0), area.r, banner.b + g.px(60.0)), t!("Накопление точек слежения…", "Collecting watch samples…", zh: "正在积累进程追踪采样…", tw: "正在累積處理程序追蹤取樣…"), Font::Ui, th.dim);
+                    g.unclip();
+                    return;
+                }
+
+                let mut cpu = Vec::with_capacity(n);
+                let mut mem = Vec::with_capacity(n);
+                let mut handles = Vec::with_capacity(n);
+                let mut threads = Vec::with_capacity(n);
+                for pt in &w.points {
+                    cpu.push(pt.cpu);
+                    mem.push(pt.mem_mb);
+                    handles.push(pt.handles as f32);
+                    threads.push(pt.threads as f32);
+                }
+
+                let top_t = banner.b + g.px(26.0);
+                let gap = g.px(28.0);
+                let h = ((area.b - top_t - gap * 2) / 3).max(g.px(64.0));
+                let g1 = R::new(area.l, top_t, area.r, top_t + h);
+                let g2 = R::new(area.l, g1.b + gap, area.r, g1.b + gap + h);
+                let g3 = R::new(area.l, g2.b + gap, area.r, (g2.b + gap + h).min(area.b));
+
+                let cpu_max = cpu.iter().copied().fold(25.0f32, f32::max).max(10.0).min(100.0);
+                g.text(R::new(g1.l, g1.t - g.px(20.0), g1.r, g1.t), "CPU %", Font::Small, th.dim);
+                draw_timeline_graph(g, g1, &[(&cpu, series_color(0, th.dark))], cpu_max);
+
+                let mem_max = (mem.iter().copied().fold(32.0f32, f32::max) * 1.15).max(16.0);
+                g.text(R::new(g2.l, g2.t - g.px(20.0), g2.r - g.px(100.0), g2.t), t!("Память (МБ)", "Memory (MB)", zh: "内存 (MB)", tw: "記憶體 (MB)"), Font::Small, th.dim);
+                g.text_right(R::new(g2.r - g.px(100.0), g2.t - g.px(20.0), g2.r, g2.t), &format!("{:.0} MB", mem_max), Font::Small, th.dim);
+                draw_timeline_graph(g, g2, &[(&mem, series_color(2, th.dark))], mem_max);
+
+                let ht_max = handles.iter().chain(threads.iter()).copied().fold(64.0f32, f32::max) * 1.15;
+                g.text(R::new(g3.l, g3.t - g.px(20.0), g3.r - g.px(100.0), g3.t), t!("Дескрипторы и потоки", "Handles & Threads", zh: "句柄与线程数", tw: "控制代碼與執行緒數"), Font::Small, th.dim);
+                g.text_right(R::new(g3.r - g.px(100.0), g3.t - g.px(20.0), g3.r, g3.t), &format!("{:.0}", ht_max), Font::Small, th.dim);
+                draw_timeline_graph(g, g3, &[(&handles, series_color(3, th.dark)), (&threads, series_color(4, th.dark))], ht_max);
+
+                if hover_idx.is_some() {
+                    let cx = area.l + (focus as i32 * area.w()) / (n - 1) as i32;
+                    g.vline(cx, g1.t, g1.b, th.accent);
+                    g.vline(cx, g2.t, g2.b, th.accent);
+                    g.vline(cx, g3.t, g3.b, th.accent);
+                }
+            }
+            HistMode::Table => {}
+        }
+        g.unclip();
     }
 
     // ---------------- «Что тормозит» ----------------
@@ -533,14 +1039,20 @@ pub enum PerfKind {
     Disk(usize),
     Nic(usize),
     Gpu(usize),
+    Npu(usize),
+    Battery,
 }
 
-/// Пункты списка: ЦП, память, каждый физический диск, каждый сетевой адаптер, каждая видеокарта.
+/// Пункты списка: ЦП, память, каждый физический диск, каждый сетевой адаптер, каждая видеокарта, NPU, батарея.
 pub fn perf_kinds(d: &Data) -> Vec<PerfKind> {
     let mut v = vec![PerfKind::Cpu, PerfKind::Mem];
     v.extend((0..d.disks.len()).map(PerfKind::Disk));
     v.extend((0..d.nics.len()).map(PerfKind::Nic));
     v.extend((0..d.gpus.len()).map(PerfKind::Gpu));
+    v.extend((0..d.npus.len()).map(PerfKind::Npu));
+    if d.battery.is_some() {
+        v.push(PerfKind::Battery);
+    }
     v
 }
 
@@ -747,13 +1259,38 @@ pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
                         (t!("Скорость записи", "Write speed", ja: "書き込み速度", pt: "Velocidade de gravação", zh: "写入速度", es: "Velocidad de escritura", de: "Schreibgeschwindigkeit", fr: "Vitesse d’écriture", tr: "Yazma hızı", tw: "寫入速度").into(), ms(dk.wr)),
                     ],
                     stat_cols: 2,
-                    facts: vec![
-                        (t!("Ёмкость:", "Capacity:", ja: "容量:", pt: "Capacidade:", zh: "容量：", es: "Capacidad:", de: "Kapazität:", fr: "Capacité :", tr: "Kapasite:", tw: "容量：").into(), gb(info.capacity.max(dk.formatted))),
-                        (t!("Форматированный объём:", "Formatted:", ja: "フォーマット済み:", pt: "Formatada:", zh: "已格式化：", es: "Formateado:", de: "Formatiert:", fr: "Formaté :", tr: "Biçimlendirilmiş:", tw: "已格式化：").into(), gb(dk.formatted)),
-                        (t!("Системный диск:", "System disk:", ja: "システム ディスク:", pt: "Disco do sistema:", zh: "系统盘：", es: "Disco del sistema:", de: "Systemdatenträger:", fr: "Disque système :", tr: "Sistem diski:", tw: "系統磁碟：").into(), if system { t!("Да", "Yes", ja: "はい", pt: "Sim", zh: "是", es: "Sí", de: "Ja", fr: "Oui", tr: "Evet", tw: "是") } else { t!("Нет", "No", ja: "いいえ", pt: "Não", zh: "否", de: "Nein", fr: "Non", tr: "Hayır", tw: "否") }.into()),
-                        (t!("Файл подкачки:", "Page file:", ja: "ページ ファイル:", pt: "Arquivo de paginação:", zh: "页面文件：", es: "Archivo de paginación:", de: "Auslagerungsdatei:", fr: "Fichier d’échange :", tr: "Sayfalama dosyası:", tw: "分頁檔：").into(), if system { t!("Да", "Yes", ja: "はい", pt: "Sim", zh: "是", es: "Sí", de: "Ja", fr: "Oui", tr: "Evet", tw: "是") } else { t!("Нет", "No", ja: "いいえ", pt: "Não", zh: "否", de: "Nein", fr: "Non", tr: "Hayır", tw: "否") }.into()),
-                        (t!("Тип:", "Type:", ja: "種類:", pt: "Tipo:", zh: "类型：", es: "Tipo:", de: "Typ:", fr: "Type :", tr: "Tür:", tw: "類型：").into(), kind_txt),
-                    ],
+                    facts: {
+                        let mut fs = vec![
+                            (t!("Ёмкость:", "Capacity:", ja: "容量:", pt: "Capacidade:", zh: "容量：", es: "Capacidad:", de: "Kapazität:", fr: "Capacité :", tr: "Kapasite:", tw: "容量：").into(), gb(info.capacity.max(dk.formatted))),
+                            (t!("Форматированный объём:", "Formatted:", ja: "フォーマット済み:", pt: "Formatada:", zh: "已格式化：", es: "Formateado:", de: "Formatiert:", fr: "Formaté :", tr: "Biçimlendirilmiş:", tw: "已格式化：").into(), gb(dk.formatted)),
+                            (t!("Системный диск:", "System disk:", ja: "システム ディスク:", pt: "Disco do sistema:", zh: "系统盘：", es: "Disco del sistema:", de: "Systemdatenträger:", fr: "Disque système :", tr: "Sistem diski:", tw: "系統磁碟：").into(), if system { t!("Да", "Yes", ja: "はい", pt: "Sim", zh: "是", es: "Sí", de: "Ja", fr: "Oui", tr: "Evet", tw: "是") } else { t!("Нет", "No", ja: "いいえ", pt: "Não", zh: "否", de: "Nein", fr: "Non", tr: "Hayır", tw: "否") }.into()),
+                            (t!("Файл подкачки:", "Page file:", ja: "ページ ファイル:", pt: "Arquivo de paginação:", zh: "页面文件：", es: "Archivo de paginación:", de: "Auslagerungsdatei:", fr: "Fichier d’échange :", tr: "Sayfalama dosyası:", tw: "分頁檔：").into(), if system { t!("Да", "Yes", ja: "はい", pt: "Sim", zh: "是", es: "Sí", de: "Ja", fr: "Oui", tr: "Evet", tw: "是") } else { t!("Нет", "No", ja: "いいえ", pt: "Não", zh: "否", de: "Nein", fr: "Non", tr: "Hayır", tw: "否") }.into()),
+                            (t!("Тип:", "Type:", ja: "種類:", pt: "Tipo:", zh: "类型：", es: "Tipo:", de: "Typ:", fr: "Type :", tr: "Tür:", tw: "類型：").into(), kind_txt),
+                        ];
+                        let h = &info.health;
+                        let st = h.health_status();
+                        if st != "Unknown" {
+                            let life = h.wear_pct.map(|w| format!(" ({}%)", 100u8.saturating_sub(w))).unwrap_or_default();
+                            fs.push((t!("Состояние (SMART):", "Health (SMART):", zh: "健康状态 (SMART)：", tw: "健康狀態 (SMART)：").into(), format!("{st}{life}")));
+                        }
+                        if let Some(t) = h.temp_c {
+                            fs.push((t!("Температура:", "Temperature:", zh: "温度：", tw: "溫度：").into(), format!("{t} °C")));
+                        }
+                        if let Some(hrs) = h.power_on_hours {
+                            fs.push((t!("Наработка:", "Power-on hours:", zh: "通电时间：", tw: "通電時間：").into(), tf!("{hrs} ч", "{hrs} h", zh: "{hrs} 小时", tw: "{hrs} 小時")));
+                        }
+                        if let Some(wr_gb) = h.data_written_gb {
+                            let val = if wr_gb >= 1000 { format!("{:.1} TB", wr_gb as f64 / 1000.0) } else { format!("{wr_gb} GB") };
+                            fs.push((t!("Записано всего:", "Total written:", zh: "累计写入：", tw: "累計寫入：").into(), val));
+                        }
+                        if !h.driver.is_empty() {
+                            fs.push((t!("Драйвер:", "Driver:", zh: "驱动：", tw: "驅動程式：").into(), h.driver.clone()));
+                        }
+                        if !h.firmware.is_empty() {
+                            fs.push((t!("Прошивка:", "Firmware:", zh: "固件版本：", tw: "韌體版本：").into(), h.firmware.clone()));
+                        }
+                        fs
+                    },
                     composition: None,
                 });
             }
@@ -793,9 +1330,13 @@ pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
                     kind,
                     title: title.clone(),
                     line1: name.clone(),
-                    line2: match &temp {
-                        Some(t) => format!("{:.0}% ({t})", g.util),
-                        None => format!("{:.0}%", g.util),
+                    line2: if g.low_power {
+                        t!("Низкое питание (D3)", "Low power (D3)", zh: "低功耗待机 (D3)", tw: "低功耗待命 (D3)").into()
+                    } else {
+                        match &temp {
+                            Some(t) => format!("{:.0}% ({t})", g.util),
+                            None => format!("{:.0}%", g.util),
+                        }
                     },
                     graphs: vec![
                         gspec("3D", "100%", &g.series.g3d, col(4), 100.0),
@@ -812,7 +1353,7 @@ pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
                         (t!("Использование", "Utilization", ja: "使用率", pt: "Utilização", zh: "利用率", es: "Uso", de: "Auslastung", fr: "Utilisation", tr: "Kullanım", tw: "使用率").into(), format!("{:.0}%", g.util)),
                         (t!("Общая память GPU", "Shared GPU memory", ja: "共有 GPU メモリ", pt: "Memória compartilhada da GPU", zh: "共享 GPU 内存", es: "Memoria de GPU compartida", de: "Gemeinsam genutzter GPU-Speicher", fr: "Mémoire partagée du GPU", tr: "Paylaşılan GPU belleği", tw: "共用 GPU 記憶體").into(), format!("{}/{}", dec(g.shr_used as f64 / 1_073_741_824.0, 1), gb(shared_total))),
                         (t!("Память GPU", "GPU memory", ja: "GPU メモリ", pt: "Memória da GPU", zh: "GPU 内存", es: "Memoria de GPU", de: "GPU-Speicher", fr: "Mémoire du GPU", tr: "GPU belleği", tw: "GPU 記憶體").into(), format!("{}/{}", dec((g.ded_used + g.shr_used) as f64 / 1_073_741_824.0, 1), gb(vram + shared_total))),
-                        (t!("Температура GPU", "GPU temperature", ja: "GPU 温度", pt: "Temperatura da GPU", zh: "GPU 温度", es: "Temperatura de la GPU", de: "GPU-Temperatur", fr: "Température du GPU", tr: "GPU sıcaklığı", tw: "GPU 溫度").into(), temp.clone().unwrap_or_else(|| "—".into())),
+                        (t!("Температура GPU", "GPU temperature", ja: "GPU 温度", pt: "Temperatura da GPU", zh: "GPU 温度", es: "Temperatura de la GPU", de: "GPU-Temperatur", fr: "Température du GPU", tr: "GPU sıcaklığı", tw: "GPU 溫度").into(), if g.low_power { t!("Сон (D3)", "Low power (D3)", zh: "低功耗 (D3)", tw: "低功耗 (D3)").into() } else { temp.clone().unwrap_or_else(|| "—".into()) }),
                     ],
                     stat_cols: 2,
                     facts: {
@@ -827,6 +1368,72 @@ pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
                     },
                     composition: None,
                 });
+            }
+
+            PerfKind::Npu(i) => {
+                let npu = &d.npus[i];
+                let title = format!("NPU {i}");
+                v.push(PerfItem {
+                    kind,
+                    title: title.clone(),
+                    line1: npu.adapter.name.clone(),
+                    line2: format!("{:.0}%", npu.util),
+                    graphs: vec![gspec(t!("Использование NPU", "NPU utilization", zh: "NPU 利用率", tw: "NPU 使用率"), "100%", &npu.series, col(4), 100.0)],
+                    layout: GLayout::Single,
+                    big_title: title,
+                    device: npu.adapter.name.clone(),
+                    stats: vec![(t!("Использование", "Utilization", zh: "利用率", tw: "使用率").into(), format!("{:.0}%", npu.util))],
+                    stat_cols: 1,
+                    facts: vec![
+                        (t!("Выделенная память:", "Dedicated memory:", zh: "专用内存：", tw: "專用記憶體：").into(), gb(npu.adapter.dedicated)),
+                        (t!("Общая память:", "Shared memory:", zh: "共享内存：", tw: "共用記憶體：").into(), gb(npu.adapter.shared)),
+                    ],
+                    composition: None,
+                });
+            }
+
+            PerfKind::Battery => {
+                if let Some(b) = &d.battery {
+                    let status = if b.charging {
+                        t!("Зарядка", "Charging", zh: "正在充电", tw: "充電中")
+                    } else if b.ac_online {
+                        t!("От сети", "Plugged in", zh: "已接通电源", tw: "已接上電源")
+                    } else {
+                        t!("От батареи", "On battery", zh: "使用电池", tw: "使用電池")
+                    };
+                    let rate_w = if b.rate_mw != 0 {
+                        format!("{:.1} W", (b.rate_mw as f64 / 1000.0).abs())
+                    } else {
+                        "—".into()
+                    };
+                    let rem = b.remaining_secs.map(|s| format!("{}h {}m", s / 3600, (s % 3600) / 60)).unwrap_or_else(|| "—".into());
+                    let health = b.health_pct().map(|h| format!("{h:.0}%")).unwrap_or_else(|| "—".into());
+                    let title = t!("Батарея", "Battery", zh: "电池", tw: "電池").to_string();
+                    v.push(PerfItem {
+                        kind,
+                        title: title.clone(),
+                        line1: status.into(),
+                        line2: format!("{}% ({rate_w})", b.percent),
+                        graphs: vec![gspec(t!("Заряд батареи", "Battery charge", zh: "电池电量", tw: "電池電量"), "100%", &d.battery_series, col(2), 100.0)],
+                        layout: GLayout::Single,
+                        big_title: title,
+                        device: status.into(),
+                        stats: vec![
+                            (t!("Заряд", "Charge", zh: "电量", tw: "電量").into(), format!("{}%", b.percent)),
+                            (t!("Мощность", "Power rate", zh: "实时功率", tw: "即時功率").into(), rate_w),
+                            (t!("Осталось времени", "Time remaining", zh: "预计剩余时间", tw: "預估剩餘時間").into(), rem),
+                            (t!("Здоровье батареи", "Battery health", zh: "电池健康度", tw: "電池健康度").into(), health),
+                        ],
+                        stat_cols: 2,
+                        facts: vec![
+                            (t!("Проектная ёмкость:", "Design capacity:", zh: "设计容量：", tw: "設計容量：").into(), if b.design_mwh > 0 { format!("{} mWh", b.design_mwh) } else { "—".into() }),
+                            (t!("Полный заряд:", "Full charge capacity:", zh: "满充容量：", tw: "完整充電容量：").into(), if b.full_mwh > 0 { format!("{} mWh", b.full_mwh) } else { "—".into() }),
+                            (t!("Текущая ёмкость:", "Current capacity:", zh: "当前容量：", tw: "目前容量：").into(), if b.current_mwh > 0 { format!("{} mWh", b.current_mwh) } else { "—".into() }),
+                            (t!("Циклы:", "Cycle count:", zh: "循环次数：", tw: "循環次數：").into(), if b.cycle_count > 0 { b.cycle_count.to_string() } else { "—".into() }),
+                        ],
+                        composition: None,
+                    });
+                }
             }
         }
     }
@@ -863,7 +1470,7 @@ mod tests {
         DiskState {
             number,
             letters: letters.into(),
-            info: crate::hw::DiskInfo { number, model: "TEST_DISK".into(), kind: "HDD".into(), bus: "SATA".into(), capacity: 2 << 40, formatted: 0 },
+            info: crate::hw::DiskInfo { number, model: "TEST_DISK".into(), kind: "HDD".into(), bus: "SATA".into(), capacity: 2 << 40, formatted: 0, health: Default::default() },
             formatted: 1 << 40,
             active: 0.0,
             rd: 0.0,
@@ -877,12 +1484,13 @@ mod tests {
 
     fn gpu(name: &str, vendor: u32) -> GpuState {
         GpuState {
-            adapter: crate::gpu::Adapter { name: name.into(), vendor, luid: (vendor, 0), dedicated: 4 << 30, shared: 8 << 30, dx: "DirectX 12 (FL 12_1)".into(), location: "PCI-шина 0, устройство 2, функция 0".into() },
+            adapter: crate::gpu::Adapter { name: name.into(), vendor, luid: (vendor, 0), dedicated: 4 << 30, shared: 8 << 30, dx: "DirectX 12 (FL 12_1)".into(), location: "PCI-шина 0, устройство 2, функция 0".into(), hybrid_discrete: false },
             reg: Default::default(),
             util: 0.0,
             ded_used: 0,
             shr_used: 0,
             temp: Some(55.0),
+            low_power: false,
             series: Default::default(),
         }
     }
@@ -890,6 +1498,8 @@ mod tests {
     #[test]
     fn several_disks_adapters_and_gpus_get_their_own_items() {
         let mut d = Data::new(crate::store::Settings::default());
+        d.battery = None;
+        d.npus.clear();
         d.disks = vec![disk(0, "C:"), disk(1, "D: E:")];
         d.nics = vec![nic("Intel Wi-Fi 6 AX200"), nic("Realtek PCIe GbE Family Controller"), nic("Qualcomm Wireless 802.11ac")];
         d.gpus = vec![gpu("Intel UHD Graphics", 0x8086), gpu("AMD Radeon RX", 0x1002)];
@@ -912,5 +1522,33 @@ mod tests {
     fn driver_date_is_converted_to_russian_order() {
         assert_eq!(ru_date("10-19-2026"), "19.10.2026");
         assert_eq!(ru_date("garbage"), "garbage");
+    }
+
+    #[test]
+    fn battery_and_npu_perf_items_render_when_present() {
+        let mut d = Data::new(crate::store::Settings::default());
+        d.disks.clear();
+        d.nics.clear();
+        d.gpus.clear();
+        d.npus = vec![NpuState {
+            adapter: crate::gpu::NpuAdapter { name: "Test NPU".into(), luid: (1, 0), dedicated: 0, shared: 4 << 30 },
+            util: 37.0,
+            series: VecDeque::from([10.0, 37.0]),
+        }];
+        d.battery = Some(crate::hw::BatteryInfo {
+            ac_online: false,
+            charging: false,
+            percent: 78,
+            remaining_secs: Some(5400),
+            design_mwh: 50000,
+            full_mwh: 45000,
+            current_mwh: 35100,
+            rate_mw: -12500,
+            voltage_mv: 11400,
+            cycle_count: 120,
+        });
+        let items = perf_items(&d);
+        assert!(items.iter().any(|i| matches!(i.kind, PerfKind::Npu(0)) && i.device == "Test NPU"));
+        assert!(items.iter().any(|i| matches!(i.kind, PerfKind::Battery) && i.line2.contains("78%")));
     }
 }

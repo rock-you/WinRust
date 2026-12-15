@@ -1,8 +1,8 @@
 //! Данные системы: процессы, службы, автозагрузка, история, правила, показатели производительности.
 //! Не знает ничего об интерфейсе.
-use crate::{gpu, hw, perf, net, res::ResCache, startup, store, suspect, sys};
+use crate::{gpu, history, hw, net, perf, res::ResCache, startup, store, suspect, sys};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     time::Instant,
 };
 use store::{Rule, RuleAct};
@@ -16,6 +16,7 @@ pub const CRITICAL: [&str; 8] = ["system", "registry", "smss.exe", "csrss.exe", 
 pub struct Proc {
     pub pid: u32,
     pub ppid: u32,
+    pub birth_ticks: u64,
     pub name: String,
     pub exe: Option<String>,
     pub cpu: f32, // % от всех ядер
@@ -25,6 +26,8 @@ pub struct Proc {
     pub disk: f64, // байт/с (чтение+запись)
     pub net: f64,  // байт/с, только при включённом ETW
     pub gpu: f32,  // %
+    pub handles: u32,
+    pub threads: u32,
     pub reasons: Vec<suspect::Reason>,
     pub title: Option<String>, // заголовок видимого окна (если есть)
     pub user: String,          // учётная запись; для процессов с недоступным токеном — «СИСТЕМА»
@@ -69,7 +72,14 @@ pub struct GpuState {
     pub ded_used: u64,
     pub shr_used: u64,
     pub temp: Option<f32>,
+    pub low_power: bool,
     pub series: GpuSeries,
+}
+
+pub struct NpuState {
+    pub adapter: gpu::NpuAdapter,
+    pub util: f32,
+    pub series: VecDeque<f32>,
 }
 
 /// Один физический диск: сведения и ряды.
@@ -114,12 +124,18 @@ pub struct Data {
     pub svcs: Vec<sys::Svc>,
     pub svc_pids: HashMap<u32, Vec<String>>,
     pub ports: HashMap<u32, Vec<u16>>,
+    pub conns: Vec<sys::Conn>,
+    pub want_conns: bool,
     pub startup: Vec<startup::Item>,
     pub hist: Vec<Vec<String>>,
+    pub frames5: VecDeque<history::Frame5s>,
+    pub watch: Option<history::ProcessWatch>,
     pub series: Series,
     pub rules: Vec<Rule>,
-    rule_cnt: HashMap<(usize, u32), u32>,
+    pub rule_cnt: HashMap<(usize, u32), u32>,
+    pub rule_applied: HashSet<(usize, u32, u64)>,
     acc: HistAcc,
+    acc5: history::Acc5s,
     pub cfg: store::Settings,
     sig: suspect::SigCache,
     susp_info: HashMap<(u32, u64), (u8, u32)>,
@@ -141,11 +157,15 @@ pub struct Data {
     pub disk_total: u64,
     pub hw_mem: hw::MemHw,
     pub gpus: Vec<GpuState>,
+    pub npus: Vec<NpuState>,
     pub disks: Vec<DiskState>,
     pub nics: Vec<NicState>,
+    pub battery: Option<hw::BatteryInfo>,
+    pub battery_series: VecDeque<f32>,
     nvml: Option<hw::Nvml>,
     nvml_tried: bool,
     user_cache: HashMap<(u32, u64), String>,
+    birth_cache: HashMap<(u32, u64), u64>,
     /// Видимо ли окно: когда оно скрыто в трее, пропускаем перечисление окон, портов и зависших окон.
     pub visible: bool,
     /// Температуру GPU читаем, пока открыта страница GPU (или всегда, если включено в параметрах):
@@ -157,6 +177,8 @@ pub struct Data {
     pub intr_pct: f32,
     /// Зависшие окна: (PID, заголовок)
     pub hung: Vec<(u32, String)>,
+    pub leaks: crate::leaks::LeakTracker,
+    start_instant: Instant,
 }
 
 pub fn timestamp() -> String {
@@ -174,8 +196,13 @@ impl Data {
         let mut d = Data::new_inner(cfg, is_admin);
         d.gpus = gpu::adapters()
             .into_iter()
-            .map(|a| GpuState { reg: hw::gpu_registry(&a.name), adapter: a, util: 0.0, ded_used: 0, shr_used: 0, temp: None, series: GpuSeries::default() })
+            .map(|a| GpuState { reg: hw::gpu_registry(&a.name), adapter: a, util: 0.0, ded_used: 0, shr_used: 0, temp: None, low_power: false, series: GpuSeries::default() })
             .collect();
+        d.npus = gpu::npus()
+            .into_iter()
+            .map(|a| NpuState { adapter: a, util: 0.0, series: VecDeque::new() })
+            .collect();
+        d.battery = hw::battery_info();
         d
     }
 
@@ -188,12 +215,18 @@ impl Data {
             svcs: vec![],
             svc_pids: HashMap::new(),
             ports: HashMap::new(),
+            conns: vec![],
+            want_conns: false,
             startup: vec![],
             hist: vec![],
+            frames5: VecDeque::new(),
+            watch: None,
             series: Series::default(),
             rules: cfg.rules.clone(),
             rule_cnt: HashMap::new(),
+            rule_applied: HashSet::new(),
             acc: HistAcc::default(),
+            acc5: history::Acc5s::default(),
             etw: if is_admin && cfg.etw { net::start() } else { None },
             cfg,
             sig: suspect::SigCache::new(),
@@ -215,17 +248,23 @@ impl Data {
             disk_total: 0,
             hw_mem: hw::memory_hw(),
             gpus: vec![],
+            npus: vec![],
             disks: vec![],
             nics: vec![],
+            battery: None,
+            battery_series: VecDeque::new(),
             nvml: None,
             nvml_tried: false,
             user_cache: HashMap::new(),
+            birth_cache: HashMap::new(),
             visible: true,
             want_gpu_temp: false,
             cpu_times: None,
             dpc_pct: 0.0,
             intr_pct: 0.0,
             hung: vec![],
+            leaks: crate::leaks::LeakTracker::default(),
+            start_instant: Instant::now(),
         }
     }
 
@@ -235,6 +274,18 @@ impl Data {
 
     pub fn load_history(&mut self) {
         self.hist = store::read_history(3000);
+        let disk = history::load_frames(&history::bin_path(), history::MAX_FRAMES_5S);
+        if disk.len() > self.frames5.len() {
+            self.frames5 = disk;
+        }
+    }
+
+    pub fn load_connections(&mut self) {
+        self.conns = sys::connections();
+    }
+
+    pub fn birth_of(&self, pid: u32) -> Option<u64> {
+        self.procs.iter().find(|p| p.pid == pid).map(|p| p.birth_ticks).filter(|&b| b != 0)
     }
 
     /// Один такт обновления. Возвращает сообщения от правил (их показывает интерфейс).
@@ -290,6 +341,12 @@ impl Data {
         }
         if self.want_gpu_temp || self.cfg.gpu_temp_always {
             for g in self.gpus.iter_mut() {
+                if g.adapter.hybrid_discrete && !gpu::adapter_in_d0(&g.adapter.name) {
+                    g.low_power = true;
+                    g.temp = None;
+                    continue;
+                }
+                g.low_power = false;
                 g.temp = gpu::temperature(g.adapter.luid).or_else(|| {
                     // запасной путь для NVIDIA, если драйвер не отдаёт температуру через D3DKMT
                     if g.adapter.vendor == 0x10DE {
@@ -306,7 +363,14 @@ impl Data {
         } else {
             for g in self.gpus.iter_mut() {
                 g.temp = None;
+                g.low_power = g.adapter.hybrid_discrete && !gpu::adapter_in_d0(&g.adapter.name);
             }
+        }
+        if self.visible && self.ticks % 5 == 1 {
+            self.battery = hw::battery_info();
+        }
+        if let Some(b) = &self.battery {
+            push(&mut self.battery_series, b.percent as f32);
         }
         if self.ticks % 30 == 1 {
             self.disk_total = disk_capacity();
@@ -321,7 +385,11 @@ impl Data {
         if self.visible && (self.ticks == 1 || self.ticks % 3 == 1) {
             self.ports = sys::listening_ports();
         }
+        if self.visible && self.want_conns && (self.ticks == 1 || self.ticks % 2 == 1) {
+            self.conns = sys::connections();
+        }
         let titles = if self.visible && self.ticks % 2 == 1 { Some(sys::window_titles()) } else { None };
+        let ht = sys::process_handles_and_threads();
 
         // ---- подозрительность и список процессов (один проход без дублирования аллокаций) ----
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
@@ -356,13 +424,19 @@ impl Data {
                 .entry(key)
                 .or_insert_with(|| sys::process_user(pid).unwrap_or_else(|| t!("СИСТЕМА", "SYSTEM", ja: "SYSTEM", pt: "SYSTEM", zh: "SYSTEM").into()))
                 .clone();
+            let birth_ticks = *self
+                .birth_cache
+                .entry(key)
+                .or_insert_with(|| sys::process_creation_ticks(pid).unwrap_or(0));
             let title = match &titles {
                 Some(t) => t.get(&pid).cloned(),
                 None => old_titles.get(&pid).cloned(),
             };
+            let (handles, threads) = ht.get(&pid).copied().unwrap_or((0, 0));
             procs.push(Proc {
                 pid,
                 ppid: p.parent().map_or(0, |x| x.as_u32()),
+                birth_ticks,
                 name,
                 exe,
                 cpu: cur.get(&key).copied().unwrap_or(0.0),
@@ -372,18 +446,40 @@ impl Data {
                 disk: if first { 0.0 } else { (d.read_bytes + d.written_bytes) as f64 / dt },
                 net: self.net.get(&pid).copied().unwrap_or(0.0),
                 gpu: self.sample.gpu_by_pid.get(&pid).copied().unwrap_or(0.0),
+                handles,
+                threads,
                 reasons,
                 user,
                 title,
             });
         }
         self.procs = procs;
+        {
+            let now_secs = self.start_instant.elapsed().as_secs();
+            let leak_rows: Vec<crate::leaks::LeakProc<'_>> = self
+                .procs
+                .iter()
+                .map(|p| crate::leaks::LeakProc {
+                    pid: p.pid,
+                    ppid: p.ppid,
+                    start: new_starts.get(&p.pid).copied().unwrap_or(0),
+                    name: &p.name,
+                    cpu: p.cpu,
+                    handles: p.handles,
+                    has_window: p.title.is_some(),
+                    is_system: crate::model::is_system_proc(p),
+                })
+                .collect();
+            self.leaks.record_at(now_secs, &leak_rows);
+        }
         self.susp_info.retain(|k, _| cur.contains_key(k));
         self.user_cache.retain(|k, _| cur.contains_key(k));
+        self.birth_cache.retain(|k, _| cur.contains_key(k));
         let same_instance = |pid: &u32| new_starts.get(pid).is_some_and(|s| self.pid_starts.get(pid).is_none_or(|old| old == s));
         self.efficiency.retain(same_instance);
         self.suspended.retain(same_instance);
         self.rule_cnt.retain(|(_, pid), _| same_instance(pid));
+        self.rule_applied.retain(|(_, pid, st)| cur.contains_key(&(*pid, *st)));
         self.pid_starts = new_starts;
 
         // ---- ряды для графиков ----
@@ -456,6 +552,16 @@ impl Data {
                 push(&mut d.s_wr, (ds.wr / 1_048_576.0) as f32);
             }
             self.disks.sort_by_key(|d| d.number);
+            if self.visible && self.ticks % 60 == 2 {
+                for dk in &mut self.disks {
+                    dk.info.health = hw::query_disk_health(dk.number, dk.info.health.serial.clone(), dk.info.health.firmware.clone());
+                }
+            }
+            for npu in &mut self.npus {
+                let u = self.sample.gpus.get(&npu.adapter.luid).map_or(0.0, |s| s.total);
+                npu.util = u;
+                push(&mut npu.series, u);
+            }
             for n in &self.sample.nics {
                 let i = match self.nics.iter().position(|x| x.name == n.name) {
                     Some(i) => i,
@@ -478,15 +584,46 @@ impl Data {
         let mut notes: Vec<String> = vec![];
         for ri in 0..self.rules.len() {
             let rule = self.rules[ri].clone();
+            if rule.act.is_persistent() {
+                for p in &self.procs {
+                    if (rule.proc != "*" && p.name.to_lowercase() != rule.proc)
+                        || CRITICAL.contains(&p.name.to_lowercase().as_str())
+                    {
+                        continue;
+                    }
+                    let start = self.pid_starts.get(&p.pid).copied().unwrap_or(0);
+                    if !self.rule_applied.insert((ri, p.pid, start)) {
+                        continue;
+                    }
+                    let birth = (p.birth_ticks != 0).then_some(p.birth_ticks);
+                    let applied = match rule.act {
+                        RuleAct::SetPrio(c) => sys::set_priority_verified(p.pid, birth, c),
+                        RuleAct::Efficiency => {
+                            let ok = sys::set_efficiency_verified(p.pid, birth, true);
+                            if ok {
+                                self.efficiency.insert(p.pid);
+                            }
+                            ok
+                        }
+                        RuleAct::AffinityHalf => sys::set_affinity_verified(p.pid, birth, true),
+                        _ => false,
+                    };
+                    if applied {
+                        self.rules[ri].hits += 1;
+                    }
+                }
+                continue;
+            }
             for p in self.procs.iter().filter(|p| rule.proc == "*" || p.name.to_lowercase() == rule.proc) {
                 if p.cpu > rule.cpu && !CRITICAL.contains(&p.name.to_lowercase().as_str()) {
                     let c = self.rule_cnt.entry((ri, p.pid)).or_insert(0);
                     *c += step;
                     if *c >= rule.secs {
                         *c = 0;
+                        let birth = (p.birth_ticks != 0).then_some(p.birth_ticks);
                         match rule.act {
                             RuleAct::Lower => {
-                                if sys::priority_name(p.pid) != sys::PRIORITIES[1].0 && sys::set_priority(p.pid, sys::PRIORITIES[1].1) {
+                                if sys::priority_name(p.pid) != sys::PRIORITIES[1].0 && sys::set_priority_verified(p.pid, birth, sys::PRIORITIES[1].1) {
                                     notes.push(tf!("Правило: «{}» (PID {}) грузил ЦП > {:.0}% — приоритет понижен", "Rule: '{}' (PID {}) used CPU > {:.0}% - priority lowered", ja: "ルール: '{}' (PID {}) が CPU {:.0}% 超を使用 - 優先度を下げました", pt: "Regra: '{}' (PID {}) usou CPU > {:.0}% - prioridade reduzida", zh: "规则：「{}」（PID {}）CPU 占用超过 {:.0}%——已降低优先级", es: "Regla: «{}» (PID {}) usó CPU > {:.0}%; prioridad reducida", de: "Regel: „{}“ (PID {}) hat CPU > {:.0} % genutzt - Priorität gesenkt", fr: "Règle : la priorité de '{}' (PID {}) a été réduite après une utilisation du processeur > { :.0} %", tr: "Kural: '{}' (PID {}) CPU'yu %{:.0} kullandı; önceliği düşürüldü", tw: "規則：「{}」（PID {}）的 CPU 使用率超過 {:.0}%——已降低優先順序", p.name, p.pid, rule.cpu));
                                     self.rules[ri].hits += 1;
                                 }
@@ -495,6 +632,7 @@ impl Data {
                                 notes.push(tf!("«{}» (PID {}) грузит ЦП больше {:.0}% уже {} с", "'{}' (PID {}) has used more than {:.0}% CPU for {} s", ja: "'{}' (PID {}) が CPU を {:.0}% 超、{} 秒間使用しています", pt: "'{}' (PID {}) usa mais de {:.0}% da CPU há {} s", zh: "「{}」（PID {}）已占用超过 {:.0}% 的 CPU，持续 {} 秒", es: "«{}» (PID {}) ha usado más del {:.0}% de CPU durante {} s", de: "„{}“ (PID {}) hat mehr als {:.0} % CPU für {} s genutzt", fr: "'{}' (PID {}) a utilisé plus de { :.0} % du processeur pendant {} s", tr: "'{}' (PID {}) CPU'yu %{:.0} üzerinde {} sn kullandı", tw: "「{}」（PID {}）的 CPU 使用率已超過 {:.0}% 達 {} 秒", p.name, p.pid, rule.cpu, rule.secs));
                                 self.rules[ri].hits += 1;
                             }
+                            _ => {}
                         }
                     }
                 } else {
@@ -507,10 +645,34 @@ impl Data {
         // ---- история: одна запись в минуту ----
         if !first {
             let io = ((self.sample.disk_read + self.sample.disk_write) / 1024.0) as f32;
+            let net_kbs = ((rx + tx) / 1024.0) as f32;
+            let now_ts = history::unix_now();
+            let (top_name, top_cpu) = self.top_consumer_pair();
+            if let Some(frame) = self.acc5.push_sample(
+                now_ts,
+                step,
+                self.cpu_total,
+                self.mem_pct,
+                self.sample.gpu_total,
+                self.sample.disk_active,
+                io,
+                net_kbs,
+                &top_name,
+                top_cpu,
+            ) {
+                while self.frames5.len() >= history::MAX_FRAMES_5S {
+                    self.frames5.pop_front();
+                }
+                self.frames5.push_back(frame.clone());
+                history::append_frame(&history::bin_path(), &frame, history::MAX_FRAMES_5S);
+            }
+            if let Some(w) = &mut self.watch {
+                w.record(now_ts, &self.procs);
+            }
             let top = if self.acc.n + step >= 60 { self.top_consumer() } else { String::new() };
             let a = &mut self.acc;
             let w = step as f32; // weighted by the seconds the sample covers: the averages stay per second
-            (a.n, a.cpu, a.mem, a.disk, a.net) = (a.n + step, a.cpu + self.cpu_total * w, a.mem + self.mem_pct * w, a.disk + io * w, a.net + ((rx + tx) / 1024.0) as f32 * w);
+            (a.n, a.cpu, a.mem, a.disk, a.net) = (a.n + step, a.cpu + self.cpu_total * w, a.mem + self.mem_pct * w, a.disk + io * w, a.net + net_kbs * w);
             if a.n >= 60 {
                 let n = a.n as f32;
                 store::append_history(&format!("{};{:.0};{:.0};{:.0};{:.0};{}", timestamp(), a.cpu / n, a.mem / n, a.disk / n, a.net / n, top));
@@ -520,14 +682,19 @@ impl Data {
         notes
     }
 
-    /// Главный потребитель ЦП по среднему за 30 с: «имя (N%)».
-    fn top_consumer(&self) -> String {
+    fn top_consumer_pair(&self) -> (String, f32) {
         let mut g: HashMap<String, (String, f32)> = HashMap::new();
         for p in &self.procs {
             let e = g.entry(group_key(&p.name)).or_insert((p.name.clone(), 0.0));
             e.1 += p.avg;
         }
-        g.into_values().max_by(|a, b| a.1.total_cmp(&b.1)).map_or(String::new(), |(n, v)| format!("{n} ({v:.0}%)"))
+        g.into_values().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or_default()
+    }
+
+    /// Главный потребитель ЦП по среднему за 30 с: «имя (N%)».
+    fn top_consumer(&self) -> String {
+        let (n, v) = self.top_consumer_pair();
+        if n.is_empty() { String::new() } else { format!("{n} ({v:.0}%)") }
     }
 
     /// Подсказки «что сейчас тормозит» по текущим данным.
@@ -593,6 +760,9 @@ impl Data {
         let total = self.sys.total_memory();
         if total > 0 && self.sample.mem_free < total / 20 && self.sample.mem_standby > 1 << 30 {
             out.push(tf!("Свободной памяти почти нет ({}), а кэш (standby) занимает {}. В играх это даёт рывки: включите «Очистить кэш памяти» на странице «Ускорение».", "Almost no free memory ({}) while the standby cache holds {}. In games this shows as stutter: use 'Clear memory cache' on the 'Speed' page.", ja: "空きメモリがほとんどありません ({})。スタンバイ キャッシュが {} を占めています。ゲームではカクつきとして現れます。「速度」ページの「メモリ キャッシュをクリア」を使ってください。", pt: "Quase sem memória livre ({}) enquanto o cache em espera ocupa {}. Em jogos isso aparece como engasgos: use 'Limpar o cache de memória' na página 'Velocidade'.", zh: "几乎没有可用内存（{}），而备用缓存占用了 {}。游戏中表现为卡顿：请到「速度」页面使用「清理内存缓存」。", es: "Casi no queda memoria libre ({}) mientras la caché en espera ocupa {}. En los juegos se nota en forma de tirones: usa «Vaciar la caché de memoria» en la página «Velocidad».", de: "Fast kein freier Speicher ({}), während der Standby-Cache {} belegt. In Spielen zeigt sich das als Ruckeln: Verwenden Sie „Arbeitsspeicher-Cache leeren“ auf der Seite „Beschleunigung“.", fr: "La mémoire libre est presque épuisée ({}) alors que le cache en attente contient {}. Dans les jeux, cela provoque des saccades : utilisez « Vider le cache mémoire » dans la page « Vitesse ».", tr: "Boş bellek neredeyse yok ({}), standby önbelleği ise {}. Oyunlarda takılma yapabilir: 'Hız' sayfasındaki 'Bellek önbelleğini temizle' seçeneğini kullan.", tw: "可用記憶體所剩無幾（{}），而待命快取佔用了 {}。這在遊戲中會表現為卡頓：請至「速度」頁面使用「清除記憶體快取」。", crate::ui::fmt_mem(self.sample.mem_free), crate::ui::fmt_mem(self.sample.mem_standby)));
+        }
+        for alert in self.leaks.alerts() {
+            out.push(alert.text);
         }
         if out.is_empty() {
             out.push(t!("Всё в порядке: ни один процесс не потребляет заметно больше обычного.", "All good: no process uses noticeably more than usual.", ja: "問題なし: 通常より大幅に多く使用しているプロセスはありません。", pt: "Tudo certo: nenhum processo usa visivelmente mais que o normal.", zh: "一切正常：没有进程的占用明显高于平时。", es: "Todo bien: ningún proceso usa bastante más de lo normal.", de: "Alles in Ordnung: Kein Prozess verbraucht spürbar mehr als üblich.", fr: "Tout va bien : aucun processus n’utilise sensiblement plus de ressources que d’habitude.", tr: "Her şey yolunda: hiçbir işlem normalden belirgin biçimde fazla kaynak kullanmıyor.", tw: "一切正常：沒有任何處理程序的資源佔用明顯高於平時。").into());

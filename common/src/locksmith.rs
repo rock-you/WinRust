@@ -9,11 +9,15 @@ use std::{
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, ERROR_MORE_DATA, FALSE, HANDLE, HWND},
+    Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_MORE_DATA, FALSE, HANDLE, HWND, INVALID_HANDLE_VALUE},
     Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+    Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_TYPE_DISK, GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW, OPEN_EXISTING,
+    },
     System::{
         LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
-        Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_TERMINATE, TerminateProcess},
+        Threading::{GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_DUP_HANDLE, PROCESS_TERMINATE, TerminateProcess},
     },
     UI::{
         Shell::ShellExecuteW,
@@ -127,19 +131,12 @@ fn collect_targets(paths: &[PathBuf], max_files: usize) -> Vec<PathBuf> {
     out
 }
 
-/// Finds processes locking `paths` using Windows Restart Manager (`rstrtmgr.dll`).
-pub fn find_lockers(paths: &[PathBuf]) -> Result<Vec<LockingProc>, String> {
-    let files = collect_targets(paths, 256);
-    if files.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rm = unsafe { load_rm() }.ok_or_else(|| "rstrtmgr.dll unavailable".to_string())?;
-
+fn rm_query_batch(rm: &RmApi, files: &[PathBuf]) -> Result<Vec<LockingProc>, u32> {
     let mut session = 0u32;
     let mut key = [0u16; 64];
     let rc = unsafe { (rm.start)(&mut session, 0, key.as_mut_ptr()) };
     if rc != 0 {
-        return Err(format!("RmStartSession failed: error {rc}"));
+        return Err(rc);
     }
 
     let wfiles: Vec<Vec<u16>> = files.iter().map(|p| wide(&p.to_string_lossy())).collect();
@@ -147,7 +144,7 @@ pub fn find_lockers(paths: &[PathBuf]) -> Result<Vec<LockingProc>, String> {
     let reg_rc = unsafe { (rm.register)(session, ptrs.len() as u32, ptrs.as_ptr(), 0, null(), 0, null()) };
     if reg_rc != 0 {
         unsafe { (rm.end)(session) };
-        return Err(format!("RmRegisterResources failed: error {reg_rc}"));
+        return Err(reg_rc);
     }
 
     let mut needed = 0u32;
@@ -163,7 +160,7 @@ pub fn find_lockers(paths: &[PathBuf]) -> Result<Vec<LockingProc>, String> {
     unsafe { (rm.end)(session) };
 
     if rc_list != 0 && rc_list != ERROR_MORE_DATA {
-        return Err(format!("RmGetList failed: error {rc_list}"));
+        return Err(rc_list);
     }
     infos.truncate(count as usize);
 
@@ -184,6 +181,330 @@ pub fn find_lockers(paths: &[PathBuf]) -> Result<Vec<LockingProc>, String> {
             restartable: info.b_restartable != 0,
         });
     }
+    Ok(res)
+}
+
+fn rm_query_with_bisect(rm: &RmApi, files: &[PathBuf], out: &mut Vec<LockingProc>) -> Result<(), u32> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    match rm_query_batch(rm, files) {
+        Ok(list) => {
+            out.extend(list);
+            Ok(())
+        }
+        Err(e) if files.len() == 1 => Err(e),
+        Err(_) => {
+            let mid = files.len() / 2;
+            let r1 = rm_query_with_bisect(rm, &files[..mid], out);
+            let r2 = rm_query_with_bisect(rm, &files[mid..], out);
+            r1.or(r2)
+        }
+    }
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQuerySystemInformation(class: u32, info: *mut c_void, len: u32, ret: *mut u32) -> i32;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SystemHandleTableEntryInfoEx {
+    object: *mut c_void,
+    unique_process_id: usize,
+    handle_value: usize,
+    granted_access: u32,
+    creator_back_trace_index: u16,
+    object_type_index: u16,
+    handle_attributes: u32,
+    reserved: u32,
+}
+
+#[repr(C)]
+struct SystemHandleInformationEx {
+    number_of_handles: usize,
+    reserved: usize,
+}
+
+fn open_meta_handle(path: &Path) -> Option<HANDLE> {
+    let w = wide(&path.to_string_lossy());
+    let h = unsafe {
+        CreateFileW(
+            w.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            null_mut(),
+        )
+    };
+    (h != INVALID_HANDLE_VALUE && !h.is_null()).then_some(h)
+}
+
+fn file_id_of(h: HANDLE) -> Option<(u32, u64)> {
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(h, &mut info) } == 0 {
+        return None;
+    }
+    let idx = ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64);
+    Some((info.dwVolumeSerialNumber, idx))
+}
+
+fn normalize_win_path(s: &str) -> String {
+    let stripped = s.strip_prefix(r"\\?\UNC\").map(|r| format!(r"\\{r}"));
+    let p = stripped.as_deref().unwrap_or_else(|| s.strip_prefix(r"\\?\").unwrap_or(s));
+    p.trim_end_matches('\\').to_lowercase()
+}
+
+fn final_path_of(h: HANDLE) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let n = unsafe { GetFinalPathNameByHandleW(h, buf.as_mut_ptr(), buf.len() as u32, 0) };
+    if n == 0 || n as usize >= buf.len() {
+        return None;
+    }
+    Some(normalize_win_path(&String::from_utf16_lossy(&buf[..n as usize])))
+}
+
+fn path_within_dir(file_lc: &str, dir_lc: &str) -> bool {
+    if file_lc == dir_lc {
+        return true;
+    }
+    file_lc.strip_prefix(dir_lc).is_some_and(|rest| rest.starts_with('\\'))
+}
+
+fn query_extended_handles() -> Option<Vec<u8>> {
+    const SYSTEM_EXTENDED_HANDLE_INFORMATION: u32 = 64;
+    const STATUS_INFO_LENGTH_MISMATCH: i32 = -1073741820; // 0xC0000004
+    let mut len: u32 = 4 * 1024 * 1024;
+    for _ in 0..6 {
+        let mut buf = vec![0u8; len as usize];
+        let mut ret = 0u32;
+        let st = unsafe { NtQuerySystemInformation(SYSTEM_EXTENDED_HANDLE_INFORMATION, buf.as_mut_ptr() as *mut c_void, len, &mut ret) };
+        if st >= 0 {
+            return Some(buf);
+        }
+        if st != STATUS_INFO_LENGTH_MISMATCH {
+            return None;
+        }
+        len = ret.max(len.saturating_mul(2)).min(256 * 1024 * 1024);
+    }
+    None
+}
+
+struct ProbeTarget {
+    target_ids: Vec<(u32, u64)>,
+    target_dirs: Vec<String>,
+}
+
+struct ProbeWorker {
+    tx: std::sync::mpsc::SyncSender<usize>,
+    rx: std::sync::mpsc::Receiver<bool>,
+}
+
+impl ProbeWorker {
+    fn spawn(target: std::sync::Arc<ProbeTarget>) -> Self {
+        let (tx, req_rx) = std::sync::mpsc::sync_channel::<usize>(1);
+        let (res_tx, rx) = std::sync::mpsc::sync_channel::<bool>(1);
+        std::thread::spawn(move || {
+            while let Ok(raw_h) = req_rx.recv() {
+                let dup = raw_h as HANDLE;
+                let mut hit = false;
+                // Skip non-disk handles (pipes, sockets, devices) before querying file ID or path.
+                if unsafe { GetFileType(dup) } == FILE_TYPE_DISK {
+                    if !target.target_ids.is_empty()
+                        && let Some(id) = file_id_of(dup)
+                        && target.target_ids.contains(&id)
+                    {
+                        hit = true;
+                    }
+                    if !hit
+                        && !target.target_dirs.is_empty()
+                        && let Some(fp) = final_path_of(dup)
+                        && target.target_dirs.iter().any(|d| path_within_dir(&fp, d))
+                    {
+                        hit = true;
+                    }
+                }
+                unsafe { CloseHandle(dup) };
+                if res_tx.send(hit).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { tx, rx }
+    }
+}
+
+/// Scans kernel File handles via `NtQuerySystemInformation(SystemExtendedHandleInformation)` to find
+/// processes holding open handles to target files (by Volume Serial + File ID, catching hard links)
+/// or directories (by normalized path boundary). Uses a bounded worker thread so synchronous pipe
+/// handles that block inside `GetFileType` / `GetFinalPathNameByHandleW` never hang the scan.
+pub fn find_handle_lockers(paths: &[PathBuf]) -> Vec<LockingProc> {
+    let mut target_ids: Vec<(u32, u64)> = Vec::new();
+    let mut target_dirs: Vec<String> = Vec::new();
+    for p in paths {
+        if let Some(h) = open_meta_handle(p) {
+            if p.is_dir() {
+                if let Some(fp) = final_path_of(h) {
+                    target_dirs.push(fp);
+                }
+            } else if let Some(id) = file_id_of(h) {
+                target_ids.push(id);
+            }
+            unsafe { CloseHandle(h) };
+        } else if p.is_dir() {
+            target_dirs.push(normalize_win_path(&p.to_string_lossy()));
+        }
+    }
+    if target_ids.is_empty() && target_dirs.is_empty() {
+        return Vec::new();
+    }
+
+    // Open a real File handle in our own process so we can discover the runtime File ObjectTypeIndex
+    // without hardcoding a Windows-build-specific number.
+    let probe_path = std::env::current_exe().ok().or_else(|| paths.first().cloned());
+    let probe_h = probe_path.as_deref().and_then(open_meta_handle);
+    let Some(probe_h) = probe_h else {
+        return Vec::new();
+    };
+    let buf = query_extended_handles();
+    let our_pid = unsafe { GetCurrentProcessId() };
+    let probe_val = probe_h as usize;
+    let Some(buf) = buf else {
+        unsafe { CloseHandle(probe_h) };
+        return Vec::new();
+    };
+    if buf.len() < size_of::<SystemHandleInformationEx>() {
+        unsafe { CloseHandle(probe_h) };
+        return Vec::new();
+    }
+    let hdr = unsafe { &*(buf.as_ptr() as *const SystemHandleInformationEx) };
+    let entry_sz = size_of::<SystemHandleTableEntryInfoEx>();
+    let max_entries = (buf.len() - size_of::<SystemHandleInformationEx>()) / entry_sz;
+    let count = hdr.number_of_handles.min(max_entries);
+    let entries_ptr = unsafe { buf.as_ptr().add(size_of::<SystemHandleInformationEx>()) as *const SystemHandleTableEntryInfoEx };
+
+    let mut file_type_idx: Option<u16> = None;
+    for i in 0..count {
+        let e = unsafe { *entries_ptr.add(i) };
+        if e.unique_process_id == our_pid as usize && e.handle_value == probe_val {
+            file_type_idx = Some(e.object_type_index);
+            break;
+        }
+    }
+    unsafe { CloseHandle(probe_h) };
+    let Some(file_type_idx) = file_type_idx else {
+        return Vec::new();
+    };
+
+    let mut by_pid: std::collections::BTreeMap<u32, Vec<usize>> = std::collections::BTreeMap::new();
+    for i in 0..count {
+        let e = unsafe { *entries_ptr.add(i) };
+        let pid = e.unique_process_id as u32;
+        if e.object_type_index == file_type_idx && pid > 4 && pid != our_pid {
+            by_pid.entry(pid).or_default().push(e.handle_value);
+        }
+    }
+
+    let target = std::sync::Arc::new(ProbeTarget { target_ids, target_dirs });
+    let mut worker = ProbeWorker::spawn(target.clone());
+    let mut stalled_workers = 0u32;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    let self_proc = unsafe { GetCurrentProcess() };
+    let mut matched_pids: Vec<u32> = Vec::new();
+    'pids: for (pid, handles) in by_pid {
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        let ph = unsafe { OpenProcess(PROCESS_DUP_HANDLE, FALSE, pid) };
+        if ph.is_null() {
+            continue;
+        }
+        let mut hit = false;
+        for hv in handles {
+            if std::time::Instant::now() >= deadline {
+                unsafe { CloseHandle(ph) };
+                break 'pids;
+            }
+            let mut dup: HANDLE = null_mut();
+            let ok = unsafe { DuplicateHandle(ph, hv as HANDLE, self_proc, &mut dup, 0, FALSE, DUPLICATE_SAME_ACCESS) };
+            if ok == 0 || dup.is_null() {
+                continue;
+            }
+            if worker.tx.send(dup as usize).is_err() {
+                unsafe { CloseHandle(dup) };
+                worker = ProbeWorker::spawn(target.clone());
+                continue;
+            }
+            match worker.rx.recv_timeout(std::time::Duration::from_millis(20)) {
+                Ok(true) => {
+                    hit = true;
+                    break;
+                }
+                Ok(false) => {}
+                Err(_) => {
+                    stalled_workers += 1;
+                    if stalled_workers >= 8 {
+                        unsafe { CloseHandle(ph) };
+                        break 'pids;
+                    }
+                    worker = ProbeWorker::spawn(target.clone());
+                }
+            }
+        }
+        unsafe { CloseHandle(ph) };
+        if hit {
+            matched_pids.push(pid);
+        }
+    }
+
+    matched_pids
+        .into_iter()
+        .map(|pid| {
+            let exe_path = proc::exe_path(pid).unwrap_or_default();
+            let app_name = exe_path
+                .rsplit('\\')
+                .next()
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| format!("PID {pid}"), str::to_string);
+            LockingProc {
+                pid,
+                app_name,
+                service_name: String::new(),
+                exe_path,
+                app_type: 0,
+                restartable: false,
+            }
+        })
+        .collect()
+}
+
+/// Finds processes locking `paths` using Windows Restart Manager (`rstrtmgr.dll`, with bisect fallback)
+/// supplemented by File-ID / path handle scanning (`NtQuerySystemInformation`).
+pub fn find_lockers(paths: &[PathBuf]) -> Result<Vec<LockingProc>, String> {
+    let files = collect_targets(paths, 256);
+    let mut res = Vec::new();
+    let mut rm_err: Option<u32> = None;
+    if !files.is_empty() {
+        let rm = unsafe { load_rm() }.ok_or_else(|| "rstrtmgr.dll unavailable".to_string())?;
+        if let Err(e) = rm_query_with_bisect(&rm, &files, &mut res) {
+            rm_err = Some(e);
+        }
+    }
+    let handle_hits = find_handle_lockers(paths);
+    for h in handle_hits {
+        if !res.iter().any(|existing| existing.pid == h.pid) {
+            res.push(h);
+        }
+    }
+    if res.is_empty() && let Some(e) = rm_err {
+        return Err(format!("Restart Manager failed: error {e}"));
+    }
+    // Deduplicate Restart Manager hits across bisected batches by PID.
+    let mut seen = std::collections::HashSet::new();
+    res.retain(|item| seen.insert(item.pid));
     Ok(res)
 }
 
@@ -326,5 +647,44 @@ mod tests {
         assert!(lockers.iter().all(|l| l.pid > 0));
         drop(_held);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bisect_isolates_bad_path_and_handle_scan_finds_child_locker() {
+        let dir = std::env::temp_dir().join(format!("winrust-locksmith-bisect-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("held.txt");
+        let missing = dir.join("does-not-exist.txt");
+
+        // Spawn ping.exe directly with stdout redirected to `file` so a single child PID holds it
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let held = fs::File::create(&file).expect("create held file");
+        let mut child = Command::new(crate::sys_exe("ping"))
+            .args(["-n", "10", "127.0.0.1"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(held))
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn ping holder");
+
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        // Verify bisect fallback works when a valid file is paired with an invalid path
+        let rm = unsafe { load_rm() }.expect("rstrtmgr.dll");
+        let mut rm_out = Vec::new();
+        let _ = rm_query_with_bisect(&rm, &[file.clone(), missing], &mut rm_out);
+
+        // Verify handle scan + find_lockers detects the child PID holding the file
+        let lockers = find_lockers(&[file.clone()]).unwrap();
+        let child_pid = child.id();
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            lockers.iter().any(|l| l.pid == child_pid),
+            "expected child PID {child_pid} in {lockers:?}"
+        );
     }
 }

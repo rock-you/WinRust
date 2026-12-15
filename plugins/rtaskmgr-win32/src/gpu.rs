@@ -17,6 +17,15 @@ pub struct Adapter {
     pub shared: u64,
     pub dx: String,       // «DirectX 12 (FL 12.1)»
     pub location: String, // «PCI-шина 1, устройство 0, функция 0»
+    pub hybrid_discrete: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NpuAdapter {
+    pub name: String,
+    pub luid: (u32, i32),
+    pub dedicated: u64,
+    pub shared: u64,
 }
 
 #[repr(C)]
@@ -88,6 +97,160 @@ fn directx_level(adapter: *mut c_void) -> String {
         }
         "DirectX 11".into()
     }
+}
+
+/// Определяет, является ли адаптер гибридной дискретной графикой (или с Runtime Power Management), чтобы не будить её в D3.
+pub fn is_hybrid_adapter(luid: (u32, i32)) -> bool {
+    unsafe {
+        let mut open = OpenFromLuid { low: luid.0, high: luid.1, handle: 0 };
+        if D3DKMTOpenAdapterFromLuid(&mut open) != 0 {
+            return false;
+        }
+        let mut val = 0u32;
+        let mut q = QueryInfo {
+            handle: open.handle,
+            ty: 15, // KMTQAITYPE_ADAPTERTYPE
+            data: &mut val as *mut u32 as *mut c_void,
+            size: 4,
+        };
+        let ok = D3DKMTQueryAdapterInfo(&mut q) == 0;
+        let mut h = open.handle;
+        D3DKMTCloseAdapter(&mut h);
+        // Bit 4 = HybridDiscrete, Bit 13 = RuntimePowerManagement
+        ok && (val & ((1 << 4) | (1 << 13))) != 0
+    }
+}
+
+/// Проверяет по SetupAPI (`SPDRP_DEVICE_POWER_DATA`), находится ли видеоадаптер в активном состоянии D0.
+pub fn adapter_in_d0(name: &str) -> bool {
+    use winapi::shared::guiddef::GUID;
+    use winapi::um::setupapi::*;
+    let class = GUID { Data1: 0x4d36e968, Data2: 0xe325, Data3: 0x11ce, Data4: [0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18] };
+    unsafe {
+        let set = SetupDiGetClassDevsW(&class, null(), null_mut(), DIGCF_PRESENT);
+        if set as isize == -1 {
+            return true;
+        }
+        let mut i = 0u32;
+        let mut in_d0 = true;
+        loop {
+            let mut dev: SP_DEVINFO_DATA = std::mem::zeroed();
+            dev.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
+            if SetupDiEnumDeviceInfo(set, i, &mut dev) == 0 {
+                break;
+            }
+            i += 1;
+            let mut desc = [0u8; 512];
+            let (mut ty, mut need) = (0u32, 0u32);
+            if SetupDiGetDeviceRegistryPropertyW(set, &mut dev, 0 /* SPDRP_DEVICEDESC */, &mut ty, desc.as_mut_ptr(), desc.len() as u32, &mut need) != 0 {
+                let w: Vec<u16> = desc.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+                if String::from_utf16_lossy(&w).eq_ignore_ascii_case(name) {
+                    let mut pdata = [0u8; 64];
+                    if SetupDiGetDeviceRegistryPropertyW(set, &mut dev, 0x1E /* SPDRP_DEVICE_POWER_DATA */, &mut ty, pdata.as_mut_ptr(), pdata.len() as u32, &mut need) != 0
+                        && need >= 8
+                    {
+                        let state = u32::from_le_bytes([pdata[4], pdata[5], pdata[6], pdata[7]]);
+                        in_d0 = state == 1; // PowerDeviceD0 == 1
+                    }
+                    break;
+                }
+            }
+        }
+        SetupDiDestroyDeviceInfoList(set);
+        in_d0
+    }
+}
+
+/// Перечисляет аппаратные NPU-ускорители через `dxcore.dll` (`DXCORE_HARDWARE_TYPE_ATTRIBUTE_NPU`).
+pub fn npus() -> Vec<NpuAdapter> {
+    const DXCORE_NPU_ATTR: Guid = Guid(0xd46140c4, 0xadd7, 0x451b, [0x9e, 0x56, 0x06, 0xfe, 0x8c, 0x3b, 0x58, 0xed]);
+    const IID_FACTORY: Guid = Guid(0x78ee5945, 0xc36e, 0x4b13, [0xa6, 0x69, 0x00, 0x5d, 0xd1, 0x1c, 0x0f, 0x06]);
+    const IID_LIST: Guid = Guid(0x526c7776, 0x40e9, 0x459b, [0xb7, 0x11, 0xf3, 0x2a, 0xd7, 0x6d, 0xfc, 0x28]);
+    const IID_ADAPTER: Guid = Guid(0xf0db4c7f, 0xfe5a, 0x42a2, [0xbd, 0x62, 0xf2, 0xa6, 0xcf, 0x6f, 0xc8, 0x3e]);
+    const PROP_LUID: u32 = 0;
+    const PROP_DRIVER_DESC: u32 = 2;
+    const PROP_DEDICATED_MEM: u32 = 7;
+    const PROP_SHARED_MEM: u32 = 9;
+    const PROP_IS_HARDWARE: u32 = 11;
+
+    let mut out = Vec::new();
+    unsafe {
+        let lib = LoadLibraryW(wide("dxcore.dll").as_ptr());
+        if lib.is_null() {
+            return out;
+        }
+        let sym = GetProcAddress(lib, c"DXCoreCreateAdapterFactory".as_ptr());
+        if sym.is_null() {
+            return out;
+        }
+        let create_factory: unsafe extern "system" fn(*const Guid, *mut *mut c_void) -> i32 = std::mem::transmute(sym);
+        let mut factory: *mut c_void = null_mut();
+        if create_factory(&IID_FACTORY, &mut factory) < 0 || factory.is_null() {
+            return out;
+        }
+        let create_list: unsafe extern "system" fn(*mut c_void, u32, *const Guid, *const Guid, *mut *mut c_void) -> i32 = vtbl(factory, 3);
+        let mut list: *mut c_void = null_mut();
+        if create_list(factory, 1, &DXCORE_NPU_ATTR, &IID_LIST, &mut list) >= 0 && !list.is_null() {
+            let get_count: unsafe extern "system" fn(*mut c_void) -> u32 = vtbl(list, 4);
+            let get_adapter: unsafe extern "system" fn(*mut c_void, u32, *const Guid, *mut *mut c_void) -> i32 = vtbl(list, 3);
+            let count = get_count(list);
+            for i in 0..count {
+                let mut ad: *mut c_void = null_mut();
+                if get_adapter(list, i, &IID_ADAPTER, &mut ad) < 0 || ad.is_null() {
+                    continue;
+                }
+                let is_sup: unsafe extern "system" fn(*mut c_void, u32) -> bool = vtbl(ad, 5);
+                let get_prop: unsafe extern "system" fn(*mut c_void, u32, usize, *mut c_void) -> i32 = vtbl(ad, 6);
+                let get_size: unsafe extern "system" fn(*mut c_void, u32, *mut usize) -> i32 = vtbl(ad, 7);
+
+                let mut is_hw = 1u8;
+                if is_sup(ad, PROP_IS_HARDWARE) {
+                    let _ = get_prop(ad, PROP_IS_HARDWARE, 1, &mut is_hw as *mut u8 as *mut c_void);
+                }
+                if is_hw != 0 {
+                    let mut luid = (0u32, 0i32);
+                    if is_sup(ad, PROP_LUID) {
+                        let mut raw_luid = [0u8; 8];
+                        if get_prop(ad, PROP_LUID, 8, raw_luid.as_mut_ptr() as *mut c_void) >= 0 {
+                            luid = (
+                                u32::from_le_bytes(raw_luid[0..4].try_into().unwrap()),
+                                i32::from_le_bytes(raw_luid[4..8].try_into().unwrap()),
+                            );
+                        }
+                    }
+                    let mut name = String::new();
+                    if is_sup(ad, PROP_DRIVER_DESC) {
+                        let mut sz = 0usize;
+                        if get_size(ad, PROP_DRIVER_DESC, &mut sz) >= 0 && sz > 0 && sz < 4096 {
+                            let mut buf = vec![0u8; sz];
+                            if get_prop(ad, PROP_DRIVER_DESC, sz, buf.as_mut_ptr() as *mut c_void) >= 0 {
+                                let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+                                name = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+                            }
+                        }
+                    }
+                    let mut dedicated = 0u64;
+                    if is_sup(ad, PROP_DEDICATED_MEM) {
+                        let _ = get_prop(ad, PROP_DEDICATED_MEM, 8, &mut dedicated as *mut u64 as *mut c_void);
+                    }
+                    let mut shared = 0u64;
+                    if is_sup(ad, PROP_SHARED_MEM) {
+                        let _ = get_prop(ad, PROP_SHARED_MEM, 8, &mut shared as *mut u64 as *mut c_void);
+                    }
+                    out.push(NpuAdapter {
+                        name: if name.is_empty() { format!("NPU {}", out.len()) } else { name },
+                        luid,
+                        dedicated,
+                        shared,
+                    });
+                }
+                release(ad);
+            }
+            release(list);
+        }
+        release(factory);
+    }
+    out
 }
 
 /// Температура ядра GPU, °C — через D3DKMT_ADAPTER_PERFDATA (работает у NVIDIA, AMD и Intel, если драйвер её отдаёт).
@@ -175,11 +338,13 @@ pub fn adapters() -> Vec<Adapter> {
                 // shortcut: one card can show up under several LUIDs (virtual displays); identical twin cards get merged too
                 let dup = out.iter().any(|a: &Adapter| a.name == name && a.dedicated == u64_at(272) && a.shared == u64_at(288));
                 if flags & 2 == 0 && !dup && !name.to_lowercase().contains("basic render") {
+                    let luid = (u32::from_le_bytes([d[296], d[297], d[298], d[299]]), i32::from_le_bytes([d[300], d[301], d[302], d[303]]));
                     out.push(Adapter {
                         location: locs.iter().find(|l| l.0.eq_ignore_ascii_case(&name)).map(|l| l.1.clone()).unwrap_or_default(),
                         dx: directx_level(ad),
                         vendor: u32::from_le_bytes([d[256], d[257], d[258], d[259]]),
-                        luid: (u32::from_le_bytes([d[296], d[297], d[298], d[299]]), i32::from_le_bytes([d[300], d[301], d[302], d[303]])),
+                        luid,
+                        hybrid_discrete: is_hybrid_adapter(luid),
                         dedicated: u64_at(272),
                         shared: u64_at(288),
                         name,

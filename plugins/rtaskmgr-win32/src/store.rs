@@ -3,8 +3,17 @@ use std::{collections::HashMap, fs, io::Write, path::PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum RuleAct {
-    Lower,  // понизить приоритет
-    Notify, // только уведомить
+    Lower,        // понизить приоритет
+    Notify,       // только уведомить
+    SetPrio(u32), // постоянный приоритет при запуске
+    Efficiency,   // постоянный режим эффективности при запуске
+    AffinityHalf, // постоянная привязка к половине ядер при запуске
+}
+
+impl RuleAct {
+    pub fn is_persistent(self) -> bool {
+        matches!(self, RuleAct::SetPrio(_) | RuleAct::Efficiency | RuleAct::AffinityHalf)
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -28,6 +37,8 @@ pub struct Settings {
     pub theme: u8, // 0 светлая, 1 тёмная, 2 как в системе
     pub etw: bool, // сеть по процессам (нужен администратор), по умолчанию выключено
     pub gpu_temp_always: bool, // читать температуру GPU и вне страницы GPU (может будить видеокарту ноутбука)
+    pub hide_system: bool,
+    pub details_panel: bool,
     /// Ширины колонок, заданные перетаскиванием: номер страницы → ширины по колонкам (логические px).
     /// Нет записи или 0 — ширина по умолчанию из `columns()`.
     pub colw: HashMap<usize, Vec<f64>>,
@@ -36,7 +47,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { view: 0, sort: 2, desc: true, pos: (150, 60), size: (1000, 740), to_tray: false, tray_asked: false, theme: 2, etw: false, gpu_temp_always: false, colw: HashMap::new(), rules: vec![] }
+        Self { view: 0, sort: 2, desc: true, pos: (150, 60), size: (1000, 740), to_tray: false, tray_asked: false, theme: 2, etw: false, gpu_temp_always: false, hide_system: false, details_panel: true, colw: HashMap::new(), rules: vec![] }
     }
 }
 
@@ -47,11 +58,18 @@ pub fn dir() -> PathBuf {
 
 pub fn render(s: &Settings) -> String {
     let mut t = format!(
-        "view={}\npsort={}\ndesc={}\nx={}\ny={}\nw={}\nh={}\nto_tray={}\ntray_asked={}\ntheme={}\netw={}\ngputemp={}\n",
-        s.view, s.sort, s.desc as u8, s.pos.0, s.pos.1, s.size.0, s.size.1, s.to_tray as u8, s.tray_asked as u8, s.theme, s.etw as u8, s.gpu_temp_always as u8
+        "view={}\npsort={}\ndesc={}\nx={}\ny={}\nw={}\nh={}\nto_tray={}\ntray_asked={}\ntheme={}\netw={}\ngputemp={}\nhidesys={}\npanel={}\n",
+        s.view, s.sort, s.desc as u8, s.pos.0, s.pos.1, s.size.0, s.size.1, s.to_tray as u8, s.tray_asked as u8, s.theme, s.etw as u8, s.gpu_temp_always as u8, s.hide_system as u8, s.details_panel as u8
     );
     for r in &s.rules {
-        t += &format!("rule={}|{}|{}|{}|{}\n", r.proc, r.cpu, r.secs, if r.act == RuleAct::Lower { "lower" } else { "notify" }, r.hits);
+        let act = match r.act {
+            RuleAct::Lower => "lower".to_string(),
+            RuleAct::Notify => "notify".to_string(),
+            RuleAct::SetPrio(c) => format!("prio:{c}"),
+            RuleAct::Efficiency => "eco".to_string(),
+            RuleAct::AffinityHalf => "half".to_string(),
+        };
+        t += &format!("rule={}|{}|{}|{}|{}\n", r.proc, r.cpu, r.secs, act, r.hits);
     }
     let mut pages: Vec<usize> = s.colw.keys().copied().collect();
     pages.sort_unstable();
@@ -79,6 +97,8 @@ pub fn parse(text: &str) -> Settings {
             "theme" => s.theme = v.parse().unwrap_or(2).min(2),
             "etw" => s.etw = v == "1",
             "gputemp" => s.gpu_temp_always = v == "1",
+            "hidesys" => s.hide_system = v == "1",
+            "panel" => s.details_panel = v == "1",
             "colw" => {
                 // «страница:ширина,ширина,...»
                 if let Some((p, ws)) = v.split_once(':')
@@ -93,13 +113,26 @@ pub fn parse(text: &str) -> Settings {
                 let p: Vec<&str> = v.split('|').collect();
                 if let [name, cpu, secs, act, hits] = p[..]
                     && let (Ok(cpu), Ok(secs)) = (cpu.parse(), secs.parse()) {
-                        s.rules.push(Rule {
-                            proc: name.to_string(),
-                            cpu,
-                            secs,
-                            act: if act == "lower" { RuleAct::Lower } else { RuleAct::Notify },
-                            hits: hits.parse().unwrap_or(0),
-                        });
+                        let parsed_act = match act {
+                            "lower" => Some(RuleAct::Lower),
+                            "notify" => Some(RuleAct::Notify),
+                            "eco" => Some(RuleAct::Efficiency),
+                            "half" => Some(RuleAct::AffinityHalf),
+                            _ => act
+                                .strip_prefix("prio:")
+                                .and_then(|c| c.parse::<u32>().ok())
+                                .filter(|c| matches!(c, 0x40 | 0x4000 | 0x20 | 0x8000 | 0x80))
+                                .map(RuleAct::SetPrio),
+                        };
+                        if let Some(act) = parsed_act {
+                            s.rules.push(Rule {
+                                proc: name.to_string(),
+                                cpu,
+                                secs,
+                                act,
+                                hits: hits.parse().unwrap_or(0),
+                            });
+                        }
                     }
             }
             _ => {}
@@ -159,10 +192,15 @@ mod tests {
         s.theme = 1;
         s.etw = true;
         s.gpu_temp_always = true;
+        s.hide_system = true;
+        s.details_panel = false;
         s.desc = false;
         s.to_tray = true;
         s.tray_asked = true;
         s.rules.push(Rule { proc: "chrome.exe".into(), cpu: 50.0, secs: 60, act: RuleAct::Lower, hits: 2 });
+        s.rules.push(Rule { proc: "code.exe".into(), cpu: 0.0, secs: 0, act: RuleAct::SetPrio(0x4000), hits: 5 });
+        s.rules.push(Rule { proc: "updater.exe".into(), cpu: 0.0, secs: 0, act: RuleAct::Efficiency, hits: 1 });
+        s.rules.push(Rule { proc: "build.exe".into(), cpu: 0.0, secs: 0, act: RuleAct::AffinityHalf, hits: 3 });
         s.colw.insert(0, vec![300.0, 120.0, 0.0]);
         s.colw.insert(3, vec![90.0]);
         assert_eq!(parse(&render(&s)), s);

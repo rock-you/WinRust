@@ -36,6 +36,7 @@ pub struct Config {
     pub dialog_assistant: DialogAssistantConfig,
     pub window_kit: WindowKitConfig,
     pub input: InputConfig,
+    pub presentation: PresentationConfig,
     pub backup: BackupConfig,
 }
 
@@ -53,6 +54,7 @@ impl Default for Config {
             dialog_assistant: DialogAssistantConfig::default(),
             window_kit: WindowKitConfig::default(),
             input: InputConfig::default(),
+            presentation: PresentationConfig::default(),
             backup: BackupConfig::default(),
         }
     }
@@ -525,6 +527,32 @@ impl Default for InputConfig {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
+pub struct PresentationConfig {
+    pub spotlight_enabled: bool,
+    pub spotlight_radius: u32,
+    pub spotlight_zoom: f32,
+    pub spotlight_dim_alpha: u8,
+    pub keycast_enabled: bool,
+    pub keycast_duration_ms: u32,
+    pub keycast_modifiers_only: bool,
+}
+
+impl Default for PresentationConfig {
+    fn default() -> Self {
+        Self {
+            spotlight_enabled: false,
+            spotlight_radius: 160,
+            spotlight_zoom: 2.0,
+            spotlight_dim_alpha: 165,
+            keycast_enabled: false,
+            keycast_duration_ms: 1400,
+            keycast_modifiers_only: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct BackupConfig {
     pub provider: String, // "none" | "sync_folder"
     pub sync_dir: String,
@@ -778,6 +806,11 @@ mod tests {
         let mut cfg = Config::default();
         cfg.search.mcp_enabled = true;
         cfg.clipboard.max_items = 2500;
+        cfg.presentation.spotlight_enabled = true;
+        cfg.presentation.spotlight_radius = 220;
+        cfg.presentation.spotlight_zoom = 2.5;
+        cfg.presentation.keycast_enabled = true;
+        cfg.presentation.keycast_modifiers_only = true;
         save_to(&cfg, &p).unwrap();
         assert_eq!(load_from(&p), cfg);
 
@@ -789,6 +822,10 @@ mod tests {
         let recovered = load_from(&p);
         assert!(recovered.search.mcp_enabled);
         assert_eq!(recovered.clipboard.max_items, 2500);
+        assert!(recovered.presentation.spotlight_enabled);
+        assert_eq!(recovered.presentation.spotlight_radius, 220);
+        assert!(recovered.presentation.keycast_enabled);
+        assert!(recovered.presentation.keycast_modifiers_only);
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -622,6 +622,8 @@ pub struct ProductivityApp {
     new_excluded_proc: String,
     new_remote_proc: String,
     new_bypass_proc: String,
+    new_search_pin: String,
+    search_pins: Vec<String>,
 }
 
 impl ProductivityApp {
@@ -630,6 +632,7 @@ impl ProductivityApp {
         apply_winrust_theme(&cc.egui_ctx);
         let cfg = config::load();
         let detected_syncs = backup::detect_sync_dirs();
+        let search_pins = winrust_common::search::pins();
         Self {
             tab: Tab::Modules,
             cfg,
@@ -646,6 +649,8 @@ impl ProductivityApp {
             new_excluded_proc: String::new(),
             new_remote_proc: String::new(),
             new_bypass_proc: String::new(),
+            new_search_pin: String::new(),
+            search_pins,
         }
     }
 
@@ -965,6 +970,32 @@ impl ProductivityApp {
                 },
             );
             row_divider(ui, t);
+            setting_row(
+                ui,
+                t,
+                t!("Порог сжатия памяти при простое", "Idle working-set trim delay", zh: "空闲自动压缩工作集阈值"),
+                t!("Через сколько секунд простоя сжимать память индекса (Balanced/Sleep)", "Seconds of idle before trimming search working set", zh: "闲置多少秒后自动释放非活跃索引内存"),
+                110.0,
+                |ui| {
+                    self.dirty |= ui
+                        .add(egui::DragValue::new(&mut self.cfg.search.idle_trim_sec).range(30..=3600).suffix(" s"))
+                        .changed();
+                },
+            );
+            row_divider(ui, t);
+            setting_row(
+                ui,
+                t,
+                t!("Порог перехода в глубокий сон", "Deep-sleep eviction delay", zh: "深度睡眠释放阈值"),
+                t!("Через сколько секунд простоя выгружать индекс в режиме «Сон»", "Seconds of idle before dropping in-memory index in Sleep mode", zh: "“深度睡眠”模式下闲置多少秒后卸载内存索引"),
+                110.0,
+                |ui| {
+                    self.dirty |= ui
+                        .add(egui::DragValue::new(&mut self.cfg.search.idle_sleep_sec).range(60..=7200).suffix(" s"))
+                        .changed();
+                },
+            );
+            row_divider(ui, t);
             toggle_row(
                 ui,
                 t,
@@ -991,6 +1022,59 @@ impl ProductivityApp {
                 t!("MCP сервер только для чтения (--mcp)", "Read-only MCP stdio server (--mcp)", zh: "允许通过只读 MCP 接口供 AI 客户端检索文件"),
                 "",
             );
+            row_divider(ui, t);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t!("Закреплённые результаты поиска", "Pinned Search Results", zh: "置顶搜索结果 (search-pins.txt)")).size(13.0).color(t.text));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if subtle_button(ui, t, t!("+ Закрепить", "+ Pin", zh: "+ 添加置顶")).clicked() {
+                        let candidate = self.new_search_pin.trim().to_string();
+                        if !candidate.is_empty() {
+                            if !winrust_common::search::is_pinned(&self.search_pins, &candidate) {
+                                match winrust_common::search::toggle_pin(&candidate) {
+                                    Ok(_) => {
+                                        self.search_pins = winrust_common::search::pins();
+                                        self.new_search_pin.clear();
+                                        self.set_ok(t!("Путь закреплён в поиске", "Pinned to search results", zh: "已添加到搜索置顶列表"));
+                                    }
+                                    Err(e) => self.set_err(format!("Pin error: {e}")),
+                                }
+                            } else {
+                                self.new_search_pin.clear();
+                            }
+                        }
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_search_pin)
+                            .desired_width(240.0)
+                            .hint_text(t!("Путь к файлу / папке", "C:\\Path\\To\\AppOrFolder", zh: "输入程序/文件/目录完整路径")),
+                    );
+                });
+            });
+            ui.add_space(6.0);
+            if self.search_pins.is_empty() {
+                ui.label(RichText::new(t!("Закреплённых путей пока нет.", "No pinned search paths yet.", zh: "暂无置顶搜索结果，可在搜索框右键置顶或在此处添加。")).size(12.0).color(t.muted));
+            } else {
+                let mut unpin_target = None;
+                for pin in &self.search_pins {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(pin).size(12.0).monospace().color(t.muted));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if danger_button(ui, t, "×").clicked() {
+                                unpin_target = Some(pin.clone());
+                            }
+                        });
+                    });
+                }
+                if let Some(target) = unpin_target {
+                    match winrust_common::search::toggle_pin(&target) {
+                        Ok(_) => {
+                            self.search_pins = winrust_common::search::pins();
+                            self.set_ok(t!("Закрепление снято", "Unpinned search path", zh: "已取消该路径置顶"));
+                        }
+                        Err(e) => self.set_err(format!("Unpin error: {e}")),
+                    }
+                }
+            }
         });
 
         section_caption(ui, t, t!("Быстрый просмотр, окна и разблокировка", "QuickLook, Window Suite & Locksmith", zh: "快速预览、窗口增强与文件解锁"));
@@ -1085,6 +1169,68 @@ impl ProductivityApp {
                     }
                 },
             );
+        });
+
+        section_caption(ui, t, t!("Набор утилит WinTools Suite", "WinTools Suite (Lightweight Accessories)", zh: "WinTools 轻量化系统配件套件"));
+        card(ui, t, |ui| {
+            let wintools_exe = find_plugin_exe("wintools.exe", "wintools");
+            setting_row(
+                ui,
+                t,
+                t!("Модуль WinTools (wintools.exe)", "WinTools binary status", zh: "WinTools 集成组件状态"),
+                t!(
+                    "Быстрая замена блокнота, калькулятора, реестра, журналов, устройств, дисков и плеера",
+                    "Fast native Win32 replacements for Notepad, Calc, Regedit, Events, Devices, Disks & Media Player",
+                    zh: "纯原生 Win32 轻量工具组（支持独立启动：记事本、计算器、注册表、事件、设备、磁盘、播放器）"
+                ),
+                120.0,
+                |ui| {
+                    if wintools_exe.is_some() {
+                        status_pill(ui, t.success, t!("Установлен", "Installed", zh: "已就绪"));
+                    } else {
+                        status_pill(ui, t.muted, t!("Не найден", "Not found", zh: "未检测到"));
+                    }
+                },
+            );
+            row_divider(ui, t);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                let tools: [(&str, &str); 7] = [
+                    ("notepad", t!("Блокнот", "Notepad", zh: "记事本")),
+                    ("calc", t!("Калькулятор", "Calc", zh: "计算器")),
+                    ("regedit", t!("Реестр", "Regedit", zh: "注册表")),
+                    ("events", t!("События", "Events", zh: "事件查看")),
+                    ("devices", t!("Устройства", "Devices", zh: "设备管理")),
+                    ("disks", t!("Диски", "Disks", zh: "磁盘分析")),
+                    ("player", t!("Плеер", "Player", zh: "播放器")),
+                ];
+                for (arg, label) in tools {
+                    if ui
+                        .add_enabled(
+                            wintools_exe.is_some(),
+                            egui::Button::new(RichText::new(label).color(t.text))
+                                .fill(t.control_bg)
+                                .stroke(Stroke::new(1.0_f32, t.card_border))
+                                .corner_radius(CornerRadius::same(6))
+                                .min_size(Vec2::new(0.0, 28.0)),
+                        )
+                        .clicked()
+                    {
+                        if let Some(ref exe) = wintools_exe {
+                            match Command::new(exe)
+                                .arg(arg)
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .spawn()
+                            {
+                                Ok(_) => self.set_ok(format!("Launched wintools {arg}")),
+                                Err(e) => self.set_err(format!("Launch wintools {arg} failed: {e}")),
+                            }
+                        }
+                    }
+                }
+            });
         });
     }
 
@@ -1757,6 +1903,78 @@ impl ProductivityApp {
                     self.dirty = true;
                 }
             }
+        });
+
+        section_caption(ui, t, t!("Режим презентации (Прожектор и Keycast)", "Presentation Mode (Spotlight & Keycast)", zh: "演示模式（聚光放大镜 & 屏幕按键回显）"));
+        card(ui, t, |ui| {
+            toggle_row(
+                ui,
+                t,
+                &mut self.dirty,
+                &mut self.cfg.presentation.spotlight_enabled,
+                t!("Прожектор экрана (двойной Left Ctrl)", "Presentation Spotlight (Double-tap Left Ctrl)", zh: "演示聚光放大镜（连按两次左 Ctrl 激活/关闭）"),
+                t!(
+                    "Затемняет фон, увеличивает область вокруг курсора; колёсико — зум, Shift+колёсико — радиус",
+                    "Dims desktop & magnifies under cursor; Wheel adjusts zoom, Shift+Wheel adjusts radius, Esc exits",
+                    zh: "冻结并压暗周围桌面，仅高亮放大鼠标圆环区域（滚轮缩放，Shift+滚轮调半径，Esc 退出）"
+                ),
+            );
+            row_divider(ui, t);
+            setting_row(
+                ui,
+                t,
+                t!("Параметры прожектора", "Spotlight Lens Parameters", zh: "聚光灯半径 / 放大倍率 / 暗度"),
+                t!("Радиус (80–360 px), зум (1.25–4.0×), альфа фона (40–230)", "Radius (80–360 px), zoom (1.25–4.0×), backdrop dim alpha (40–230)", zh: "分别调整高亮圆半径、放大倍率与背景压暗透明度"),
+                330.0,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        self.dirty |= ui
+                            .add(egui::DragValue::new(&mut self.cfg.presentation.spotlight_dim_alpha).range(40..=230).prefix("Dim "))
+                            .changed();
+                        self.dirty |= ui
+                            .add(egui::DragValue::new(&mut self.cfg.presentation.spotlight_zoom).range(1.25..=4.0).speed(0.05).suffix("×"))
+                            .changed();
+                        self.dirty |= ui
+                            .add(egui::DragValue::new(&mut self.cfg.presentation.spotlight_radius).range(80..=360).suffix(" px"))
+                            .changed();
+                    });
+                },
+            );
+            row_divider(ui, t);
+            toggle_row(
+                ui,
+                t,
+                &mut self.dirty,
+                &mut self.cfg.presentation.keycast_enabled,
+                t!("Экранный Keycast нажатий", "On-screen Keycast Pill", zh: "启用屏幕按键回显浮窗 (Keycast)"),
+                t!(
+                    "Показывает нажатые клавиши внизу экрана; скрыт в менеджерах паролей и RDP",
+                    "Shows translucent keystrokes near screen bottom; auto-suppressed in password managers & remote desktop",
+                    zh: "在屏幕下方半透明展示按下的快捷键，自动屏蔽密码管理器与远程桌面窗口"
+                ),
+            );
+            row_divider(ui, t);
+            setting_row(
+                ui,
+                t,
+                t!("Длительность показа Keycast", "Keycast Display Duration", zh: "按键浮窗停留时长"),
+                t!("Через сколько миллисекунд скрывать пилюлю", "Milliseconds before Keycast pill fades out", zh: "无新按键后自动隐藏的毫秒数"),
+                120.0,
+                |ui| {
+                    self.dirty |= ui
+                        .add(egui::DragValue::new(&mut self.cfg.presentation.keycast_duration_ms).range(400..=4000).speed(50.0).suffix(" ms"))
+                        .changed();
+                },
+            );
+            row_divider(ui, t);
+            toggle_row(
+                ui,
+                t,
+                &mut self.dirty,
+                &mut self.cfg.presentation.keycast_modifiers_only,
+                t!("Показывать только комбинации с модификаторами", "Show modifier chords only", zh: "仅显示带 Ctrl / Alt / Shift / Win 的组合快捷键"),
+                t!("Скрывает одиночный ввод текста во время демонстрации", "Hides regular single-character typing during demos", zh: "演示时只显示快捷键，不回显普通字母打字"),
+            );
         });
     }
 

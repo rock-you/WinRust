@@ -58,7 +58,12 @@ pub fn answers_with(
     if let Some(rest) = ql.strip_prefix("bm:").or_else(|| ql.strip_prefix("b:")).map(str::trim) {
         if winrust_common::config::load().search.enable_bookmarks {
             for b in crate::bookmarks::search(rest, 8) {
-                v.push(row(&format!("{} ({})", b.title, b.browser), &b.url, "\u{E728}", &format!("url:{}", b.url)));
+                let sub = if b.domain.is_empty() {
+                    b.url.clone()
+                } else {
+                    format!("{} · {}", b.domain, b.url)
+                };
+                v.push(row(&format!("{} ({})", b.title, b.browser), &sub, "\u{E728}", &format!("url:{}", b.url)));
             }
         }
         return v;

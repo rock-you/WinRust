@@ -167,6 +167,7 @@ const SYS_END: i32 = 2; // air after the last icon, inside the pill
 const CLOCK_PAD: i32 = 10; // air on each side of the clock block
 const CLOCK_MIN: i32 = 72; // a short date ("1/1/2026") must not make the block hug its edges
 const SYS_GRP: i32 = -11; // hover key of the one pill around wifi + volume + battery (they open the same panel)
+const START_CHANGED: u32 = WM_APP + 32;
 const WIN_START: u32 = WM_APP + 10; // posted by the keyboard hook: Win key pressed alone
 const ALT_TAB: u32 = WM_APP + 11; // posted by the keyboard hook: Alt+Tab (wp 1 = Shift held: backwards)
 const ALT_UP: u32 = WM_APP + 12; // posted by the keyboard hook: Alt released while switching (wp 1 = Esc: cancel)
@@ -1392,8 +1393,9 @@ unsafe fn work_area_drifted() -> bool {
     let want = BAR_WORK.get();
     if want.0 < 0 { return false; }
     let mut current: RECT = zeroed();
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut current as *mut _ as *mut _, 0) != 0
-        && (current.left, current.top, current.right, current.bottom) != want
+    let primary = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut current as *mut _ as *mut _, 0) != 0
+        && (current.left, current.top, current.right, current.bottom) != want;
+    primary || second::drifted()
 }
 
 /// Explorer can insist on its own work area and answer every correction with another change: maximized windows then
@@ -2758,8 +2760,10 @@ unsafe fn hv(key: i32, on: bool) -> f32 {
 
 /// Rounded highlight that fades in and out; `from` is the colour it sits on. A click also flashes it in the accent colour.
 unsafe fn glow(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u32, rad: i32) {
-    let t = hv(key, on);
-    let p = press_t(key);
+    // The notification area is a single selection. Never retain a trail across cells.
+    let tray = (TAPP..TAPP + 100).contains(&key);
+    let t = if tray { on as u8 as f32 } else { hv(key, on) };
+    let p = if tray && !on { 0.0 } else { press_t(key) };
     if t > 0.01 || p > 0.0 {
         fill(dc, r, mix(mix(from, to, t), pal().accent, 0.5 * p), rad);
     }
@@ -2995,9 +2999,14 @@ unsafe fn bar_area() -> [i32; 4] {
     }
 }
 
+// Start is an explicit request to see the bar, even during the fullscreen settling delay.
+fn hide_for_fullscreen(fullscreen: bool, start_open: bool) -> bool {
+    fullscreen && !start_open
+}
+
 unsafe fn fs_update(hwnd: HWND) {
     second::update(hwnd);
-    let fs = fs_settled(fullscreen_now(hwnd));
+    let fs = hide_for_fullscreen(fs_settled(fullscreen_now(hwnd)), fly::is_open(fly::Kind::Start));
     // A fullscreen game keeps the screen even when the pointer is at the edge.
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
@@ -4874,6 +4883,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_TIMER if wp == 5 => bar_step(hwnd),
         WM_TIMER if wp == snap::TIMER_ID => snap::tick(hwnd, DRAG_SIZE.get()),
+        START_CHANGED => fs_update(hwnd),
         WIN_START => fly::toggle(fly::Kind::Start),
         ALT_TAB => alt_tab(wp == 1),
         WIN_NUM => win_num(wp),
@@ -5828,6 +5838,14 @@ mod opacity_tests {
 
 #[cfg(test)]
 mod fullscreen_hold_tests {
+    #[test]
+    fn start_temporarily_reveals_the_bar_in_fullscreen() {
+        assert!(super::hide_for_fullscreen(true, false));
+        assert!(!super::hide_for_fullscreen(true, true));
+        assert!(!super::hide_for_fullscreen(false, true));
+        assert!(!super::hide_for_fullscreen(false, false));
+    }
+
     use super::keeps_fullscreen;
 
     #[test]

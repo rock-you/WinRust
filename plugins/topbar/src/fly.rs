@@ -431,6 +431,11 @@ fn weekday_initials() -> [&'static str; 7] {
 
 // ---------- data ----------
 
+// Search results include folders and documents. The last four bytes may start inside a UTF-8 character.
+fn has_exe_suffix(path: &str) -> bool {
+    path.as_bytes().last_chunk::<4>().is_some_and(|tail| tail.eq_ignore_ascii_case(b".exe"))
+}
+
 /// Background: collects the Start menu shortcuts and precomputes search keys.
 pub fn load_apps() {
     if APPS_LOADING.swap(true, Acquire) {
@@ -459,7 +464,7 @@ pub fn load_apps() {
     // Store apps (Settings, Calculator, Terminal, Photos...) have no .lnk: the shell's Apps folder lists them
     let have: HashSet<String> = v.iter().map(|a| a.lower.clone()).collect();
     for (name, id) in apps_folder() {
-        let ok = id.contains('!') || (id.len() >= 4 && id[id.len() - 4..].eq_ignore_ascii_case(".exe")) || id.starts_with("Microsoft.Windows."); // apps, not docs / web links
+        let ok = id.contains('!') || has_exe_suffix(&id) || id.starts_with("Microsoft.Windows."); // apps, not docs / web links
         if ok {
             let entry = AppEntry::new(name, wide(&format!(r"shell:AppsFolder\{id}")), false);
             if !have.contains(&entry.lower) && !entry.lower.contains("uninstall") {
@@ -753,7 +758,7 @@ fn loose_worker() -> &'static (Mutex<Option<(u64, String, isize)>>, Condvar) {
                 let mut apps = APPS.lock().unwrap();
                 apps.retain(|a| !a.loose);
                 let mut added = false;
-                for line in found.iter().filter(|l| l.len() >= 4 && l[l.len() - 4..].eq_ignore_ascii_case(".exe")).take(12) {
+                for line in found.iter().filter(|l| has_exe_suffix(l)).take(12) {
                     let w = wide(line);
                     if apps.iter().any(|a| a.path == w) {
                         continue;
@@ -1607,7 +1612,9 @@ pub fn context_menu(x: i32) {
 /// Starts the fade-out of the open flyout (it stays as a ghost window until the fade ends).
 pub fn close() {
     let h = FH.replace(null_mut());
-    FLY.set(None);
+    if FLY.replace(None) == Some(Kind::Start) {
+        start_changed();
+    }
     START_HW.store(0, Relaxed);
     READ_TARGET.store(0, Relaxed);
     if h.is_null() {
@@ -1687,6 +1694,14 @@ pub(crate) fn move_over_pill(x: i32) {
     let y = FIN.get().1;
     FIN.set((x, y));
     unsafe { SetWindowPos(FH.get(), null_mut(), x, y + sc(14), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+}
+
+// Re-evaluate visibility after the flyout transition, even if the fullscreen poll is asleep.
+fn start_changed() {
+    let bar = BAR.load(Relaxed) as HWND;
+    if !bar.is_null() {
+        unsafe { PostMessageW(bar, START_CHANGED, 0, 0) };
+    }
 }
 
 unsafe fn repaint_bar() {
@@ -1831,6 +1846,9 @@ pub fn toggle(k: Kind) {
         SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
         FH.set(hw);
         FLY.set(Some(k));
+        if k == Kind::Start {
+            start_changed();
+        }
         begin_state_reads(hw, k);
         ShowWindow(hw, SW_SHOW);
         if k == Kind::Start {
@@ -3281,6 +3299,15 @@ mod state_read_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn search_exe_suffix_handles_unicode_paths() {
+        for path in ["", "exe", "微", "微信", "游戏库", "文件.gz", "工具.exe备份", "🙂中文"] {
+            assert!(!super::has_exe_suffix(path));
+        }
+        assert!(super::has_exe_suffix(r"C:\程序\微信.ExE"));
+        assert!(super::has_exe_suffix("tool.exe"));
+    }
+
     use super::{flip_layout, score, init, is_open, toggle, close_now, Kind, FLY, FH, GetModuleHandleW, GetUpdateRect, SetProcessDPIAware, null, null_mut, DestroyWindow, IsWindow};
 
     #[test]

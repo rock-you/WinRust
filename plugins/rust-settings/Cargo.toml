@@ -5,7 +5,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-winrust-common = { path = "../../common" }
+winrust-common = { path = "../../common", features = ["audio"] }
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -13,7 +13,6 @@ windows-sys = { version = "0.61.2", features = ["Win32_Devices_Display", "Win32_
 # COM only for the volume (Core Audio), as photoview uses it for WIC
 windows = { version = "0.62", features = ["Win32_Foundation", "Devices_Radios", "Foundation_Collections", "Win32_Networking_NetworkListManager", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_UI_Shell_PropertiesSystem", "Win32_Devices_FunctionDiscovery", "Win32_System_UpdateAgent", "Win32_System_Ole", "Devices_Bluetooth", "Devices_Enumeration", "Networking_Connectivity", "Networking_NetworkOperators", "Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
 
-windows-core = "0.62" # the `interface` macro of audio.rs refers to this crate by name
 
 [build-dependencies]
 embed-resource = "3"

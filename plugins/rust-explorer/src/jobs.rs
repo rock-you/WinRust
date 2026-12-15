@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::Relaxed},
     },
     time::Instant,
 };
@@ -42,11 +42,11 @@ pub fn status_text() -> Option<String> {
     let secs = p.started.elapsed().as_secs_f64().max(0.1);
     let mut s = p.what.clone();
     if tf > 0 {
-        let count = tf!("файлов: {} из {}", "{} of {} files", ja: "{} 個中 {}", pt: "{} de {} arquivos", zh: "第 {} 个文件，共 {} 个", f, tf);
+        let count = tf!("файлов: {} из {}", "{} of {} files", ja: "{} 個中 {}", pt: "{} de {} arquivos", zh: "第 {} 个文件，共 {} 个", es: "{} de {} archivos", de: "{} von {} Dateien", fr: "{} sur {} fichiers", tr: "{} / {} dosya", tw: "第 {} 個檔案，共 {} 個", f, tf);
         s += &format!("  \u{00B7}  {count}");
     }
     if tb > 0 {
-        s += &format!("  \u{00B7}  {}", tf!("{} из {} ({}%)  \u{00B7}  {}/с", "{} of {} ({}%)  \u{00B7}  {}/s", ja: "{}/{} ({}%)  \u{00B7}  {}/秒", pt: "{} de {} ({}%)  \u{00B7}  {}/s", zh: "{} / {}（{}%）  \u{00B7}  {}/秒", super::size_text(b), super::size_text(tb), b * 100 / tb.max(1), super::size_text((b as f64 / secs) as u64)));
+        s += &format!("  \u{00B7}  {}", tf!("{} из {} ({}%)  \u{00B7}  {}/с", "{} of {} ({}%)  \u{00B7}  {}/s", ja: "{}/{} ({}%)  \u{00B7}  {}/秒", pt: "{} de {} ({}%)  \u{00B7}  {}/s", zh: "{} / {}（{}%）  \u{00B7}  {}/秒", es: "{} de {} ({}%)  \u{00B7}  {}/s", de: "{} von {} ({}%)  ·  {}/s", fr: "{} sur {} ({} %)  ·  {}/s", tr: "{} / {} (%{})  ·  {}/sn", tw: "{} / {}（{}%）  \u{00B7}  {}/秒", super::size_text(b), super::size_text(tb), b * 100 / tb.max(1), super::size_text((b as f64 / secs) as u64)));
     }
     Some(s + "\u{2026}")
 }
@@ -148,10 +148,38 @@ pub fn same_volume(a: &Path, b: &Path) -> bool {
 
 // ---------- copying ----------
 
-/// Whether the volume of `p` is a spinning disk (seeking costs time: copy one file at a time there).
-fn seek_penalty(p: &Path) -> bool {
+static SEEK_CACHE: [AtomicU8; 26] = [const { AtomicU8::new(0) }; 26]; // 0 unknown, 1 SSD, 2 spinning HDD
+
+fn drive_slot(p: &Path) -> Option<usize> {
+    use std::path::{Component, Prefix};
+    let b = match p.components().next()? {
+        Component::Prefix(pre) => match pre.kind() {
+            Prefix::Disk(b) | Prefix::VerbatimDisk(b) => b,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let u = b.to_ascii_uppercase();
+    u.is_ascii_uppercase().then(|| (u - b'A') as usize)
+}
+
+/// Drops cached seek-penalty results (e.g. when drives arrive or leave).
+pub(crate) fn clear_seek_cache() {
+    for c in &SEEK_CACHE {
+        c.store(0, Relaxed);
+    }
+}
+
+/// Whether the volume of `p` is a spinning disk (seeking costs time: avoid parallel I/O and background tree walks).
+pub(crate) fn seek_penalty(p: &Path) -> bool {
     use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*, System::{IO::DeviceIoControl, Ioctl::*}};
-    let Some(letter) = p.to_string_lossy().chars().next().filter(|c| c.is_ascii_alphabetic()) else { return false };
+    let Some(slot) = drive_slot(p) else { return false };
+    match SEEK_CACHE[slot].load(Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    let letter = (b'A' + slot as u8) as char;
     let dev: Vec<u16> = format!(r"\\.\{letter}:").encode_utf16().chain([0]).collect();
     unsafe {
         let h = CreateFileW(dev.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
@@ -163,7 +191,12 @@ fn seek_penalty(p: &Path) -> bool {
         let mut n = 0u32;
         let ok = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q as *const _ as _, size_of::<STORAGE_PROPERTY_QUERY>() as u32, &mut d as *mut _ as _, size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32, &mut n, std::ptr::null_mut()) != 0;
         CloseHandle(h);
-        ok && d.IncursSeekPenalty
+        if ok {
+            SEEK_CACHE[slot].store(if d.IncursSeekPenalty { 2 } else { 1 }, Relaxed);
+            d.IncursSeekPenalty
+        } else {
+            false
+        }
     }
 }
 
@@ -189,7 +222,7 @@ fn copy_file(src: &Path, dst: &Path, size: u64, p: &Progress) -> std::io::Result
 /// Copies `from` into `to` (names that exist there get " (2)"); `then_delete` = a move across drives: the sources go away
 /// only when every file arrived.
 pub fn copy(h: isize, from: Vec<PathBuf>, to: PathBuf, then_delete: bool) -> bool {
-    let what = if then_delete { t!("Перемещение", "Moving", ja: "移動中", pt: "Movendo", zh: "正在移动") } else { t!("Копирование", "Copying", ja: "コピー中", pt: "Copiando", zh: "正在复制") }.to_string();
+    let what = if then_delete { t!("Перемещение", "Moving", ja: "移動中", pt: "Movendo", zh: "正在移动", es: "Moviendo", de: "Verschieben", fr: "Déplacement", tr: "Taşınıyor", tw: "正在移動") } else { t!("Копирование", "Copying", ja: "コピー中", pt: "Copiando", zh: "正在复制", es: "Copiando", de: "Kopieren", fr: "Copie", tr: "Kopyalanıyor", tw: "正在複製") }.to_string();
     spawn(h, what, move |p| copy_now(&from, &to, then_delete, p))
 }
 
@@ -246,7 +279,7 @@ fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progress) -> Res
 const PAR_MAX: u64 = 64 << 20;
 
 pub fn zip(h: isize, from: Vec<PathBuf>, dest: PathBuf) -> bool {
-    let what = tf!("Упаковка {}", "Packing {}", ja: "{} を圧縮中", pt: "Compactando {}", zh: "正在压缩 {}", dest.file_name().unwrap_or_default().to_string_lossy());
+    let what = tf!("Упаковка {}", "Packing {}", ja: "{} を圧縮中", pt: "Compactando {}", zh: "正在压缩 {}", es: "Comprimiendo {}", de: "{} wird gepackt", fr: "Création de l’archive {}", tr: "{} paketleniyor", tw: "正在壓縮 {}", dest.file_name().unwrap_or_default().to_string_lossy());
     spawn(h, what, move |p| zip_now(&from, &dest, p).inspect_err(|_| _ = fs::remove_file(&dest)).or_else(|e| if p.cancelled() { Ok(()) } else { Err(e) }))
 }
 
@@ -274,7 +307,8 @@ fn zip_now(from: &[PathBuf], dest: &Path, p: &Progress) -> Result<(), String> {
         }
     }
     let small: Vec<&Entry> = entries.iter().filter(|e| e.2.is_some_and(|s| s <= PAR_MAX)).collect();
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let hdd = from.iter().any(|p| seek_penalty(p)) || seek_penalty(dest);
+    let threads = if hdd { 1 } else { std::thread::available_parallelism().map_or(4, |n| n.get()) };
     let next = AtomicU64::new(0);
     let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Prepared, String>>(threads * 2); // bounded: memory stays small
     let written: Result<(), String> = std::thread::scope(|s| {
@@ -293,7 +327,7 @@ fn zip_now(from: &[PathBuf], dest: &Path, p: &Progress) -> Result<(), String> {
         drop(tx);
         for r in rx {
             if p.cancelled() {
-                return Err(t!("Отменено", "Cancelled", ja: "キャンセルされました", pt: "Cancelado", zh: "已取消").to_string());
+                return Err(t!("Отменено", "Cancelled", ja: "キャンセルされました", pt: "Cancelado", zh: "已取消", es: "Cancelado", de: "Abgebrochen", fr: "Annulé", tr: "İptal edildi", tw: "已取消").to_string());
             }
             let f = r?;
             let n = f.uncompressed_size();
@@ -318,7 +352,7 @@ pub fn is_archive(p: &Path) -> bool {
 
 /// Unpacks each archive into a new folder named after it, next to it.
 pub fn extract(h: isize, archives: Vec<PathBuf>, dir: PathBuf) -> bool {
-    let what = tf!("Распаковка {}", "Extracting {}", ja: "{} を展開中", pt: "Extraindo {}", zh: "正在解压 {}", archives.iter().map(|a| a.file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "));
+    let what = tf!("Распаковка {}", "Extracting {}", ja: "{} を展開中", pt: "Extraindo {}", zh: "正在解压 {}", es: "Extrayendo {}", de: "{} wird entpackt", fr: "Extraction de {}", tr: "{} çıkarılıyor", tw: "正在解壓縮 {}", archives.iter().map(|a| a.file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "));
     spawn(h, what, move |p| {
         p.total_files.store(archives.len() as u64, Relaxed);
         for a in &archives {
@@ -589,5 +623,18 @@ mod tests {
         assert!(!same_volume(Path::new(r"C:\a"), Path::new(r"D:\a")));
         assert_eq!(zip_name(Path::new(r"a\b\c.txt")), "a/b/c.txt");
         assert!(is_archive(Path::new("x.ZIP")) && is_archive(Path::new("y.7z")) && !is_archive(Path::new("z.rar")));
+    }
+
+    #[test]
+    fn drive_slot_and_seek_cache() {
+        assert_eq!(drive_slot(Path::new(r"C:\Windows")), Some(2));
+        assert_eq!(drive_slot(Path::new(r"d:\Games")), Some(3));
+        assert_eq!(drive_slot(Path::new(r"\\?\E:\data")), Some(4));
+        assert_eq!(drive_slot(Path::new(r"\\server\share\file")), None);
+        assert_eq!(drive_slot(Path::new(r"relative\path")), None);
+        SEEK_CACHE[3].store(2, Relaxed);
+        assert!(seek_penalty(Path::new(r"D:\Games")));
+        clear_seek_cache();
+        assert_eq!(SEEK_CACHE[3].load(Relaxed), 0);
     }
 }

@@ -84,7 +84,7 @@ pub(crate) fn tool_install(exe: &str, dir: &Path, lnk: Option<&str>) -> Result<(
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         put(&d.join(exe), &dst)?;
         if let Some(n) = lnk {
-            soft(&tf!("ярлык «{n}» в меню Пуск не создан, поиск его не увидит", "Start menu shortcut '{n}' was not created, search will not find it", ja: "スタート メニューのショートカット '{n}' を作成できませんでした。検索で見つかりません", pt: "O atalho '{n}' do menu Iniciar não foi criado; a pesquisa não o encontrará", zh: "开始菜单快捷方式「{n}」未创建，搜索将找不到它"), shortcut(&start_lnk(n), &dst, ""));
+            soft(&tf!("ярлык «{n}» в меню Пуск не создан, поиск его не увидит", "Start menu shortcut '{n}' was not created, search will not find it", ja: "スタート メニューのショートカット '{n}' を作成できませんでした。検索で見つかりません", pt: "O atalho '{n}' do menu Iniciar não foi criado; a pesquisa não o encontrará", zh: "开始菜单快捷方式「{n}」未创建，搜索将找不到它", es: "no se creó el acceso directo «{n}» del menú Inicio; la búsqueda no lo encontrará", de: "Die Startmenü-Verknüpfung „{n}“ wurde nicht erstellt, die Suche findet sie nicht", fr: "le raccourci « {n} » du menu Démarrer n’a pas été créé ; il ne sera pas trouvé par la recherche", tr: "Başlat menüsünde '{n}' kısayolu oluşturulamadı; aramada görünmeyecek", tw: "未建立「開始」功能表捷徑「{n}」，搜尋將找不到它"), shortcut(&start_lnk(n), &dst, ""));
         }
         Ok(())
     })
@@ -98,6 +98,139 @@ pub(crate) fn tool_remove(exe: &str, dir: &Path, lnk: Option<&str>) {
     }
     i18n::proc::kill_exe(&dir.join(exe));
     soft(&dir.display().to_string(), retry(|| fs::remove_dir_all(dir)));
+}
+
+pub(crate) fn wt_dir() -> PathBuf {
+    program_files().join("wintools")
+}
+
+/// (Russian name, English name, tool); the position + 1 is the icon in wintools.exe.
+const WT_LINKS: [(&str, &str, &str); 8] = [
+    ("Блокнот WinRust", "WinRust Notepad", "notepad"),
+    ("Калькулятор WinRust", "WinRust Calculator", "calc"),
+    ("Редактор реестра WinRust", "WinRust Registry Editor", "regedit"),
+    ("Просмотр событий WinRust", "WinRust Event Viewer", "events"),
+    ("Диспетчер устройств WinRust", "WinRust Device Manager", "devices"),
+    ("Управление дисками WinRust", "WinRust Disk Management", "disks"),
+    ("Плеер WinRust", "WinRust Player", "player"),
+    ("Уведомления WinRust", "WinRust Notifications", "notify"),
+];
+
+/// Windows' programs that wintools stands in for. mmc.exe: only eventvwr/devmgmt/diskmgmt.msc, the rest passes through.
+const WT_REPLACES: [&str; 5] = ["notepad.exe", "calc.exe", "regedit.exe", "mmc.exe", "wmplayer.exe"];
+
+fn ifeo(exe: &str) -> String {
+    format!(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{exe}")
+}
+
+fn wt_redirected(key: &str) -> bool {
+    reg_str(key, "Debugger").is_some_and(|d| d.to_lowercase().contains("wintools.exe"))
+}
+
+/// IFEO Debugger, as for Task Manager: the system files stay untouched. Another program's Debugger is left alone.
+fn wt_redirect() -> Result<(), String> {
+    let exe = format!("\"{}\"", wt_dir().join("wintools.exe").display());
+    for name in WT_REPLACES {
+        let key = ifeo(name);
+        if reg_str(&key, "Debugger").is_some() && !wt_redirected(&key) {
+            soft(name, Err(tf!("уже заменён другой программой, не трогаю", "already replaced by another program, left alone")));
+            continue;
+        }
+        // Windows 11 filters notepad.exe to its Store app, which skips the Debugger above
+        if reg_dword(&key, "UseFilter") == Some(1) {
+            run("reg", &["add", &key, "/v", "WinRustUseFilter", "/t", "REG_DWORD", "/d", "1", "/f"])?;
+            run("reg", &["add", &key, "/v", "UseFilter", "/t", "REG_DWORD", "/d", "0", "/f"])?;
+        }
+        run("reg", &["add", &key, "/v", "Debugger", "/t", "REG_SZ", "/d", &exe, "/f"])?;
+    }
+    Ok(())
+}
+
+fn wt_restore() -> Result<(), String> {
+    for name in WT_REPLACES {
+        let key = ifeo(name);
+        if wt_redirected(&key) {
+            run("reg", &["delete", &key, "/v", "Debugger", "/f"])?;
+        }
+        if reg_dword(&key, "WinRustUseFilter") == Some(1) {
+            run("reg", &["add", &key, "/v", "UseFilter", "/t", "REG_DWORD", "/d", "1", "/f"])?;
+            run("reg", &["delete", &key, "/v", "WinRustUseFilter", "/f"])?;
+        }
+    }
+    Ok(())
+}
+
+fn wt_unlink() {
+    for (ru, en, _) in WT_LINKS {
+        let _ = fs::remove_file(start_lnk(ru));
+        let _ = fs::remove_file(start_lnk(en));
+    }
+}
+
+/// Shortcuts, then Windows' own programs are redirected to ours.
+pub(crate) fn wt_install() -> Result<(), String> {
+    tool_install("wintools.exe", &wt_dir(), None)?;
+    wt_unlink(); // the language may have changed since the last install
+    let exe = wt_dir().join("wintools.exe");
+    for (i, (ru, en, tool)) in WT_LINKS.into_iter().enumerate() {
+        // WScript.Shell cannot save a Cyrillic file name: save the English one, then rename
+        let made = start_lnk(en);
+        let script = format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath='{}'; $s.Arguments='{tool}'; $s.IconLocation='{},{i}'; $s.Save()", made.display(), exe.display(), exe.display());
+        soft(en, run("powershell", &["-NoProfile", "-Command", &script]).and_then(|_| fs::rename(&made, start_lnk(t!(ru, en))).map_err(|e| e.to_string())));
+    }
+    soft("Open with", wt_open_with());
+    wt_redirect()
+}
+
+/// (ProgID, name in "Open with", tool, what it is, extensions).
+const WT_TYPES: [(&str, &str, &str, &str, &[&str]); 2] = [
+    ("WinRustText", "WinRust Notepad", "notepad", "Text file", &["txt", "log", "ini", "cfg", "md", "env"]),
+    ("WinRustMedia", "WinRust Player", "player", "Media file", &["mp3", "wav", "wma", "m4a", "aac", "flac", "ogg", "opus", "mp4", "m4v", "mkv", "avi", "wmv", "mov", "webm", "3gp"]),
+];
+
+/// "Open with" and Default apps entries; Windows lets only the user pick the default.
+fn wt_open_with() -> Result<(), String> {
+    let exe = wt_dir().join("wintools.exe").display().to_string();
+    let add = |key: &str, name: Option<&str>, data: &str| {
+        let mut a = vec!["add", key, "/d", data, "/f"];
+        match name {
+            Some(n) => a.extend(["/v", n]),
+            None => a.push("/ve"),
+        }
+        run("reg", &a)
+    };
+    for (prog, app, tool, what, exts) in WT_TYPES {
+        add(&format!(r"HKLM\SOFTWARE\Classes\{prog}"), None, what)?;
+        add(&format!(r"HKLM\SOFTWARE\Classes\{prog}\shell\open\command"), None, &format!("\"{exe}\" {tool} \"%1\""))?;
+        let caps = format!(r"SOFTWARE\WinRust\wintools\{tool}\Capabilities");
+        add(&format!(r"HKLM\{caps}"), Some("ApplicationName"), app)?;
+        add(&format!(r"HKLM\{caps}"), Some("ApplicationDescription"), what)?;
+        for e in exts {
+            add(&format!(r"HKLM\{caps}\FileAssociations"), Some(&format!(".{e}")), prog)?;
+            add(&format!(r"HKLM\SOFTWARE\Classes\.{e}\OpenWithProgids"), Some(prog), "")?;
+        }
+        add(r"HKLM\SOFTWARE\RegisteredApplications", Some(app), &caps)?;
+    }
+    Ok(())
+}
+
+fn wt_open_without() {
+    for (prog, app, _, _, exts) in WT_TYPES {
+        for e in exts {
+            let _ = run("reg", &["delete", &format!(r"HKLM\SOFTWARE\Classes\.{e}\OpenWithProgids"), "/v", prog, "/f"]);
+        }
+        let _ = run("reg", &["delete", r"HKLM\SOFTWARE\RegisteredApplications", "/v", app, "/f"]);
+        let _ = run("reg", &["delete", &format!(r"HKLM\SOFTWARE\Classes\{prog}"), "/f"]);
+    }
+    let _ = run("reg", &["delete", r"HKLM\SOFTWARE\WinRust\wintools", "/f"]);
+}
+
+pub(crate) fn wt_uninstall() -> Result<(), String> {
+    wt_restore()?; // first: with the exe gone, Notepad and the rest would not start at all
+    wt_unlink();
+    wt_open_without();
+    tool_remove("wintools.exe", &wt_dir(), None);
+    Ok(())
 }
 
 pub(crate) fn st_install() -> Result<(), String> {

@@ -339,7 +339,6 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             toggle(t!("Всплывают у часов (без Проводника)", "Pop up by the clock (without Explorer)", ja: "時計のそばに表示 (エクスプローラーなし)", pt: "Aparecem perto do relógio (sem o Explorer)", zh: "在时钟旁弹出（无资源管理器时）"), crate::opt(Opt::NoToasts) == 0, || flip(Opt::NoToasts)),
             head(t!("Пакет продуктивности", "Productivity Suite", ja: "生産性スイート", pt: "Suíte de Produtividade", zh: "效率套件")),
             Row::new(t!("Центр продуктивности и горячих клавиш…", "Productivity Center & Hotkey Studio…", ja: "生産性センターとホットキー…", pt: "Centro de Produtividade e Atalhos…", zh: "效率中心与快捷键工作室…"), Kind::Action, |_| {
-                DestroyWindow(WIN.get());
                 let exe = [
                     winrust_common::program_files().join("rust-settings").join("rust-settings.exe"),
                     std::env::var_os("LOCALAPPDATA").map(|b| std::path::PathBuf::from(b).join(r"plugin-launcher\bin\rust-settings.exe")).unwrap_or_default(),
@@ -348,7 +347,9 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 .into_iter()
                 .find(|p| p.is_file());
                 if let Some(p) = exe {
-                    let _ = winrust_common::launch::program(&format!("\"{}\" --productivity", p.display()));
+                    if winrust_common::launch::program_args(&p.to_string_lossy(), "--productivity") {
+                        DestroyWindow(WIN.get());
+                    }
                 }
             })
             .hint(t!("SnapZones, Пространства, Жесты, Резервная копия", "SnapZones, Workspaces, Gestures, Cloud Backup", zh: "分屏布局、工作区、手势、云备份")),

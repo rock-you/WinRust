@@ -3903,7 +3903,7 @@ unsafe fn launch_rust_capture(arg: &str) {
         beside.filter(|p| p.is_file())
     };
     if let Some(p) = exe {
-        let _ = winrust_common::launch::program(&format!("\"{}\" {arg}", p.display()));
+        let _ = winrust_common::launch::program_args(&p.to_string_lossy(), arg);
     } else if arg == "--region" || arg == "--repeat" {
         clip::start();
     }

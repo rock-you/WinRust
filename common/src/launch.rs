@@ -49,24 +49,81 @@ fn is_uri(t: &str) -> bool {
     }
 }
 
-/// Starts a program with the desktop user's normal token, without a UAC prompt: true when something was started.
-/// `runas` starts executables only (it cannot pass them arguments), so the console and control-panel files go through the
-/// shell's own association, which is also where their elevation comes from.
+/// Splits a command string into `(exe, args)`, preserving unquoted paths containing spaces.
+fn split_command(target: &str) -> (&str, &str) {
+    let t = target.trim();
+    if let Some(rest) = t.strip_prefix('"') {
+        if let Some(end) = rest.find('"') {
+            return (&rest[..end], rest[end + 1..].trim());
+        }
+    }
+    if is_program(t) {
+        return (t, "");
+    }
+    let low = t.to_ascii_lowercase();
+    for ext in PROGRAM_EXTS {
+        let pat = format!(".{ext}");
+        let mut search_from = 0;
+        while let Some(pos) = low[search_from..].find(&pat) {
+            let idx = search_from + pos + pat.len();
+            if idx == low.len() {
+                return (t, "");
+            }
+            if t.as_bytes()[idx].is_ascii_whitespace() {
+                return (t[..idx].trim(), t[idx..].trim());
+            }
+            search_from = idx;
+        }
+    }
+    (t, "")
+}
+
+/// Starts a program (optionally with arguments) with the desktop user's normal token.
 pub fn program(target: &str) -> bool {
-    use std::os::windows::process::CommandExt;
-    let target = target.trim().trim_matches('"');
-    if target.is_empty() {
+    let (exe, args) = split_command(target);
+    program_args(exe, args)
+}
+
+/// Starts `exe` with optional `args` using the desktop user's normal token, without a UAC prompt.
+/// Returns `true` when something was started.
+pub fn program_args(exe: &str, args: &str) -> bool {
+    use std::os::windows::process::{CommandExt};
+    use std::process::Stdio;
+    let exe = exe.trim().trim_matches('"');
+    let args = args.trim();
+    if exe.is_empty() {
         return false;
     }
-    if matches!(ext_of(target).as_str(), "exe" | "com" | "scr") {
-        if elevated() && as_session_user(&format!("\"{target}\"")) {
+    let cmdline = if args.is_empty() {
+        format!("\"{exe}\"")
+    } else {
+        format!("\"{exe}\" {args}")
+    };
+    if matches!(ext_of(exe).as_str(), "exe" | "com" | "scr") {
+        if elevated() && as_session_user(&cmdline) {
             return true;
         }
-        if Command::new(crate::sys_exe("runas")).args(["/trustlevel:0x20000", target]).creation_flags(NO_WINDOW).spawn().is_ok() {
+        if args.is_empty()
+            && Command::new(crate::sys_exe("runas"))
+                .args(["/trustlevel:0x20000", exe])
+                .creation_flags(NO_WINDOW)
+                .spawn()
+                .is_ok()
+        {
             return true;
         }
     }
-    shell_execute(target)
+    if shell_execute_args(exe, args) {
+        return true;
+    }
+    if matches!(ext_of(exe).as_str(), "exe" | "com" | "scr") {
+        let mut cmd = Command::new(exe);
+        if !args.is_empty() {
+            cmd.args(args.split_whitespace());
+        }
+        return cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok();
+    }
+    false
 }
 
 /// This process really has admin rights: the Administrators group is on. The "basic user" token says it is elevated too
@@ -154,17 +211,19 @@ fn as_session_user(cmdline: &str) -> bool {
 }
 
 /// The shell's own "open" association: the last resort, and the normal way for `.msc` / `.cpl` / `.bat`.
-fn shell_execute(target: &str) -> bool {
+fn shell_execute_args(target: &str, args: &str) -> bool {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{UI::Shell::ShellExecuteW, UI::WindowsAndMessaging::SW_SHOWNORMAL};
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let (verb, file) = (wide("open"), wide(target));
-    unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), null(), null(), SW_SHOWNORMAL) as isize > 32 }
+    let wargs = if args.is_empty() { Vec::new() } else { wide(args) };
+    let params = if wargs.is_empty() { null() } else { wargs.as_ptr() };
+    unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), params, null(), SW_SHOWNORMAL) as isize > 32 }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_program;
+    use super::{is_program, split_command};
 
     #[test]
     fn programs_are_told_from_shell_targets() {
@@ -175,5 +234,21 @@ mod tests {
         for p in ["shell:MyComputerFolder", "ms-settings:", "https://example.com", r"C:\Users", "app.lnk", "regedit"] {
             assert!(!is_program(p), "{p} is not a program");
         }
+    }
+
+    #[test]
+    fn split_command_preserves_spaces_and_arguments() {
+        assert_eq!(
+            split_command(r#""C:\Program Files\rust-settings\rust-settings.exe" --productivity"#),
+            (r"C:\Program Files\rust-settings\rust-settings.exe", "--productivity")
+        );
+        assert_eq!(
+            split_command(r"C:\Program Files\topbar\topbar.exe"),
+            (r"C:\Program Files\topbar\topbar.exe", "")
+        );
+        assert_eq!(
+            split_command("topbar.exe --restore-workspace Work"),
+            ("topbar.exe", "--restore-workspace Work")
+        );
     }
 }

@@ -54,6 +54,7 @@ struct CapState {
     color: u32,
     stroke: f32,
     markup: MarkupStack,
+    selected_ann: Option<u64>,
     drawing: bool,
     cur_ann: Option<Annotation>,
     tb_rects: Vec<(usize, RECT)>,
@@ -344,6 +345,7 @@ pub unsafe fn start_region(repeat_last: bool) {
             color: 0xFF3B_30FF, // crisp red-coral 0xRRGGBB
             stroke: 3.0,
             markup: MarkupStack::default(),
+            selected_ann: None,
             drawing: false,
             cur_ann: None,
             tb_rects: Vec::new(),
@@ -392,6 +394,15 @@ unsafe fn paint_overlay(hw: HWND) {
             markup::render_annotations(dc, &st.markup.items, 0, 0, st.font);
             if let Some(ref cur) = st.cur_ann {
                 markup::render_annotations(dc, std::slice::from_ref(cur), 0, 0, st.font);
+            }
+            if let Some(sel_id) = st.selected_ann {
+                if let Some(ann) = st.markup.items.iter().find(|a| a.id == sel_id) {
+                    let (al, at, ar, ab) = markup::annotation_bounds(ann);
+                    let sel_r = RECT { left: al - 4, top: at - 4, right: ar + 4, bottom: ab + 4 };
+                    let sbr = CreateSolidBrush(0x00FF_D400);
+                    FrameRect(dc, &sel_r, sbr);
+                    DeleteObject(sbr);
+                }
             }
             SelectClipRgn(dc, null_mut());
             DeleteObject(clip_r);
@@ -562,7 +573,10 @@ unsafe extern "system" fn cap_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     st.dragging_sel = true;
                     st.drag_a = (x, y);
                     st.sel = RECT { left: x, top: y, right: x + 1, bottom: y + 1 };
+                } else if st.tool == Tool::Select {
+                    st.selected_ann = st.markup.hit_test(x, y);
                 } else {
+                    st.selected_ann = None;
                     st.drawing = true;
                     st.cur_ann = Some(Annotation {
                         id: 0,
@@ -665,8 +679,37 @@ unsafe extern "system" fn cap_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     st.tool = if st.tool == Tool::Text { Tool::Select } else { Tool::Text };
                 });
                 InvalidateRect(hw, null(), 0);
+            } else if vk == b'S' as u16 && GetKeyState(VK_CONTROL as i32) >= 0 {
+                CAP.with_borrow_mut(|s| if let Some(st) = s.as_mut() {
+                    st.tool = if st.tool == Tool::Select { Tool::Rect } else { Tool::Select };
+                });
+                InvalidateRect(hw, null(), 0);
+            } else if vk == b'B' as u16 && GetKeyState(VK_CONTROL as i32) >= 0 {
+                CAP.with_borrow_mut(|s| if let Some(st) = s.as_mut() {
+                    st.markup.beauty_frame = !st.markup.beauty_frame;
+                });
+                InvalidateRect(hw, null(), 0);
+            } else if (vk == VK_DELETE || vk == VK_BACK) && CAP.with_borrow(|s| s.as_ref().is_some_and(|st| st.selected_ann.is_some())) {
+                CAP.with_borrow_mut(|s| if let Some(st) = s.as_mut() {
+                    if let Some(id) = st.selected_ann.take() {
+                        st.markup.remove_by_id(id);
+                    }
+                });
+                InvalidateRect(hw, null(), 0);
+            } else if (vk == b'Y' as u16 && GetKeyState(VK_CONTROL as i32) < 0)
+                || (vk == b'Z' as u16 && GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_SHIFT as i32) < 0)
+            {
+                CAP.with_borrow_mut(|s| if let Some(st) = s.as_mut() { st.markup.redo_last(); });
+                InvalidateRect(hw, null(), 0);
             } else if vk == b'Z' as u16 && GetKeyState(VK_CONTROL as i32) < 0 {
-                CAP.with_borrow_mut(|s| if let Some(st) = s.as_mut() { st.markup.undo(); });
+                CAP.with_borrow_mut(|s| if let Some(st) = s.as_mut() {
+                    st.markup.undo();
+                    if let Some(id) = st.selected_ann {
+                        if !st.markup.items.iter().any(|a| a.id == id) {
+                            st.selected_ann = None;
+                        }
+                    }
+                });
                 InvalidateRect(hw, null(), 0);
             } else if vk == VK_F3 {
                 commit_finish(false, false, true);

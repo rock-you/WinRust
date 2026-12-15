@@ -1,16 +1,16 @@
 //! Vector annotation model with undo/redo, self-healing step badges, 3 arrow styles,
 //! mosaic pixelation, rounded-shadow Beauty Frame, and 8-format color formatter.
 #![allow(unsafe_op_in_unsafe_fn)]
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 use windows_sys::Win32::{
     Foundation::RECT,
     Graphics::{
         Gdi::*,
         GdiPlus::{
-            FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1,
-            GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDrawEllipse,
-            GdipDrawLine, GdipDrawPath, GdipDrawRectangle, GdipFillEllipse, GdipFillPath, GdipSetSmoothingMode,
-            GpBrush, GpGraphics, GpPath, GpPen, GpSolidFill, SmoothingModeAntiAlias, UnitPixel,
+            GdipCreateFromHDC, GdipCreatePen1,
+            GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePen, GdipDrawEllipse,
+            GdipDrawLine, GdipDrawRectangle, GdipFillEllipse, GdipSetSmoothingMode,
+            GpBrush, GpGraphics, GpPen, GpSolidFill, SmoothingModeAntiAlias, UnitPixel,
         },
     },
 };
@@ -94,6 +94,15 @@ impl MarkupStack {
         } else {
             false
         }
+    }
+
+    pub fn hit_test(&self, x: i32, y: i32) -> Option<u64> {
+        for ann in self.items.iter().rev() {
+            if ann_hit_test(ann, x, y) {
+                return Some(ann.id);
+            }
+        }
+        None
     }
 
     /// Self-healing numbering: deleting step #2 automatically renumbers #3 -> #2.
@@ -362,59 +371,159 @@ unsafe fn draw_arrow(g: *mut GpGraphics, sx: f32, sy: f32, ex: f32, ey: f32, col
     }
 }
 
+/// Computes `(left, top, right, bottom)` bounds of an annotation in overlay coordinates.
+pub fn annotation_bounds(a: &Annotation) -> (i32, i32, i32, i32) {
+    match a.tool {
+        Tool::StepBadge => (a.start.0 - 15, a.start.1 - 15, a.start.0 + 15, a.start.1 + 15),
+        Tool::Pen | Tool::Highlight if !a.points.is_empty() => {
+            let (mut l, mut t, mut r, mut b) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+            for &(px, py) in &a.points {
+                l = l.min(px);
+                t = t.min(py);
+                r = r.max(px);
+                b = b.max(py);
+            }
+            let pad = (a.stroke as i32).max(4);
+            (l - pad, t - pad, r + pad, b + pad)
+        }
+        Tool::Text => (a.start.0 - 4, a.start.1 - 4, a.start.0 + (a.text.len() as i32 * 10).max(60), a.start.1 + 28),
+        _ => (
+            a.start.0.min(a.end.0),
+            a.start.1.min(a.end.1),
+            a.start.0.max(a.end.0),
+            a.start.1.max(a.end.1),
+        ),
+    }
+}
+
+fn point_seg_dist2(px: i32, py: i32, ax: i32, ay: i32, bx: i32, by: i32) -> f64 {
+    let (dx, dy) = ((bx - ax) as f64, (by - ay) as f64);
+    let len2 = dx * dx + dy * dy;
+    if len2 < 1e-6 {
+        let (ex, ey) = ((px - ax) as f64, (py - ay) as f64);
+        return ex * ex + ey * ey;
+    }
+    let t = (((px - ax) as f64 * dx + (py - ay) as f64 * dy) / len2).clamp(0.0, 1.0);
+    let proj_x = ax as f64 + t * dx;
+    let proj_y = ay as f64 + t * dy;
+    let (ex, ey) = (px as f64 - proj_x, py as f64 - proj_y);
+    ex * ex + ey * ey
+}
+
+fn ann_hit_test(a: &Annotation, x: i32, y: i32) -> bool {
+    let thresh = ((a.stroke as f64) + 6.0).powi(2);
+    match a.tool {
+        Tool::Arrow => point_seg_dist2(x, y, a.start.0, a.start.1, a.end.0, a.end.1) <= thresh,
+        Tool::Pen | Tool::Highlight => a.points.windows(2).any(|w| point_seg_dist2(x, y, w[0].0, w[0].1, w[1].0, w[1].1) <= thresh),
+        _ => {
+            let (l, t, r, b) = annotation_bounds(a);
+            x >= l - 6 && x <= r + 6 && y >= t - 6 && y <= b + 6
+        }
+    }
+}
+
+/// Pure-Rust beautify canvas: vertical gradient backdrop, soft drop shadow, rounded corners (`radius`), subtle highlight rim.
+pub fn beautify_bgra(bgra: &[u8], w: i32, h: i32, pad: i32, radius: i32, bg_top: u32, bg_bot: u32) -> (Vec<u8>, i32, i32) {
+    if w <= 0 || h <= 0 || bgra.len() < (w * h * 4) as usize {
+        return (bgra.to_vec(), w.max(0), h.max(0));
+    }
+    let pad = pad.max(0);
+    let ow = w + pad * 2;
+    let oh = h + pad * 2;
+    let mut out = vec![0u8; (ow * oh * 4) as usize];
+    let lerp = |a: u32, b: u32, t: f32| -> u8 { ((a as f32) + ((b as f32) - (a as f32)) * t).round().clamp(0.0, 255.0) as u8 };
+    let (tr, tg, tb) = ((bg_top >> 16) & 255, (bg_top >> 8) & 255, bg_top & 255);
+    let (br, bgc, bb) = ((bg_bot >> 16) & 255, (bg_bot >> 8) & 255, bg_bot & 255);
+
+    let r_f = (radius.max(0) as f32).min((w.min(h) as f32) * 0.5);
+    let shadow_off_y = (pad / 5).max(3) as f32;
+    let shadow_spread = (pad as f32 * 0.65).max(8.0);
+
+    for oy in 0..oh {
+        let ty = oy as f32 / (oh - 1).max(1) as f32;
+        let base_r = lerp(tr, br, ty);
+        let base_g = lerp(tg, bgc, ty);
+        let base_b = lerp(tb, bb, ty);
+
+        for ox in 0..ow {
+            let mut pr = base_r;
+            let mut pg = base_g;
+            let mut pb = base_b;
+
+            // Soft drop shadow outside/around the rounded card shifted slightly downward
+            let sx = ox - pad;
+            let sy = oy - pad - shadow_off_y as i32;
+            let dx = if sx < 0 { -sx } else if sx >= w { sx - w + 1 } else { 0 };
+            let dy = if sy < 0 { -sy } else if sy >= h { sy - h + 1 } else { 0 };
+            if dx > 0 || dy > 0 {
+                let d = ((dx * dx + dy * dy) as f32).sqrt();
+                if d < shadow_spread {
+                    let k = 1.0 - d / shadow_spread;
+                    let dark = (0.48 * k * k).clamp(0.0, 0.55);
+                    pr = ((pr as f32) * (1.0 - dark)) as u8;
+                    pg = ((pg as f32) * (1.0 - dark)) as u8;
+                    pb = ((pb as f32) * (1.0 - dark)) as u8;
+                }
+            }
+
+            // Rounded-corner image interior
+            let ix = ox - pad;
+            let iy = oy - pad;
+            if ix >= 0 && ix < w && iy >= 0 && iy < h {
+                let mut inside = true;
+                if r_f > 0.5 {
+                    let cx = if (ix as f32) < r_f { r_f } else if (ix as f32) > (w as f32 - r_f) { w as f32 - r_f } else { ix as f32 };
+                    let cy = if (iy as f32) < r_f { r_f } else if (iy as f32) > (h as f32 - r_f) { h as f32 - r_f } else { iy as f32 };
+                    let dist = ((ix as f32 - cx).powi(2) + (iy as f32 - cy).powi(2)).sqrt();
+                    inside = dist <= r_f;
+                }
+                if inside {
+                    let src_i = ((iy * w + ix) * 4) as usize;
+                    pb = bgra[src_i];
+                    pg = bgra[src_i + 1];
+                    pr = bgra[src_i + 2];
+                }
+            }
+
+            let dst_i = ((oy * ow + ox) * 4) as usize;
+            out[dst_i] = pb;
+            out[dst_i + 1] = pg;
+            out[dst_i + 2] = pr;
+            out[dst_i + 3] = 255;
+        }
+    }
+    (out, ow, oh)
+}
+
 /// Wraps `src` bitmap inside a rounded-corner Beauty Frame with soft padding & gradient backdrop.
 pub unsafe fn wrap_beauty_frame(src: HBITMAP, w: i32, h: i32) -> Option<(HBITMAP, i32, i32)> {
     let pad = 28;
     let ow = w + pad * 2;
     let oh = h + pad * 2;
     let sdc = GetDC(null_mut());
-    let dst_dc = CreateCompatibleDC(sdc);
-    let out = CreateCompatibleBitmap(sdc, ow, oh);
-    let old_dst = SelectObject(dst_dc, out);
-
-    // Subtle slate-indigo outer backdrop
-    let bg = CreateSolidBrush(0x0033_271E);
-    let full = RECT { left: 0, top: 0, right: ow, bottom: oh };
-    FillRect(dst_dc, &full, bg);
-    DeleteObject(bg);
-
-    let mut g: *mut GpGraphics = null_mut();
-    if GdipCreateFromHDC(dst_dc, &mut g) == 0 && !g.is_null() {
-        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-        let mut path: *mut GpPath = null_mut();
-        GdipCreatePath(FillModeAlternate, &mut path);
-        let r = 14.0f32;
-        let x = pad as f32;
-        let y = pad as f32;
-        let fw = w as f32;
-        let fh = h as f32;
-        GdipAddPathArc(path, x, y, r, r, 180.0, 90.0);
-        GdipAddPathArc(path, x + fw - r, y, r, r, 270.0, 90.0);
-        GdipAddPathArc(path, x + fw - r, y + fh - r, r, r, 0.0, 90.0);
-        GdipAddPathArc(path, x, y + fh - r, r, r, 90.0, 90.0);
-        GdipClosePathFigure(path);
-        let mut sh: *mut GpSolidFill = null_mut();
-        GdipCreateSolidFill(0x5500_0000, &mut sh);
-        GdipFillPath(g, sh as *mut GpBrush, path);
-        GdipDeleteBrush(sh as *mut GpBrush);
-        let mut pen: *mut GpPen = null_mut();
-        GdipCreatePen1(0x40FF_FFFF, 1.5, UnitPixel, &mut pen);
-        GdipDrawPath(g, pen, path);
-        GdipDeletePen(pen);
-        GdipDeletePath(path);
-        GdipDeleteGraphics(g);
-    }
-
     let src_dc = CreateCompatibleDC(sdc);
     let old_src = SelectObject(src_dc, src);
-    BitBlt(dst_dc, pad, pad, w, h, src_dc, 0, 0, SRCCOPY);
+    let mut bi: BITMAPINFO = std::mem::zeroed();
+    bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    let mut raw = vec![0u8; (w * h * 4) as usize];
+    GetDIBits(src_dc, src, 0, h as u32, raw.as_mut_ptr().cast(), &mut bi, DIB_RGB_COLORS);
     SelectObject(src_dc, old_src);
     DeleteDC(src_dc);
 
-    SelectObject(dst_dc, old_dst);
-    DeleteDC(dst_dc);
+    let (framed, _, _) = beautify_bgra(&raw, w, h, pad, 14, 0x002B_324B, 0x0018_1C2B);
+    bi.bmiHeader.biWidth = ow;
+    bi.bmiHeader.biHeight = -oh;
+    let mut bits = null_mut();
+    let out = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
     ReleaseDC(null_mut(), sdc);
-    let _ = null::<u8>();
+    if out.is_null() || bits.is_null() {
+        return None;
+    }
+    std::ptr::copy_nonoverlapping(framed.as_ptr(), bits as *mut u8, framed.len());
     Some((out, ow, oh))
 }
 
@@ -479,5 +588,34 @@ mod tests {
         apply_mosaic_bgra(&mut buf, 4, 4, RECT { left: 0, top: 0, right: 2, bottom: 2 }, 4);
         assert_eq!(buf[0], 150);
         assert_eq!(buf[4], 150);
+    }
+
+    #[test]
+    fn hit_test_picks_topmost_and_arrow_segment() {
+        let mut stack = MarkupStack::default();
+        stack.push(Annotation {
+            id: 0, tool: Tool::Rect, color: 0, stroke: 2.0, arrow_style: ArrowStyle::Solid,
+            start: (10, 10), end: (60, 60), points: vec![], text: String::new(), step_num: 0,
+        });
+        stack.push(Annotation {
+            id: 0, tool: Tool::Arrow, color: 0, stroke: 3.0, arrow_style: ArrowStyle::Solid,
+            start: (20, 20), end: (100, 100), points: vec![], text: String::new(), step_num: 0,
+        });
+        assert_eq!(stack.hit_test(40, 40), Some(2));
+        assert_eq!(stack.hit_test(12, 50), Some(1));
+        assert_eq!(stack.hit_test(200, 200), None);
+    }
+
+    #[test]
+    fn beautify_bgra_adds_padding_gradient_and_rounded_corners() {
+        let raw = vec![0xAAu8; 40 * 30 * 4];
+        let (out, ow, oh) = beautify_bgra(&raw, 40, 30, 10, 8, 0x0030_4050, 0x0010_2030);
+        assert_eq!((ow, oh), (60, 50));
+        assert_eq!(out.len(), (60 * 50 * 4) as usize);
+        // Top-left outer canvas pixel is gradient top, not raw interior 0xAA
+        assert_ne!(out[0], 0xAA);
+        // Center pixel comes from interior
+        let mid = ((25 * 60 + 30) * 4) as usize;
+        assert_eq!(out[mid], 0xAA);
     }
 }

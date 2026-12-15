@@ -300,6 +300,26 @@ unsafe fn render_text_card(text: &str) -> (i32, i32, Vec<u8>) {
     (w, h, bgra)
 }
 
+pub fn compute_tile_rects(work: RECT, sizes: &[(i32, i32)], gap: i32) -> Vec<RECT> {
+    let mut out = Vec::with_capacity(sizes.len());
+    let mut x = work.left + 16;
+    let mut y = work.top + 16;
+    let mut row_h = 0i32;
+    for &(w, h) in sizes {
+        let w = w.max(40);
+        let h = h.max(40);
+        if x > work.left + 16 && x + w > work.right - 16 {
+            x = work.left + 16;
+            y += row_h + gap;
+            row_h = 0;
+        }
+        out.push(RECT { left: x, top: y, right: x + w, bottom: y + h });
+        x += w + gap;
+        row_h = row_h.max(h);
+    }
+    out
+}
+
 unsafe fn tile_group(group: u8) {
     let hwnds: Vec<(HWND, i32, i32)> = PINS.with_borrow(|m| {
         m.values()
@@ -314,19 +334,32 @@ unsafe fn tile_group(group: u8) {
     let mut mi: MONITORINFO = std::mem::zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
     GetMonitorInfoW(mon, &mut mi);
-    let work = mi.rcWork;
-    let mut x = work.left + 16;
-    let mut y = work.top + 16;
-    let mut row_h = 0i32;
-    for (hw, w, h) in hwnds {
-        if x + w > work.right - 16 {
-            x = work.left + 16;
-            y += row_h + 12;
-            row_h = 0;
+    let sizes: Vec<(i32, i32)> = hwnds.iter().map(|&(_, w, h)| (w, h)).collect();
+    for ((hw, _, _), dst) in hwnds.into_iter().zip(compute_tile_rects(mi.rcWork, &sizes, 12)) {
+        SetWindowPos(hw, HWND_TOPMOST, dst.left, dst.top, dst.right - dst.left, dst.bottom - dst.top, SWP_NOACTIVATE);
+    }
+}
+
+unsafe fn copy_beautified_pin_image(hw: HWND) {
+    let data = PINS.with_borrow_mut(|m| {
+        let p = m.get_mut(&(hw as isize))?;
+        p.last_active = Instant::now();
+        let bgra = p.buf.ensure_warm()?.to_vec();
+        Some((p.buf.w, p.buf.h, bgra))
+    });
+    if let Some((w, h, bgra)) = data {
+        let (framed, ow, oh) = crate::markup::beautify_bgra(&bgra, w, h, 24, 14, 0x002B_324B, 0x0018_1C2B);
+        if let Some(hbmp) = bgra_to_hbitmap(ow, oh, &framed) {
+            if OpenClipboard(hw) != 0 {
+                EmptyClipboard();
+                if SetClipboardData(2, hbmp as _).is_null() {
+                    DeleteObject(hbmp);
+                }
+                CloseClipboard();
+            } else {
+                DeleteObject(hbmp);
+            }
         }
-        SetWindowPos(hw, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
-        x += w + 12;
-        row_h = row_h.max(h);
     }
 }
 
@@ -389,6 +422,7 @@ unsafe fn show_pin_menu(hw: HWND, x: i32, y: i32) {
     let m = CreatePopupMenu();
     let add = |id: usize, txt: &str| { AppendMenuW(m, MF_STRING, id, wide(txt).as_ptr()); };
     add(1, t!("Копировать изображение", "Copy image", zh: "复制图片"));
+    add(9, t!("Копировать в красивой рамке (B)", "Beautify & Copy (B)", zh: "美框阴影并复制 (B)"));
     add(2, t!("Сохранить PNG", "Save PNG", zh: "保存为 PNG"));
     add(3, t!("Распознать текст (OCR)", "Extract Text (OCR)", zh: "识别文字 (OCR)"));
     if config::load().capture.translate.enabled {
@@ -467,6 +501,7 @@ unsafe fn show_pin_menu(hw: HWND, x: i32, y: i32) {
         8 => {
             DestroyWindow(hw);
         }
+        9 => copy_beautified_pin_image(hw),
         _ => {}
     }
 }
@@ -496,9 +531,18 @@ unsafe extern "system" fn pin_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         SelectObject(mem, old);
                         DeleteDC(mem);
                     }
-                    // Group color border indicator
-                    let br = CreateSolidBrush(GROUP_COLORS[p.group as usize % GROUP_COLORS.len()]);
+                    // Group color border indicator (2px vivid border when grouped 1..8, 1px hairline when ungrouped)
+                    let col = if p.group == 0 {
+                        0x004A_4A4A
+                    } else {
+                        GROUP_COLORS[(p.group as usize - 1) % GROUP_COLORS.len()]
+                    };
+                    let br = CreateSolidBrush(col);
                     FrameRect(wdc, &cr, br);
+                    if p.group > 0 {
+                        let inner = RECT { left: cr.left + 1, top: cr.top + 1, right: cr.right - 1, bottom: cr.bottom - 1 };
+                        FrameRect(wdc, &inner, br);
+                    }
                     DeleteObject(br);
 
                     if let Some(ref tr) = p.overlay_text {
@@ -607,8 +651,25 @@ unsafe extern "system" fn pin_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             DestroyWindow(hw);
             0
         }
-        WM_KEYDOWN if wp as u16 == VK_ESCAPE => {
-            DestroyWindow(hw);
+        WM_KEYDOWN => {
+            let vk = wp as u16;
+            if vk == VK_ESCAPE {
+                DestroyWindow(hw);
+            } else if (b'0' as u16..=b'8' as u16).contains(&vk) {
+                let g = (vk - b'0' as u16) as u8;
+                PINS.with_borrow_mut(|m| {
+                    if let Some(p) = m.get_mut(&(hw as isize)) {
+                        p.group = g;
+                        p.last_active = Instant::now();
+                    }
+                });
+                InvalidateRect(hw, null(), 0);
+            } else if vk == b'T' as u16 {
+                let g = PINS.with_borrow(|m| m.get(&(hw as isize)).map(|p| p.group).unwrap_or(0));
+                tile_group(g);
+            } else if vk == b'B' as u16 {
+                copy_beautified_pin_image(hw);
+            }
             0
         }
         WM_DESTROY => {
@@ -643,5 +704,16 @@ mod tests {
         let restored = buf.ensure_warm().unwrap();
         assert_eq!(restored, raw.as_slice());
         assert!(!buf.is_cold());
+    }
+
+    #[test]
+    fn tile_rects_wrap_rows_inside_work_area() {
+        let work = RECT { left: 0, top: 0, right: 500, bottom: 500 };
+        let rects = compute_tile_rects(work, &[(220, 100), (220, 120), (220, 80)], 12);
+        assert_eq!(rects.len(), 3);
+        // First two fit on row 1; 3rd wraps below row 1 (y = 16 + 120 + 12 = 148)
+        assert_eq!((rects[0].left, rects[0].top), (16, 16));
+        assert_eq!((rects[1].left, rects[1].top), (248, 16));
+        assert_eq!((rects[2].left, rects[2].top), (16, 148));
     }
 }

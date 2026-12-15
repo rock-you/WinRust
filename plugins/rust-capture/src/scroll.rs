@@ -82,6 +82,11 @@ pub fn stitch_frames(frames: &[(Vec<u8>, usize)], w: usize, head_trim: usize, ta
 
 /// Performs an automatic wheel-scroll capture sequence inside `rect`, stopping on Esc or EOF (identical frames).
 pub unsafe fn run_scroll_capture(rect: RECT) -> Option<(Vec<u8>, i32, i32)> {
+    run_scroll_capture_with_trim(rect, 0, 0)
+}
+
+/// Scrolling capture with configurable top/bottom trim in pixels.
+pub unsafe fn run_scroll_capture_with_trim(rect: RECT, head_trim: usize, tail_trim: usize) -> Option<(Vec<u8>, i32, i32)> {
     let w = (rect.right - rect.left).max(1) as usize;
     let h = (rect.bottom - rect.top).max(1) as usize;
     let mut frames: Vec<(Vec<u8>, usize)> = Vec::new();
@@ -127,7 +132,7 @@ pub unsafe fn run_scroll_capture(rect: RECT) -> Option<(Vec<u8>, i32, i32)> {
         }
     }
 
-    let (bgra, total_h) = stitch_frames(&frames, w, 0, 0);
+    let (bgra, total_h) = stitch_frames(&frames, w, head_trim, tail_trim);
     Some((bgra, w as i32, total_h as i32))
 }
 
@@ -179,5 +184,15 @@ mod tests {
         let (stitched, total_h) = stitch_frames(&[(f1, 40), (f2, 38)], w, 2, 3);
         assert_eq!(total_h, 55 - 2 - 3);
         assert_eq!(stitched.len(), total_h * w * 4);
+    }
+
+    #[test]
+    fn stitcher_clamps_excessive_trim_and_handles_zero_overlap() {
+        let w = 4usize;
+        let f1 = vec![1u8; 30 * w * 4];
+        let f2 = vec![2u8; 30 * w * 4];
+        let (stitched, h) = stitch_frames(&[(f1, 30), (f2, 30)], w, 50, 999);
+        assert_eq!(h, 0);
+        assert!(stitched.is_empty());
     }
 }

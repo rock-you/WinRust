@@ -10,7 +10,7 @@ use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::WindowsAndMessaging::*,
 };
-use winrust_common::config::{SnapLayout, SnapZoneRect};
+use winrust_common::config::SnapLayout;
 
 thread_local! {
     static SZ_OV: Cell<HWND> = const { Cell::new(null_mut()) };
@@ -333,6 +333,7 @@ unsafe fn snap_to_rect(w: HWND, target: RECT) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use winrust_common::config::SnapZoneRect;
 
     #[test]
     fn resolve_zones_splits_and_insets_cleanly() {

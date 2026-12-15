@@ -70,6 +70,7 @@ pub struct ClipEntry {
 }
 
 impl ClipEntry {
+    #[cfg(test)]
     pub fn text_only(text: String) -> Self {
         let color_rgb = detect_color(&text);
         let kind = if color_rgb.is_some() { ClipKind::Color } else { ClipKind::Text };

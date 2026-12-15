@@ -24,6 +24,7 @@ mod emoji; // Win+. / Win+; emoji & symbol picker without Explorer (#65)
 mod snap; // Windows 11-style Snap Assist drag preview overlay and 7-zone snapping (#78)
 mod snapzones;
 mod workspaces;
+mod icon_contrast;
 mod widgets; // the mods' widgets on the bar
 mod hist;
 mod fly;
@@ -155,6 +156,7 @@ const GEAR_X: (i32, i32) = (6, 36); // its left edge and width, before scaling (
 const KEYB: i32 = -17; // touch keyboard button, next to the clock (#195)
 const POW_R: i32 = -15; // Restart button next to the clock (#173)
 const POW_S: i32 = -16; // Shut down button
+const CPU_METER: i32 = -18;
 // The right group: the language label, then one pill with the wifi, the volume and (on a laptop) the battery with its
 // percentage. layout() adds these up and paint() draws them at the same offsets, so the group is as wide as it draws.
 const SYS_LANG: i32 = 42; // the language label's slot
@@ -164,7 +166,7 @@ const SYS_BAT_W: i32 = 22; // the battery itself
 const SYS_BAT_PCT: i32 = 40; // the percentage next to it
 const SYS_BAT: i32 = SYS_BAT_W + 8 + SYS_BAT_PCT; // 70: the battery and the percentage
 const SYS_END: i32 = 2; // air after the last icon, inside the pill
-const CLOCK_PAD: i32 = 10; // air on each side of the clock block
+const CLOCK_PAD: i32 = 6; // air on each side of the clock block
 const CLOCK_MIN: i32 = 72; // a short date ("1/1/2026") must not make the block hug its edges
 const SYS_GRP: i32 = -11; // hover key of the one pill around wifi + volume + battery (they open the same panel)
 const START_CHANGED: u32 = WM_APP + 32;
@@ -246,8 +248,8 @@ fn appdata_file(name: &str) -> PathBuf {
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim }
-pub(crate) const OPTS: [(Opt, &str); 24] = [
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, IslandKeepOpen }
+pub(crate) const OPTS: [(Opt, &str); 25] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -272,6 +274,7 @@ pub(crate) const OPTS: [(Opt, &str); 24] = [
     (Opt::Island, "topbar-island.txt"), // the Dynamic Island at the top of the screen
     (Opt::IslandNotch, "topbar-island-notch.txt"), // 1: hangs from the top edge like a notch instead of floating
     (Opt::IslandSlim, "topbar-island-slim.txt"), // 1: folds into a thin line when nothing is going on
+    (Opt::IslandKeepOpen, "topbar-island-keep-open.txt"),
 ];
 static OPT_VALS: std::sync::OnceLock<[std::sync::atomic::AtomicU32; OPTS.len()]> = std::sync::OnceLock::new();
 
@@ -370,6 +373,7 @@ thread_local! {
     static TB_MSG: Cell<u32> = const { Cell::new(0) }; // "TaskbarCreated"
     static SH_MSG: Cell<u32> = const { Cell::new(0) }; // "SHELLHOOK": window events for the shell (we are the shell hook window without explorer)
     static EXP_TRAY: Cell<HWND> = const { Cell::new(null_mut()) }; // explorer's taskbar we registered with
+    static OVERLAYS: RefCell<Vec<(HWND, HICON)>> = const { RefCell::new(Vec::new()) };
     static FLASH: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) }; // windows asking for attention (FlashWindowEx) until activated (#129)
     static APP_FG: Cell<HWND> = const { Cell::new(null_mut()) }; // last foreground window that is not ours: the language button acts on it
     static LANG_TRY: Cell<(u32, usize, usize)> = const { Cell::new((0, 0, 0)) }; // (thread, layout before, layout asked for) of the last switch, checked by timer 7
@@ -390,10 +394,15 @@ fn bar_h() -> i32 {
     let d = [-6, 0, 8][i18n::style::bar_size() as usize % 3]; // small / normal / large
     if vert() { sc(60 + d) } else { sc(BAR_H + d) }
 }
+fn lang_slot() -> i32 {
+    // A single CJK layout indicator needs less room than a three-letter tag.
+    if !vert() && LANG_LABEL.with_borrow(|s| s.chars().count() == 1) { 28 } else { SYS_LANG }
+}
+
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
 /// volume icon and the clock (and a click on empty space opened the battery panel).
 fn sys_w() -> i32 {
-    sc(SYS_LANG + SYS_WIFI + SYS_VOL + SYS_END + if BAT.get().0 >= 0 { SYS_BAT } else { 0 })
+    sc(lang_slot() + SYS_WIFI + SYS_VOL + SYS_END + if BAT.get().0 >= 0 { SYS_BAT } else { 0 })
 }
 /// Width and height of `s` in the font `f` of `dc`.
 unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
@@ -574,7 +583,7 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         // 16 logical px, the small-icon size apps make theirs for: any other size gets resampled and blurs
                         let r = tray::overflow_icon_bounds(n, cols);
                         let size = r.right - r.left;
-                        DrawIconEx(dc, r.left, r.top, ti.icon, size, size, 0, null_mut(), DI_NORMAL);
+                        icon_contrast::draw(dc, r.left, r.top, ti.icon, size);
                     }
                 }
             });
@@ -745,6 +754,7 @@ unsafe fn tip_text(h: i32) -> String {
             Link::Cable => t!("Интернет по кабелю", "Internet over a cable", ja: "有線のインターネット", pt: "Internet por cabo", zh: "有线网络", es: "Internet por cable", de: "Internet über Kabel", fr: "Internet par câble", tr: "Kablolu internet", tw: "有線網路").into(),
             Link::Offline => t!("Нет подключения к сети", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接", es: "No conectado", de: "Nicht verbunden", fr: "Non connecté", tr: "Bağlı değil", tw: "未連線").into(),
         },
+        CPU_METER => widgets::cpu_tip(),
         VOL_I => vol_tip(),
         BAT_I => match BAT.get() {
             (p, ac) if p >= 0 => format!("Battery {p}%{}", if ac { " · plugged in" } else { "" }),
@@ -2059,6 +2069,11 @@ pub(crate) fn refresh_buttons() {
     }
     let mut wins: Vec<HWND> = Vec::new();
     unsafe { EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM) };
+    OVERLAYS.with_borrow_mut(|icons| icons.retain(|&(w, icon)| unsafe {
+        if IsWindow(w) != 0 { return true; }
+        DestroyIcon(icon);
+        false
+    }));
     BTNS.set(build_buttons(wins));
 }
 
@@ -2599,7 +2614,11 @@ fn drag_slot(axis: i32, x0: i32, bw: i32, gap: i32, count: i32, apps_left: i32, 
 fn layout(w: i32) -> Layout {
     let gap = sc(4);
     let clock = (w - sc(6) - clock_w(), w - sc(6));
-    let power = (clock.0 - sc(4) - sc(32) * power_keys().len() as i32, clock.0 - sc(4));
+    let power = if power_keys().is_empty() {
+        (clock.0, clock.0)
+    } else {
+        (clock.0 - sc(4) - sc(32) * power_keys().len() as i32, clock.0 - sc(4))
+    };
     let sys = (power.0 - sc(4) - sys_w(), power.0 - sc(4));
     let wid = (sys.0 - widgets::width(), sys.0);
     let apps = (wid.0 - sc(24) * tray_count() as i32, wid.0);
@@ -2690,11 +2709,11 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     }
     if x >= l.sys.0 {
         let d = x - l.sys.0;
-        let (lw, ww) = (sc(SYS_LANG), sc(SYS_WIFI));
+        let (lw, ww) = (sc(lang_slot()), sc(SYS_WIFI));
         return if d < lw { LANG } else if d < lw + ww { WIFI_I } else if d < lw + ww + sc(SYS_VOL) { VOL_I } else if BAT.get().0 >= 0 { BAT_I } else { NONE };
     }
     if x >= l.wid.0 {
-        return NONE; // a widget is text only
+        return if x < l.wid.0 + widgets::meter_width() { CPU_METER } else { NONE };
     }
     if x >= l.apps.0 {
         return TAPP + (x - l.apps.0) / sc(24);
@@ -3375,6 +3394,52 @@ unsafe fn clock_texts_of(locale: u32) -> (String, String) {
     (String::from_utf16_lossy(&a[..n]), String::from_utf16_lossy(&b[..m]))
 }
 
+// ITaskbarList3::SetOverlayIcon on the Windows task band. Keep a copy; callers own the original.
+const SET_OVERLAY: u32 = WM_USER + 79;
+
+unsafe fn set_overlay(w: HWND, icon: HICON) {
+    if IsWindow(w) == 0 { return; }
+    let copy = if icon.is_null() { null_mut() } else { CopyIcon(icon) };
+    if !icon.is_null() && copy.is_null() { return; }
+    OVERLAYS.with_borrow_mut(|icons| {
+        if let Some(i) = icons.iter().position(|&(h, _)| h == w) {
+            DestroyIcon(icons.remove(i).1);
+        }
+        if !copy.is_null() {
+            if icons.len() >= 512 { DestroyIcon(icons.remove(0).1); }
+            icons.push((w, copy));
+        }
+    });
+    let bar = BAR.load(Relaxed) as HWND;
+    if !bar.is_null() { InvalidateRect(bar, null(), 0); }
+    second::invalidate();
+}
+
+fn overlay_for(wins: &[HWND]) -> HICON {
+    OVERLAYS.with_borrow(|icons| icons.iter().rev().find(|(w, _)| wins.contains(w)).map_or(null_mut(), |&(_, icon)| icon))
+}
+
+/// Keep the attention marker inside the icon so it follows hover, press and DPI scaling.
+unsafe fn task_icon(dc: HDC, icon: HICON, x: i32, y: i32, size: i32, attention: bool, wins: &[HWND]) {
+    if size <= 0 {
+        return;
+    }
+    if !icon.is_null() {
+        icon_contrast::draw(dc, x, y, icon, size);
+    }
+    let badge = overlay_for(wins);
+    if !badge.is_null() {
+        let d = (size * 3 / 5).max(1);
+        DrawIconEx(dc, x + size - d, y + size - d, badge, d, d, 0, null_mut(), DI_NORMAL);
+    } else if attention && size >= 6 {
+        let d = ((size * 2 + 2) / 5).max(5);
+        let rim = (d / 8).max(1);
+        let r = RECT { left: x + size - d, top: y, right: x + size, bottom: y + d };
+        fill(dc, r, pal().bg, d);
+        fill(dc, RECT { left: r.left + rim, top: y + rim, right: r.right - rim, bottom: r.bottom - rim }, BAD, d - 2 * rim);
+    }
+}
+
 /// The side bar: the same layout as the bottom one, run along the height (top to bottom: gear, search, Start, pins and windows,
 /// tray, system, clock), icons only.
 unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
@@ -3422,9 +3487,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             // no pop-in: an icon is always drawn at the size it was loaded at (the 260 ms zoom read as "the icons
             // changed size when the app opened")
             let isz = (icon_px().min(l.bw - sc(6)) as f32 * (1.0 - 0.10 * tp)) as i32;
-            if !ic.is_null() {
-                DrawIconEx(dc, cx - isz / 2, mid - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
-            }
+            task_icon(dc, ic, cx - isz / 2, mid - isz / 2, isz, att, &b.wins);
             if !b.wins.is_empty() {
                 // the running-app pill stands on the edge facing the screen's border
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
@@ -3451,21 +3514,21 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             if !ti.icon.is_null() {
                 let r = tray::main_icon_bounds(cr, y);
                 let size = r.right - r.left;
-                DrawIconEx(dc, r.left, r.top, ti.icon, size, size, 0, null_mut(), DI_NORMAL);
+                icon_contrast::draw(dc, r.left, r.top, ti.icon, size);
             }
         }
     });
 
     paint_power(dc, &l, hot, f_glyph, cell);
-    glow(dc, LANG, hot == LANG, cell(l.sys.0, sc(SYS_LANG)), pal().bg, pal().hover, sc(8));
-    let grp = cell(l.sys.0 + sc(SYS_LANG + 2), l.sys.1 - l.sys.0 - sc(SYS_LANG + 2));
+    glow(dc, LANG, hot == LANG, cell(l.sys.0, sc(lang_slot())), pal().bg, pal().hover, sc(8));
+    let grp = cell(l.sys.0 + sc(lang_slot() + 2), l.sys.1 - l.sys.0 - sc(lang_slot() + 2));
     let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
     if tg > 0.01 || pg > 0.0 {
         fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
     }
     SelectObject(dc, f_bold);
-    LANG_LABEL.with_borrow(|label| text(dc, label, cell(l.sys.0, sc(SYS_LANG)), pal().text, DT_CENTER));
-    let y0 = l.sys.0 + sc(SYS_LANG);
+    LANG_LABEL.with_borrow(|label| text(dc, label, cell(l.sys.0, sc(lang_slot())), pal().text, DT_CENTER));
+    let y0 = l.sys.0 + sc(lang_slot());
     net_icon(dc, cx, y0 + sc(SYS_WIFI) / 2, icon_sc(17), f_glyph);
     SelectObject(dc, f_glyph);
     let (vg, muted) = volume_icon(VOL.get());
@@ -3738,9 +3801,7 @@ unsafe fn paint(hwnd: HWND) {
             if labeled {
                 let isz = (icon_px().min(labeled_icon_cap()).min((bot - top - sc(8)).max(sc(12))) as f32 * (1.0 - 0.10 * tp)) as i32;
                 let ix = x + sc(8);
-                if !ic.is_null() {
-                    DrawIconEx(dc, ix, mid - isz / 2 - sc(1) - (sc(1) as f32 * th) as i32, ic, isz, isz, 0, null_mut(), DI_NORMAL);
-                }
+                task_icon(dc, ic, ix, mid - isz / 2 - sc(1) - (sc(1) as f32 * th) as i32, isz, att, &b.wins);
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
                 let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
                 text(dc, &b.title, RECT { left: ix + isz + sc(6), top, right: x + bw - sc(8), bottom: bot - sc(2) }, tc, DT_LEFT);
@@ -3751,9 +3812,7 @@ unsafe fn paint(hwnd: HWND) {
             } else {
                 // squeezes a little on click, lifts a pixel on hover; the size itself never changes
                 let isz = (icon_px().min(bw - sc(6)).min(bot - top - sc(4)) as f32 * (1.0 - 0.10 * tp)) as i32;
-                if !ic.is_null() {
-                    DrawIconEx(dc, x + (bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, ic, isz, isz, 0, null_mut(), DI_NORMAL);
-                }
+                task_icon(dc, ic, x + (bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, isz, att, &b.wins);
                 if !b.wins.is_empty() {
                     let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
                     let pw = sc(6) + (sc(12) as f32 * ta) as i32; // the running-app pill stretches when its window is active
@@ -3790,7 +3849,7 @@ unsafe fn paint(hwnd: HWND) {
             if !ti.icon.is_null() {
                 let r = tray::main_icon_bounds(cr, x);
                 let size = r.right - r.left;
-                DrawIconEx(dc, r.left, r.top, ti.icon, size, size, 0, null_mut(), DI_NORMAL);
+                icon_contrast::draw(dc, r.left, r.top, ti.icon, size);
             }
         }
     });
@@ -3799,15 +3858,15 @@ unsafe fn paint(hwnd: HWND) {
     // system group: language on its own, then one pill for wifi + volume + battery (like Windows 11: they open one panel)
     paint_power(dc, &l, hot, f_glyph, |s, len| RECT { left: s, top, right: s + len, bottom: bot });
     let tb = RECT { left: l.sys.0, top, right: l.sys.1, bottom: bot };
-    glow(dc, LANG, hot == LANG, cell(tb.left, sc(SYS_LANG)), pal().bg, pal().hover, sc(8));
-    let grp = RECT { left: tb.left + sc(SYS_LANG + 2), top, right: tb.right, bottom: bot };
+    glow(dc, LANG, hot == LANG, cell(tb.left, sc(lang_slot())), pal().bg, pal().hover, sc(8));
+    let grp = RECT { left: tb.left + sc(lang_slot() + 2), top, right: tb.right, bottom: bot };
     let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
     if tg > 0.01 || pg > 0.0 {
         fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
     }
-    let x = tb.left + sc(SYS_LANG);
+    let x = tb.left + sc(lang_slot());
     SelectObject(dc, f_bold);
-    LANG_LABEL.with_borrow(|label| text(dc, label, cell(tb.left, sc(SYS_LANG)), pal().text, DT_CENTER));
+    LANG_LABEL.with_borrow(|label| text(dc, label, cell(tb.left, sc(lang_slot())), pal().text, DT_CENTER));
     net_icon(dc, x + sc(SYS_WIFI) / 2, mid, icon_sc(17), f_glyph);
     SelectObject(dc, f_glyph);
     let (vg, muted) = volume_icon(VOL.get());
@@ -4777,11 +4836,12 @@ unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
         SEARCH | TASKVIEW => l.lead_pos(h).unwrap_or(l.x0) + l.bw / 2,
         CLOCK => (l.clock.0 + l.clock.1) / 2,
         SHOWDESK => l.clock.1 + sc(3),
-        KEYB | POW_R | POW_S => l.power.0 + power_keys().iter().position(|&k| k == h).unwrap_or(0) as i32 * sc(32) + sc(16),
-        LANG => l.sys.0 + sc(21),
-        WIFI_I => l.sys.0 + sc(58),
-        VOL_I => l.sys.0 + sc(90),
-        BAT_I => l.sys.0 + sc(130),
+        POW_R | POW_S | KEYB => l.power.0 + power_keys().iter().position(|&k| k == h).unwrap_or(0) as i32 * sc(32) + sc(16),
+        CPU_METER => l.wid.0 + widgets::meter_width() / 2,
+        LANG => l.sys.0 + sc(lang_slot()) / 2,
+        WIFI_I => l.sys.0 + sc(lang_slot()) + sc(SYS_WIFI) / 2,
+        VOL_I => l.sys.0 + sc(lang_slot()) + sc(SYS_WIFI) + sc(SYS_VOL) / 2,
+        BAT_I => l.sys.0 + sc(lang_slot()) + sc(SYS_WIFI) + sc(SYS_VOL) + sc(SYS_BAT) / 2,
         t if (TAPP..TAPP + 100).contains(&t) => l.apps.0 + (t - TAPP) * sc(24) + sc(12),
         i => l.btn_pos(i) + l.btn_width(i) / 2,
     }
@@ -4944,6 +5004,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if work_area_drifted() && may_fix_drift() { place(hwnd); }
             refresh_status();
             if widgets::poll() {
+                if HOT.get() == CPU_METER && IsWindowVisible(TIPWND.get()) != 0 {
+                    show_tip(widgets::cpu_tip(), tip_cx(&bar_layout(hwnd), CPU_METER));
+                }
                 // a mod's widget text changed (a file date check, once a second); this tick may run on another window.
                 // Only that strip is repainted: a pill keeps its width, so nothing else on the bar has to move (#466)
                 let bar = BAR.load(Relaxed) as HWND;
@@ -5227,6 +5290,7 @@ fn main() {
         // ITaskbarList::HrInit reads the task band from this property of the first Shell_TrayWnd, which is ours: without it
         // HrInit failed (E_NOTIMPL) for every app while the bar ran. DeleteTab / AddTab then come here (tray_proc).
         SetPropW(HOST.get(), wide("TaskbandHWND").as_ptr(), HOST.get());
+        ChangeWindowMessageFilterEx(HOST.get(), SET_OVERLAY, MSGFLT_ALLOW, null_mut());
         ChangeWindowMessageFilterEx(HOST.get(), SH_MSG.get(), MSGFLT_ALLOW, null_mut());
         ChangeWindowMessageFilterEx(hwnd, CALLBACK, MSGFLT_ALLOW, null_mut());
         ChangeWindowMessageFilterEx(hwnd, TB_MSG.get(), MSGFLT_ALLOW, null_mut()); // explorer restarted (it runs unelevated)
@@ -5352,6 +5416,54 @@ mod pin_match_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn grouped_overlay_keeps_a_copy_and_falls_back_when_cleared() {
+        use super::*;
+        unsafe {
+            let a = GetDesktopWindow();
+            let b = GetShellWindow();
+            let icon = LoadIconW(null_mut(), IDI_APPLICATION);
+            assert!(!icon.is_null());
+            set_overlay(a, icon);
+            let first = overlay_for(&[a]);
+            assert!(!first.is_null() && first != icon);
+            if !b.is_null() && b != a {
+                set_overlay(b, icon);
+                assert_ne!(overlay_for(&[a, b]), first);
+                set_overlay(b, null_mut());
+                assert_eq!(overlay_for(&[a, b]), first);
+            }
+            set_overlay(a, null_mut());
+            assert!(overlay_for(&[a]).is_null());
+        }
+    }
+
+    #[test]
+    fn attention_marker_only_paints_the_upper_right_of_an_alerting_icon() {
+        use super::*;
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            let screen = GetDC(null_mut());
+            let bmp = CreateCompatibleBitmap(screen, 96, 96);
+            ReleaseDC(null_mut(), screen);
+            let old = SelectObject(dc, bmp);
+            for size in [16, 24, 32, 48, 64] {
+                PatBlt(dc, 0, 0, 96, 96, BLACKNESS);
+                let x = 8 + size - size / 5;
+                let y = 8 + size / 5;
+                task_icon(dc, null_mut(), 8, 8, size, false, &[]);
+                assert_eq!(GetPixel(dc, x, y), 0);
+                task_icon(dc, null_mut(), 8, 8, size, true, &[]);
+                assert_eq!(GetPixel(dc, x, y), BAD);
+                assert_eq!(GetPixel(dc, 8 + size / 2, 8 + size / 2), 0);
+                assert_eq!(GetPixel(dc, 8 + size + 1, y), 0);
+            }
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+        }
+    }
+
     #[test]
     fn switcher_close_preserves_selection_until_the_window_closes() {
         use super::*;
@@ -5536,6 +5648,16 @@ mod tests {
             }
             DeleteDC(dc);
         }
+    }
+
+    #[test]
+    fn single_layout_indicator_has_a_compact_slot() {
+        use super::*;
+        let saved = LANG_LABEL.replace("ENG".to_string());
+        assert_eq!(lang_slot(), SYS_LANG);
+        LANG_LABEL.set("中".to_string());
+        if !vert() { assert_eq!(lang_slot(), 28); }
+        LANG_LABEL.set(saved);
     }
 
     /// The right group ends where its last icon ends: a wider slot was the hole between the volume icon and the clock

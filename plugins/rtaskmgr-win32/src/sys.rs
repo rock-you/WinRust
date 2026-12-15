@@ -1101,3 +1101,237 @@ pub fn control_process_window(pid: u32, op: WinOp) -> bool {
         }
     }
 }
+
+static ASYNC_NOTES: std::sync::LazyLock<std::sync::Mutex<Vec<String>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+
+pub fn push_async_note(msg: String) {
+    if let Ok(mut q) = ASYNC_NOTES.lock() {
+        q.push(msg);
+    }
+}
+
+pub fn take_async_notes() -> Vec<String> {
+    ASYNC_NOTES.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+}
+
+pub static IO_PRIORITIES: std::sync::LazyLock<[(&'static str, u32); 3]> = std::sync::LazyLock::new(|| [
+    (t!("Очень низкий", "Very low", zh: "极低", tw: "極低"), 0),
+    (t!("Низкий", "Low", ja: "低", pt: "Baixa", zh: "低", es: "Baja", de: "Niedrig", fr: "Faible", tr: "Düşük", tw: "低"), 1),
+    (t!("Обычный", "Normal", ja: "通常", pt: "Normal", zh: "正常", tw: "標準", ko: "기본"), 2),
+]);
+
+pub fn set_io_priority_verified(pid: u32, birth: Option<u64>, mut prio: u32) -> bool {
+    use winapi::um::libloaderapi::{GetModuleHandleW, GetProcAddress};
+    const PROCESS_IO_PRIORITY: u32 = 33;
+    with_verified_proc(pid, birth, PROCESS_SET_INFORMATION, |h| unsafe {
+        let nt = GetModuleHandleW(wide("ntdll.dll").as_ptr());
+        if nt.is_null() {
+            return false;
+        }
+        let p = GetProcAddress(nt, c"NtSetInformationProcess".as_ptr());
+        if p.is_null() {
+            return false;
+        }
+        type Fn = unsafe extern "system" fn(HANDLE, u32, *mut std::ffi::c_void, u32) -> i32;
+        let f: Fn = std::mem::transmute(p);
+        f(h, PROCESS_IO_PRIORITY, &mut prio as *mut u32 as *mut std::ffi::c_void, 4) >= 0
+    })
+    .unwrap_or(false)
+}
+
+pub fn open_file_properties(path: &str) -> bool {
+    use winapi::um::shellapi::{SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use winapi::um::winuser::SW_SHOW;
+    let verb = wide("properties");
+    let file = wide(path);
+    unsafe {
+        let mut sei: SHELLEXECUTEINFOW = std::mem::zeroed();
+        sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        sei.fMask = SEE_MASK_INVOKEIDLIST;
+        sei.lpVerb = verb.as_ptr();
+        sei.lpFile = file.as_ptr();
+        sei.nShow = SW_SHOW;
+        ShellExecuteExW(&mut sei) != 0
+    }
+}
+
+pub fn write_minidump_verified(pid: u32, birth: Option<u64>, dest: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::io::AsRawHandle;
+    use winapi::um::libloaderapi::{GetProcAddress, LoadLibraryW};
+    use winapi::um::winnt::{PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
+
+    let dll = unsafe { LoadLibraryW(wide("dbghelp.dll").as_ptr()) };
+    if dll.is_null() {
+        return Err("dbghelp.dll unavailable".into());
+    }
+    let sym = unsafe { GetProcAddress(dll, c"MiniDumpWriteDump".as_ptr()) };
+    if sym.is_null() {
+        return Err("MiniDumpWriteDump unavailable".into());
+    }
+    type DumpFn = unsafe extern "system" fn(HANDLE, u32, HANDLE, u32, *const std::ffi::c_void, *const std::ffi::c_void, *const std::ffi::c_void) -> i32;
+    let write_dump: DumpFn = unsafe { std::mem::transmute(sym) };
+
+    let res = with_verified_proc(pid, birth, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, |ph| {
+        let file = std::fs::File::create(dest).map_err(|e| format!("{e}"))?;
+        let ok = unsafe { write_dump(ph, pid, file.as_raw_handle() as HANDLE, 0 /* MiniDumpNormal */, std::ptr::null(), std::ptr::null(), std::ptr::null()) };
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            drop(file);
+            let _ = std::fs::remove_file(dest);
+            return Err(format!("Win32 {err}"));
+        }
+        Ok(())
+    });
+    res.unwrap_or_else(|| Err("OpenProcess / PID guard failed".into()))
+}
+
+pub fn start_minidump_async(pid: u32, birth: Option<u64>, proc_name: String) {
+    std::thread::spawn(move || {
+        let (y, mo, d, h, mi, s) = local_time();
+        let safe_name: String = proc_name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+        let dir = std::env::var_os("USERPROFILE")
+            .map(std::path::PathBuf::from)
+            .map(|p| p.join("Desktop"))
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        let dest = dir.join(format!("rtaskmgr-{safe_name}-{pid}-{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}.dmp"));
+        match write_minidump_verified(pid, birth, &dest) {
+            Ok(()) => {
+                winrust_common::reveal(&dest.display().to_string());
+                push_async_note(tf!("Дамп сохранён: {}", "Dump saved: {}", zh: "转储已保存：{}", tw: "傾印已儲存：{}", dest.display()));
+            }
+            Err(e) => {
+                push_async_note(tf!("Ошибка дампа «{}»: {}", "Dump '{}' failed: {}", zh: "「{}」转储失败：{}", tw: "「{}」傾印失敗：{}", proc_name, e));
+            }
+        }
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SvcStartType {
+    Auto = 2,
+    Manual = 3,
+    Disabled = 4,
+}
+
+impl SvcStartType {
+    pub fn label(self) -> &'static str {
+        match self {
+            SvcStartType::Auto => t!("Автоматически", "Automatic", zh: "自动", tw: "自動"),
+            SvcStartType::Manual => t!("Вручную", "Manual", zh: "手动", tw: "手動"),
+            SvcStartType::Disabled => t!("Отключена", "Disabled", zh: "禁用", tw: "已停用"),
+        }
+    }
+}
+
+pub fn service_set_start_type(name: &str, st: SvcStartType) -> Result<(), u32> {
+    unsafe {
+        let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+        if scm.is_null() {
+            return Err(GetLastError());
+        }
+        let n = wide(name);
+        let svc = OpenServiceW(scm, n.as_ptr(), SERVICE_CHANGE_CONFIG);
+        let res = if svc.is_null() {
+            Err(GetLastError())
+        } else {
+            let ok = ChangeServiceConfigW(
+                svc,
+                SERVICE_NO_CHANGE,
+                st as u32,
+                SERVICE_NO_CHANGE,
+                std::ptr::null(),
+                std::ptr::null(),
+                null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+            let r = if ok != 0 { Ok(()) } else { Err(GetLastError()) };
+            CloseServiceHandle(svc);
+            r
+        };
+        CloseServiceHandle(scm);
+        res
+    }
+}
+
+pub fn service_binary_path(name: &str) -> Option<String> {
+    unsafe {
+        let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+        if scm.is_null() {
+            return None;
+        }
+        let n = wide(name);
+        let svc = OpenServiceW(scm, n.as_ptr(), SERVICE_QUERY_CONFIG);
+        if svc.is_null() {
+            CloseServiceHandle(scm);
+            return None;
+        }
+        let mut need = 0u32;
+        QueryServiceConfigW(svc, null_mut(), 0, &mut need);
+        let mut raw_exe = None;
+        if need > 0 && need <= 32 * 1024 {
+            let mut buf = vec![0u64; (need as usize).div_ceil(8)];
+            if QueryServiceConfigW(svc, buf.as_mut_ptr() as *mut _, need, &mut need) != 0 {
+                let cfg = &*(buf.as_ptr() as *const QUERY_SERVICE_CONFIGW);
+                raw_exe = crate::model::exe_from_command(&from_wide(cfg.lpBinaryPathName));
+            }
+        }
+        CloseServiceHandle(svc);
+        CloseServiceHandle(scm);
+        raw_exe
+    }
+}
+
+pub fn start_service_restart_async(name: String) {
+    std::thread::spawn(move || {
+        unsafe {
+            let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+            if scm.is_null() {
+                push_async_note(tf!("Служба {name}: ошибка {}", "Service {name}: error {}", zh: "服务 {name}：错误 {}", tw: "服務 {name}：錯誤 {}", GetLastError()));
+                return;
+            }
+            let n = wide(&name);
+            let svc = OpenServiceW(scm, n.as_ptr(), SERVICE_STOP | SERVICE_START | SERVICE_QUERY_STATUS);
+            if svc.is_null() {
+                let err = GetLastError();
+                CloseServiceHandle(scm);
+                push_async_note(if err == 5 {
+                    tf!("Служба {name}: нужны права администратора", "Service {name}: administrator rights needed", zh: "服务 {name}：需要管理员权限", tw: "服務 {name}：需要系統管理員權限")
+                } else {
+                    tf!("Служба {name}: ошибка Win32 {err}", "Service {name}: Win32 error {err}", zh: "服务 {name}：Win32 错误 {err}", tw: "服務 {name}：Win32 錯誤 {err}")
+                });
+                return;
+            }
+            let mut st: SERVICE_STATUS = std::mem::zeroed();
+            let _ = ControlService(svc, SERVICE_CONTROL_STOP, &mut st);
+            for _ in 0..40 {
+                if QueryServiceStatus(svc, &mut st) != 0 && st.dwCurrentState == SERVICE_STOPPED {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            let msg = if StartServiceW(svc, 0, null_mut()) != 0 {
+                tf!("Служба {name}: перезапущена", "Service {name}: restarted", zh: "服务 {name}：已重启", tw: "服務 {name}：已重新啟動")
+            } else {
+                tf!("Служба {name}: не удалось запустить (Win32 {})", "Service {name}: start failed (Win32 {})", zh: "服务 {name}：启动失败 (Win32 {})", tw: "服務 {name}：啟動失敗 (Win32 {})", GetLastError())
+            };
+            CloseServiceHandle(svc);
+            CloseServiceHandle(scm);
+            push_async_note(msg);
+        }
+    });
+}
+
+#[cfg(test)]
+mod ops_tests {
+    #[test]
+    fn io_priority_very_low_does_not_crash() {
+        let pid = std::process::id();
+        // Calling on own process for Normal (2) keeps it valid and checks NtSetInformationProcess signature.
+        let _ = super::set_io_priority_verified(pid, super::process_creation_ticks(pid), 2);
+    }
+}

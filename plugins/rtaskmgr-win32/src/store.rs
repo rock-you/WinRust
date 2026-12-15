@@ -39,6 +39,7 @@ pub struct Settings {
     pub gpu_temp_always: bool, // читать температуру GPU и вне страницы GPU (может будить видеокарту ноутбука)
     pub hide_system: bool,
     pub details_panel: bool,
+    pub tree_view: bool,
     /// Ширины колонок, заданные перетаскиванием: номер страницы → ширины по колонкам (логические px).
     /// Нет записи или 0 — ширина по умолчанию из `columns()`.
     pub colw: HashMap<usize, Vec<f64>>,
@@ -47,7 +48,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { view: 0, sort: 2, desc: true, pos: (150, 60), size: (1000, 740), to_tray: false, tray_asked: false, theme: 2, etw: false, gpu_temp_always: false, hide_system: false, details_panel: true, colw: HashMap::new(), rules: vec![] }
+        Self { view: 0, sort: 2, desc: true, pos: (150, 60), size: (1000, 740), to_tray: false, tray_asked: false, theme: 2, etw: false, gpu_temp_always: false, hide_system: false, details_panel: true, tree_view: false, colw: HashMap::new(), rules: vec![] }
     }
 }
 
@@ -58,8 +59,8 @@ pub fn dir() -> PathBuf {
 
 pub fn render(s: &Settings) -> String {
     let mut t = format!(
-        "view={}\npsort={}\ndesc={}\nx={}\ny={}\nw={}\nh={}\nto_tray={}\ntray_asked={}\ntheme={}\netw={}\ngputemp={}\nhidesys={}\npanel={}\n",
-        s.view, s.sort, s.desc as u8, s.pos.0, s.pos.1, s.size.0, s.size.1, s.to_tray as u8, s.tray_asked as u8, s.theme, s.etw as u8, s.gpu_temp_always as u8, s.hide_system as u8, s.details_panel as u8
+        "view={}\npsort={}\ndesc={}\nx={}\ny={}\nw={}\nh={}\nto_tray={}\ntray_asked={}\ntheme={}\netw={}\ngputemp={}\nhidesys={}\npanel={}\ntree={}\n",
+        s.view, s.sort, s.desc as u8, s.pos.0, s.pos.1, s.size.0, s.size.1, s.to_tray as u8, s.tray_asked as u8, s.theme, s.etw as u8, s.gpu_temp_always as u8, s.hide_system as u8, s.details_panel as u8, s.tree_view as u8
     );
     for r in &s.rules {
         let act = match r.act {
@@ -99,6 +100,7 @@ pub fn parse(text: &str) -> Settings {
             "gputemp" => s.gpu_temp_always = v == "1",
             "hidesys" => s.hide_system = v == "1",
             "panel" => s.details_panel = v == "1",
+            "tree" => s.tree_view = v == "1",
             "colw" => {
                 // «страница:ширина,ширина,...»
                 if let Some((p, ws)) = v.split_once(':')
@@ -194,6 +196,7 @@ mod tests {
         s.gpu_temp_always = true;
         s.hide_system = true;
         s.details_panel = false;
+        s.tree_view = true;
         s.desc = false;
         s.to_tray = true;
         s.tray_asked = true;

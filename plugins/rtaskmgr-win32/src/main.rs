@@ -250,6 +250,7 @@ fn main() {
         inspect_cache: None,
         detail_scroll: 0.0,
         hist_mode: app::HistMode::Timeline,
+        hist_range: history::HistRange::Hour1,
         hist_hover: None,
     };
     let app = Rc::new(App {

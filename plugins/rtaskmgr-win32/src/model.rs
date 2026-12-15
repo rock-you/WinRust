@@ -308,6 +308,7 @@ pub struct BuildCtx<'a> {
     pub expanded: &'a HashSet<String>,
     pub sort: (usize, bool),
     pub hide_system: bool,
+    pub tree_view: bool,
     pub conn_filter: ConnFilter,
 }
 
@@ -355,18 +356,217 @@ fn matches_port(ports: Option<&Vec<u16>>, q: &str) -> bool {
     q.parse::<u16>().is_ok_and(|port| ports.contains(&port))
 }
 
+fn cmp_f64_expr(lhs: f64, tok: &str, prefix: &str) -> Option<bool> {
+    let rest = tok.strip_prefix(prefix)?;
+    if let Some(n) = rest.strip_prefix(">=").and_then(|s| s.parse::<f64>().ok()) {
+        return Some(lhs >= n);
+    }
+    if let Some(n) = rest.strip_prefix("<=").and_then(|s| s.parse::<f64>().ok()) {
+        return Some(lhs <= n);
+    }
+    if let Some(n) = rest.strip_prefix('>').and_then(|s| s.parse::<f64>().ok()) {
+        return Some(lhs > n);
+    }
+    if let Some(n) = rest.strip_prefix('<').and_then(|s| s.parse::<f64>().ok()) {
+        return Some(lhs < n);
+    }
+    if let Some(n) = rest.strip_prefix(':').or_else(|| rest.strip_prefix('=')).and_then(|s| s.parse::<f64>().ok()) {
+        return Some((lhs - n).abs() < 0.05);
+    }
+    None
+}
+
+fn match_proc_token(d: &Data, p: &Proc, tok: &str) -> bool {
+    if let Some(r) = cmp_f64_expr(p.cpu as f64, tok, "cpu") {
+        return r;
+    }
+    if let Some(r) = cmp_f64_expr(p.mem as f64 / 1_048_576.0, tok, "mem") {
+        return r;
+    }
+    if let Some(r) = cmp_f64_expr(p.handles as f64, tok, "handles") {
+        return r;
+    }
+    if let Some(r) = cmp_f64_expr(p.threads as f64, tok, "threads") {
+        return r;
+    }
+    if let Some(n) = tok.strip_prefix("pid:").and_then(|s| s.parse::<u32>().ok()) {
+        return p.pid == n;
+    }
+    if let Some(n) = tok.strip_prefix("ppid:").and_then(|s| s.parse::<u32>().ok()) {
+        return p.ppid == n;
+    }
+    if let Some(u) = tok.strip_prefix("user:") {
+        return u.is_empty() || p.user.to_lowercase().contains(u);
+    }
+    if tok == "susp:1" || tok == "state:susp" {
+        return !p.reasons.is_empty();
+    }
+    if let Some(st) = tok.strip_prefix("state:") {
+        return match st {
+            "suspended" => d.suspended.contains(&p.pid),
+            "eco" | "efficiency" => d.efficiency.contains(&p.pid),
+            _ => true,
+        };
+    }
+    let sev = p.reasons.iter().map(|r| r.sev).max().unwrap_or(0);
+    p.name.to_lowercase().contains(tok)
+        || p.pid.to_string() == tok
+        || matches_port(d.ports.get(&p.pid), tok)
+        || friendly(d, p).to_lowercase().contains(tok)
+        || p.user.to_lowercase().contains(tok)
+        || p.exe.as_deref().and_then(|e| d.res.get(e)).is_some_and(|r| r.company.to_lowercase().contains(tok))
+        || p.title.as_deref().is_some_and(|t| t.to_lowercase().contains(tok))
+        || suspect::label(sev).to_lowercase().contains(tok)
+}
+
+pub fn matches_proc_filter(d: &Data, p: &Proc, q: &str) -> bool {
+    let q = q.trim();
+    if q.is_empty() {
+        return true;
+    }
+    q.split_whitespace().all(|tok| match_proc_token(d, p, tok))
+}
+
 fn matches(d: &Data, p: &Proc, q: &str) -> bool {
-    p.name.to_lowercase().contains(q)
-        || p.pid.to_string() == q
-        || matches_port(d.ports.get(&p.pid), q)
-        || friendly(d, p).to_lowercase().contains(q)
-        || p.exe.as_deref().and_then(|e| d.res.get(e)).is_some_and(|r| r.company.to_lowercase().contains(q))
-        || p.title.as_deref().is_some_and(|t| t.to_lowercase().contains(q))
+    matches_proc_filter(d, p, q)
+}
+
+fn push_tree_node(
+    d: &Data,
+    p: &Proc,
+    depth: u8,
+    q_nonempty: bool,
+    c: &BuildCtx,
+    children: &HashMap<u32, Vec<&Proc>>,
+    sort: (usize, bool),
+    visited: &mut HashSet<u32>,
+    out: &mut Vec<Row>,
+) {
+    if !visited.insert(p.pid) {
+        return;
+    }
+    let kids = children.get(&p.pid);
+    let expandable = kids.is_some_and(|k| !k.is_empty());
+    let key = format!("t:{}", p.pid);
+    // Tree view defaults to expanded; clicking the chevron stores the node key as collapsed.
+    let expanded = expandable && (q_nonempty || !c.expanded.contains(&key));
+    let label = if p.name.eq_ignore_ascii_case("svchost.exe") {
+        child_name(d, p)
+    } else {
+        friendly(d, p)
+    };
+    let mut row = proc_row(d, key, depth.min(8), format!("{label} [{}]", p.pid), &[p], expandable, expanded);
+    if p.name.eq_ignore_ascii_case("svchost.exe") {
+        row.cells[0] = label;
+    }
+    out.push(row);
+    if expanded
+        && let Some(list) = kids
+    {
+        let (ci, desc) = sort;
+        let mut sorted: Vec<(&Proc, Row)> = list
+            .iter()
+            .map(|&kp| {
+                let kr = proc_row(d, format!("t:{}", kp.pid), 0, friendly(d, kp), &[kp], false, false);
+                (kp, kr)
+            })
+            .collect();
+        sorted.sort_by(|a, b| {
+            let o = cmp_cells(&a.1, &b.1, ci);
+            if desc { o.reverse() } else { o }
+        });
+        for (kp, _) in sorted {
+            push_tree_node(d, kp, depth.saturating_add(1), q_nonempty, c, children, sort, visited, out);
+        }
+    }
 }
 
 pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
     let q = c.search.trim().to_lowercase();
     let mut rows: Vec<Row> = match c.page {
+        Page::Processes if c.tree_view => {
+            let mut base: HashMap<u32, &Proc> = HashMap::new();
+            for p in &d.procs {
+                if c.hide_system && is_system_proc(p) {
+                    continue;
+                }
+                base.insert(p.pid, p);
+            }
+            let mut keep: HashSet<u32> = HashSet::new();
+            if q.is_empty() {
+                keep.extend(base.keys().copied());
+            } else {
+                for (&pid, &p) in &base {
+                    if matches_proc_filter(d, p, &q) {
+                        let mut cur = Some(pid);
+                        let mut hop = 0usize;
+                        while let Some(id) = cur
+                            && hop < 32
+                        {
+                            hop += 1;
+                            if !keep.insert(id) {
+                                break;
+                            }
+                            cur = base.get(&id).and_then(|pr| (pr.ppid > 0 && pr.ppid != id && base.contains_key(&pr.ppid)).then_some(pr.ppid));
+                        }
+                    }
+                }
+            }
+            let mut children: HashMap<u32, Vec<&Proc>> = HashMap::new();
+            let mut roots: Vec<&Proc> = Vec::new();
+            for &pid in &keep {
+                if let Some(&p) = base.get(&pid) {
+                    if p.ppid != 0 && p.ppid != p.pid && keep.contains(&p.ppid) {
+                        children.entry(p.ppid).or_default().push(p);
+                    } else {
+                        roots.push(p);
+                    }
+                }
+            }
+            let (ci, desc) = c.sort;
+            let mut sorted_roots: Vec<(&Proc, Row)> = roots
+                .into_iter()
+                .map(|p| {
+                    let r = proc_row(d, format!("t:{}", p.pid), 0, friendly(d, p), &[p], false, false);
+                    (p, r)
+                })
+                .collect();
+            sorted_roots.sort_by(|a, b| {
+                let o = cmp_cells(&a.1, &b.1, ci);
+                if desc { o.reverse() } else { o }
+            });
+            let mut out = Vec::with_capacity(keep.len());
+            let mut visited = HashSet::new();
+            for (rp, _) in sorted_roots {
+                push_tree_node(d, rp, 0, !q.is_empty(), c, &children, c.sort, &mut visited, &mut out);
+            }
+            // Only emit nodes that belong to a disconnected cycle (never promote children of collapsed parents).
+            let leftover: Vec<&Proc> = keep
+                .iter()
+                .copied()
+                .filter(|id| !visited.contains(id))
+                .filter(|&id| {
+                    let mut cur = id;
+                    let mut seen = HashSet::new();
+                    while seen.insert(cur) {
+                        if visited.contains(&cur) {
+                            return false;
+                        }
+                        let Some(&pr) = base.get(&cur) else { return false };
+                        if pr.ppid == 0 || pr.ppid == pr.pid || !keep.contains(&pr.ppid) {
+                            return false;
+                        }
+                        cur = pr.ppid;
+                    }
+                    true
+                })
+                .filter_map(|id| base.get(&id).copied())
+                .collect();
+            for lp in leftover {
+                push_tree_node(d, lp, 0, !q.is_empty(), c, &children, c.sort, &mut visited, &mut out);
+            }
+            out
+        }
         Page::Processes => {
             let mut groups: HashMap<String, Vec<&Proc>> = HashMap::new();
             for p in &d.procs {
@@ -377,7 +577,7 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
             }
             let mut out: Vec<(Row, Vec<Row>)> = vec![];
             for (key, mut members) in groups {
-                if !q.is_empty() && !members.iter().any(|p| matches(d, p, &q) || suspect::label(p.reasons.iter().map(|r| r.sev).max().unwrap_or(0)).to_lowercase().contains(&q)) {
+                if !q.is_empty() && !members.iter().any(|p| matches(d, p, &q)) {
                     continue;
                 }
                 members.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
@@ -671,7 +871,7 @@ mod tests {
         assert!(me.commit > 0, "a running process holds some commit charge");
         let cols = columns(Page::Details);
         let at = cols.iter().position(|c| c.title == "Выделено").expect("the Commit size column");
-        let rows = build_rows(&d, &BuildCtx { page: Page::Details, search: "", expanded: &HashSet::new(), sort: default_sort(Page::Details), hide_system: false, conn_filter: ConnFilter::All });
+        let rows = build_rows(&d, &BuildCtx { page: Page::Details, search: "", expanded: &HashSet::new(), sort: default_sort(Page::Details), hide_system: false, tree_view: false, conn_filter: ConnFilter::All });
         assert!(rows.iter().all(|r| r.cells.len() == cols.len() && r.sortv.len() == cols.len() && r.heat.len() == cols.len()));
         let row = rows.iter().find(|r| r.pids == [std::process::id()]).expect("своя строка");
         assert_eq!(row.cells[at], fmt_mem_ru(me.commit));
@@ -684,12 +884,12 @@ mod tests {
         let me = d.procs.iter().find(|p| p.pid == std::process::id()).expect("свой процесс").user.clone();
         assert!(!me.is_empty() && me != "СИСТЕМА", "свой токен должен читаться: {me}");
         let mut exp = HashSet::new();
-        let rows = build_rows(&d, &BuildCtx { page: Page::Users, search: "", expanded: &exp, sort: default_sort(Page::Users), hide_system: false, conn_filter: ConnFilter::All });
+        let rows = build_rows(&d, &BuildCtx { page: Page::Users, search: "", expanded: &exp, sort: default_sort(Page::Users), hide_system: false, tree_view: false, conn_filter: ConnFilter::All });
         assert!(rows.iter().all(|r| r.depth == 0 && r.expandable));
         let mine = rows.iter().find(|r| r.cells[0] == me).expect("строка текущего пользователя");
         assert!(mine.pids.contains(&std::process::id()));
         exp.insert(mine.key.clone());
-        let rows2 = build_rows(&d, &BuildCtx { page: Page::Users, search: "", expanded: &exp, sort: default_sort(Page::Users), hide_system: false, conn_filter: ConnFilter::All });
+        let rows2 = build_rows(&d, &BuildCtx { page: Page::Users, search: "", expanded: &exp, sort: default_sort(Page::Users), hide_system: false, tree_view: false, conn_filter: ConnFilter::All });
         assert!(rows2.iter().filter(|r| r.depth == 1).count() == mine.pids.len());
     }
 
@@ -698,19 +898,19 @@ mod tests {
         let mut d = Data::new(crate::store::Settings::default());
         d.refresh();
         let exp: HashSet<String> = HashSet::new();
-        let ctx = BuildCtx { page: Page::Processes, search: "", expanded: &exp, sort: default_sort(Page::Processes), hide_system: false, conn_filter: ConnFilter::All };
+        let ctx = BuildCtx { page: Page::Processes, search: "", expanded: &exp, sort: default_sort(Page::Processes), hide_system: false, tree_view: false, conn_filter: ConnFilter::All };
         let rows = build_rows(&d, &ctx);
         assert!(!rows.is_empty() && rows.iter().all(|r| r.depth == 0));
         let multi = rows.iter().find(|r| r.expandable).expect("есть группа из нескольких процессов");
         let mut exp2 = HashSet::new();
         exp2.insert(multi.key.clone());
-        let ctx2 = BuildCtx { page: Page::Processes, search: "", expanded: &exp2, sort: default_sort(Page::Processes), hide_system: false, conn_filter: ConnFilter::All };
+        let ctx2 = BuildCtx { page: Page::Processes, search: "", expanded: &exp2, sort: default_sort(Page::Processes), hide_system: false, tree_view: false, conn_filter: ConnFilter::All };
         let rows2 = build_rows(&d, &ctx2);
         assert!(rows2.len() > rows.len());
         assert!(rows2.iter().any(|r| r.depth == 1));
         // поиск по PID находит нужную группу
         let pid = std::process::id().to_string();
-        let ctx3 = BuildCtx { page: Page::Processes, search: &pid, expanded: &exp, sort: default_sort(Page::Processes), hide_system: false, conn_filter: ConnFilter::All };
+        let ctx3 = BuildCtx { page: Page::Processes, search: &pid, expanded: &exp, sort: default_sort(Page::Processes), hide_system: false, tree_view: false, conn_filter: ConnFilter::All };
         assert!(build_rows(&d, &ctx3).iter().any(|r| r.pids.contains(&std::process::id())));
     }
 
@@ -722,7 +922,7 @@ mod tests {
         d.refresh();
         let exp: HashSet<String> = HashSet::new();
         for query in [format!(":{port}"), format!("port:{port}"), port.to_string()] {
-            let rows = build_rows(&d, &BuildCtx { page: Page::Details, search: &query, expanded: &exp, sort: default_sort(Page::Details), hide_system: false, conn_filter: ConnFilter::All });
+            let rows = build_rows(&d, &BuildCtx { page: Page::Details, search: &query, expanded: &exp, sort: default_sort(Page::Details), hide_system: false, tree_view: false, conn_filter: ConnFilter::All });
             let mine = rows.iter().find(|r| r.pids == [std::process::id()]).unwrap_or_else(|| panic!("port query {query} should match current PID"));
             assert!(mine.tip.contains(&format!(":{port}")));
         }
@@ -737,7 +937,47 @@ mod tests {
         d.load_connections();
         let exp = HashSet::new();
         let q = format!(":{port}");
-        let rows = build_rows(&d, &BuildCtx { page: Page::Connections, search: &q, expanded: &exp, sort: default_sort(Page::Connections), hide_system: false, conn_filter: ConnFilter::Listening });
+        let rows = build_rows(&d, &BuildCtx { page: Page::Connections, search: &q, expanded: &exp, sort: default_sort(Page::Connections), hide_system: false, tree_view: false, conn_filter: ConnFilter::Listening });
         assert!(rows.iter().any(|r| r.pids == [std::process::id()] && r.cells[2] == "TCP"));
+    }
+
+    #[test]
+    fn process_tree_builds_parent_child_hierarchy_safely() {
+        let mut d = Data::new(crate::store::Settings::default());
+        d.procs = vec![
+            Proc { pid: 100, ppid: 0, birth_ticks: 1, name: "init.exe".into(), exe: None, cpu: 1.0, avg: 1.0, mem: 10 << 20, commit: 10 << 20, disk: 0.0, net: 0.0, gpu: 0.0, handles: 10, threads: 1, reasons: vec![], title: None, user: "u".into() },
+            Proc { pid: 200, ppid: 100, birth_ticks: 2, name: "child.exe".into(), exe: None, cpu: 2.0, avg: 2.0, mem: 20 << 20, commit: 20 << 20, disk: 0.0, net: 0.0, gpu: 0.0, handles: 20, threads: 2, reasons: vec![], title: None, user: "u".into() },
+            Proc { pid: 300, ppid: 200, birth_ticks: 3, name: "grand.exe".into(), exe: None, cpu: 3.0, avg: 3.0, mem: 30 << 20, commit: 30 << 20, disk: 0.0, net: 0.0, gpu: 0.0, handles: 30, threads: 3, reasons: vec![], title: None, user: "u".into() },
+            // Cycle guard test
+            Proc { pid: 400, ppid: 401, birth_ticks: 4, name: "cycA.exe".into(), exe: None, cpu: 0.5, avg: 0.5, mem: 5 << 20, commit: 5 << 20, disk: 0.0, net: 0.0, gpu: 0.0, handles: 5, threads: 1, reasons: vec![], title: None, user: "u".into() },
+            Proc { pid: 401, ppid: 400, birth_ticks: 5, name: "cycB.exe".into(), exe: None, cpu: 0.4, avg: 0.4, mem: 4 << 20, commit: 4 << 20, disk: 0.0, net: 0.0, gpu: 0.0, handles: 5, threads: 1, reasons: vec![], title: None, user: "u".into() },
+        ];
+        let exp = HashSet::new();
+        let rows = build_rows(&d, &BuildCtx { page: Page::Processes, search: "", expanded: &exp, sort: (2, true), hide_system: false, tree_view: true, conn_filter: ConnFilter::All });
+        assert_eq!(rows.len(), 5);
+        let r100 = rows.iter().position(|r| r.pids == [100]).unwrap();
+        let r200 = rows.iter().position(|r| r.pids == [200]).unwrap();
+        let r300 = rows.iter().position(|r| r.pids == [300]).unwrap();
+        assert_eq!(rows[r100].depth, 0);
+        assert_eq!(rows[r200].depth, 1);
+        assert_eq!(rows[r300].depth, 2);
+        assert!(r100 < r200 && r200 < r300);
+
+        // Collapse root hides descendants
+        let mut col = HashSet::new();
+        col.insert("t:100".to_string());
+        let rows_col = build_rows(&d, &BuildCtx { page: Page::Processes, search: "", expanded: &col, sort: (2, true), hide_system: false, tree_view: true, conn_filter: ConnFilter::All });
+        assert!(!rows_col.iter().any(|r| r.pids == [200] || r.pids == [300]));
+    }
+
+    #[test]
+    fn structured_search_filters_match_tokens() {
+        let mut d = Data::new(crate::store::Settings::default());
+        let p = Proc { pid: 777, ppid: 42, birth_ticks: 1, name: "worker.exe".into(), exe: None, cpu: 18.5, avg: 12.0, mem: 250 << 20, commit: 250 << 20, disk: 0.0, net: 0.0, gpu: 0.0, handles: 650, threads: 14, reasons: vec![], title: None, user: "Alice".into() };
+        d.efficiency.insert(777);
+        assert!(matches_proc_filter(&d, &p, "cpu>10 mem>200 handles>500 threads>10 user:alice state:eco worker"));
+        assert!(!matches_proc_filter(&d, &p, "cpu>25 worker"));
+        assert!(matches_proc_filter(&d, &p, "ppid:42 pid:777"));
+        assert!(!matches_proc_filter(&d, &p, "ppid:99"));
     }
 }

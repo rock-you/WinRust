@@ -17,6 +17,95 @@ const TRIM_SLACK: usize = 256;
 pub const MAX_FRAMES_5S: usize = 17_280; // 24 h @ 5 s
 pub const MAX_WATCH_POINTS: usize = 7_200; // 2 h @ 1 s
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum HistRange {
+    Min15,
+    #[default]
+    Hour1,
+    Hour6,
+    Hour24,
+}
+
+impl HistRange {
+    pub fn next(self) -> Self {
+        match self {
+            HistRange::Min15 => HistRange::Hour1,
+            HistRange::Hour1 => HistRange::Hour6,
+            HistRange::Hour6 => HistRange::Hour24,
+            HistRange::Hour24 => HistRange::Min15,
+        }
+    }
+
+    pub fn max_frames(self) -> usize {
+        match self {
+            HistRange::Min15 => 180,
+            HistRange::Hour1 => 720,
+            HistRange::Hour6 => 4_320,
+            HistRange::Hour24 => MAX_FRAMES_5S,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HistRange::Min15 => "15m",
+            HistRange::Hour1 => "1h",
+            HistRange::Hour6 => "6h",
+            HistRange::Hour24 => "24h",
+        }
+    }
+}
+
+/// Downsamples `frames` into at most `max_buckets` frames while preserving peak spikes in each bucket.
+pub fn downsample_frames(frames: &[&Frame5s], max_buckets: usize) -> Vec<Frame5s> {
+    let n = frames.len();
+    if n == 0 || max_buckets == 0 {
+        return Vec::new();
+    }
+    if n <= max_buckets {
+        return frames.iter().map(|f| (*f).clone()).collect();
+    }
+    let mut out = Vec::with_capacity(max_buckets);
+    for b in 0..max_buckets {
+        let lo = b * n / max_buckets;
+        let hi = ((b + 1) * n / max_buckets).max(lo + 1).min(n);
+        let slice = &frames[lo..hi];
+        let mut best = slice[0];
+        let mut cpu_x10 = 0u16;
+        let mut mem_x10 = 0u16;
+        let mut gpu_x10 = 0u16;
+        let mut disk_active_x10 = 0u16;
+        let mut disk_kbs = 0u32;
+        let mut net_kbs = 0u32;
+        for &f in slice {
+            cpu_x10 = cpu_x10.max(f.cpu_x10);
+            mem_x10 = mem_x10.max(f.mem_x10);
+            gpu_x10 = gpu_x10.max(f.gpu_x10);
+            disk_active_x10 = disk_active_x10.max(f.disk_active_x10);
+            disk_kbs = disk_kbs.max(f.disk_kbs);
+            net_kbs = net_kbs.max(f.net_kbs);
+            if f.cpu_x10 >= best.cpu_x10 {
+                best = f;
+            }
+        }
+        out.push(Frame5s {
+            ts: best.ts,
+            cpu_x10,
+            mem_x10,
+            gpu_x10,
+            disk_active_x10,
+            disk_kbs,
+            net_kbs,
+            top_cpu_x10: best.top_cpu_x10,
+            top_name: best.top_name.clone(),
+        });
+    }
+    out
+}
+
+pub fn peak_cpu_frame<'a>(frames: &'a [Frame5s]) -> Option<&'a Frame5s> {
+    frames.iter().max_by_key(|f| f.cpu_x10)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame5s {
     pub ts: u64,
@@ -421,5 +510,28 @@ mod tests {
 
         assert_eq!(w.points[2].pids, 1);
         assert!((w.points[2].cpu - 9.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn downsample_preserves_peaks() {
+        let frames: Vec<Frame5s> = (0..100u64)
+            .map(|i| Frame5s {
+                ts: 1000 + i * 5,
+                cpu_x10: if i == 47 { 945 } else { (i % 50) as u16 * 10 },
+                mem_x10: 500,
+                gpu_x10: 100,
+                disk_active_x10: 20,
+                disk_kbs: 10,
+                net_kbs: 5,
+                top_cpu_x10: if i == 47 { 780 } else { 50 },
+                top_name: if i == 47 { "spike.exe".into() } else { "idle.exe".into() },
+            })
+            .collect();
+        let refs: Vec<&Frame5s> = frames.iter().collect();
+        let down = downsample_frames(&refs, 20);
+        assert_eq!(down.len(), 20);
+        let peak = peak_cpu_frame(&down).unwrap();
+        assert_eq!(peak.cpu_x10, 945);
+        assert_eq!(peak.top_name, "spike.exe");
     }
 }

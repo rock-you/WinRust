@@ -140,6 +140,7 @@ impl App {
             let active = (*btn == Btn::Pause && ui.paused)
                 || (*btn == Btn::HideSys && d.cfg.hide_system)
                 || (*btn == Btn::PickWin && ui.picking_window)
+                || (*btn == Btn::TreeView && d.cfg.tree_view)
                 || (*btn == Btn::Panel && d.cfg.details_panel);
             let hov = enabled && ui.hit == Hit::Button(*btn);
             if active {
@@ -440,6 +441,20 @@ impl App {
                     draw_kv(&mut y, t!("Сеть", "Network", zh: "网络", tw: "網路"), &fmt_net_ru(pr.net, d.etw.is_some()));
                     draw_kv(&mut y, t!("Дескрипторы", "Handles", zh: "句柄数", tw: "控制代碼"), &group_thousands(pr.handles as u64));
                     draw_kv(&mut y, t!("Потоки", "Threads", zh: "线程数", tw: "執行緒"), &group_thousands(pr.threads as u64));
+                    if let Some(deep) = ui.inspect_cache.as_ref().filter(|c| c.pid == pr.pid && c.birth == pr.birth_ticks) {
+                        draw_kv(&mut y, t!("Целостность", "Integrity", zh: "完整性级别", tw: "完整性層級"), deep.security.integrity);
+                        draw_kv(&mut y, t!("Права админа", "Elevated", zh: "管理员提权", tw: "系統管理員權限"), deep.security.elevated.map_or("—", |e| if e { t!("Да", "Yes", zh: "是", tw: "是") } else { t!("Нет", "No", zh: "否", tw: "否") }));
+                        draw_kv(&mut y, t!("Архитектура", "Arch", zh: "架构", tw: "架構"), deep.security.arch);
+                        draw_kv(&mut y, t!("Сеанс", "Session", zh: "会话 ID", tw: "工作階段 ID"), &deep.security.session_id.map_or_else(|| "—".into(), |s| s.to_string()));
+                        if let Some(sha) = &deep.security.sha256 {
+                            let short = format!("{}…", &sha[..sha.len().min(16)]);
+                            draw_kv(&mut y, "SHA-256", &short);
+                        }
+                    } else {
+                        y += g.px(4.0);
+                        g.text(R::new(p.l + pad, y, p.r - pad, y + g.px(18.0)), t!("Откройте вкладку справа для токена/SHA-256", "Switch to Modules/Env/Files to load token & hash", zh: "切换到右侧标签可按需加载令牌与 SHA-256", tw: "切換至右側分頁可按需載入權杖與 SHA-256"), Font::Small, th.dim);
+                        y += g.px(20.0);
+                    }
                     let inner_w = p.w() - pad * 2;
                     if let Some(svcs) = d.svc_pids.get(&pr.pid)
                         && !svcs.is_empty()
@@ -513,8 +528,10 @@ impl App {
                     } else {
                         for m in &deep.modules {
                             let rh = g.px(20.0);
-                            g.text(R::new(p.l + pad, y, p.r - pad - g.px(64.0), y + rh), &m.name, Font::Small, th.text);
-                            g.text_right(R::new(p.r - pad - g.px(64.0), y, p.r - pad, y + rh), &format!("{} KB", m.size_kb), Font::Small, th.dim);
+                            if y + rh >= body.t && y <= body.b {
+                                g.text(R::new(p.l + pad, y, p.r - pad - g.px(64.0), y + rh), &m.name, Font::Small, th.text);
+                                g.text_right(R::new(p.r - pad - g.px(64.0), y, p.r - pad, y + rh), &format!("{} KB", m.size_kb), Font::Small, th.dim);
+                            }
                             y += rh;
                             if y > body.b {
                                 break;
@@ -535,8 +552,10 @@ impl App {
                     } else {
                         for t_ent in &deep.threads {
                             let rh = g.px(20.0);
-                            g.text(R::new(p.l + pad, y, p.r - pad - g.px(80.0), y + rh), &format!("TID {}", t_ent.tid), Font::Small, th.text);
-                            g.text_right(R::new(p.r - pad - g.px(80.0), y, p.r - pad, y + rh), &format!("Prio {}", t_ent.prio), Font::Small, th.dim);
+                            if y + rh >= body.t && y <= body.b {
+                                g.text(R::new(p.l + pad, y, p.r - pad - g.px(80.0), y + rh), &format!("TID {}", t_ent.tid), Font::Small, th.text);
+                                g.text_right(R::new(p.r - pad - g.px(80.0), y, p.r - pad, y + rh), &format!("Prio {}", t_ent.prio), Font::Small, th.dim);
+                            }
                             y += rh;
                             if y > body.b {
                                 break;
@@ -562,7 +581,56 @@ impl App {
                     } else {
                         for line in list {
                             let h = g.wrap_h(line, Font::Small, p.w() - pad * 2);
-                            g.text_wrapped(R::new(p.l + pad, y, p.r - pad, y + h), line, Font::Small, th.text);
+                            if y + h >= body.t && y <= body.b {
+                                g.text_wrapped(R::new(p.l + pad, y, p.r - pad, y + h), line, Font::Small, th.text);
+                            }
+                            y += h + g.px(4.0);
+                            if y > body.b {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            crate::inspector::InspectTab::Env => {
+                let Some(pr) = single else {
+                    g.text_wrapped(R::new(p.l + pad, y, p.r - pad, y + g.px(60.0)), t!("Разверните группу и выберите один процесс.", "Expand the group and select a single process.", zh: "请展开分组并选择单个进程。", tw: "請展開群組並選取單一處理程序。"), Font::Small, th.dim);
+                    g.unclip();
+                    return;
+                };
+                if let Some(deep) = ui.inspect_cache.as_ref().filter(|c| c.pid == pr.pid && c.birth == pr.birth_ticks) {
+                    if deep.env.is_empty() {
+                        g.text_wrapped(R::new(p.l + pad, y, p.r - pad, y + g.px(48.0)), t!("Среда недоступна (WoW64 / системный процесс / нет прав)", "Environment unavailable (WoW64 / protected / access denied)", zh: "无法读取环境变量（32位进程或权限不足）", tw: "無法讀取環境變數（32位元處理程序或權限不足）"), Font::Small, th.dim);
+                    } else {
+                        for (k, v) in &deep.env {
+                            let line = format!("{k} = {v}");
+                            let h = g.wrap_h(&line, Font::Small, p.w() - pad * 2);
+                            if y + h >= body.t && y <= body.b {
+                                g.text_wrapped(R::new(p.l + pad, y, p.r - pad, y + h), &line, Font::Small, th.text);
+                            }
+                            y += h + g.px(4.0);
+                            if y > body.b {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            crate::inspector::InspectTab::Files => {
+                let Some(pr) = single else {
+                    g.text_wrapped(R::new(p.l + pad, y, p.r - pad, y + g.px(60.0)), t!("Разверните группу и выберите один процесс.", "Expand the group and select a single process.", zh: "请展开分组并选择单个进程。", tw: "請展開群組並選取單一處理程序。"), Font::Small, th.dim);
+                    g.unclip();
+                    return;
+                };
+                if let Some(deep) = ui.inspect_cache.as_ref().filter(|c| c.pid == pr.pid && c.birth == pr.birth_ticks) {
+                    if deep.open_files.is_empty() {
+                        g.text(R::new(p.l + pad, y, p.r - pad, y + g.px(24.0)), t!("Открытых файлов не найдено", "No open disk files found", zh: "未发现打开的磁盘文件句柄", tw: "未發現開啟的磁碟檔案控制代碼"), Font::Small, th.dim);
+                    } else {
+                        for f in &deep.open_files {
+                            let h = g.wrap_h(f, Font::Small, p.w() - pad * 2);
+                            if y + h >= body.t && y <= body.b {
+                                g.text_wrapped(R::new(p.l + pad, y, p.r - pad, y + h), f, Font::Small, th.text);
+                            }
                             y += h + g.px(4.0);
                             if y > body.b {
                                 break;
@@ -597,8 +665,11 @@ impl App {
                     g.unclip();
                     return;
                 }
-                let start = d.frames5.len().saturating_sub(360);
-                let win: Vec<&crate::history::Frame5s> = d.frames5.iter().skip(start).collect();
+                let cap = ui.hist_range.max_frames();
+                let start = d.frames5.len().saturating_sub(cap);
+                let raw: Vec<&crate::history::Frame5s> = d.frames5.iter().skip(start).collect();
+                let buckets = (area.w() as usize / 2).clamp(120, 480);
+                let win = crate::history::downsample_frames(&raw, buckets);
                 let n = win.len();
                 let banner_h = g.px(36.0);
                 let banner = R::new(area.l, area.t, area.r, area.t + banner_h);
@@ -630,7 +701,7 @@ impl App {
                     })
                 });
                 let focus = hover_idx.unwrap_or(n - 1);
-                let fr = win[focus];
+                let fr = &win[focus];
                 let tstr = crate::history::fmt_local_hms(fr.ts);
                 let top_lbl = if fr.top_name.is_empty() {
                     "—".to_string()
@@ -653,8 +724,17 @@ impl App {
                 let c_cpu = series_color(0, th.dark);
                 let c_mem = series_color(2, th.dark);
                 let c_gpu = series_color(4, th.dark);
-                g.text(R::new(g1.l, g1.t - g.px(22.0), g1.r, g1.t), &tf!("ЦП / Память / GPU (окно: {} точек × 5с)", "CPU / Memory / GPU ({} × 5s frames)", zh: "CPU / 内存 / GPU（{} 个 5秒点）", tw: "CPU / 記憶體 / GPU（{} 個 5秒取樣）", n), Font::Small, th.dim);
-                g.text_right(R::new(g1.l, g1.t - g.px(22.0), g1.r, g1.t), "100%", Font::Small, th.dim);
+                let peak_txt = crate::history::peak_cpu_frame(&win).map_or_else(String::new, |pk| {
+                    let who = if pk.top_name.is_empty() { "CPU" } else { pk.top_name.as_str() };
+                    format!(" · Peak: {who} {:.1}% @ {}", pk.cpu_pct(), crate::history::fmt_local_hms(pk.ts))
+                });
+                let hdr1 = format!(
+                    "{}{}",
+                    tf!("ЦП / Память / GPU ({} · {} точек)", "CPU / Memory / GPU ({} · {} pts)", zh: "CPU / 内存 / GPU（{} · {} 点）", tw: "CPU / 記憶體 / GPU（{} · {} 點）", ui.hist_range.label(), raw.len()),
+                    peak_txt
+                );
+                g.text(R::new(g1.l, g1.t - g.px(22.0), g1.r - g.px(48.0), g1.t), &hdr1, Font::Small, th.dim);
+                g.text_right(R::new(g1.r - g.px(48.0), g1.t - g.px(22.0), g1.r, g1.t), "100%", Font::Small, th.dim);
                 draw_timeline_graph(g, g1, &[(&cpu, c_cpu), (&mem, c_mem), (&gpu, c_gpu)], 100.0);
 
                 let io_max = disk_k.iter().chain(net_k.iter()).copied().fold(128.0f32, f32::max) * 1.15;

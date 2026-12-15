@@ -55,7 +55,9 @@ pub enum Btn {
     Pause,
     HideSys,
     Panel,
+    TreeView,
     HistMode,
+    HistRange,
     WatchStop,
 }
 
@@ -147,6 +149,7 @@ pub struct Ui {
     pub inspect_cache: Option<crate::inspector::ProcDeep>,
     pub detail_scroll: f64,
     pub hist_mode: HistMode,
+    pub hist_range: crate::history::HistRange,
     pub hist_hover: Option<i32>,
 }
 
@@ -214,11 +217,19 @@ pub enum Act {
     TogglePause,
     ToggleHideSys,
     TogglePanel,
+    ToggleTree,
+    GoToParent,
     InspectProc,
     CopyInspect,
     HistMode,
+    HistRange,
     WatchProc,
     WatchStop,
+    IoPrio(u32),
+    DumpProc,
+    FileProps,
+    SvcRestart,
+    SvcStartType(sys::SvcStartType),
 }
 
 pub enum MI {
@@ -270,17 +281,21 @@ pub fn col_width(cfg: &store::Settings, page: Page, i: usize, default: f64) -> f
 fn page_buttons(ui: &Ui) -> Vec<(Btn, &'static str, char)> {
     let pause_glyph = if ui.paused { '\u{E768}' } else { '\u{E769}' };
     match ui.page {
-        Page::Processes => vec![(Btn::RunTask, t!("Запустить новую задачу", "Run new task", ja: "新しいタスクの実行", pt: "Executar nova tarefa", zh: "运行新任务", es: "Ejecutar nueva tarea", de: "Neuen Task ausführen", fr: "Exécuter une nouvelle tâche", tr: "Yeni görev çalıştır", tw: "執行新工作"), '\u{E710}'), (Btn::EndTask, t!("Снять задачу", "End task", ja: "タスクの終了", pt: "Finalizar tarefa", zh: "结束任务", es: "Finalizar tarea", de: "Task beenden", fr: "Terminer la tâche", tr: "Görevi sonlandır", tw: "結束工作"), '\u{E711}'), (Btn::Efficiency, t!("Режим эффективности", "Efficiency mode", ja: "効率モード", pt: "Modo de eficiência", zh: "能效模式", es: "Modo de eficiencia", de: "Effizienzmodus", fr: "Mode d’efficacité", tr: "Verimlilik modu", tw: "效率模式"), '\u{E945}'), (Btn::PickWin, "", '\u{E81D}'), (Btn::Pause, "", pause_glyph), (Btn::HideSys, "", '\u{E71C}'), (Btn::Panel, "", '\u{E8A0}'), (Btn::More, "", '\u{E712}')],
+        Page::Processes => vec![(Btn::RunTask, t!("Запустить новую задачу", "Run new task", ja: "新しいタスクの実行", pt: "Executar nova tarefa", zh: "运行新任务", es: "Ejecutar nueva tarea", de: "Neuen Task ausführen", fr: "Exécuter une nouvelle tâche", tr: "Yeni görev çalıştır", tw: "執行新工作"), '\u{E710}'), (Btn::EndTask, t!("Снять задачу", "End task", ja: "タスクの終了", pt: "Finalizar tarefa", zh: "结束任务", es: "Finalizar tarea", de: "Task beenden", fr: "Terminer la tâche", tr: "Görevi sonlandır", tw: "結束工作"), '\u{E711}'), (Btn::Efficiency, t!("Режим эффективности", "Efficiency mode", ja: "効率モード", pt: "Modo de eficiência", zh: "能效模式", es: "Modo de eficiencia", de: "Effizienzmodus", fr: "Mode d’efficacité", tr: "Verimlilik modu", tw: "效率模式"), '\u{E945}'), (Btn::PickWin, "", '\u{E81D}'), (Btn::Pause, "", pause_glyph), (Btn::HideSys, "", '\u{E71C}'), (Btn::TreeView, "", '\u{E8FD}'), (Btn::Panel, "", '\u{E8A0}'), (Btn::More, "", '\u{E712}')],
         Page::Users => vec![(Btn::EndTask, t!("Снять задачу", "End task", ja: "タスクの終了", pt: "Finalizar tarefa", zh: "结束任务", es: "Finalizar tarea", de: "Task beenden", fr: "Terminer la tâche", tr: "Görevi sonlandır", tw: "結束工作"), '\u{E711}'), (Btn::More, "", '\u{E712}')],
         Page::Details => vec![(Btn::RunTask, t!("Запустить новую задачу", "Run new task", ja: "新しいタスクの実行", pt: "Executar nova tarefa", zh: "运行新任务", es: "Ejecutar nueva tarea", de: "Neuen Task ausführen", fr: "Exécuter une nouvelle tâche", tr: "Yeni görev çalıştır", tw: "執行新工作"), '\u{E710}'), (Btn::EndTask, t!("Снять задачу", "End task", ja: "タスクの終了", pt: "Finalizar tarefa", zh: "结束任务", es: "Finalizar tarea", de: "Task beenden", fr: "Terminer la tâche", tr: "Görevi sonlandır", tw: "結束工作"), '\u{E711}'), (Btn::PickWin, "", '\u{E81D}'), (Btn::Pause, "", pause_glyph), (Btn::HideSys, "", '\u{E71C}'), (Btn::Panel, "", '\u{E8A0}'), (Btn::More, "", '\u{E712}')],
         Page::Services => vec![(Btn::SvcStart, t!("Запустить", "Start", ja: "開始", pt: "Iniciar", zh: "启动", es: "Iniciar", de: "Starten", fr: "Démarrer", tr: "Başlat", tw: "啟動"), '\u{E768}'), (Btn::SvcStop, t!("Остановить", "Stop", ja: "停止", pt: "Parar", zh: "停止", es: "Detener", de: "Beenden", fr: "Arrêter", tr: "Durdur", tw: "停止"), '\u{E71A}'), (Btn::More, "", '\u{E712}')],
         Page::Startup => vec![(Btn::StartEnable, t!("Включить", "Enable", ja: "有効にする", pt: "Ativar", zh: "启用", es: "Habilitar", de: "Aktivieren", fr: "Activer", tr: "Etkinleştir", tw: "啟用"), '\u{E73E}'), (Btn::StartDisable, t!("Отключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用", es: "Deshabilitar", de: "Deaktivieren", fr: "Désactiver", tr: "Devre dışı bırak", tw: "停用"), '\u{E711}'), (Btn::More, "", '\u{E712}')],
         Page::Rules => vec![(Btn::RuleDelete, t!("Удалить правило", "Delete rule", ja: "ルールを削除", pt: "Excluir regra", zh: "删除规则", es: "Eliminar regla", de: "Regel löschen", fr: "Supprimer la règle", tr: "Kuralı sil", tw: "刪除規則"), '\u{E74D}'), (Btn::More, "", '\u{E712}')],
-        Page::History => vec![
-            (Btn::HistMode, ui.hist_mode.label(), '\u{E9D2}'),
-            (Btn::WatchStop, t!("Остановить", "Stop watch", zh: "停止追踪", tw: "停止追蹤"), '\u{E71A}'),
-            (Btn::More, "", '\u{E712}'),
-        ],
+        Page::History => {
+            let mut v = vec![(Btn::HistMode, ui.hist_mode.label(), '\u{E9D2}')];
+            if ui.hist_mode == HistMode::Timeline {
+                v.push((Btn::HistRange, ui.hist_range.label(), '\u{E823}'));
+            }
+            v.push((Btn::WatchStop, t!("Остановить", "Stop watch", zh: "停止追踪", tw: "停止追蹤"), '\u{E71A}'));
+            v.push((Btn::More, "", '\u{E712}'));
+            v
+        }
         Page::Boost => vec![(Btn::BoostOn, t!("Включить", "Enable", ja: "有効にする", pt: "Ativar", zh: "启用", es: "Habilitar", de: "Aktivieren", fr: "Activer", tr: "Etkinleştir", tw: "啟用"), '\u{E73E}'), (Btn::BoostOff, t!("Выключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用", es: "Deshabilitar", de: "Deaktivieren", fr: "Désactiver", tr: "Devre dışı bırak", tw: "停用"), '\u{E711}')],
         Page::Connections => vec![(Btn::ConnFilter, ui.conn_filter.label(), '\u{E71C}'), (Btn::ConnClose, t!("Разорвать", "Disconnect", ja: "切断", pt: "Desconectar", zh: "断开连接", tw: "中斷連線"), '\u{E711}'), (Btn::Pause, "", pause_glyph), (Btn::HideSys, "", '\u{E71C}'), (Btn::More, "", '\u{E712}')],
         _ => vec![],
@@ -344,7 +359,8 @@ impl App {
             run_browse: R::new(0, 0, 0, 0),
         };
         let show_panel = d.cfg.details_panel && matches!(ui.page, Page::Processes | Page::Details) && body.w() >= px(900.0);
-        let table_r = if show_panel { body.r - px(310.0) } else { body.r };
+        let panel_w = px(if body.w() >= px(960.0) { 340.0 } else { 310.0 });
+        let table_r = if show_panel { body.r - panel_w } else { body.r };
         if ui.has_table() {
             let cols = columns(ui.page);
             let hh = px(if ui.page == Page::Processes { 56.0 } else { 36.0 });
@@ -665,7 +681,8 @@ impl App {
     pub fn btn_enabled(&self, ui: &Ui, d: &Data, b: Btn) -> bool {
         let has_sel = ui.sel.is_some() || !ui.multi_sel.is_empty();
         match b {
-            Btn::RunTask | Btn::More | Btn::ConnFilter | Btn::PickWin | Btn::Pause | Btn::HideSys | Btn::Panel | Btn::HistMode => true,
+            Btn::RunTask | Btn::More | Btn::ConnFilter | Btn::PickWin | Btn::Pause | Btn::HideSys | Btn::Panel | Btn::TreeView | Btn::HistMode => true,
+            Btn::HistRange => ui.hist_mode == HistMode::Timeline,
             Btn::WatchStop => d.watch.is_some(),
             Btn::ConnClose => ui
                 .sel
@@ -749,6 +766,7 @@ impl App {
                 Btn::PickWin => Some(t!("Найти процесс по окну (перетащите или нажмите на окно)", "Find process by window (drag or click onto a window)", zh: "拾取屏幕窗口以定位进程", tw: "選取螢幕視窗以定位處理程序")),
                 Btn::Pause => Some(t!("Пауза обновления списка (Ctrl+P / Pause)", "Pause list refresh (Ctrl+P / Pause)", zh: "暂停刷新列表（Ctrl+P / Pause）", tw: "暫停重新整理清單（Ctrl+P / Pause）")),
                 Btn::HideSys => Some(t!("Скрыть системные процессы", "Hide system processes", zh: "隐藏系统进程", tw: "隱藏系統處理程序")),
+                Btn::TreeView => Some(t!("Дерево процессов", "Process tree", zh: "进程树视图", tw: "處理程序樹狀檢視")),
                 Btn::Panel => Some(t!("Панель сведений", "Details panel", zh: "详情面板", tw: "詳細資料面板")),
                 Btn::More => Some(t!("Дополнительные действия", "More actions", zh: "更多操作", tw: "更多動作")),
                 _ => None,
@@ -1050,10 +1068,16 @@ impl App {
             VK_HOME => Some(0),
             VK_END => Some(n - 1),
             VK_RIGHT | VK_LEFT => {
-                let key = self.ui.borrow().sel.clone();
-                if let Some(k) = key {
+                let target = {
+                    let ui = self.ui.borrow();
+                    ui.sel
+                        .as_ref()
+                        .and_then(|k| ui.rows.iter().find(|r| &r.key == k))
+                        .filter(|r| r.expandable)
+                        .map(|r| (r.key.clone(), r.expanded))
+                };
+                if let Some((k, open)) = target {
                     let want_open = vk as i32 == VK_RIGHT;
-                    let open = self.ui.borrow().expanded.contains(&k);
                     if want_open != open && matches!(page, Page::Processes | Page::Users) {
                         self.toggle_expand(&k);
                     }
@@ -1133,7 +1157,7 @@ impl App {
             return;
         }
         let rows = {
-            let ctx = BuildCtx { page: ui.page, search: &ui.search, expanded: &ui.expanded, sort: ui.sort_of(ui.page), hide_system: d.cfg.hide_system, conn_filter: ui.conn_filter };
+            let ctx = BuildCtx { page: ui.page, search: &ui.search, expanded: &ui.expanded, sort: ui.sort_of(ui.page), hide_system: d.cfg.hide_system, tree_view: d.cfg.tree_view, conn_filter: ui.conn_filter };
             build_rows(&d, &ctx)
         };
         ui.multi_sel.retain(|k| rows.iter().any(|r| &r.key == k));
@@ -1181,6 +1205,7 @@ impl App {
         }
         let mut notes = self.data.borrow_mut().refresh();
         notes.extend(crate::boost::take_done()); // фоновые действия страницы «Ускорение»
+        notes.extend(sys::take_async_notes());
         if !notes.is_empty() {
             let msg = notes.join("; ");
             self.toast(&msg);
@@ -1256,19 +1281,46 @@ impl App {
             self.save_settings();
             self.rebuild();
         }
-        // For grouped Processes view, expand the group owning `pid` if needed.
+        // For Processes view, reveal `pid`: in tree view remove ancestor collapse keys; in group view expand its group.
         if target_page == Page::Processes {
-            let group_to_expand = {
-                let d = self.data.borrow();
-                d.procs.iter().find(|p| p.pid == pid).map(|p| group_key(&p.name))
-            };
-            if let Some(gk) = group_to_expand {
-                let ui = self.ui.borrow();
-                let already_visible = ui.rows.iter().any(|r| r.pids == [pid]);
-                drop(ui);
-                if !already_visible {
-                    self.ui.borrow_mut().expanded.insert(gk);
+            let tree = self.data.borrow().cfg.tree_view;
+            if tree {
+                let ancestors: Vec<String> = {
+                    let d = self.data.borrow();
+                    let by_pid: HashMap<u32, u32> = d.procs.iter().map(|p| (p.pid, p.ppid)).collect();
+                    let mut keys = Vec::new();
+                    let mut cur = Some(pid);
+                    for _ in 0..32 {
+                        let Some(id) = cur else { break };
+                        keys.push(format!("t:{id}"));
+                        cur = by_pid.get(&id).copied().filter(|&pp| pp > 0 && pp != id);
+                    }
+                    keys
+                };
+                let changed = {
+                    let mut ui = self.ui.borrow_mut();
+                    let before = ui.expanded.len();
+                    for k in ancestors {
+                        ui.expanded.remove(&k);
+                    }
+                    ui.expanded.len() != before
+                };
+                if changed {
                     self.rebuild();
+                }
+            } else {
+                let group_to_expand = {
+                    let d = self.data.borrow();
+                    d.procs.iter().find(|p| p.pid == pid).map(|p| group_key(&p.name))
+                };
+                if let Some(gk) = group_to_expand {
+                    let ui = self.ui.borrow();
+                    let already_visible = ui.rows.iter().any(|r| r.pids == [pid]);
+                    drop(ui);
+                    if !already_visible {
+                        self.ui.borrow_mut().expanded.insert(gk);
+                        self.rebuild();
+                    }
                 }
             }
         }
@@ -1311,11 +1363,22 @@ impl App {
             return;
         }
         let Some(pid) = self.selected_single_pid() else { return };
-        let birth = self.data.borrow().birth_of(pid).unwrap_or(0);
-        if self.ui.borrow().inspect_cache.as_ref().is_some_and(|c| c.pid == pid && c.birth == birth) {
-            return;
+        let (birth, exe) = {
+            let d = self.data.borrow();
+            d.procs
+                .iter()
+                .find(|p| p.pid == pid)
+                .map_or((0, None), |p| (p.birth_ticks, p.exe.clone()))
+        };
+        let have = self.ui.borrow().inspect_cache.as_ref().is_some_and(|c| c.pid == pid && c.birth == birth);
+        let mut deep = if have {
+            self.ui.borrow_mut().inspect_cache.take().unwrap()
+        } else {
+            crate::inspector::inspect_process_with_exe(pid, birth, exe.as_deref())
+        };
+        if tab == crate::inspector::InspectTab::Files && !deep.open_files_loaded {
+            crate::inspector::load_open_files(&mut deep);
         }
-        let deep = crate::inspector::inspect_process(pid, birth);
         self.ui.borrow_mut().inspect_cache = Some(deep);
     }
 
@@ -1421,8 +1484,10 @@ impl App {
             Btn::PickWin => self.do_act(Act::PickWin),
             Btn::Pause => self.do_act(Act::TogglePause),
             Btn::HideSys => self.do_act(Act::ToggleHideSys),
+            Btn::TreeView => self.do_act(Act::ToggleTree),
             Btn::Panel => self.do_act(Act::TogglePanel),
             Btn::HistMode => self.do_act(Act::HistMode),
+            Btn::HistRange => self.do_act(Act::HistRange),
             Btn::WatchStop => self.do_act(Act::WatchStop),
             Btn::More => {
                 let items = self.more_menu();
@@ -1470,6 +1535,7 @@ impl App {
                         v.push(MI::Sep);
                     }
                 v.push(MI::Item(t!("Инспектор процесса", "Process inspector", zh: "进程深度检视", tw: "處理程序深度檢視"), Act::InspectProc));
+                v.push(MI::Item(t!("Перейти к родителю", "Go to parent", zh: "转到父进程", tw: "前往父處理程序"), Act::GoToParent));
                 v.push(MI::Item(t!("Отслеживать процесс", "Watch process", zh: "追踪此进程", tw: "追蹤此處理程序"), Act::WatchProc));
                 v.push(MI::Sep);
                 v.extend([
@@ -1481,6 +1547,7 @@ impl App {
                     MI::Item(t!("Возобновить", "Resume", ja: "再開", pt: "Retomar", zh: "继续", es: "Reanudar", de: "Fortsetzen", fr: "Reprendre", tr: "Devam ettir", tw: "繼續"), Act::Suspend(false)),
                     MI::Sep,
                     MI::Sub(t!("Приоритет", "Priority", ja: "優先度", pt: "Prioridade", zh: "优先级", es: "Prioridad", de: "Priorität", fr: "Priorité", tr: "Öncelik", tw: "優先順序"), sys::PRIORITIES.iter().map(|p| MI::Item(p.0, Act::Prio(p.1))).collect()),
+                    MI::Sub(t!("Приоритет ввода-вывода", "I/O priority", zh: "I/O 优先级", tw: "I/O 優先順序"), sys::IO_PRIORITIES.iter().map(|p| MI::Item(p.0, Act::IoPrio(p.1))).collect()),
                     MI::Sub(t!("Ядра процессора", "CPU cores", ja: "CPU コア", pt: "Núcleos da CPU", zh: "CPU 核心", es: "Núcleos de CPU", de: "CPU-Kerne", fr: "Cœurs du processeur", tr: "CPU çekirdekleri", tw: "CPU 核心"), vec![MI::Item(t!("Все ядра", "All cores", ja: "すべてのコア", pt: "Todos os núcleos", zh: "所有核心", es: "Todos los núcleos", de: "Alle Kerne", fr: "Tous les cœurs", tr: "Tüm çekirdekler", tw: "所有核心"), Act::Affinity(false)), MI::Item(t!("Только половина ядер", "Half of the cores only", ja: "コアの半分のみ", pt: "Apenas metade dos núcleos", zh: "仅一半核心", es: "Solo la mitad de los núcleos", de: "Nur die Hälfte der Kerne", fr: "La moitié des cœurs uniquement", tr: "Çekirdeklerin yalnızca yarısı", tw: "僅使用一半核心"), Act::Affinity(true))]),
                     MI::Sep,
                     MI::Sub(t!("Окно", "Window", ja: "ウィンドウ", pt: "Janela", zh: "窗口", es: "Ventana", de: "Fenster", fr: "Fenêtre", tr: "Pencere", tw: "視窗"), vec![
@@ -1493,6 +1560,8 @@ impl App {
                     ]),
                     MI::Sep,
                     MI::Item(t!("Открыть расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置", es: "Abrir ubicación del archivo", de: "Dateispeicherort öffnen", fr: "Ouvrir l’emplacement du fichier", tr: "Dosya konumunu aç", tw: "開啟檔案位置"), Act::OpenDir),
+                    MI::Item(t!("Свойства файла", "File properties", zh: "文件属性", tw: "檔案內容"), Act::FileProps),
+                    MI::Item(t!("Создать дамп памяти (.dmp)", "Create memory dump (.dmp)", zh: "创建内存转储 (.dmp)", tw: "建立記憶體傾印 (.dmp)"), Act::DumpProc),
                     MI::Item(t!("Копировать командную строку", "Copy command line", ja: "コマンド ラインをコピー", pt: "Copiar linha de comando", zh: "复制命令行", es: "Copiar línea de comandos", de: "Befehlszeile kopieren", fr: "Copier la ligne de commande", tr: "Komut satırını kopyala", tw: "複製命令列"), Act::CopyCmd),
                     MI::Sep,
                     MI::Sub(t!("Автоправила", "Auto rules", zh: "自动规则", tw: "自動規則"), vec![
@@ -1506,7 +1575,19 @@ impl App {
                 ]);
                 v
             }
-            Page::Services => vec![MI::Item(t!("Запустить службу", "Start service", ja: "サービスを開始", pt: "Iniciar serviço", zh: "启动服务", es: "Iniciar servicio", de: "Dienst starten", fr: "Démarrer le service", tr: "Hizmeti başlat", tw: "啟動服務"), Act::SvcStart), MI::Item(t!("Остановить службу", "Stop service", ja: "サービスを停止", pt: "Parar serviço", zh: "停止服务", es: "Detener servicio", de: "Dienst beenden", fr: "Arrêter le service", tr: "Hizmeti durdur", tw: "停止服務"), Act::SvcStop)],
+            Page::Services => vec![
+                MI::Item(t!("Запустить службу", "Start service", ja: "サービスを開始", pt: "Iniciar serviço", zh: "启动服务", es: "Iniciar servicio", de: "Dienst starten", fr: "Démarrer le service", tr: "Hizmeti başlat", tw: "啟動服務"), Act::SvcStart),
+                MI::Item(t!("Остановить службу", "Stop service", ja: "サービスを停止", pt: "Parar serviço", zh: "停止服务", es: "Detener servicio", de: "Dienst beenden", fr: "Arrêter le service", tr: "Hizmeti durdur", tw: "停止服務"), Act::SvcStop),
+                MI::Item(t!("Перезапустить службу", "Restart service", zh: "重启服务", tw: "重新啟動服務"), Act::SvcRestart),
+                MI::Sep,
+                MI::Item(t!("Перейти к процессу", "Go to process", ja: "プロセスへ移動", pt: "Ir para o processo", zh: "转到进程", tw: "前往處理程序"), Act::GoToProc),
+                MI::Sub(t!("Тип запуска", "Startup type", zh: "启动类型", tw: "啟動類型"), vec![
+                    MI::Item(sys::SvcStartType::Auto.label(), Act::SvcStartType(sys::SvcStartType::Auto)),
+                    MI::Item(sys::SvcStartType::Manual.label(), Act::SvcStartType(sys::SvcStartType::Manual)),
+                    MI::Item(sys::SvcStartType::Disabled.label(), Act::SvcStartType(sys::SvcStartType::Disabled)),
+                ]),
+                MI::Item(t!("Открыть расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置", es: "Abrir ubicación del archivo", de: "Dateispeicherort öffnen", fr: "Ouvrir l’emplacement du fichier", tr: "Dosya konumunu aç", tw: "開啟檔案位置"), Act::OpenDir),
+            ],
             Page::Startup => vec![MI::Item(t!("Включить", "Enable", ja: "有効にする", pt: "Ativar", zh: "启用", es: "Habilitar", de: "Aktivieren", fr: "Activer", tr: "Etkinleştir", tw: "啟用"), Act::StartEnable), MI::Item(t!("Отключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用", es: "Deshabilitar", de: "Deaktivieren", fr: "Désactiver", tr: "Devre dışı bırak", tw: "停用"), Act::StartDisable), MI::Sep, MI::Item(t!("Открыть расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置", es: "Abrir ubicación del archivo", de: "Dateispeicherort öffnen", fr: "Ouvrir l’emplacement du fichier", tr: "Dosya konumunu aç", tw: "開啟檔案位置"), Act::OpenDir)],
             Page::Rules => vec![MI::Item(t!("Удалить правило", "Delete rule", ja: "ルールを削除", pt: "Excluir regra", zh: "删除规则", es: "Eliminar regla", de: "Regel löschen", fr: "Supprimer la règle", tr: "Kuralı sil", tw: "刪除規則"), Act::RuleDelete)],
             Page::Boost => vec![MI::Item(t!("Включить", "Enable", ja: "有効にする", pt: "Ativar", zh: "启用", es: "Habilitar", de: "Aktivieren", fr: "Activer", tr: "Etkinleştir", tw: "啟用"), Act::BoostOn), MI::Item(t!("Выключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用", es: "Deshabilitar", de: "Deaktivieren", fr: "Désactiver", tr: "Devre dışı bırak", tw: "停用"), Act::BoostOff)],
@@ -1531,6 +1612,7 @@ impl App {
             MI::Sep,
             MI::Check(t!("Пауза обновления", "Pause refresh", zh: "暂停刷新", tw: "暫停重新整理"), Act::TogglePause, paused),
             MI::Check(t!("Скрывать системные процессы", "Hide system processes", zh: "隐藏系统进程", tw: "隱藏系統處理程序"), Act::ToggleHideSys, d.cfg.hide_system),
+            MI::Check(t!("Дерево процессов", "Process tree", zh: "进程树视图", tw: "處理程序樹狀檢視"), Act::ToggleTree, d.cfg.tree_view),
             MI::Check(t!("Панель сведений", "Details panel", zh: "详情面板", tw: "詳細資料面板"), Act::TogglePanel, d.cfg.details_panel),
             MI::Sep,
             MI::Sub(t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题", es: "Tema", de: "Design", fr: "Thème", tr: "Tema", tw: "佈景主題", ko: "테마"), vec![MI::Check(t!("Светлая", "Light", ja: "ライト", pt: "Claro", zh: "浅色", es: "Claro", de: "Hell", fr: "Clair", tr: "Açık", tw: "淺色"), Act::SetTheme(0), d.cfg.theme == 0), MI::Check(t!("Тёмная", "Dark", ja: "ダーク", pt: "Escuro", zh: "深色", es: "Oscuro", de: "Dunkel", fr: "Sombre", tr: "Koyu", tw: "深色"), Act::SetTheme(1), d.cfg.theme == 1), MI::Check(t!("Системная", "System", ja: "システム", pt: "Sistema", zh: "系统", es: "Sistema", fr: "Système", tr: "Sistem", tw: "系統"), Act::SetTheme(2), d.cfg.theme == 2)]),
@@ -1714,6 +1796,41 @@ impl App {
                 self.invalidate();
                 return;
             }
+            Act::ToggleTree => {
+                let on = {
+                    let mut d = self.data.borrow_mut();
+                    d.cfg.tree_view = !d.cfg.tree_view;
+                    d.cfg.tree_view
+                };
+                self.ui.borrow_mut().expanded.clear();
+                self.save_settings();
+                self.rebuild();
+                self.toast(if on {
+                    t!("Включено дерево процессов", "Process tree view enabled", zh: "已切换为进程树视图", tw: "已切換為處理程序樹狀檢視")
+                } else {
+                    t!("Включена группировка процессов", "Grouped process view enabled", zh: "已切换为分组视图", tw: "已切換為群組檢視")
+                });
+                self.invalidate();
+                return;
+            }
+            Act::GoToParent => {
+                let rows = self.ui.borrow().selected_rows();
+                let ppid = {
+                    let d = self.data.borrow();
+                    rows.first()
+                        .and_then(|r| r.pids.first())
+                        .and_then(|&pid| d.procs.iter().find(|p| p.pid == pid))
+                        .map(|p| p.ppid)
+                        .filter(|&pp| pp > 0)
+                        .filter(|&pp| d.procs.iter().any(|p| p.pid == pp))
+                };
+                if let Some(pp) = ppid {
+                    self.jump_to_pid(pp);
+                } else {
+                    self.toast(t!("Родительский процесс уже завершился или недоступен", "Parent process has exited or is unavailable", zh: "父进程已退出或不可达", tw: "父處理程序已結束或無法取得"));
+                }
+                return;
+            }
             Act::InspectProc => {
                 self.data.borrow_mut().cfg.details_panel = true;
                 {
@@ -1747,6 +1864,15 @@ impl App {
                     self.rebuild();
                 } else {
                     self.data.borrow_mut().load_history();
+                }
+                self.invalidate();
+                return;
+            }
+            Act::HistRange => {
+                {
+                    let mut ui = self.ui.borrow_mut();
+                    ui.hist_range = ui.hist_range.next();
+                    ui.hist_hover = None;
                 }
                 self.invalidate();
                 return;
@@ -1924,6 +2050,25 @@ impl App {
                 self.toast(&tf!("Завершено {ok} из {} (с потомками)", "Ended {ok} of {} (with children)", ja: "{} 件中 {ok} 件を終了しました (子プロセス含む)", pt: "Finalizados {ok} de {} (com os filhos)", zh: "已结束 {ok} 个，共 {} 个（含子进程）", es: "Finalizados {ok} de {} (con sus hijos)", de: "{ok} von {} beendet (mit untergeordneten Prozessen)", fr: "{ok} sur {} terminés (avec les enfants)", tr: "{ok} / {} işlem sonlandırıldı (alt işlemleriyle)", tw: "已結束 {ok}/{} 個（含子處理程序）", all.len()));
             }
             Act::Prio(c) => report(t!("Приоритет", "Priority", ja: "優先度", pt: "Prioridade", zh: "优先级", es: "Prioridad", de: "Priorität", fr: "Priorité", tr: "Öncelik", tw: "優先順序"), pids.iter().filter(|&&p| sys::set_priority_verified(p, birth_of(p), c)).count()),
+            Act::IoPrio(p) => report(t!("Приоритет ввода-вывода", "I/O priority", zh: "I/O 优先级", tw: "I/O 優先順序"), pids.iter().filter(|&&pid| sys::set_io_priority_verified(pid, birth_of(pid), p)).count()),
+            Act::DumpProc => {
+                let pid = pids[0];
+                let name = {
+                    let d = self.data.borrow();
+                    d.procs.iter().find(|p| p.pid == pid).map_or_else(|| format!("pid_{pid}"), |p| p.name.clone())
+                };
+                sys::start_minidump_async(pid, birth_of(pid), name);
+                self.toast(t!("Создание дампа памяти…", "Creating memory dump…", zh: "正在创建内存转储…", tw: "正在建立記憶體傾印…"));
+            }
+            Act::FileProps => {
+                let d = self.data.borrow();
+                let path = pids.iter().find_map(|&p| d.procs.iter().find(|x| x.pid == p).and_then(|x| x.exe.clone()));
+                drop(d);
+                match path {
+                    Some(p) if sys::open_file_properties(&p) => {}
+                    _ => self.toast(t!("Свойства файла недоступны", "File properties unavailable", zh: "无法打开文件属性", tw: "無法開啟檔案內容")),
+                }
+            }
             Act::Suspend(on) => {
                 let ok: Vec<u32> = pids.iter().copied().filter(|&p| sys::suspend_verified(p, birth_of(p), on)).collect();
                 {
@@ -2008,17 +2153,45 @@ impl App {
     }
 
     fn act_service(&self, row: &Row, act: Act) {
-        let start = match act {
-            Act::SvcStart => true,
-            Act::SvcStop => false,
-            _ => return,
-        };
         let n = row.aux.clone();
-        self.toast(&match sys::service_ctl(&n, start) {
-            Ok(()) => tf!("Служба {n}: команда отправлена", "Service {n}: command sent", ja: "サービス {n}: コマンドを送信しました", pt: "Serviço {n}: comando enviado", zh: "服务 {n}：命令已发送", es: "Servicio {n}: orden enviada", de: "Dienst {n}: Befehl gesendet", fr: "Service {n} : commande envoyée", tr: "Hizmet {n}: komut gönderildi", tw: "服務 {n}：已傳送命令"),
-            Err(5) => tf!("Служба {n}: отказано в доступе — запустите от администратора", "Service {n}: access denied - run as administrator", ja: "サービス {n}: アクセスが拒否されました。管理者として実行してください", pt: "Serviço {n}: acesso negado - execute como administrador", zh: "服务 {n}：拒绝访问——请以管理员身份运行", es: "Servicio {n}: acceso denegado; ejecuta como administrador", de: "Dienst {n}: Zugriff verweigert - als Administrator ausführen", fr: "Service {n} : accès refusé — exécutez en tant qu’administrateur", tr: "Hizmet {n}: erişim reddedildi; yönetici olarak aç", tw: "服務 {n}：存取被拒——請以系統管理員身分執行"),
-            Err(e) => tf!("Служба {n}: ошибка Win32 {e}", "Service {n}: Win32 error {e}", ja: "サービス {n}: Win32 エラー {e}", pt: "Serviço {n}: erro Win32 {e}", zh: "服务 {n}：Win32 错误 {e}", es: "Servicio {n}: error de Win32 {e}", de: "Dienst {n}: Win32-Fehler {e}", fr: "Service {n} : erreur Win32 {e}", tr: "Hizmet {n}: Win32 hatası {e}", tw: "服務 {n}：Win32 錯誤 {e}"),
-        });
+        match act {
+            Act::SvcStart | Act::SvcStop => {
+                let start = act == Act::SvcStart;
+                self.toast(&match sys::service_ctl(&n, start) {
+                    Ok(()) => tf!("Служба {n}: команда отправлена", "Service {n}: command sent", ja: "サービス {n}: コマンドを送信しました", pt: "Serviço {n}: comando enviado", zh: "服务 {n}：命令已发送", es: "Servicio {n}: orden enviada", de: "Dienst {n}: Befehl gesendet", fr: "Service {n} : commande envoyée", tr: "Hizmet {n}: komut gönderildi", tw: "服務 {n}：已傳送命令"),
+                    Err(5) => tf!("Служба {n}: отказано в доступе — запустите от администратора", "Service {n}: access denied - run as administrator", ja: "サービス {n}: アクセスが拒否されました。管理者として実行してください", pt: "Serviço {n}: acesso negado - execute como administrador", zh: "服务 {n}：拒绝访问——请以管理员身份运行", es: "Servicio {n}: acceso denegado; ejecuta como administrador", de: "Dienst {n}: Zugriff verweigert - als Administrator ausführen", fr: "Service {n} : accès refusé — exécutez en tant qu’administrateur", tr: "Hizmet {n}: erişim reddedildi; yönetici olarak aç", tw: "服務 {n}：存取被拒——請以系統管理員身分執行"),
+                    Err(e) => tf!("Служба {n}: ошибка Win32 {e}", "Service {n}: Win32 error {e}", ja: "サービス {n}: Win32 エラー {e}", pt: "Serviço {n}: erro Win32 {e}", zh: "服务 {n}：Win32 错误 {e}", es: "Servicio {n}: error de Win32 {e}", de: "Dienst {n}: Win32-Fehler {e}", fr: "Service {n} : erreur Win32 {e}", tr: "Hizmet {n}: Win32 hatası {e}", tw: "服務 {n}：Win32 錯誤 {e}"),
+                });
+            }
+            Act::SvcRestart => {
+                sys::start_service_restart_async(n.clone());
+                self.toast(&tf!("Служба {n}: перезапуск…", "Service {n}: restarting…", zh: "服务 {n}：正在重启…", tw: "服務 {n}：正在重新啟動…"));
+            }
+            Act::GoToProc => {
+                if let Some(&pid) = row.pids.first()
+                    && pid > 0
+                {
+                    self.jump_to_pid(pid);
+                } else {
+                    self.toast(t!("Служба сейчас не запущена", "Service is not running", zh: "该服务当前未运行", tw: "此服務目前未執行"));
+                }
+            }
+            Act::SvcStartType(st) => {
+                self.toast(&match sys::service_set_start_type(&n, st) {
+                    Ok(()) => tf!("Служба {n}: тип запуска -> {}", "Service {n}: startup type -> {}", zh: "服务 {n}：启动类型 -> {}", tw: "服務 {n}：啟動類型 -> {}", st.label()),
+                    Err(5) => tf!("Служба {n}: нужны права администратора", "Service {n}: administrator rights needed", zh: "服务 {n}：需要管理员权限", tw: "服務 {n}：需要系統管理員權限"),
+                    Err(e) => tf!("Служба {n}: ошибка Win32 {e}", "Service {n}: Win32 error {e}", zh: "服务 {n}：Win32 错误 {e}", tw: "服務 {n}：Win32 錯誤 {e}"),
+                });
+            }
+            Act::OpenDir => {
+                if let Some(p) = sys::service_binary_path(&n) {
+                    winrust_common::reveal(&p);
+                } else {
+                    self.toast(t!("Не удалось определить путь службы", "Could not resolve service executable path", zh: "无法解析服务文件路径", tw: "無法解析服務執行檔路徑"));
+                }
+            }
+            _ => {}
+        }
     }
 
     fn act_startup(&self, row: &Row, act: Act) {
@@ -2076,19 +2249,77 @@ impl App {
 
     fn export(&self) {
         let ui = self.ui.borrow();
+        let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+        let (y, mo, d, h, mi, s) = sys::local_time();
+        let dir = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_default().join("Desktop");
+
+        if ui.page == Page::History && ui.hist_mode != HistMode::Table {
+            let data = self.data.borrow();
+            let mut out = String::from("\u{feff}");
+            match ui.hist_mode {
+                HistMode::Timeline => {
+                    let cap = ui.hist_range.max_frames();
+                    let start = data.frames5.len().saturating_sub(cap);
+                    out += "Timestamp;CPU%;Mem%;GPU%;DiskActive%;DiskKB/s;NetKB/s;TopProcess;TopCPU%";
+                    for fr in data.frames5.iter().skip(start) {
+                        out += &format!(
+                            "\r\n{};{:.1};{:.1};{:.1};{:.1};{};{};{};{:.1}",
+                            crate::history::fmt_local_hms(fr.ts),
+                            fr.cpu_pct(),
+                            fr.mem_pct(),
+                            fr.gpu_pct(),
+                            fr.disk_active_pct(),
+                            fr.disk_kbs,
+                            fr.net_kbs,
+                            esc(&fr.top_name),
+                            fr.top_cpu_x10 as f32 / 10.0
+                        );
+                    }
+                }
+                HistMode::Watch => {
+                    let Some(w) = &data.watch else {
+                        drop(data);
+                        drop(ui);
+                        return self.toast(t!("Нет данных слежения для экспорта", "No watch data to export", zh: "没有可导出的进程追踪数据", tw: "沒有可匯出的處理程序追蹤資料"));
+                    };
+                    out += "Timestamp;Process;PIDs;CPU%;MemoryMB;DiskKB/s;NetKB/s;Handles;Threads";
+                    for pt in &w.points {
+                        out += &format!(
+                            "\r\n{};{};{};{:.1};{:.1};{:.1};{:.1};{};{}",
+                            crate::history::fmt_local_hms(pt.ts),
+                            esc(&w.display_name),
+                            pt.pids,
+                            pt.cpu,
+                            pt.mem_mb,
+                            pt.disk_kbs,
+                            pt.net_kbs,
+                            pt.handles,
+                            pt.threads
+                        );
+                    }
+                }
+                HistMode::Table => {}
+            }
+            let path = dir.join(format!("rtaskmgr-history-{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}.csv"));
+            drop(data);
+            drop(ui);
+            match std::fs::write(&path, out) {
+                Ok(()) => self.toast(&tf!("Сохранено: {}", "Saved: {}", ja: "保存しました: {}", pt: "Salvo: {}", zh: "已保存：{}", es: "Guardado: {}", de: "Gespeichert: {}", fr: "Enregistré : {}", tr: "Kaydedildi: {}", tw: "已儲存：{}", path.display())),
+                Err(e) => self.toast(&tf!("Не удалось сохранить CSV: {e}", "Could not save CSV: {e}", ja: "CSV を保存できませんでした: {e}", pt: "Não foi possível salvar o CSV: {e}", zh: "无法保存 CSV：{e}", es: "No se pudo guardar el CSV: {e}", de: "CSV konnte nicht gespeichert werden: {e}", fr: "Impossible d’enregistrer le CSV : {e}", tr: "CSV kaydedilemedi: {e}", tw: "無法儲存 CSV：{e}")),
+            }
+            return;
+        }
+
         if !ui.has_table() {
             drop(ui);
             return self.toast(t!("На этой странице нечего экспортировать", "Nothing to export on this page", ja: "このページにはエクスポートするものがありません", pt: "Nada para exportar nesta página", zh: "此页面没有可导出的内容", es: "No hay nada que exportar en esta página", de: "Auf dieser Seite gibt es nichts zu exportieren", fr: "Rien à exporter sur cette page", tr: "Bu sayfada dışa aktarılacak bir şey yok", tw: "此頁面沒有可匯出的內容"));
         }
-        let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
         let mut out = String::from("\u{feff}");
         out += &columns(ui.page).iter().map(|c| esc(c.title)).collect::<Vec<_>>().join(";");
         for r in &ui.rows {
             out += "\r\n";
             out += &r.cells.iter().map(|c| esc(c)).collect::<Vec<_>>().join(";");
         }
-        let (y, mo, d, h, mi, s) = sys::local_time();
-        let dir = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_default().join("Desktop");
         let path = dir.join(format!("rtaskmgr-{}-{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}.csv", page_title(ui.page)));
         drop(ui);
         match std::fs::write(&path, out) {

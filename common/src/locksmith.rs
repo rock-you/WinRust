@@ -252,19 +252,27 @@ fn file_id_of(h: HANDLE) -> Option<(u32, u64)> {
     Some((info.dwVolumeSerialNumber, idx))
 }
 
-fn normalize_win_path(s: &str) -> String {
+fn strip_dos_prefix(s: &str) -> String {
     let stripped = s.strip_prefix(r"\\?\UNC\").map(|r| format!(r"\\{r}"));
     let p = stripped.as_deref().unwrap_or_else(|| s.strip_prefix(r"\\?\").unwrap_or(s));
-    p.trim_end_matches('\\').to_lowercase()
+    p.trim_end_matches('\\').to_string()
 }
 
-fn final_path_of(h: HANDLE) -> Option<String> {
+fn normalize_win_path(s: &str) -> String {
+    strip_dos_prefix(s).to_lowercase()
+}
+
+fn raw_final_path_of(h: HANDLE) -> Option<String> {
     let mut buf = [0u16; 1024];
     let n = unsafe { GetFinalPathNameByHandleW(h, buf.as_mut_ptr(), buf.len() as u32, 0) };
     if n == 0 || n as usize >= buf.len() {
         return None;
     }
-    Some(normalize_win_path(&String::from_utf16_lossy(&buf[..n as usize])))
+    Some(strip_dos_prefix(&String::from_utf16_lossy(&buf[..n as usize])))
+}
+
+fn final_path_of(h: HANDLE) -> Option<String> {
+    raw_final_path_of(h).map(|p| p.to_lowercase())
 }
 
 fn path_within_dir(file_lc: &str, dir_lc: &str) -> bool {
@@ -298,43 +306,64 @@ struct ProbeTarget {
     target_dirs: Vec<String>,
 }
 
-struct ProbeWorker {
+struct HandleWorker<R> {
     tx: std::sync::mpsc::SyncSender<usize>,
-    rx: std::sync::mpsc::Receiver<bool>,
+    rx: std::sync::mpsc::Receiver<R>,
 }
 
-impl ProbeWorker {
-    fn spawn(target: std::sync::Arc<ProbeTarget>) -> Self {
+impl<R: Send + 'static> HandleWorker<R> {
+    fn spawn<F>(inspect: F) -> Self
+    where
+        F: Fn(HANDLE) -> R + Send + 'static,
+    {
         let (tx, req_rx) = std::sync::mpsc::sync_channel::<usize>(1);
-        let (res_tx, rx) = std::sync::mpsc::sync_channel::<bool>(1);
+        let (res_tx, rx) = std::sync::mpsc::sync_channel::<R>(1);
         std::thread::spawn(move || {
             while let Ok(raw_h) = req_rx.recv() {
                 let dup = raw_h as HANDLE;
-                let mut hit = false;
-                // Skip non-disk handles (pipes, sockets, devices) before querying file ID or path.
-                if unsafe { GetFileType(dup) } == FILE_TYPE_DISK {
-                    if !target.target_ids.is_empty()
-                        && let Some(id) = file_id_of(dup)
-                        && target.target_ids.contains(&id)
-                    {
-                        hit = true;
-                    }
-                    if !hit
-                        && !target.target_dirs.is_empty()
-                        && let Some(fp) = final_path_of(dup)
-                        && target.target_dirs.iter().any(|d| path_within_dir(&fp, d))
-                    {
-                        hit = true;
-                    }
-                }
+                let res = inspect(dup);
                 unsafe { CloseHandle(dup) };
-                if res_tx.send(hit).is_err() {
+                if res_tx.send(res).is_err() {
                     break;
                 }
             }
         });
         Self { tx, rx }
     }
+}
+
+/// Captures `SystemExtendedHandleInformation` and discovers the runtime `File` `ObjectTypeIndex`
+/// without hardcoding a Windows-build-specific number.
+fn query_file_handles_table() -> Option<(Vec<u8>, usize, u16, u32)> {
+    let probe_path = std::env::current_exe().ok()?;
+    let probe_h = open_meta_handle(&probe_path)?;
+    let buf = query_extended_handles();
+    let our_pid = unsafe { GetCurrentProcessId() };
+    let probe_val = probe_h as usize;
+    let Some(buf) = buf else {
+        unsafe { CloseHandle(probe_h) };
+        return None;
+    };
+    if buf.len() < size_of::<SystemHandleInformationEx>() {
+        unsafe { CloseHandle(probe_h) };
+        return None;
+    }
+    let hdr = unsafe { &*(buf.as_ptr() as *const SystemHandleInformationEx) };
+    let entry_sz = size_of::<SystemHandleTableEntryInfoEx>();
+    let max_entries = (buf.len() - size_of::<SystemHandleInformationEx>()) / entry_sz;
+    let count = hdr.number_of_handles.min(max_entries);
+    let entries_ptr = unsafe { buf.as_ptr().add(size_of::<SystemHandleInformationEx>()) as *const SystemHandleTableEntryInfoEx };
+
+    let mut file_type_idx: Option<u16> = None;
+    for i in 0..count {
+        let e = unsafe { *entries_ptr.add(i) };
+        if e.unique_process_id == our_pid as usize && e.handle_value == probe_val {
+            file_type_idx = Some(e.object_type_index);
+            break;
+        }
+    }
+    unsafe { CloseHandle(probe_h) };
+    file_type_idx.map(|ft| (buf, count, ft, our_pid))
 }
 
 /// Scans kernel File handles via `NtQuerySystemInformation(SystemExtendedHandleInformation)` to find
@@ -362,42 +391,10 @@ pub fn find_handle_lockers(paths: &[PathBuf]) -> Vec<LockingProc> {
         return Vec::new();
     }
 
-    // Open a real File handle in our own process so we can discover the runtime File ObjectTypeIndex
-    // without hardcoding a Windows-build-specific number.
-    let probe_path = std::env::current_exe().ok().or_else(|| paths.first().cloned());
-    let probe_h = probe_path.as_deref().and_then(open_meta_handle);
-    let Some(probe_h) = probe_h else {
+    let Some((buf, count, file_type_idx, our_pid)) = query_file_handles_table() else {
         return Vec::new();
     };
-    let buf = query_extended_handles();
-    let our_pid = unsafe { GetCurrentProcessId() };
-    let probe_val = probe_h as usize;
-    let Some(buf) = buf else {
-        unsafe { CloseHandle(probe_h) };
-        return Vec::new();
-    };
-    if buf.len() < size_of::<SystemHandleInformationEx>() {
-        unsafe { CloseHandle(probe_h) };
-        return Vec::new();
-    }
-    let hdr = unsafe { &*(buf.as_ptr() as *const SystemHandleInformationEx) };
-    let entry_sz = size_of::<SystemHandleTableEntryInfoEx>();
-    let max_entries = (buf.len() - size_of::<SystemHandleInformationEx>()) / entry_sz;
-    let count = hdr.number_of_handles.min(max_entries);
     let entries_ptr = unsafe { buf.as_ptr().add(size_of::<SystemHandleInformationEx>()) as *const SystemHandleTableEntryInfoEx };
-
-    let mut file_type_idx: Option<u16> = None;
-    for i in 0..count {
-        let e = unsafe { *entries_ptr.add(i) };
-        if e.unique_process_id == our_pid as usize && e.handle_value == probe_val {
-            file_type_idx = Some(e.object_type_index);
-            break;
-        }
-    }
-    unsafe { CloseHandle(probe_h) };
-    let Some(file_type_idx) = file_type_idx else {
-        return Vec::new();
-    };
 
     let mut by_pid: std::collections::BTreeMap<u32, Vec<usize>> = std::collections::BTreeMap::new();
     for i in 0..count {
@@ -409,7 +406,23 @@ pub fn find_handle_lockers(paths: &[PathBuf]) -> Vec<LockingProc> {
     }
 
     let target = std::sync::Arc::new(ProbeTarget { target_ids, target_dirs });
-    let mut worker = ProbeWorker::spawn(target.clone());
+    let make_worker = || {
+        let t = target.clone();
+        HandleWorker::spawn(move |dup| {
+            if unsafe { GetFileType(dup) } != FILE_TYPE_DISK {
+                return false;
+            }
+            if !t.target_ids.is_empty()
+                && let Some(id) = file_id_of(dup)
+                && t.target_ids.contains(&id)
+            {
+                return true;
+            }
+            !t.target_dirs.is_empty()
+                && final_path_of(dup).is_some_and(|fp| t.target_dirs.iter().any(|d| path_within_dir(&fp, d)))
+        })
+    };
+    let mut worker = make_worker();
     let mut stalled_workers = 0u32;
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
     let self_proc = unsafe { GetCurrentProcess() };
@@ -435,7 +448,7 @@ pub fn find_handle_lockers(paths: &[PathBuf]) -> Vec<LockingProc> {
             }
             if worker.tx.send(dup as usize).is_err() {
                 unsafe { CloseHandle(dup) };
-                worker = ProbeWorker::spawn(target.clone());
+                worker = make_worker();
                 continue;
             }
             match worker.rx.recv_timeout(std::time::Duration::from_millis(20)) {
@@ -450,7 +463,7 @@ pub fn find_handle_lockers(paths: &[PathBuf]) -> Vec<LockingProc> {
                         unsafe { CloseHandle(ph) };
                         break 'pids;
                     }
-                    worker = ProbeWorker::spawn(target.clone());
+                    worker = make_worker();
                 }
             }
         }
@@ -479,6 +492,79 @@ pub fn find_handle_lockers(paths: &[PathBuf]) -> Vec<LockingProc> {
             }
         })
         .collect()
+}
+
+/// Enumerates open disk file handles held by `pid` on demand using the bounded worker so
+/// blocking synchronous handles (named pipes, sockets) never hang the UI.
+pub fn list_process_files(pid: u32, max_files: usize) -> Vec<String> {
+    if pid <= 4 || max_files == 0 {
+        return Vec::new();
+    }
+    let Some((buf, count, file_type_idx, _)) = query_file_handles_table() else {
+        return Vec::new();
+    };
+    let entries_ptr = unsafe { buf.as_ptr().add(size_of::<SystemHandleInformationEx>()) as *const SystemHandleTableEntryInfoEx };
+    let mut handles = Vec::new();
+    for i in 0..count {
+        let e = unsafe { *entries_ptr.add(i) };
+        if e.unique_process_id == pid as usize && e.object_type_index == file_type_idx {
+            handles.push(e.handle_value);
+        }
+    }
+    if handles.is_empty() {
+        return Vec::new();
+    }
+    let ph = unsafe { OpenProcess(PROCESS_DUP_HANDLE, FALSE, pid) };
+    if ph.is_null() {
+        return Vec::new();
+    }
+    let make_worker = || {
+        HandleWorker::spawn(|dup| {
+            if unsafe { GetFileType(dup) } != FILE_TYPE_DISK {
+                return None;
+            }
+            raw_final_path_of(dup)
+        })
+    };
+    let mut worker = make_worker();
+    let mut stalled = 0u32;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
+    let self_proc = unsafe { GetCurrentProcess() };
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for hv in handles {
+        if std::time::Instant::now() >= deadline || out.len() >= max_files {
+            break;
+        }
+        let mut dup: HANDLE = null_mut();
+        let ok = unsafe { DuplicateHandle(ph, hv as HANDLE, self_proc, &mut dup, 0, FALSE, DUPLICATE_SAME_ACCESS) };
+        if ok == 0 || dup.is_null() {
+            continue;
+        }
+        if worker.tx.send(dup as usize).is_err() {
+            unsafe { CloseHandle(dup) };
+            worker = make_worker();
+            continue;
+        }
+        match worker.rx.recv_timeout(std::time::Duration::from_millis(20)) {
+            Ok(Some(path)) => {
+                if seen.insert(path.to_lowercase()) {
+                    out.push(path);
+                }
+            }
+            Ok(None) => {}
+            Err(_) => {
+                stalled += 1;
+                if stalled >= 8 {
+                    break;
+                }
+                worker = make_worker();
+            }
+        }
+    }
+    unsafe { CloseHandle(ph) };
+    out.sort_by_key(|s| s.to_lowercase());
+    out
 }
 
 /// Finds processes locking `paths` using Windows Restart Manager (`rstrtmgr.dll`, with bisect fallback)
@@ -685,6 +771,23 @@ mod tests {
         assert!(
             lockers.iter().any(|l| l.pid == child_pid),
             "expected child PID {child_pid} in {lockers:?}"
+        );
+    }
+
+    #[test]
+    fn list_process_files_finds_temp_file_of_current_process() {
+        let dir = std::env::temp_dir().join(format!("winrust-openfiles-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("probe_open_handle.tmp");
+        let _held = fs::OpenOptions::new().create(true).write(true).read(true).open(&file).unwrap();
+
+        let files = list_process_files(std::process::id(), 128);
+        drop(_held);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            files.iter().any(|p| p.to_lowercase().ends_with("probe_open_handle.tmp")),
+            "expected open file in list, got: {files:?}"
         );
     }
 }

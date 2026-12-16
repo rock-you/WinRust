@@ -3137,6 +3137,12 @@ mod desk {
     thread_local! { static CARD: Cell<isize> = const { Cell::new(0) }; }
 
     pub unsafe extern "system" fn card_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        // the panic net, same contract as `proc`: a TLS re-entry logs via the hook and keeps the desktop alive
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { card_body(h, m, wp, lp) }))
+            .unwrap_or_else(|_| unsafe { DefWindowProcW(h, m, wp, lp) })
+    }
+
+    unsafe fn card_body(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         match m {
             WM_ERASEBKGND => 1,
             WM_PAINT => {
@@ -3236,6 +3242,11 @@ mod desk {
 
     /// WorkerW without a wallpaper in it shows the picture wallpaper, like the desktop behind it.
     pub unsafe extern "system" fn workerw_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { workerw_body(h, m, wp, lp) }))
+            .unwrap_or_else(|_| unsafe { DefWindowProcW(h, m, wp, lp) })
+    }
+
+    unsafe fn workerw_body(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         if m == WM_ERASEBKGND {
             let (bmp, cw, ch) = WALL.get();
             if bmp != 0 { wall::paint(wp as _, bmp, cw, ch); } else { let mut r: RECT = std::mem::zeroed(); GetClientRect(h, &mut r); FillRect(wp as _, &r, windows_sys::Win32::Graphics::Gdi::GetSysColorBrush(1) as _); }
@@ -3304,6 +3315,11 @@ unsafe fn delete_word(h: HWND) {
 
 /// Rename box subclass: Ctrl+Backspace plus layered-desktop refresh while typing.
 unsafe extern "system" fn label_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { label_body(h, m, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(LABEL_OLD.load(std::sync::atomic::Ordering::Relaxed)), h, m, wp, lp) })
+}
+
+unsafe fn label_body(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if m == WM_CHAR && wp == 0x7F {
             delete_word(h);
@@ -3318,6 +3334,11 @@ unsafe extern "system" fn label_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
 
 /// Address bar subclass: Enter / Esc go to the main window, everything else is the normal edit control.
 unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { edit_body(h, m, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(EDIT_OLD.load(std::sync::atomic::Ordering::Relaxed)), h, m, wp, lp) })
+}
+
+unsafe fn edit_body(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if matches!(wp, 13 | 27) && matches!(m, WM_KEYDOWN | WM_CHAR) {
             if m == WM_KEYDOWN { PostMessageW(GetAncestor(h, GA_ROOT), WM_GO, wp, 0); }

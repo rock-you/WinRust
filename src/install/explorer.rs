@@ -381,6 +381,7 @@ pub(crate) fn rx_install() -> Result<(), String> {
         let (fm, sh) = (rx_dir().join("rust-explorer.exe"), rx_dir().join("rs-shell.exe"));
         put(&d.join("rust-explorer.exe"), &fm)?;
         put(&d.join("rs-shell.exe"), &sh)?;
+        wer_dumps(&["rust-explorer.exe", "rs-shell.exe"])?;
         // folders and drives opened by other programs, the desktop, Win+R: rust-explorer. DelegateExecute is emptied on purpose:
         // while it is set, Windows ignores the command and uses Explorer's built-in handler.
         // Another file manager's verbs (Directory Opus, Total Commander) are exported first, once, and imported back on uninstall.
@@ -447,6 +448,7 @@ pub(crate) fn rx_install() -> Result<(), String> {
 }
 
 pub(crate) fn rx_uninstall() -> Result<(), String> {
+    wer_dumps_clear(&["rust-explorer.exe", "rs-shell.exe"]);
     let has_snapshot = AUTO_RESTART_SHELL.load(trim_read)?.is_some();
     if !has_snapshot && trim_read(RX_SETUP_PENDING)? == Some(1) {
         // The installer writes the shell associations only after it captures the baseline.

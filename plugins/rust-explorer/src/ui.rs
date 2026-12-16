@@ -22,7 +22,7 @@ fn light_palette(p: &Pal) -> bool {
 
 #[test]
 fn explorer_surfaces_follow_the_palette_not_the_style_name() {
-    use winrust_common::style::{ALL, PALS};
+    use winrust_common::style::{ALL, PALS, rgb};
 
     for (style, palette) in ALL.into_iter().zip(PALS.iter()) {
         assert_eq!(light_palette(palette), style.light());
@@ -326,8 +326,8 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                 let mut st = c.try_borrow_mut().ok()?;
                 let State { dir, rows, .. } = &mut *st;
                 let r = rows.get_mut(i)?;
-                if r.icon < 0 && !r.hdr { r.icon = icon_of(&dir.join(&r.name), r.dir); }
-                Some((r.name.clone(), r.dir, r.time, r.size, r.icon, r.hdr))
+                let ic = if r.hdr { r.icon } else { row_icon(r, dir) }; // own-icon files may resolve on the worker
+                Some((r.name.clone(), r.dir, r.time, r.size, ic, r.hdr))
             });
             let Some((name, is_dir, time, size, icon, hdr)) = row else { return CDRF_DODEFAULT as isize };
             let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };

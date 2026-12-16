@@ -2173,6 +2173,7 @@ fn search_host_guard() {
 }
 
 fn main() {
+    winrust_common::crash::install("rs-launcher");
     if std::env::args().nth(1).as_deref() == Some("--check") {
         std::process::exit(mods_rt::check_cli(&std::env::args().nth(2).unwrap_or_default()));
     }

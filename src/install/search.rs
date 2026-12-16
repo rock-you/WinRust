@@ -63,11 +63,13 @@ pub(crate) fn install() -> Result<(), String> {
         let _ = run("taskkill", &["/f", "/im", "SearchHost.exe"]);
         // cosmetic, and UCPD may deny it (#299)
         soft("SearchboxTaskbarMode", j.set_reg(SB_KEY, "SearchboxTaskbarMode", "REG_DWORD", "0"));
+        wer_dumps(&["rs.exe", "rs-launcher.exe"])?;
         Ok(())
     })
 }
 
 pub(crate) fn uninstall() -> Result<(), String> {
+    wer_dumps_clear(&["rs.exe", "rs-launcher.exe"]);
     // Restore Windows Search before removing the launcher. An error leaves the plugin available for a retry.
     journal()?.undo()?;
     let _ = run("taskkill", &["/f", "/im", "rs-launcher.exe"]);

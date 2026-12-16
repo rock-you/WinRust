@@ -358,11 +358,123 @@ pub fn adapters() -> Vec<Adapter> {
     out
 }
 
+// ---------------- 每进程 GPU 引擎占用（"GPU Engine" 性能计数器，与任务管理器同源） ----------------
+
+/// One snapshot of the "\GPU Engine(...)" counter set: cumulative engine RunningTime in 100 ns units per
+/// process, plus how many engine instances it holds right now. None = the counter set is missing (VMs,
+/// counters disabled) — callers must treat that as "unknown", not zero.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GpuEngines {
+    pub pid: u32,
+    pub engines: u32,
+    pub running_100ns: u64,
+}
+
+/// Instance names look like `pid_7168_luid_0x00000000_phys_0_eng_0_engtype_3D`.
+fn instance_pid(inst: &str) -> Option<u32> {
+    let rest = inst.strip_prefix("pid_")?;
+    let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+    digits.parse().ok().filter(|p| *p > 0)
+}
+
+/// GPU utilization in percent, computed the way Task Manager does for a single-node adapter: the engine
+/// RunningTime a process accumulated during the measured wall time, as a fraction of that wall time. Several
+/// engines (3D, Copy, VideoDecode) run concurrently, so the raw fraction can pass 100 — clamped, because more
+/// than 100% of one GPU node is not a thing a user can act on. No measurable wall time → None (the first tick
+/// of a sample pair has no delta to divide by).
+pub fn gpu_percent(delta_100ns: u64, wall_100ns: u64) -> Option<f64> {
+    if wall_100ns == 0 {
+        return None;
+    }
+    Some((delta_100ns as f64 / wall_100ns as f64 * 100.0).clamp(0.0, 100.0))
+}
+
+pub fn gpu_engine_running() -> Option<Vec<GpuEngines>> {
+    use windows_sys::Win32::System::Performance::*;
+    unsafe {
+        let mut q: PDH_HQUERY = null_mut();
+        if PdhOpenQueryW(null(), 0, &mut q) != 0 {
+            return None;
+        }
+        let obj = wide("GPU Engine");
+        // two calls: the length query (PDH_MORE_DATA sets it), then the multi-sz instance list
+        let mut ilen: u32 = 0;
+        let st = PdhEnumObjectItemsW(null(), null(), obj.as_ptr(), null_mut(), &mut 0, null_mut(), &mut ilen, PERF_DETAIL_WIZARD, 0);
+        if st != 0 && st != PDH_MORE_DATA {
+            PdhCloseQuery(q);
+            return None;
+        }
+        let mut inst = vec![0u16; ilen as usize];
+        let st = PdhEnumObjectItemsW(null(), null(), obj.as_ptr(), null_mut(), &mut 0, inst.as_mut_ptr(), &mut ilen, PERF_DETAIL_WIZARD, 0);
+        if st != 0 {
+            PdhCloseQuery(q);
+            return None;
+        }
+        // one counter per instance; wildcard paths are not supported by PdhAddEnglishCounterW, so every
+        // instance gets its exact path
+        let mut counters: Vec<(u32, PDH_HCOUNTER)> = Vec::new();
+        for name in inst.split(|c| *c == 0).filter(|s| !s.is_empty()) {
+            let Some(pid) = instance_pid(&String::from_utf16_lossy(name)) else { continue };
+            let path = wide(&format!("\\GPU Engine({})\\RunningTime", String::from_utf16_lossy(name)));
+            let mut hc: PDH_HCOUNTER = null_mut();
+            if PdhAddEnglishCounterW(q, path.as_ptr(), 0, &mut hc) != 0 {
+                continue;
+            }
+            counters.push((pid, hc));
+        }
+        if counters.is_empty() {
+            PdhCloseQuery(q);
+            return None;
+        }
+        if PdhCollectQueryData(q) != 0 {
+            PdhCloseQuery(q);
+            return None;
+        }
+        let mut out: Vec<GpuEngines> = Vec::new();
+        for (pid, hc) in counters {
+            let mut v: PDH_FMT_COUNTERVALUE = std::mem::zeroed();
+            if PdhGetFormattedCounterValue(hc, PDH_FMT_LARGE, null_mut(), &mut v) != 0 || v.CStatus != 0 {
+                continue;
+            }
+            let running = v.Anonymous.largeValue as u64;
+            match out.iter_mut().find(|g| g.pid == pid) {
+                Some(g) => {
+                    g.engines += 1;
+                    g.running_100ns += running;
+                }
+                None => out.push(GpuEngines { pid, engines: 1, running_100ns: running }),
+            }
+        }
+        PdhCloseQuery(q);
+        out.sort_by(|a, b| b.running_100ns.cmp(&a.running_100ns));
+        (!out.is_empty()).then_some(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    #[test]
+    fn gpu_percent_scales_the_delta_by_wall_and_clamps() {
+        assert_eq!(gpu_percent(2_500_000, 10_000_000), Some(25.0)); // 0.25 s of engine time in 1 s
+        assert_eq!(gpu_percent(20_000_000, 10_000_000), Some(100.0)); // three busy engines clamp, no 200%
+        assert_eq!(gpu_percent(0, 10_000_000), Some(0.0));
+        assert_eq!(gpu_percent(1, 0), None, "the first tick has no wall time to divide by");
+    }
+
+    #[test]
+    fn gpu_engine_counter_collects_or_is_absent() {
+        if std::env::var_os("CI").is_some() {
+            return; // GitHub's VMs have no GPU Engine counter set
+        }
+        match gpu_engine_running() {
+            Some(list) => eprintln!("gpu engine pids: {}, ours: {:?}", list.len(), list.iter().find(|g| g.pid == std::process::id())),
+            None => eprintln!("no GPU Engine counter set on this machine"),
+        }
+    }
+
     fn real_adapters_have_names_and_directx() {
         if std::env::var_os("CI").is_some() {
             return; // GitHub's VMs have no GPU (DXGI lists no adapter)

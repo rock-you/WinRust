@@ -206,6 +206,7 @@ fn rm_query_with_bisect(rm: &RmApi, files: &[PathBuf], out: &mut Vec<LockingProc
 #[link(name = "ntdll")]
 unsafe extern "system" {
     fn NtQuerySystemInformation(class: u32, info: *mut c_void, len: u32, ret: *mut u32) -> i32;
+    fn NtQueryObject(handle: HANDLE, class: u32, info: *mut c_void, len: u32, retlen: *mut u32) -> i32;
 }
 
 #[repr(C)]
@@ -299,6 +300,105 @@ fn query_extended_handles() -> Option<Vec<u8>> {
         len = ret.max(len.saturating_mul(2)).min(256 * 1024 * 1024);
     }
     None
+}
+
+/// One kernel object type in a process's handle table, named through a duplicated sample handle.
+#[derive(Debug)]
+pub struct HandleTypeStat {
+    pub index: u16,
+    pub name: String,
+    pub count: u32,
+}
+
+/// `ObjectTypeInformation`
+const OBJECT_TYPE_INFORMATION: u32 = 2;
+
+#[repr(C)]
+struct UnicodeStr {
+    len: u16,
+    max: u16,
+    _pad: u32,
+    buf: *mut u16,
+}
+
+/// The type name of a handle valid in this process. `NtQueryObject` can block forever on a synchronous pipe
+/// handle, so the query runs on a bounded thread — a stall gives no name instead of a hung scan (same trade
+/// as the File scan). The name points inside the query buffer, so it is copied before the buffer drops.
+fn object_type_name(h: HANDLE) -> Option<String> {
+    let raw = h as usize;
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Option<String>>(1);
+    std::thread::spawn(move || {
+        let h = raw as HANDLE;
+        let mut buf = vec![0u8; 1024];
+        let mut ret = 0u32;
+        let st = unsafe { NtQueryObject(h, OBJECT_TYPE_INFORMATION, buf.as_mut_ptr() as *mut c_void, buf.len() as u32, &mut ret) };
+        let name = (st >= 0 && ret as usize >= size_of::<UnicodeStr>()).then(|| {
+            let s = unsafe { &*(buf.as_ptr() as *const UnicodeStr) };
+            if s.len == 0 || s.len % 2 != 0 || s.buf.is_null() {
+                return String::new();
+            }
+            let chars = unsafe { std::slice::from_raw_parts(s.buf, s.len as usize / 2) };
+            String::from_utf16_lossy(chars)
+        });
+        let _ = tx.send(name);
+    });
+    rx.recv_timeout(std::time::Duration::from_millis(250)).ok().flatten().filter(|s| !s.is_empty())
+}
+
+/// Handle counts of one process by kernel object type (`File`, `Section`, `Event`, ...). All
+/// `SystemExtendedHandleInformation` entries of `pid` are grouped by `ObjectTypeIndex` — one `NtQueryObject`
+/// per distinct type, never per handle. Types that cannot be duplicated (protected processes) or whose query
+/// stalls are counted without a name. Empty when the handle table is unreadable (no rights).
+pub fn handle_types_of(pid: u32) -> Vec<HandleTypeStat> {
+    let Some(buf) = query_extended_handles() else {
+        return Vec::new();
+    };
+    if buf.len() < size_of::<SystemHandleInformationEx>() {
+        return Vec::new();
+    }
+    let hdr = unsafe { &*(buf.as_ptr() as *const SystemHandleInformationEx) };
+    let entry_sz = size_of::<SystemHandleTableEntryInfoEx>();
+    let max_entries = (buf.len() - size_of::<SystemHandleInformationEx>()) / entry_sz;
+    let count = hdr.number_of_handles.min(max_entries);
+    let entries_ptr = unsafe { buf.as_ptr().add(size_of::<SystemHandleInformationEx>()) as *const SystemHandleTableEntryInfoEx };
+    // count by type index and remember one sample handle value per type for the name query
+    let mut by_type: Vec<(u16, u32, usize)> = Vec::new(); // (index, count, sample handle value)
+    for i in 0..count {
+        let e = unsafe { *entries_ptr.add(i) };
+        if e.unique_process_id != pid as usize {
+            continue;
+        }
+        match by_type.iter_mut().find(|t| t.0 == e.object_type_index) {
+            Some(t) => t.1 += 1,
+            None => by_type.push((e.object_type_index, 1, e.handle_value)),
+        }
+    }
+    let self_proc = unsafe { GetCurrentProcess() };
+    let ph = unsafe { OpenProcess(PROCESS_DUP_HANDLE, FALSE, pid) };
+    let mut out: Vec<HandleTypeStat> = by_type
+        .into_iter()
+        .map(|(index, count, hv)| {
+            let name = if ph.is_null() {
+                String::new()
+            } else {
+                let mut dup: HANDLE = null_mut();
+                let ok = unsafe { DuplicateHandle(ph, hv as HANDLE, self_proc, &mut dup, 0, FALSE, DUPLICATE_SAME_ACCESS) };
+                if ok != 0 && !dup.is_null() {
+                    let n = object_type_name(dup).unwrap_or_default();
+                    unsafe { CloseHandle(dup) };
+                    n
+                } else {
+                    String::new()
+                }
+            };
+            HandleTypeStat { index, name, count }
+        })
+        .collect();
+    if !ph.is_null() {
+        unsafe { CloseHandle(ph) };
+    }
+    out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.index.cmp(&b.index)));
+    out
 }
 
 struct ProbeTarget {
@@ -717,6 +817,22 @@ pub fn explorer_context_menu_registered() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_process_has_named_file_and_section_handles() {
+        let dir = std::env::temp_dir().join(format!("winrust-handles-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let _held = fs::OpenOptions::new().create(true).write(true).read(true).open(dir.join("held.dat")).unwrap();
+        let types = handle_types_of(std::process::id());
+        assert!(!types.is_empty(), "our own handle table must be readable");
+        for t in &types {
+            assert!(t.count > 0);
+        }
+        assert!(types.iter().any(|t| t.name == "File"), "File type missing: {types:?}");
+        assert!(types.iter().any(|t| t.name == "Section"), "the exe image is a Section: {types:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn restart_manager_detects_locked_file_by_current_process() {

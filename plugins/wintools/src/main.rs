@@ -22,6 +22,7 @@ mod theme;
 const TOOLS: [&str; 8] = ["notepad", "calc", "regedit", "events", "devices", "disks", "player", "notify"];
 
 fn main() {
+    winrust_common::crash::install("wintools");
     let mut args = std::env::args_os().skip(1);
     let tool = args.next().and_then(|a| a.into_string().ok()).unwrap_or_default();
     let rest: Vec<std::ffi::OsString> = args.collect();

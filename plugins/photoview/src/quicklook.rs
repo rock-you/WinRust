@@ -83,6 +83,8 @@ pub fn send_to_existing(cmd: &str) -> bool {
 fn spawn_pipe_server() {
     std::thread::spawn(|| {
         let wn = wide(&pipe_name());
+        // other local users could read the pipe's answers (file contents): DACL = SYSTEM + admins + us
+        let sa = winrust_common::pipesec::for_current_user();
         loop {
             unsafe {
                 let p = CreateNamedPipeW(
@@ -93,7 +95,7 @@ fn spawn_pipe_server() {
                     4096,
                     4096,
                     0,
-                    null(),
+                    sa.as_ref().map_or(null(), |s| s as *const windows_sys::Win32::Security::SECURITY_ATTRIBUTES),
                 );
                 if p == INVALID_HANDLE_VALUE || p.is_null() {
                     break;

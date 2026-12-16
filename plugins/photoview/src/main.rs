@@ -672,6 +672,7 @@ unsafe fn toggle_format_associations(hwnd: HWND) {
 }
 
 fn main() {
+    winrust_common::crash::install("photoview");
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--quicklook") {
         if let Some(p) = args.get(1) {

@@ -83,6 +83,7 @@ pub(crate) fn tool_install(exe: &str, dir: &Path, lnk: Option<&str>) -> Result<(
         i18n::proc::kill_exe(&dst);
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         put(&d.join(exe), &dst)?;
+        wer_dumps(&[exe])?;
         if let Some(n) = lnk {
             soft(&tf!("ярлык «{n}» в меню Пуск не создан, поиск его не увидит", "Start menu shortcut '{n}' was not created, search will not find it", ja: "スタート メニューのショートカット '{n}' を作成できませんでした。検索で見つかりません", pt: "O atalho '{n}' do menu Iniciar não foi criado; a pesquisa não o encontrará", zh: "开始菜单快捷方式「{n}」未创建，搜索将找不到它", es: "no se creó el acceso directo «{n}» del menú Inicio; la búsqueda no lo encontrará", de: "Die Startmenü-Verknüpfung „{n}“ wurde nicht erstellt, die Suche findet sie nicht", fr: "le raccourci « {n} » du menu Démarrer n’a pas été créé ; il ne sera pas trouvé par la recherche", tr: "Başlat menüsünde '{n}' kısayolu oluşturulamadı; aramada görünmeyecek", tw: "未建立「開始」功能表捷徑「{n}」，搜尋將找不到它"), shortcut(&start_lnk(n), &dst, ""));
         }
@@ -93,6 +94,7 @@ pub(crate) fn tool_install(exe: &str, dir: &Path, lnk: Option<&str>) -> Result<(
 /// Ends the tool and deletes its folder (one of our own, nothing else lives there). Whatever is still held after the retries
 /// is reported instead of left behind silently (#422).
 pub(crate) fn tool_remove(exe: &str, dir: &Path, lnk: Option<&str>) {
+    wer_dumps_clear(&[exe]);
     if let Some(n) = lnk {
         let _ = fs::remove_file(start_lnk(n));
     }

@@ -43,6 +43,23 @@ pub fn is_path_denied(path: &str, extra_globs: &[String]) -> bool {
     false
 }
 
+/// The string-level check, plus the check a plain glob cannot do: symlinks and directory junctions anywhere
+/// along the path may point INTO a denied place (`docs\ssh -> ~/.ssh`, `D:\proj\.env -> ~/secrets.env`), so the
+/// whole chain is resolved once. MCP is opt-in and its result lists are short (a few hundred paths at most), so
+/// the extra canonicalize per surviving path is affordable.
+pub fn is_path_denied_deep(path: &str, extra_globs: &[String]) -> bool {
+    if is_path_denied(path, extra_globs) {
+        return true;
+    }
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        let c = canon.to_string_lossy();
+        if c != path && is_path_denied(&c, extra_globs) {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn handle_rpc_line(line: &str, cfg: &config::SearchConfig) -> Option<Value> {
     let req: Value = serde_json::from_str(line).ok()?;
     let id = req.get("id").cloned();
@@ -139,7 +156,7 @@ fn dispatch_tool(name: &str, args: &Value, cfg: &config::SearchConfig) -> String
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20).min(100) as usize;
             let hits: Vec<String> = win_search::ask_all(q)
                 .into_iter()
-                .filter(|p| !is_path_denied(p, &cfg.mcp_deny_globs))
+                .filter(|p| !is_path_denied_deep(p, &cfg.mcp_deny_globs))
                 .take(limit)
                 .collect();
             hits.join("\n")
@@ -150,7 +167,7 @@ fn dispatch_tool(name: &str, args: &Value, cfg: &config::SearchConfig) -> String
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(15).min(50) as usize;
             let paths: Vec<PathBuf> = win_search::ask_all(pq)
                 .into_iter()
-                .filter(|p| !is_path_denied(p, &cfg.mcp_deny_globs))
+                .filter(|p| !is_path_denied_deep(p, &cfg.mcp_deny_globs))
                 .map(PathBuf::from)
                 .take(300)
                 .collect();
@@ -167,7 +184,7 @@ fn dispatch_tool(name: &str, args: &Value, cfg: &config::SearchConfig) -> String
             let base = if q.is_empty() { ".txt" } else { q };
             win_search::ask_all(base)
                 .into_iter()
-                .filter(|p| !is_path_denied(p, &cfg.mcp_deny_globs))
+                .filter(|p| !is_path_denied_deep(p, &cfg.mcp_deny_globs))
                 .take(limit)
                 .collect::<Vec<_>>()
                 .join("\n")
@@ -211,5 +228,30 @@ mod tests {
         cfg.mcp_enabled = true;
         let init = handle_rpc_line(r#"{"jsonrpc":"2.0","id":2,"method":"initialize"}"#, &cfg).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "winrust-search-mcp");
+    }
+
+    #[test]
+    fn mcp_deep_deny_catches_a_symlink_pointing_into_a_denied_place() {
+        let dir = std::env::temp_dir().join(format!("winrust-mcp-esc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        std::fs::create_dir_all(dir.join(".ssh")).unwrap();
+        std::fs::write(dir.join(".ssh").join("authorized_keys"), "secret").unwrap();
+        // a clean-looking name that is a junction/symlink into the denied .ssh directory ("authorized_keys" is
+        // deliberately NOT in HARD_DENY_PARTS: only the resolved .ssh component may trip the deny)
+        let link = dir.join("docs").join("ssh");
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_dir(&dir.join(".ssh"), &link).is_ok();
+        #[cfg(not(windows))]
+        let made = std::os::unix::fs::symlink(&dir.join(".ssh"), &link).is_ok();
+        if !made {
+            let _ = std::fs::remove_dir_all(&dir);
+            return; // no symlink privilege on this account: the string-level checks still ran above
+        }
+        let cfg = config::SearchConfig::default();
+        let clean = dir.join("docs").join("ssh").join("authorized_keys").to_string_lossy().into_owned();
+        assert!(!is_path_denied(&clean, &cfg.mcp_deny_globs), "the plain glob must NOT see through the reparse point");
+        assert!(is_path_denied_deep(&clean, &cfg.mcp_deny_globs), "the resolved target is denied");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

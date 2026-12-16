@@ -36,11 +36,13 @@ pub(crate) fn tm_install() -> Result<(), String> {
         if cfg.file_locksmith.enabled && cfg.file_locksmith.register_explorer_context_menu {
             let _ = winrust_common::locksmith::register_explorer_context_menu(&dst);
         }
+        wer_dumps(&["rtaskmgr-win32.exe", "rs-du.exe", "debloat.exe"])?;
         reg_set_sz(TM_KEY, "Debugger", &format!("\"{}\"", dst.display()))
     })
 }
 
 pub(crate) fn tm_uninstall() -> Result<(), String> {
+    wer_dumps_clear(&["rtaskmgr-win32.exe", "rs-du.exe", "debloat.exe"]);
     // first what the Speed page switched on (profile, shell blocks, debloat groups): it needs the exe and debloat.exe next to it.
     // On failure everything stays, so uninstalling again retries.
     let exe = tm_dir().join("rtaskmgr-win32.exe");

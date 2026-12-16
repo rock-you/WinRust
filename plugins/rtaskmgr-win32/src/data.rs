@@ -126,6 +126,13 @@ pub struct Data {
     pub ports: HashMap<u32, Vec<u16>>,
     pub conns: Vec<sys::Conn>,
     pub want_conns: bool,
+    pub want_gpu: bool,
+    gpu_prev: Option<Vec<(u32, u64)>>,
+    gpu_prev_at: Option<Instant>,
+    /// Per-process GPU utilization in percent over the last sampling wall, Task Manager style.
+    pub gpu_pct: HashMap<u32, f64>,
+    /// Engine instances each process currently holds (for the Overview row's "on N engines").
+    pub gpu_engines: HashMap<u32, u32>,
     pub startup: Vec<startup::Item>,
     pub hist: Vec<Vec<String>>,
     pub frames5: VecDeque<history::Frame5s>,
@@ -217,6 +224,11 @@ impl Data {
             ports: HashMap::new(),
             conns: vec![],
             want_conns: false,
+            want_gpu: false,
+            gpu_prev: None,
+            gpu_prev_at: None,
+            gpu_pct: HashMap::new(),
+            gpu_engines: HashMap::new(),
             startup: vec![],
             hist: vec![],
             frames5: VecDeque::new(),
@@ -387,6 +399,36 @@ impl Data {
         }
         if self.visible && self.want_conns && (self.ticks == 1 || self.ticks % 2 == 1) {
             self.conns = sys::connections();
+        }
+        // per-process GPU utilization: engine RunningTime deltas over the measured wall time (a PDH snapshot
+        // per tick costs a few ms; sampled only while a page that shows it is on screen)
+        if self.visible && self.want_gpu {
+            if let Some(list) = crate::gpu::gpu_engine_running() {
+                let now = Instant::now();
+                if let (Some(prev), Some(prev_at)) = (&self.gpu_prev, self.gpu_prev_at) {
+                    let wall_100ns = (now - prev_at).as_nanos() as u64 / 100;
+                    self.gpu_pct.clear();
+                    self.gpu_engines.clear();
+                    for g in &list {
+                        self.gpu_engines.insert(g.pid, g.engines);
+                        let Some(&prev_t) = prev.iter().find(|(pid, _)| *pid == g.pid).map(|(_, t)| t) else {
+                            continue; // a process that appeared mid-window has no baseline yet
+                        };
+                        let delta = g.running_100ns.saturating_sub(prev_t);
+                        if let Some(pct) = crate::gpu::gpu_percent(delta, wall_100ns) {
+                            self.gpu_pct.insert(g.pid, pct);
+                        }
+                    }
+                }
+                self.gpu_prev = Some(list.into_iter().map(|g| (g.pid, g.running_100ns)).collect());
+                self.gpu_prev_at = Some(now);
+            }
+        } else if self.gpu_prev.is_some() {
+            // nobody is looking: drop the stale baseline, so the next viewer gets a fresh two-sample pair
+            self.gpu_prev = None;
+            self.gpu_prev_at = None;
+            self.gpu_pct.clear();
+            self.gpu_engines.clear();
         }
         let titles = if self.visible && self.ticks % 2 == 1 { Some(sys::window_titles()) } else { None };
         let ht = sys::process_handles_and_threads();

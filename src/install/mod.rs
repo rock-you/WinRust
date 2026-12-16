@@ -123,6 +123,35 @@ pub(crate) fn reg_del_key(key: &str) -> Result<(), String> {
     if i18n::reg::delete_tree(&k) { Ok(()) } else { Err(format!("registry delete tree failed: {k}")) }
 }
 
+/// WER LocalDumps for our exes: when a crash escapes the process's own filter (`winrust_common::crash`) or the
+/// filter cannot write to the user folder, Windows writes a minidump of its own into the same folder. Idempotent;
+/// two plugins shipping the same image (rs-du) share one key, so uninstalling one may drop the other's key until
+/// its next update — the in-process filter in every exe keeps writing dumps regardless. HKLM directly (machine
+/// wide), no user_path translation: WER reads it for every user who runs the exe.
+pub(crate) const WER_KEY: &str = r"HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps";
+
+pub(crate) fn wer_dumps(exes: &[&str]) -> Result<(), String> {
+    for exe in exes {
+        let k = format!(r"{WER_KEY}\{exe}");
+        // DumpFolder must be REG_EXPAND_SZ: %LOCALAPPDATA% is per user, expanded by WER at crash time; DumpType 1 = minidump.
+        if !i18n::reg::create_key(&k)
+            || !i18n::reg::set_string(&k, "DumpFolder", r"%LOCALAPPDATA%\WinRust\crash", true)
+            || !i18n::reg::set_dword(&k, "DumpCount", 10)
+            || !i18n::reg::set_dword(&k, "DumpType", 1)
+        {
+            return Err(format!("{k}: WER LocalDumps registration failed"));
+        }
+    }
+    Ok(())
+}
+
+/// Removes the per-exe WER subkeys (uninstall pairs call this; deleting a missing key is fine).
+pub(crate) fn wer_dumps_clear(exes: &[&str]) {
+    for exe in exes {
+        let _ = reg_del_key(&format!(r"{WER_KEY}\{exe}"));
+    }
+}
+
 include!(concat!(env!("OUT_DIR"), "/payload.rs")); // PAYLOAD: the exes listed in payload.txt, embedded by build.rs
 
 /// Update without rebuilding the launcher: an exe in `payload\` next to this one (or two levels up, the cargo

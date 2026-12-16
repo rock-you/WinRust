@@ -248,6 +248,7 @@ const WIN_X: u32 = WM_APP + 17; // posted by the keyboard hook: Win+X = our powe
 const TOAST: u32 = WM_APP + 20; // posted by notif::poll: new notifications wait in notif::FRESH
 const NEXT_LANG: u32 = WM_APP + 16; // posted by the keyboard hook: Win+Space with no explorer (wp 1 = Shift held: previous layout)
 const LANG_TIMER: usize = 10; // 9 is the charging animation
+const REC_TIMER: usize = 11; // the recording dot: one repaint a second while a recording runs (12 is snap)
 const LANG_READY: u32 = WM_APP + 21; // a lang worker has a new label
 const TILE_WINDOWS: u32 = WM_APP + 19; // posted by the keyboard hook: Ctrl+Alt+T
 const VOLKEY: u32 = WM_APP + 14; // posted by the keyboard hook: a volume key (wp 0 up, 1 down, 2 mute)
@@ -618,6 +619,10 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         if i < n { i } else { -1 }
     };
     match msg {
+        WM_GETOBJECT => {
+            let r = winrust_common::uia::handle_getobject(hwnd, wp, lp);
+            if r != 0 { r } else { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = zeroed();
             let wdc = BeginPaint(hwnd, &mut ps);
@@ -770,6 +775,12 @@ unsafe fn tip_font() -> HFONT {
 }
 
 unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_GETOBJECT {
+        let r = winrust_common::uia::handle_getobject(hwnd, wp, lp);
+        if r != 0 {
+            return r;
+        }
+    }
     if msg != WM_PAINT {
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
@@ -1244,6 +1255,12 @@ unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     });
     let close_shown = |k| SW_HOVER.get() == Some(k) || SW.with_borrow(|(_, i)| *i == k);
     match msg {
+        WM_GETOBJECT => {
+            let r = winrust_common::uia::handle_getobject(hwnd, wp, lp);
+            if r != 0 {
+                return r;
+            }
+        }
         WM_PAINT => {
             let hdr = sw_header_text();
             SW.with_borrow(|(v, sel)| SW_CARDS.with_borrow(|(r, ids)| thumbs::paint_ext(hwnd, v, r, ids, Some(*sel), SW_HOVER.get(), hdr.as_deref(), true)));
@@ -3622,6 +3639,11 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: mid + sc(1) }, pal().text, DT_CENTER);
     SelectObject(dc, f_small);
     text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
+    if winrust_common::recstate::status().is_some() {
+        // a red dot under the clock: something is recording the screen (Ctrl+Alt+R again stops it)
+        let d = sc(4).max(3);
+        fill(dc, RECT { left: mid - d, top: cb.bottom - sc(2) - 2 * d, right: mid + d, bottom: cb.bottom - sc(2) }, BAD, d);
+    }
 }
 
 thread_local! {
@@ -3796,6 +3818,31 @@ unsafe fn paint(hwnd: HWND) {
     BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
     let bg = background(bits, cr.right, h);
     SetBkMode(dc, TRANSPARENT as i32);
+    let rec = winrust_common::recstate::status().is_some(); // feeds the dot and the REC timer at the end
+    // the accessibility tree: the fixed chrome as named, invokable regions in this frame's rectangles (the bar
+    // window is horizontal here; a side bar's regions ride the next horizontal paint — hit() reads the same layout)
+    if !vert() {
+        let l = layout(cr.right);
+        let mut o = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut o);
+        let (y, ht) = ((o.y + sc(4)) as f64, (cr.bottom - 2 * sc(4)) as f64);
+        let region = |id: i32, x: i32, w: i32, name: String| winrust_common::uia::Region {
+            id,
+            name,
+            rect: ((o.x + x) as f64, y, w as f64, ht),
+        };
+        let mut regions = vec![
+            region(0, l.start_x, l.bw, t!("Пуск", "Start", zh: "开始", tw: "開始").to_string()),
+            region(CLOCK, l.clock.0, l.clock.1 - l.clock.0, t!("Дата и время", "Date and time", zh: "日期和时间", tw: "日期與時間").to_string()),
+        ];
+        if let Some(x) = l.lead_pos(SEARCH) {
+            regions.push(region(SEARCH, x, l.bw, t!("Поиск", "Search", zh: "搜索", tw: "搜尋").to_string()));
+        }
+        if let Some(x) = l.lead_pos(TASKVIEW) {
+            regions.push(region(TASKVIEW, x, l.bw, t!("Представление задач", "Task view", zh: "任务视图", tw: "工作檢視").to_string()));
+        }
+        winrust_common::uia::set_regions(hwnd, regions);
+    }
     let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
     let of = SelectObject(dc, f_txt);
 
@@ -3961,6 +4008,11 @@ unsafe fn paint(hwnd: HWND) {
     text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: mid + sc(1) }, pal().text, DT_CENTER);
     SelectObject(dc, f_small);
     text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
+    if rec {
+        // a red dot by the clock: something is recording the screen (Ctrl+Alt+R again stops it)
+        let d = sc(4).max(3);
+        fill(dc, RECT { left: cb.left + sc(2), top: mid - d, right: cb.left + sc(2) + 2 * d, bottom: mid + d }, BAD, d);
+    }
     }
 
     present(hwnd, wdc, dc, bits, &bg, cr, alpha);
@@ -3979,6 +4031,12 @@ unsafe fn paint(hwnd: HWND) {
         SetTimer(hwnd, 9, CHARGE_STEP_MS as u32, None);
     } else {
         KillTimer(hwnd, 9);
+    }
+    // the recording dot lives one repaint a second: paint() re-arms or disarms the REC timer as the recorder comes and goes
+    if rec {
+        SetTimer(hwnd, REC_TIMER, 1000, None);
+    } else {
+        KillTimer(hwnd, REC_TIMER);
     }
     EndPaint(hwnd, &ps);
 }
@@ -4517,6 +4575,28 @@ unsafe fn launch_rust_capture(arg: &str) {
     }
 }
 
+/// Ctrl+Alt+R: start a screen recording (until stopped), or stop the one that runs. A red dot by the clock
+/// marks the recording; the REC timer keeps it fresh until the recorder's pid is gone.
+unsafe fn record_toggle(bar: HWND) {
+    let recording = winrust_common::recstate::status().is_some();
+    if recording {
+        launch_rust_capture("--record-stop");
+        KillTimer(bar, REC_TIMER);
+    } else {
+        launch_rust_capture("--record 0");
+        SetTimer(bar, REC_TIMER, 1000, None); // the dot appears as soon as the recorder registers itself
+    }
+    let msg = if recording {
+        t!("Запись экрана остановлена, файл — в папке «Видео»", "Screen recording stopped; the file is in your Videos folder", ja: "画面録画を停止しました。ファイルは「ビデオ」フォルダにあります", pt: "Gravação da tela parada; o arquivo está na pasta Vídeos", zh: "屏幕录制已停止，文件保存在“视频”文件夹", es: "Grabación de pantalla detenida; el archivo está en la carpeta Vídeos", de: "Bildschirmaufnahme beendet; die Datei liegt im Ordner „Videos“", fr: "Enregistrement arrêté ; le fichier est dans le dossier Vidéos", tr: "Ekran kaydı durduruldu; dosya Videolar klasöründe", tw: "螢幕錄製已停止，檔案儲存在「視訊」資料夾").to_string()
+    } else {
+        t!("Идёт запись экрана: Ctrl+Alt+R — остановить", "Recording the screen: press Ctrl+Alt+R again to stop", ja: "画面を録画しています：もう一度 Ctrl+Alt+R で停止", pt: "Gravando a tela: pressione Ctrl+Alt+R de novo para parar", zh: "正在录制屏幕：再按一次 Ctrl+Alt+R 停止", es: "Grabando la pantalla: pulsa Ctrl+Alt+R de nuevo para detener", de: "Bildschirmaufnahme läuft: Strg+Alt+R zum Beenden erneut drücken", fr: "Enregistrement de l’écran : Ctrl+Alt+R à nouveau pour arrêter", tr: "Ekran kaydediliyor: durdurmak için Ctrl+Alt+R’ye tekrar basın", tw: "正在錄製螢幕：再按一次 Ctrl+Alt+R 停止").to_string()
+    };
+    KillTimer(bar, 2);
+    show_tip(msg, tip_cx(&bar_layout(bar), CLOCK));
+    SetTimer(bar, 6, 2500, None); // timer 6 hides the tip
+    InvalidateRect(bar, null(), 0);
+}
+
 /// Asks the running rs-launcher to show itself by sending the message its Alt+Space hotkey produces.
 /// Faking the key presses did not reliably reach it from this (elevated) process. false = it is not running.
 unsafe fn open_launcher() -> bool {
@@ -4961,15 +5041,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         if !t.is_null() && t != EXP_TRAY.get() {
             appbar_new(hwnd);
             hide_taskbar();
-            place(hwnd);
+             place(hwnd);
+             winrust_common::uia::attach_tree(hwnd, "WinRust Taskbar");
         }
         return 0;
     }
     match msg {
+        WM_GETOBJECT => {
+            let r = winrust_common::uia::handle_getobject(hwnd, wp, lp);
+            if r != 0 {
+                return r;
+            }
+        }
         msg if msg == winrust_common::fg::WM_FORCE => {
             winrust_common::fg::take_foreground(hwnd);
             return 0;
         }
+        msg if msg == winrust_common::uia::invoke_msg() => click(wp as i32, true, false), // a UIA Invoke on a bar region: the same click the mouse would make
         WM_PAINT => paint(hwnd),
         WM_ERASEBKGND => return 1,
         WM_TIMER if wp == 2 => {
@@ -4985,6 +5073,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
         }
         WM_TIMER if wp == 6 => hide_tip(hwnd), // the volume readout after a wheel turn
+        WM_TIMER if wp == REC_TIMER => {
+            // the recording dot: repaint each second while the recorder lives, one last time when it is gone
+            if winrust_common::recstate::status().is_none() {
+                KillTimer(hwnd, REC_TIMER);
+            }
+            InvalidateRect(hwnd, null(), 0);
+        }
         WM_TIMER if wp == 3 => fs_update(hwnd),
         WM_TIMER if wp == 7 => {
             KillTimer(hwnd, 7);
@@ -5049,6 +5144,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         SNIP if wp == 3 => screenshot_window_notice(hwnd),
         SNIP if wp == 4 => launch_rust_capture("--repeat"),
         SNIP if wp == 5 => launch_rust_capture("--pin-clipboard"),
+        SNIP if wp == 6 => record_toggle(hwnd),
         SNIP => launch_rust_capture("--region"),
         VOLKEY => {
             if wp == 2 { toggle_mute() } else { add_volume(if wp == 0 { 4 } else { -4 }) }
@@ -5242,6 +5338,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 }
 
 fn main() {
+    winrust_common::crash::install("topbar");
     unsafe {
         if let Some(ws_name) = std::env::args().skip_while(|a| a != "--restore-workspace").nth(1) {
             SetProcessDPIAware();
@@ -5370,15 +5467,19 @@ fn main() {
         let fc = wide("topbar_trayfly");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(fly_proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: fc.as_ptr(), ..zeroed() });
         TRAYFLY.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, fc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
+        winrust_common::uia::attach_name(TRAYFLY.get(), "WinRust Tray Flyout");
         let tipc = wide("topbar_tip");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(tip_proc), hInstance: hi, lpszClassName: tipc.as_ptr(), ..zeroed() });
         TIPWND.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, tipc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
+        winrust_common::uia::attach_name(TIPWND.get(), "WinRust Tooltip");
         let swc = wide("topbar_alttab");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(sw_proc), hInstance: hi, lpszClassName: swc.as_ptr(), ..zeroed() });
         SWWND.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, swc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
+        winrust_common::uia::attach_name(SWWND.get(), "WinRust Task Switcher");
         let pvc = wide("topbar_preview");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(thumbs::pv_proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: pvc.as_ptr(), ..zeroed() });
         thumbs::PVWND.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, pvc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
+        winrust_common::uia::attach_name(thumbs::PVWND.get(), "WinRust Peek Preview");
         OLD_STATE.set(remember_taskbar_state());
         appbar_new(hwnd);
         // Without explorer nobody is the "taskman" window, so Windows treats minimized windows as loose icons and leaves

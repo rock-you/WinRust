@@ -6,6 +6,7 @@ mod capture;
 mod markup;
 mod ocr;
 mod pin;
+mod record;
 mod scroll;
 mod translate;
 
@@ -57,6 +58,8 @@ fn try_send_existing(cmd: &str) -> bool {
 fn spawn_pipe_server() {
     std::thread::spawn(|| {
         let wn = wide(&pipe_name());
+        // other local users could read the pipe's answers (recognized screen text): DACL = SYSTEM + admins + us
+        let sa = winrust_common::pipesec::for_current_user();
         loop {
             unsafe {
                 let p = CreateNamedPipeW(
@@ -67,7 +70,7 @@ fn spawn_pipe_server() {
                     4096,
                     4096,
                     0,
-                    null(),
+                    sa.as_ref().map_or(null(), |s| s as *const windows_sys::Win32::Security::SECURITY_ATTRIBUTES),
                 );
                 if p == INVALID_HANDLE_VALUE || p.is_null() {
                     break;
@@ -111,7 +114,15 @@ unsafe fn dispatch_command(cmd_line: &str) {
 }
 
 fn main() {
+    winrust_common::crash::install("rust-capture");
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // recording runs standalone: no overlay, no pipe, exit when done — an open pin window does not matter
+    match args.first().map(String::as_str) {
+        Some("--record") => std::process::exit(record::cli(&args)),
+        Some("--record-stop") => std::process::exit(record::stop_cli()),
+        Some("--record-selftest") => std::process::exit(record::selftest_cli(&args)),
+        _ => {}
+    }
     let payload = if args.is_empty() {
         "--region".to_string()
     } else if args[0] == "--ocr-file" && args.len() >= 2 {

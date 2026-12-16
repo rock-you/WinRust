@@ -32,7 +32,7 @@ pub static NAV: std::sync::LazyLock<[(Page, char, &'static str); 12]> = std::syn
     (Page::Settings, '\u{E713}', t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定")),
     // последней: настройки хранят номер открытой страницы, вставка в середину сдвинула бы его
     (Page::Boost, '\u{E945}', t!("Ускорение", "Speed", ja: "速度", pt: "Velocidade", zh: "速度", es: "Velocidad", de: "Beschleunigung", fr: "Vitesse", tr: "Hız", tw: "速度")),
-    (Page::Connections, '\u{E774}', t!("Подключения", "Connections", ja: "接続", pt: "Conexões", zh: "连接", es: "Conexiones", de: "Verbindungen", fr: "Connexions", tr: "Bağlantılar", tw: "連線")),
+    (Page::Connections, '\u{E774}', t!("Подключения", "Connections & ports", ja: "接続", pt: "Conexões", zh: "连接与端口", es: "Conexiones", de: "Verbindungen", fr: "Connexions", tr: "Bağlantılar", tw: "連線與連接埠")),
 ]);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -148,6 +148,7 @@ pub fn default_sort(p: Page) -> (usize, bool) {
         Page::Processes | Page::Users => (2, true), // ЦП
         Page::Details => (3, true),
         Page::History => (0, true),
+        Page::Connections => (3, false), // a port-occupancy list reads best sorted by the local port
         _ => (0, false),
     }
 }
@@ -779,7 +780,7 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
                         key: format!("{}|{local}|{remote}|{}|{idx}", cn.proto.label(), cn.pid),
                         icon_path: proc_info.and_then(|p| p.exe.clone()),
                         cells: vec![pname, cn.pid.to_string(), cn.proto.label().into(), local, remote, state.into()],
-                        sortv: vec![f64::NAN, cn.pid as f64, f64::NAN, f64::NAN, f64::NAN, f64::NAN],
+                        sortv: vec![f64::NAN, cn.pid as f64, f64::NAN, cn.local_port as f64, f64::NAN, f64::NAN],
                         heat: vec![None; 6],
                         pids: vec![cn.pid],
                         aux: idx.to_string(),
@@ -938,7 +939,12 @@ mod tests {
         let exp = HashSet::new();
         let q = format!(":{port}");
         let rows = build_rows(&d, &BuildCtx { page: Page::Connections, search: &q, expanded: &exp, sort: default_sort(Page::Connections), hide_system: false, tree_view: false, conn_filter: ConnFilter::Listening });
-        assert!(rows.iter().any(|r| r.pids == [std::process::id()] && r.cells[2] == "TCP"));
+        let own = rows.iter().find(|r| r.pids == [std::process::id()]).expect("our listener must be in the port list");
+        assert_eq!(own.cells[2], "TCP");
+        assert!(own.cells[3].ends_with(&format!(":{port}")), "the local endpoint carries the port: {}", own.cells[3]);
+        assert!(!own.cells[0].is_empty() && own.cells[0] != format!("PID {}", std::process::id()), "the owning process is named: {}", own.cells[0]);
+        assert_eq!(own.sortv[3], port as f64, "the local-address column sorts by port number");
+        assert_eq!(default_sort(Page::Connections), (3, false), "the page opens as a port-sorted list");
     }
 
     #[test]

@@ -9,7 +9,8 @@ Set-Location (Split-Path $PSScriptRoot)
 
 function Fail($m) { git reset -q 2>&1 | Out-Null; Write-Host "publish: NOT pushed - $m" -ForegroundColor Yellow; exit 1 }
 
-if ((git remote get-url origin) -notmatch 'github\.com[/:]Lemxy/WinRust') { Fail 'origin is not Lemxy/WinRust' }
+# this fork keeps its own main: personal fixes ship here and never go upstream as PRs
+if ((git remote get-url origin) -notmatch 'github\.com[/:]rock-you/WinRust') { Fail 'origin is not rock-you/WinRust' }
 if ((git branch --show-current) -ne 'main') { Fail 'not on main' }
 if (-not (git status --porcelain)) { if (-not $Auto) { Write-Host 'publish: nothing to commit' }; exit 0 }
 

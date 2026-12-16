@@ -639,6 +639,28 @@ impl App {
                     }
                 }
             }
+            crate::inspector::InspectTab::Handles => {
+                let Some(pr) = single else {
+                    g.text_wrapped(R::new(p.l + pad, y, p.r - pad, y + g.px(60.0)), t!("Разверните группу и выберите один процесс.", "Expand the group and select a single process.", zh: "请展开分组并选择单个进程。", tw: "請展開群組並選取單一處理程序。"), Font::Small, th.dim);
+                    g.unclip();
+                    return;
+                };
+                if let Some(deep) = ui.inspect_cache.as_ref().filter(|c| c.pid == pr.pid && c.birth == pr.birth_ticks) {
+                    if deep.handles.is_empty() {
+                        g.text(R::new(p.l + pad, y, p.r - pad, y + g.px(24.0)), t!("Таблица дескрипторов недоступна", "The handle table could not be read", zh: "句柄表不可读", tw: "無法讀取控制代碼表"), Font::Small, th.dim);
+                    } else {
+                        for (ty, n) in &deep.handles {
+                            if y + g.px(20.0) >= body.t && y <= body.b {
+                                g.text(R::new(p.l + pad, y, p.r - pad, y + g.px(20.0)), &format!("{ty}  ×{n}"), Font::Small, th.text);
+                            }
+                            y += g.px(20.0);
+                            if y > body.b {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
         }
         g.unclip();
     }

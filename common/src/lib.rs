@@ -13,6 +13,7 @@ use std::{
 #[cfg(feature = "audio")]
 pub mod audio;
 pub mod config;
+pub mod crash;
 pub mod desktop;
 pub mod eco;
 pub mod fg;
@@ -26,8 +27,10 @@ pub mod mem;
 pub mod mft;
 pub mod mods;
 pub mod pinyin;
+pub mod pipesec;
 pub mod power;
 pub mod proc;
+pub mod recstate;
 pub mod redact;
 pub mod reg;
 pub mod search;
@@ -36,6 +39,8 @@ pub mod store;
 pub mod style;
 pub mod tables;
 pub mod svc;
+#[cfg(feature = "uia")]
+pub mod uia;
 pub mod wallpaper;
 pub mod zipx;
 

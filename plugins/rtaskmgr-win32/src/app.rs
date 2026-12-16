@@ -1202,6 +1202,7 @@ impl App {
             d.visible = vis;
             d.want_gpu_temp = vis && ui.page == Page::Performance && matches!(ui.perf_sel, PerfKind::Gpu(_));
             d.want_conns = vis && ui.page == Page::Connections;
+            d.want_gpu = vis && matches!(ui.page, Page::Processes | Page::Details);
         }
         let mut notes = self.data.borrow_mut().refresh();
         notes.extend(crate::boost::take_done()); // фоновые действия страницы «Ускорение»
@@ -1379,6 +1380,9 @@ impl App {
         if tab == crate::inspector::InspectTab::Files && !deep.open_files_loaded {
             crate::inspector::load_open_files(&mut deep);
         }
+        if tab == crate::inspector::InspectTab::Handles && !deep.handles_loaded {
+            crate::inspector::load_handle_types(&mut deep);
+        }
         self.ui.borrow_mut().inspect_cache = Some(deep);
     }
 
@@ -1433,6 +1437,24 @@ impl App {
                 ("Handles", p.handles.to_string()),
                 ("Threads", p.threads.to_string()),
             ];
+            // the running sampler carries per-process utilization; until its first pair lands, fall back to
+            // one cheap PDH snapshot of the cumulative engine time
+            match d.gpu_pct.get(&p.pid) {
+                Some(pct) => {
+                    let eng = d.gpu_engines.get(&p.pid).copied().unwrap_or(1);
+                    let eng_word = if eng == 1 { "engine" } else { "engines" };
+                    pairs.push(("GPU", format!("{pct:.1}% on {} {eng_word}", eng)));
+                }
+                None => {
+                    if let Some(list) = crate::gpu::gpu_engine_running()
+                        && let Some(ge) = list.iter().find(|g| g.pid == p.pid)
+                    {
+                        let secs = ge.running_100ns as f64 / 1e7;
+                        let eng = if ge.engines == 1 { "engine" } else { "engines" };
+                        pairs.push(("GPU", format!("{secs:.1} s on {} {eng}", ge.engines)));
+                    }
+                }
+            }
             if let Some(exe) = &p.exe {
                 pairs.push(("Path", exe.clone()));
             }

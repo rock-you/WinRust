@@ -27,16 +27,18 @@ pub enum InspectTab {
     Network,
     Env,
     Files,
+    Handles,
 }
 
 impl InspectTab {
-    pub const ALL: [InspectTab; 6] = [
+    pub const ALL: [InspectTab; 7] = [
         InspectTab::Overview,
         InspectTab::Modules,
         InspectTab::Threads,
         InspectTab::Network,
         InspectTab::Env,
         InspectTab::Files,
+        InspectTab::Handles,
     ];
 
     pub fn label(self) -> &'static str {
@@ -47,6 +49,7 @@ impl InspectTab {
             InspectTab::Network => t!("Сеть", "Net", zh: "网络", tw: "網路"),
             InspectTab::Env => t!("Среда", "Env", zh: "环境", tw: "環境"),
             InspectTab::Files => t!("Файлы", "Files", zh: "文件", tw: "檔案"),
+            InspectTab::Handles => t!("Дескрипторы", "Handles", zh: "句柄", tw: "控制代碼"),
         }
     }
 }
@@ -84,6 +87,8 @@ pub struct ProcDeep {
     pub env: Vec<(String, String)>,
     pub open_files: Vec<String>,
     pub open_files_loaded: bool,
+    pub handles: Vec<(String, u32)>,
+    pub handles_loaded: bool,
 }
 
 fn wide_z(s: &str) -> Vec<u16> {
@@ -390,6 +395,8 @@ pub fn inspect_process_with_exe(pid: u32, birth: u64, exe: Option<&str>) -> Proc
         env,
         open_files: Vec::new(),
         open_files_loaded: false,
+        handles: Vec::new(),
+        handles_loaded: false,
     }
 }
 
@@ -397,6 +404,17 @@ pub fn load_open_files(deep: &mut ProcDeep) {
     if !deep.open_files_loaded {
         deep.open_files = winrust_common::locksmith::list_process_files(deep.pid, 80);
         deep.open_files_loaded = true;
+    }
+}
+
+/// Handle counts by kernel object type, loaded on demand (the scan walks the whole system handle table).
+pub fn load_handle_types(deep: &mut ProcDeep) {
+    if !deep.handles_loaded {
+        deep.handles = winrust_common::locksmith::handle_types_of(deep.pid)
+            .into_iter()
+            .map(|t| (if t.name.is_empty() { format!("type {}", t.index) } else { t.name.clone() }, t.count))
+            .collect();
+        deep.handles_loaded = true;
     }
 }
 

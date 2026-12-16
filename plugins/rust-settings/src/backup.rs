@@ -101,20 +101,10 @@ pub fn import_backup(src: &Path, passphrase: &str) -> Result<String, String> {
     let plain = aes_gcm_decrypt(passphrase, &raw[BACKUP_MAGIC.len()..])?;
     let bundle: BackupBundle = serde_json::from_slice(&plain).map_err(|e| e.to_string())?;
 
-    // Save pre-restore safety snapshot before overwriting active configuration
-    let data = config::data_dir();
-    let snap_dir = data.join("backups");
-    let _ = fs::create_dir_all(&snap_dir);
-    let cfg_path = config::config_path();
-    let snap_name = format!("pre-restore-{}.json", epoch_sec());
-    let snap_path = snap_dir.join(&snap_name);
-    if cfg_path.is_file() {
-        let _ = fs::copy(&cfg_path, &snap_path);
-    } else if let Ok(cur) = serde_json::to_vec_pretty(&config::load()) {
-        let _ = fs::write(&snap_path, cur);
-    }
+    let snap_name = save_pre_restore_snapshot().unwrap_or_else(|_| String::new());
 
     if let Some(snips) = &bundle.snippets_json {
+        let data = config::data_dir();
         let _ = fs::create_dir_all(&data);
         let sp = data.join("snippets.json");
         let stmp = data.join("snippets.json.tmp");
@@ -124,6 +114,108 @@ pub fn import_backup(src: &Path, passphrase: &str) -> Result<String, String> {
     }
     config::save(&bundle.config)?;
     Ok(snap_name)
+}
+
+/// Copies the live config.json aside (or serializes the cached one) before a restore overwrites it. Soft by
+/// contract for `import_backup` (a missing snapshot must not block a restore the user asked for), hard for the
+/// selective path where a failed snapshot means the caller gets no restore at all.
+fn save_pre_restore_snapshot() -> Result<String, String> {
+    let snap_dir = config::data_dir().join("backups");
+    fs::create_dir_all(&snap_dir).map_err(|e| e.to_string())?;
+    let cfg_path = config::config_path();
+    let name = format!("pre-restore-{}.json", epoch_sec());
+    let dst = snap_dir.join(&name);
+    if cfg_path.is_file() {
+        fs::copy(&cfg_path, &dst).map_err(|e| e.to_string())?;
+    } else {
+        let cur = serde_json::to_vec_pretty(&config::load()).map_err(|e| e.to_string())?;
+        fs::write(&dst, cur).map_err(|e| e.to_string())?;
+    }
+    Ok(name)
+}
+
+/// Restores only the named top-level module sections onto the current configuration: everything the caller did
+/// not name stays as it is. Pure helper — no disk writes — so tests drive it directly.
+fn overlay_modules(current: &mut serde_json::Value, from: &serde_json::Value, only: &[String]) -> Result<(), String> {
+    let Some(obj) = current.as_object_mut() else {
+        return Err("current config is not a JSON object".into());
+    };
+    let src = from.as_object().ok_or("backup config is not a JSON object")?;
+    for name in only {
+        let Some(v) = src.get(name) else {
+            let valid: Vec<String> = src.keys().cloned().collect();
+            return Err(format!("module '{name}' is not in the backup; available: {}", valid.join(", ")));
+        };
+        obj.insert(name.clone(), v.clone());
+    }
+    Ok(())
+}
+
+/// Like `import_backup`, but restores only the named module sections (`hotkeys`, `clipboard`, `capture`, ...):
+/// everything else on this machine stays untouched. The merged document is parsed back into a `Config` before
+/// it is saved, so a backup of a newer schema cannot write invalid JSON into the live configuration.
+pub fn import_backup_selective(src: &Path, passphrase: &str, only: &[String]) -> Result<String, String> {
+    if only.is_empty() {
+        return Err("no modules named: pass --only or call import_backup for everything".into());
+    }
+    let raw = fs::read(src).map_err(|e| e.to_string())?;
+    if !raw.starts_with(BACKUP_MAGIC) {
+        return Err("Invalid backup header (expected WRBK v1)".into());
+    }
+    let plain = aes_gcm_decrypt(passphrase, &raw[BACKUP_MAGIC.len()..])?;
+    let bundle: BackupBundle = serde_json::from_slice(&plain).map_err(|e| e.to_string())?;
+    let from = serde_json::to_value(&bundle.config).map_err(|e| e.to_string())?;
+
+    let mut current = serde_json::to_value(config::load()).map_err(|e| e.to_string())?;
+    overlay_modules(&mut current, &from, only)?;
+    let merged: Config = serde_json::from_value(current).map_err(|e| format!("merged config does not parse: {e}"))?;
+
+    let snap_name = save_pre_restore_snapshot()?;
+    config::save(&merged)?;
+    Ok(snap_name)
+}
+
+/// The headless entries of the backup center: `--backup-export <path> --passphrase <p>` ·
+/// `--backup-import <path> --passphrase <p> [--only a,b,c]` · `--diagnostics <path>`. A GUI process has no
+/// console, so the exit code and the produced file are the report (exit 0 ok, 4 failed).
+pub fn cli(args: &[String]) -> i32 {
+    let val = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned());
+    let only: Vec<String> = val("--only")
+        .map(|s| s.split(',').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect())
+        .unwrap_or_default();
+    let run = || -> Result<String, String> {
+        match args.first().map(String::as_str) {
+            Some("--backup-export") => {
+                let dest = val("--out").ok_or("--out <path> missing")?;
+                let pass = val("--passphrase").ok_or("--passphrase <p> missing")?;
+                export_backup(&PathBuf::from(&dest), &pass).map(|n| format!("{dest}: {n} bytes"))
+            }
+            Some("--backup-import") => {
+                let src = val("--from").ok_or("--from <path> missing")?;
+                let pass = val("--passphrase").ok_or("--passphrase <p> missing")?;
+                if only.is_empty() {
+                    import_backup(&PathBuf::from(&src), &pass).map(|s| format!("restored everything (snapshot {s})"))
+                } else {
+                    import_backup_selective(&PathBuf::from(&src), &pass, &only)
+                        .map(|s| format!("restored {} (snapshot {s})", only.join(",")))
+                }
+            }
+            _ => {
+                let dest = val("--out").ok_or("--out <path> missing")?;
+                export_diagnostics(&PathBuf::from(&dest)).map(|p| format!("{p:?}"))
+            }
+        }
+    };
+    match run() {
+        Ok(msg) => {
+            println!("{msg}");
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            4
+        }
+    }
 }
 
 fn crc32_ieee(data: &[u8]) -> u32 {
@@ -250,6 +342,19 @@ pub fn export_diagnostics(dest: &Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selective_overlay_takes_only_named_modules_and_rejects_unknown() {
+        let mut cur = serde_json::json!({"schema_version": 1, "clipboard": {"max_items": 100}, "capture": {"ocr_backend": "winrt"}});
+        let from = serde_json::json!({"schema_version": 1, "clipboard": {"max_items": 999}, "search": {"memory_tier": "low"}});
+        overlay_modules(&mut cur, &from, &["clipboard".to_string()]).unwrap();
+        assert_eq!(cur["clipboard"]["max_items"], 999, "the named module comes from the backup");
+        assert_eq!(cur["capture"]["ocr_backend"], "winrt", "unnamed modules stay as they are");
+        assert_eq!(cur["schema_version"], 1, "everything not named is untouched");
+        let err = overlay_modules(&mut cur, &from, &["nosuch".to_string()]).unwrap_err();
+        assert!(err.contains("nosuch") && err.contains("clipboard"), "the error lists what exists: {err}");
+        assert!(overlay_modules(&mut cur, &from, &[]).is_ok(), "empty overlay is a no-op, not an error");
+    }
 
     #[test]
     fn store_zip_round_trips_with_zipx() {

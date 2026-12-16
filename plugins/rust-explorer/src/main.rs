@@ -19,7 +19,7 @@
 //   shortcuts: wallpaper is loaded once (changing it needs a restart), icon labels are always white, no background menu /
 //   drag-to-position / auto-arrange, items from the public desktop can't be renamed.
 #![windows_subsystem = "windows"]
-use std::{cell::RefCell, env, fs, os::windows::fs::MetadataExt, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}};
+use std::{cell::RefCell, env, fs, os::windows::fs::MetadataExt, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::Relaxed}};
 use winrust_common::{t, tf, THIS_PC, is_this_pc_address};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, InvalidateRect, ScreenToClient}, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::{GetCapture, GetKeyState, IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT}, Shell::*, WindowsAndMessaging::*}};
 
@@ -266,6 +266,7 @@ const WM_TAB: u32 = WM_APP + 10; // wp = Box<String>: "folder\0file to select" f
 const TAB_MAGIC: usize = 0x5258_5441; // WM_COPYDATA's dwData for it
 const WM_JOB: u32 = WM_APP + 5; // jobs.rs worker finished: wp = Box<Option<String>> (the error, if any)
 const WM_HASH: u32 = WM_APP + 11; // extras::sha256_file worker -> UI: wp = Box<(String, Result<String, String>)>
+const WM_ICON: u32 = WM_APP + 12; // icon worker -> UI: wp = Box<(era, file ID, image-list index)>
 
 fn row(name: String, m: Option<&fs::Metadata>) -> Row {
     Row { name, dir: m.is_some_and(|m| m.is_dir()), size: m.map_or(0, |m| m.len()), time: m.map_or(0, |m| m.last_write_time()), id: 0, icon: -1, thumb: -2, hdr: false }
@@ -1177,6 +1178,62 @@ fn icon_of(p: &PathBuf, dir: bool) -> i32 {
     let flags = SHGFI_SYSICONINDEX | SHGFI_SMALLICON | if own { 0 } else { SHGFI_USEFILEATTRIBUTES };
     unsafe { SHGetFileInfoW(w(&p.to_string_lossy()).as_ptr(), attr, &mut fi, size_of::<SHFILEINFOW>() as u32, flags) };
     fi.iIcon
+}
+
+/// Files whose icon lives in the file itself, so resolving it may mean reading the file (a big installer on a cold cache).
+fn own_icon_ext(p: &Path) -> bool {
+    p.extension().map(|e| e.to_string_lossy().to_lowercase()).is_some_and(|e| matches!(e.as_str(), "exe" | "lnk" | "ico" | "url" | "scr"))
+}
+
+/// Generic folder / file icon (extension-based, no disk access) shown while a row's own icon is still being read.
+fn placeholder(dir: bool) -> i32 {
+    static D: AtomicI32 = AtomicI32::new(-1);
+    static F: AtomicI32 = AtomicI32::new(-1);
+    let (cell, name, attr) = if dir { (&D, "folder", 0x10) } else { (&F, "file", 0x80) }; // FILE_ATTRIBUTE_DIRECTORY / NORMAL
+    let v = cell.load(Relaxed);
+    if v >= 0 { return v; }
+    let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
+    let flags = SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES;
+    let ok = unsafe { SHGetFileInfoW(w(name).as_ptr(), attr, &mut fi, size_of::<SHFILEINFOW>() as u32, flags) };
+    if ok != 0 { cell.store(fi.iIcon, Relaxed); fi.iIcon } else { -1 }
+}
+
+/// The icon worker reads the image-list index of files that carry their own icon; `row_icon` queues a row's first
+/// request and a generic placeholder is drawn until the answer arrives. Without this, the first view of a folder full
+/// of freshly downloaded installers blocks the window for seconds: every icon read stalls the UI thread.
+static ICON_TX: std::sync::OnceLock<std::sync::mpsc::Sender<(u32, u32, PathBuf, bool)>> = std::sync::OnceLock::new();
+
+fn start_icons(main: isize) -> std::sync::mpsc::Sender<(u32, u32, PathBuf, bool)> {
+    let (tx, rx) = std::sync::mpsc::channel::<(u32, u32, PathBuf, bool)>();
+    std::thread::spawn(move || unsafe {
+        use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+        let _ = CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as u32); // a .lnk's icon may resolve through shell COM
+        for (era, id, path, dir) in rx {
+            if era != GEN.load(Relaxed) { continue; }
+            let idx = icon_of(&path, dir);
+            let b = Box::into_raw(Box::new((era, id, idx)));
+            if PostMessageW(main as HWND, WM_ICON, b as usize, 0) == 0 { drop(Box::from_raw(b)); }
+        }
+    });
+    tx
+}
+
+/// The row's image-list index, resolving on first use. Cheap rows (folders, extension-based files) resolve inline as
+/// before; a file that carries its own icon goes to the icon worker and `icon` is parked at -3 until the answer lands.
+/// Never call with ST borrowed.
+fn row_icon(r: &mut Row, dir: &Path) -> i32 {
+    if r.icon == -3 { return placeholder(r.dir); } // pending
+    if r.icon >= 0 { return r.icon; }
+    let p = dir.join(&r.name);
+    if !r.dir && !is_bin(&p) && own_icon_ext(&p) {
+        if let Some(tx) = ICON_TX.get() {
+            r.icon = -3; // pending: WM_ICON fills in the real index and repaints the row
+            let _ = tx.send((GEN.load(Relaxed), r.id, p, r.dir));
+            return placeholder(r.dir);
+        }
+    }
+    r.icon = icon_of(&p, r.dir);
+    r.icon
 }
 
 fn json_esc(s: &str) -> String {
@@ -3273,6 +3330,12 @@ unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
+        if m == WM_GETOBJECT {
+            let r = winrust_common::uia::handle_getobject(h, wp, lp);
+            if r != 0 {
+                return r;
+            }
+        }
         if !desk() && m != WM_NULL && m == pins::changed_msg() {
             if wp != h as usize { ui::nav_refresh_pins(); }
             return 0;
@@ -3309,6 +3372,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 let mut fi: SHFILEINFOW = std::mem::zeroed();
                 let il = SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
                 put(list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, il as isize);
+                let _ = ICON_TX.set(start_icons(h as isize)); // rows' own icons are read off the UI thread (cold folders)
                 if desk() {
                     SetWindowTheme(list, w("Explorer").as_ptr(), ptr::null()); // modern translucent selection instead of classic solid blue
                     apply_icon_size(list);
@@ -3555,8 +3619,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                                 }
                                 it.iImage = if r.thumb >= 0 { r.thumb } else { I_IMAGENONE };
                             } else if it.mask & LVIF_IMAGE != 0 {
-                                if r.icon < 0 { r.icon = icon_of(&dir.join(&r.name), r.dir); }
-                                it.iImage = if desk() { desktop_icon(r.icon) } else { r.icon };
+                                let ic = row_icon(r, dir); // hdr rows return before this branch
+                                it.iImage = if desk() { desktop_icon(ic) } else { ic };
                             }
                         });
                     }
@@ -3824,6 +3888,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp as _);
                 0
             }
+            WM_ICON => {
+                let (era, id, idx) = *Box::from_raw(wp as *mut (u32, u32, i32));
+                if era == GEN.load(Relaxed) {
+                    // like WM_THUMB: the repaint goes out after the borrow is dropped (a nested GETDISPINFO re-enters)
+                    let hit = ST.with_borrow_mut(|st| {
+                        if (id as usize) < st.positions.len() { let i = st.position(id); st.rows[i].icon = idx; Some((st.list, i)) } else { None }
+                    });
+                    if let Some((list, i)) = hit { put(list, LVM_REDRAWITEMS, i, i as isize); }
+                }
+                0
+            }
             WM_GO => {
                 let (edit, list) = ST.with_borrow(|st| (st.edit, st.list));
                 if wp == 13 {
@@ -3937,6 +4012,7 @@ fn bin_wanted() -> bool {
 }
 
 fn main() {
+    winrust_common::crash::install("rust-explorer");
     if env::args().nth(1).as_deref() == Some("--settings") {
         return winrust_common::settings::open_and_wait(&env::args().nth(2).unwrap_or_default());
     }
@@ -4006,6 +4082,7 @@ fn main() {
             }
             // where it was last closed, maximized again if it was (#71); a first start gets the default size
             let win = CreateWindowExW(0, cls.as_ptr(), ptr::null(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, ui::sc(1000), ui::sc(660), 0 as _, 0 as _, inst, ptr::null());
+            winrust_common::uia::attach_name(win, "WinRust Explorer");
             match saved_place() {
                 // the same API that saved it: rcNormalPosition is in work-area coordinates, which CreateWindow does not use
                 Some((max, r)) => {

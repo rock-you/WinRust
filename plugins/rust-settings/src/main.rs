@@ -2297,6 +2297,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 }
 
 fn main() {
+    winrust_common::crash::install("rust-settings");
     if std::env::args().any(|a| a == "--productivity") {
         return productivity_ui::run();
     }
@@ -2306,6 +2307,17 @@ fn main() {
     // the bar's quick settings tile switches the same filter as the Display page
     if let [_, cmd, k] = &std::env::args().collect::<Vec<_>>()[..] && cmd == "--nightset" {
         return ext::set_night(k.parse().unwrap_or(0));
+    }
+    // headless backup center: .wrbak export/import (passphrase AES-GCM) and the redacted diagnostics zip;
+    // the exit code and the produced file are the report, a GUI process has no console
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        match args.first().map(String::as_str) {
+            Some("--backup-export") | Some("--backup-import") | Some("--diagnostics") => {
+                std::process::exit(backup::cli(&args));
+            }
+            _ => {}
+        }
     }
     audio::init();
     unsafe {

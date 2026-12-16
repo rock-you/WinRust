@@ -35,6 +35,44 @@ use std::{
 use ui::*;
 use winapi::um::winuser::*;
 
+/// Headless check of the inspector's data paths: the security token, the handle types, the per-process GPU
+/// counters. Lines go to stdout; exit 0 when token and handles answer, 2 when they do not. The GPU part only
+/// reports — machines without a GPU Engine counter set (VMs) are fine.
+fn diag_selftest() -> i32 {
+    winrust_common::utf8_console();
+    let pid = std::process::id();
+    let deep = inspector::inspect_process_with_exe(pid, 0, None);
+    println!("integrity={:?} elevated={:?} arch={:?}", deep.security.integrity, deep.security.elevated, deep.security.arch);
+    let types = winrust_common::locksmith::handle_types_of(pid);
+    let named: Vec<String> = types
+        .iter()
+        .map(|t| format!("{}×{}", t.count, if t.name.is_empty() { format!("type{}", t.index) } else { t.name.clone() }))
+        .collect();
+    println!("handles: {}", named.join(", "));
+    let a = gpu::gpu_engine_running();
+    std::thread::sleep(Duration::from_millis(500));
+    let b = gpu::gpu_engine_running();
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            // system-wide utilization over the measured window: DWM and the compositor usually make this nonzero
+            let wall_100ns = 500 * 10_000u64;
+            let sys: u64 = b
+                .iter()
+                .filter_map(|g2| a.iter().find(|g1| g1.pid == g2.pid).map(|g1| g2.running_100ns.saturating_sub(g1.running_100ns)))
+                .sum();
+            println!(
+                "gpu system util ≈ {:.1}% over 500 ms ({} engine pids, ours={:?})",
+                gpu::gpu_percent(sys, wall_100ns).unwrap_or(0.0),
+                b.len(),
+                b.iter().find(|g| g.pid == pid).map(|g| (g.engines, g.running_100ns))
+            );
+        }
+        _ => println!("gpu counters: none (VM or disabled)"),
+    }
+    let ok = types.iter().any(|t| t.name == "File") && !deep.security.integrity.is_empty();
+    if ok { 0 } else { 2 }
+}
+
 /// Самопроверка ETW: сессия + трафик через localhost + чтение счётчиков своего процесса. Результат — в файл.
 fn net_selftest(out: &str) {
     use std::io::{Read, Write};
@@ -97,6 +135,10 @@ fn bring_running_forward(hidden: bool) -> bool {
 }
 
 fn main() {
+    winrust_common::crash::install("rtaskmgr-win32");
+    if std::env::args().any(|a| a == "--diag-selftest") {
+        std::process::exit(diag_selftest());
+    }
     if let Some(i) = std::env::args().position(|a| a == "--net-selftest")
         && let Some(out) = std::env::args().nth(i + 1) {
             return net_selftest(&out);
@@ -195,6 +237,9 @@ fn main() {
     if let Some(h) = win.handle.hwnd() {
         single::mark_window(h);
         enable_file_drop(h as _);
+        let hs = h as *mut std::ffi::c_void;
+        winrust_common::uia::attach_name(hs, "WinRust Task Manager");
+        winrust_common::uia::subclass(hs); // nwg owns the procedure: a comctl32 subclass answers WM_GETOBJECT
     }
     let mut search = nwg::TextInput::default();
     nwg::TextInput::builder()

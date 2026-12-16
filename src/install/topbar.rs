@@ -77,11 +77,13 @@ pub(crate) fn bar_install() -> Result<(), String> {
             let _ = winrust_common::launch::program(&dst.to_string_lossy()); // normal user token, like rs-launcher
         }
         soft(t!("профиль PowerShell не записан", "PowerShell profile was not written", ja: "PowerShell プロファイルを書き込めませんでした", pt: "o perfil do PowerShell não foi gravado", zh: "PowerShell 配置文件未写入", es: "no se escribió el perfil de PowerShell", de: "Das PowerShell-Profil wurde nicht geschrieben", fr: "le profil PowerShell n’a pas été écrit", tr: "PowerShell profili yazılamadı", tw: "未寫入 PowerShell 設定檔"), profile_install()); // a shell nicety, must not fail the bar install
+        wer_dumps(&["topbar.exe", "rust-capture.exe", "rs-du.exe", "reshell.exe"])?;
         Ok(())
     })
 }
 
 pub(crate) fn bar_uninstall() -> Result<(), String> {
+    wer_dumps_clear(&["topbar.exe", "rust-capture.exe", "rs-du.exe", "reshell.exe"]);
     let _ = reg_del_val(RUN_KEY, "topbar");
     let _ = run("schtasks", &["/delete", "/tn", "topbar", "/f"]);
     let _ = reg_del_val(RUN_KEY, "reshell");

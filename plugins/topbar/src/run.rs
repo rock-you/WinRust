@@ -177,6 +177,10 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                     if down0 { PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 5, 0); }
                     return 1;
                 }
+                if match_hk(&cfg.hotkeys.capture_record) {
+                    if down0 { PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 6, 0); }
+                    return 1;
+                }
             }
             let snip_key = !EXPLORER_UP.load(Relaxed) && k.vkCode == VK_SNAPSHOT as u32;
             let alt_snip = snip_key && held(VK_MENU) && !held(VK_LWIN) && !held(VK_RWIN);

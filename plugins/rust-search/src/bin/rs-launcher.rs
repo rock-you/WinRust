@@ -879,6 +879,20 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
 }
 
 unsafe fn wndproc_body(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if m == windows_sys::Win32::UI::WindowsAndMessaging::WM_GETOBJECT {
+        let r = winrust_common::uia::handle_getobject(h, wp, lp);
+        if r != 0 {
+            return r;
+        }
+    }
+    if m == winrust_common::uia::invoke_msg() {
+        // a UIA Invoke on a search result row: the word is the visible row index, the lParam is the row's
+        // center in client px — select that result and open it, the same path Enter would run
+        let idx = st(|s| s.top + wp as usize);
+        st(|s| s.sel = idx.min(s.results.len().saturating_sub(1)));
+        open(h, false);
+        return 0;
+    }
     if m == winrust_common::style::msg() {
         winrust_common::style::reload();
         apply_style(h);
@@ -1993,6 +2007,31 @@ unsafe fn paint(h: HWND) {
     let bmp = CreateCompatibleBitmap(dc, w, hgt);
     let old = SelectObject(mem, bmp);
     draw(mem, w, hgt, &v);
+    // the search results as UIA regions (screen px): Narrator reads each result and Invoke opens it
+    if !v.text.is_empty() && v.purge.is_none() {
+        let mut org = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        ClientToScreen(h, &mut org);
+        let s_val = v.scale;
+        let rtop = ((INPUT_H + PAD) as f32 * s_val).round() as i32;
+        let rh = (ROW_H as f32 * s_val).round() as i32;
+        let pad = (PAD as f32 * s_val).round() as i32;
+        let regions = v
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, (name, ..))| winrust_common::uia::Region {
+                id: i as i32,
+                name: name.clone(),
+                rect: (
+                    (org.x + pad) as f64,
+                    (org.y + rtop + i as i32 * rh) as f64,
+                    (w - 2 * pad) as f64,
+                    rh as f64,
+                ),
+            })
+            .collect();
+        winrust_common::uia::set_regions(h, regions);
+    }
     BitBlt(dc, 0, 0, w, hgt, mem, 0, 0, SRCCOPY);
     SelectObject(mem, old);
     DeleteObject(bmp);
@@ -2231,6 +2270,7 @@ fn main() {
 
         st(|s| s.scale = scale);
         apply_style(main);
+        winrust_common::uia::attach_tree(main, "WinRust Search");
 
         if RegisterHotKey(main, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE as u32) == 0 {
             MessageBoxW(null_mut(), wide(winrust_common::t!("Alt+Space занят (запускатель уже работает?)", "Alt+Space is taken (is the launcher already running?)", ja: "Alt+Space は使用中です（ランチャーが既に実行中では？）", pt: "Alt+Space está em uso (o iniciador já está em execução?)", zh: "Alt+Space 已被占用（启动器是否已在运行？）", es: "Alt+Espacio ya está en uso (¿el buscador ya está abierto?)", de: "Alt+Space ist belegt (läuft der Launcher bereits?)", fr: "Alt+Espace est déjà utilisé (le lanceur est-il déjà en cours d’exécution ?)", tr: "Alt+Space kullanımda (başlatıcı zaten açık olabilir mi?)", tw: "Alt+Space 已被佔用（啟動器是否已在執行中？）")).as_ptr(), wide("rs launcher").as_ptr(), MB_ICONERROR);

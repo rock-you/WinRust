@@ -249,6 +249,11 @@ pub fn compensate_frame(target: RECT, raw: RECT, visible: RECT) -> RECT {
 }
 
 unsafe extern "system" fn overlay_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { overlay_body(hw, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(hw, msg, wp, lp) })
+}
+
+unsafe fn overlay_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_PAINT {
         let mut ps: PAINTSTRUCT = std::mem::zeroed();
         let dc = BeginPaint(hw, &mut ps);

@@ -222,6 +222,11 @@ unsafe fn DestroyWindow_(hw: HWND) {
 }
 
 unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { clip_body(hw, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(hw, msg, wp, lp) })
+}
+
+unsafe fn clip_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let pt = ((lp & 0xffff) as i16 as i32, ((lp >> 16) & 0xffff) as i16 as i32);
     match msg {
         WM_ERASEBKGND => 1,

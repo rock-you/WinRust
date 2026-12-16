@@ -840,6 +840,11 @@ unsafe fn paint(h: HWND) {
 }
 
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { settings_body(h, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(h, msg, wp, lp) })
+}
+
+unsafe fn settings_body(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16 & 0xFFFF) as i16 as i32);
     match msg {
         WM_PAINT => paint(h),

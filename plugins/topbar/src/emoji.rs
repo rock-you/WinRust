@@ -338,6 +338,11 @@ unsafe fn paint(hw: HWND) {
 }
 
 unsafe extern "system" fn edit_sub_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { emoji_edit_body(hw, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(hw, msg, wp, lp) })
+}
+
+unsafe fn emoji_edit_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let (parent, old) = STATE.with_borrow(|s| s.as_ref().map_or((null_mut(), 0), |p| (p.hwnd, p.edit_old)));
     if msg == WM_KEYDOWN {
         match wp as u16 {
@@ -385,6 +390,11 @@ unsafe extern "system" fn edit_sub_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPAR
 }
 
 unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { emoji_body(hw, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(hw, msg, wp, lp) })
+}
+
+unsafe fn emoji_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => 1,
         WM_PAINT => {

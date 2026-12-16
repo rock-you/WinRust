@@ -3437,6 +3437,12 @@ unsafe fn repaint_if_changed(hwnd: HWND, tick: bool) {
 /// Window events (WINEVENT_OUTOFCONTEXT: delivered on the bar's thread inside GetMessageW). Instead of enumerating every
 /// window twice a second, the bar looks again ~30 ms after something that can change a button happened.
 unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK, ev: u32, w: HWND, id: i32, child: i32, _: u32, _: u32) {
+    // hook callbacks have no FFI-boundary net either: a panic here aborts the taskbar, so catch it (the hook
+    // has logged the backtrace; a dropped window event self-heals on the next one)
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { win_event_body(ev, w, id, child) }));
+}
+
+unsafe fn win_event_body(ev: u32, w: HWND, id: i32, child: i32) {
     if id != 0 || child != 0 || w.is_null() {
         return; // only whole windows (not carets, cursors, parts of controls)
     }
@@ -4361,6 +4367,11 @@ thread_local! { static DRAG_HOOK: Cell<HHOOK> = const { Cell::new(null_mut()) };
 
 /// Only while a window is being dragged (#314): a middle click carries the pointer, and the window with it, to the next monitor.
 unsafe extern "system" fn drag_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { drag_hook_body(n, w, l) }))
+        .unwrap_or_else(|_| unsafe { CallNextHookEx(null_mut(), n, w, l) })
+}
+
+unsafe fn drag_hook_body(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if n >= 0 && (w == WM_MBUTTONDOWN as usize || w == WM_MBUTTONUP as usize) {
         let p = (*(l as *const MSLLHOOKSTRUCT)).pt;
         if let Some((x, y)) = next_spot((p.x, p.y), &monitors()) {
@@ -4708,6 +4719,10 @@ unsafe fn start_menu() {
 /// A window dropped with the pointer on the screen edge snaps (Windows 11 style): left / right edge = that half of the monitor's
 /// work area, top edge = maximized. Only resizable windows; without Explorer nothing else does this.
 unsafe extern "system" fn snap_proc(_: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK, ev: u32, w: HWND, id: i32, _: i32, _: u32, _: u32) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { snap_proc_body(ev, w, id) }));
+}
+
+unsafe fn snap_proc_body(ev: u32, w: HWND, id: i32) {
     if id != 0 || w.is_null() {
         return;
     }

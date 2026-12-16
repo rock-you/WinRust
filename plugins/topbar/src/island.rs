@@ -560,6 +560,11 @@ unsafe fn pointer_in(hwnd: HWND) -> Option<(i32, i32)> {
 }
 
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { island_body(h, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(h, msg, wp, lp) })
+}
+
+unsafe fn island_body(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER if wp == TIMER => {
             MOVE_PENDING.set(false);

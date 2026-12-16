@@ -1194,6 +1194,11 @@ unsafe fn destroy_rem_edit() {
 }
 
 unsafe extern "system" fn rem_edit_proc(ed: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { rem_edit_body(ed, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(ed, msg, wp, lp) })
+}
+
+unsafe fn rem_edit_body(ed: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let old = REM_EDIT_OLD.get();
     let call_old = |m: u32, w: WPARAM, l: LPARAM| -> LRESULT {
         if old != 0 {
@@ -3226,6 +3231,11 @@ unsafe fn paint(hw: HWND, k: Kind) {
 // ---------- window proc ----------
 
 unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { fly_panel_body(hw, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(hw, msg, wp, lp) })
+}
+
+unsafe fn fly_panel_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_TIMER && wp == 3 {
         anim_step(hw); // also for the fading-out ghost window
         return 0;

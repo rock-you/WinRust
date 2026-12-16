@@ -35,6 +35,10 @@ use std::{
 use ui::*;
 use winapi::um::winuser::*;
 
+thread_local! {
+    static UIA_HWND: Cell<Option<isize>> = const { Cell::new(None) };
+}
+
 /// Headless check of the inspector's data paths: the security token, the handle types, the per-process GPU
 /// counters. Lines go to stdout; exit 0 when token and handles answer, 2 when they do not. The GPU part only
 /// reports — machines without a GPU Engine counter set (VMs) are fine.
@@ -238,8 +242,9 @@ fn main() {
         single::mark_window(h);
         enable_file_drop(h as _);
         let hs = h as *mut std::ffi::c_void;
-        winrust_common::uia::attach_name(hs, "WinRust Task Manager");
+        winrust_common::uia::attach_tree(hs, "WinRust Task Manager");
         winrust_common::uia::subclass(hs); // nwg owns the procedure: a comctl32 subclass answers WM_GETOBJECT
+        UIA_HWND.with(|s| s.set(Some(h as isize)));
     }
     let mut search = nwg::TextInput::default();
     nwg::TextInput::builder()
@@ -316,6 +321,14 @@ fn main() {
         last_tick: Cell::new(Instant::now()),
     });
     app.apply_theme();
+    // the sidebar becomes UIA regions: the tree provider needs the app handle for Invoke, and the invoke
+    // subclass must sit above the common::uia one (nwg drops a WM_APP id it never bound)
+    app::uia_bind(app.clone());
+    UIA_HWND.with(|s| {
+        if let Some(h) = s.get() {
+            unsafe { app::uia_invoke_subclass(h as winapi::shared::windef::HWND) };
+        }
+    });
     {
         let mut d = app.data.borrow_mut();
         match page {

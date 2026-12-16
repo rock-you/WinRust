@@ -7,7 +7,9 @@ use std::{
     ptr::{null, null_mut},
     time::{Duration, Instant},
 };
-use winapi::shared::windef::{HMENU, HWND};
+use winapi::shared::windef::{HMENU, HWND, POINT};
+use winapi::shared::minwindef::{LPARAM, LRESULT, WPARAM};
+use winapi::um::commctrl::{DefSubclassProc, SetWindowSubclass};
 use winapi::um::winuser::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -499,6 +501,21 @@ impl App {
                     t += &format!("toggle={},{},{},{}\ncols={:?}\n", lay.nav_toggle.l, lay.nav_toggle.t, lay.nav_toggle.r, lay.nav_toggle.b, lay.col_x);
                     t += &format!("run={},{},{},{}\nrunok={},{},{},{}\n", lay.run_panel.l, lay.run_panel.t, lay.run_panel.r, lay.run_panel.b, lay.run_ok.l, lay.run_ok.t, lay.run_ok.r, lay.run_ok.b);
                     let _ = std::fs::write(path, t);
+                }
+                // the sidebar as UIA regions (screen px): Narrator reads and invokes each page like a button
+                let mut org = POINT { x: 0, y: 0 };
+                if ClientToScreen(hwnd, &mut org) != 0 {
+                    let regions = lay
+                        .nav_items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, r)| winrust_common::uia::Region {
+                            id: i as i32,
+                            name: NAV[i].2.to_string(),
+                            rect: ((org.x + r.l) as f64, (org.y + r.t) as f64, r.w() as f64, r.h() as f64),
+                        })
+                        .collect();
+                    winrust_common::uia::set_regions(hwnd as *mut std::ffi::c_void, regions);
                 }
                 ui.lay = Some(lay);
             }
@@ -2520,6 +2537,41 @@ pub fn set_menu_theme(dark: bool) {
 
 fn follows_changed_theme(mode: u8, dark: bool, system_dark: impl FnOnce() -> bool) -> bool {
     mode == 2 && dark != system_dark()
+}
+
+thread_local! {
+    static UIA_APP: RefCell<Option<std::rc::Rc<App>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Hands the tree provider's Invoke calls the app handle: a region id comes in as the message word and the
+/// matching sidebar page opens — the same page switch a mouse click on the sidebar would run.
+pub(crate) fn uia_bind(app: std::rc::Rc<App>) {
+    UIA_APP.with(|s| *s.borrow_mut() = Some(app));
+}
+
+/// The app-side subclass, installed ABOVE the common::uia one: it carries the tree's Invoke message into
+/// `go_page`, because nwg's own procedure drops a WM_APP id it never bound.
+pub(crate) unsafe extern "system" fn uia_invoke_sub(
+    h: HWND,
+    m: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    if m == winrust_common::uia::invoke_msg() {
+        let i = wp as usize;
+        if i < NAV.len() {
+            let page = NAV[i].0;
+            UIA_APP.with(|s| s.borrow().as_ref().map(|app| app.go_page(page)));
+        }
+        return 0;
+    }
+    unsafe { DefSubclassProc(h, m, wp, lp) }
+}
+
+pub(crate) unsafe fn uia_invoke_subclass(h: winapi::shared::windef::HWND) {
+    unsafe { SetWindowSubclass(h, Some(uia_invoke_sub), 0x5749_534A, 0) }; // 'WISJ'
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 winrust-common = { path = "../../common" }
+gif = "0.14.2" # MIT OR Apache-2.0, like the rest: palette quantization for the .gif recording path
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

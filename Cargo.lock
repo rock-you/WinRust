@@ -2043,6 +2043,7 @@ name = "rust-capture"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "gif",
  "windows",
  "windows-sys 0.61.2",
  "winrust-common",

@@ -32,10 +32,13 @@ use winrust_common::t;
 
 const FPS: u32 = 30;
 const BITRATE: u32 = 8_000_000; // 1080p30 class; the encoder drops it when the content is simple
+const GIF_FPS: u32 = 10; // GIF frames are palette-quantized per frame: 10 fps keeps the cost sane
+const GIF_MAX_W: i32 = 1600; // GIFs are for sharing: a 1600-wide frame keeps files reasonable
 
 /// `--record [seconds] [--out path]`: returns the process exit code. Seconds 0 (the Ctrl+Alt+R toggle) records
 /// until a stop request, with a hard cap of an hour so a lost request cannot run forever; no argument takes
-/// `capture.record_seconds` from the config.
+/// `capture.record_seconds` from the config. An `--out` path ending in `.gif` records an animated GIF instead
+/// of an MP4 (10 fps, palette per frame, width capped at 1600 px — GIFs are for sharing, not for 4K).
 pub fn cli(args: &[String]) -> i32 {
     let secs: u32 = match args.get(1).and_then(|s| s.parse::<u32>().ok()) {
         Some(s) => s.min(3600),
@@ -45,12 +48,20 @@ pub fn cli(args: &[String]) -> i32 {
         Some(p) => PathBuf::from(p),
         None => default_out(),
     };
+    let is_gif = out.extension().is_some_and(|x| x.eq_ignore_ascii_case("gif"));
     if let Err(e) = winrust_common::recstate::activate(std::process::id(), &out) {
         error_box(&format!("{} ({e})", t!("已在录制屏幕", "A screen recording is already running", zh: "已在录制屏幕")));
         return 6;
     }
-    let frames = if secs == 0 { 3600 * FPS } else { secs * FPS };
-    let r = std::panic::catch_unwind(|| unsafe { record(&out, frames) });
+    let (fps, cap_frames) = if is_gif { (GIF_FPS, 3600 * GIF_FPS) } else { (FPS, 3600 * FPS) };
+    let frames = if secs == 0 { cap_frames } else { secs * fps };
+    let r = std::panic::catch_unwind(|| unsafe {
+        if is_gif {
+            gif_record(&out, frames)
+        } else {
+            record(&out, frames)
+        }
+    });
     winrust_common::recstate::deactivate(); // every exit path clears the state, panics included
     match r {
         Ok(Ok(())) => 0,
@@ -81,9 +92,14 @@ pub fn stop_cli() -> i32 {
 }
 
 /// `--record-selftest [frames]`: record the real screen, validate the MP4 boxes, exit 0/3/4.
+/// `--record-selftest gif`: the GIF path — twenty frames into a .gif, the file must carry the GIF89a magic and
+/// end with the trailer byte.
 /// `--record-selftest stop`: the same, but the stop path — ten seconds requested, a stop after half a second,
 /// the file must end early and stay playable.
 pub fn selftest_cli(args: &[String]) -> i32 {
+    if args.get(1).map(String::as_str) == Some("gif") {
+        return gif_selftest();
+    }
     if args.get(1).map(String::as_str) == Some("stop") {
         return stop_selftest();
     }
@@ -110,6 +126,34 @@ fn validate_mp4(out: &Path) -> i32 {
         }
         Ok(b) => {
             let _ = std::fs::write(out.with_extension("err.txt"), format!("{} bytes, mp4={}", b.len(), looks_like_mp4(&b)));
+            3
+        }
+        Err(e) => {
+            let _ = std::fs::write(out.with_extension("err.txt"), format!("read: {e}"));
+            3
+        }
+    }
+}
+
+/// The GIF half of the selftest: twenty frames at 10 fps, the file must be a real GIF.
+fn gif_selftest() -> i32 {
+    let out = std::env::temp_dir().join(format!("winrust-record-gif-selftest-{}.gif", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    match std::panic::catch_unwind(|| unsafe { gif_record(&out, 20) }) {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            let _ = std::fs::write(out.with_extension("err.txt"), format!("{e}"));
+            return 4;
+        }
+        Err(_) => return 4,
+    }
+    match std::fs::read(&out) {
+        Ok(b) if b.len() > 1024 && looks_like_gif(&b) => {
+            let _ = std::fs::remove_file(&out);
+            0
+        }
+        Ok(b) => {
+            let _ = std::fs::write(out.with_extension("err.txt"), format!("{} bytes, gif={}", b.len(), looks_like_gif(&b)));
             3
         }
         Err(e) => {
@@ -155,6 +199,11 @@ fn stop_selftest() -> i32 {
 /// The MP4 magic: an ftyp box first, and a moov box (written by Finalize) plus an mdat box somewhere.
 fn looks_like_mp4(b: &[u8]) -> bool {
     b.len() > 64 && &b[4..8] == b"ftyp" && has_box(b, b"moov") && has_box(b, b"mdat")
+}
+
+/// The GIF magic: the GIF89a signature first and the 0x3B trailer last (the encoder writes it on drop).
+fn looks_like_gif(b: &[u8]) -> bool {
+    b.len() > 1024 && b.starts_with(b"GIF89a") && *b.last().unwrap_or(&0) == 0x3B
 }
 
 fn has_box(b: &[u8], tag: &[u8; 4]) -> bool {
@@ -205,13 +254,14 @@ struct Grabber {
 }
 
 /// The H.264 encoder MFT refuses media types past 4K (this machine's triple screen is wider than that), so the
-/// recording scales itself down to fit a 4K frame instead of failing.
+/// recording scales itself down to fit a 4K frame instead of failing. GIFs cap at a narrower width.
 const MAX_W: i32 = 3840;
 const MAX_H: i32 = 2160;
 
 impl Grabber {
     /// (grabber, frame buffer length). Dimensions are rounded down to even: the H.264 encoder needs that.
-    unsafe fn new() -> Option<(Grabber, usize)> {
+    /// `max_w` caps the frame width (None = the 4K H.264 limit); GDI scales the grab while it stretches.
+    unsafe fn new(max_w: Option<i32>) -> Option<(Grabber, usize)> {
         let prev = SetThreadDpiAwarenessContext(-4isize as _);
         let (vx, vy) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
         let (sw, sh) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
@@ -219,8 +269,9 @@ impl Grabber {
         if sw <= 0 || sh <= 0 {
             return None;
         }
-        let (tw, th) = if sw > MAX_W || sh > MAX_H {
-            let s = (MAX_W as f32 / sw as f32).min(MAX_H as f32 / sh as f32);
+        let (max_w, max_h) = max_w.map_or((MAX_W, MAX_H), |mw| (mw, i32::MAX));
+        let (tw, th) = if sw > max_w || sh > max_h {
+            let s = (max_w as f32 / sw as f32).min(max_h as f32 / sh as f32);
             (((sw as f32 * s) as i32) & !1, ((sh as f32 * s) as i32) & !1)
         } else {
             (sw & !1, sh & !1)
@@ -283,10 +334,61 @@ unsafe fn record(out: &Path, frames: u32) -> Result<(), String> {
     res
 }
 
+/// The GIF recording: `frames` frames at `GIF_FPS` into `out`, every frame palette-quantized on the fly and
+/// streamed to the file (no memory accumulation). Honours the stop request like the MP4 loop.
+unsafe fn gif_record(out: &Path, frames: u32) -> Result<(), String> {
+    let (g, size) = Grabber::new(Some(GIF_MAX_W)).ok_or("no screen or DC")?;
+    let (w, h) = (g.tw as u16, g.th as u16);
+    let file = std::fs::File::create(out).map_err(|e| format!("create: {e}"))?;
+    let mut enc = gif::Encoder::new(file, w, h, &websafe_palette()).map_err(|e| format!("GIF encoder: {e}"))?;
+    enc.set_repeat(gif::Repeat::Infinite).map_err(|e| format!("GIF repeat: {e}"))?;
+
+    let mut buf = vec![0u8; size];
+    let start = Instant::now();
+    for i in 0..frames {
+        if i > 0 && winrust_common::recstate::stop_pending() {
+            break;
+        }
+        let target = start + Duration::from_nanos(i as u64 * 1_000_000_000 / GIF_FPS as u64);
+        if let Some(d) = target.checked_duration_since(Instant::now()) {
+            std::thread::sleep(d);
+        }
+        if !g.grab(&mut buf) {
+            continue;
+        }
+        for px in buf.chunks_exact_mut(4) {
+            px.swap(0, 2); // the grabber is BGRA; the quantizer wants RGBA
+        }
+        let mut frame = gif::Frame::from_rgba_speed(w, h, &mut buf, 30); // speed 30: realtime quantization
+        frame.delay = 10; // ten units of 10 ms = 100 ms = GIF_FPS
+        enc.write_frame(&frame).map_err(|e| format!("GIF frame {i}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// A fixed 216-color web-safe palette as the GIF's global table: every frame carries its own NeuQuant local
+/// palette anyway, so the global one only has to exist and cover the worst case cheaply.
+fn websafe_palette() -> Vec<u8> {
+    let levels = [0u8, 51, 102, 153, 204, 255];
+    let mut p = Vec::with_capacity(256 * 3);
+    for &r in &levels {
+        for &g in &levels {
+            for &b in &levels {
+                p.extend_from_slice(&[r, g, b]);
+            }
+        }
+    }
+    for i in 0..40u16 {
+        let v = (i * 255 / 39) as u8;
+        p.extend_from_slice(&[v, v, v]);
+    }
+    p
+}
+
 /// The SinkWriter session, between MFStartup and MFShutdown: media types, then one WriteSample per frame.
 unsafe fn record_inner(out: &Path, frames: u32) -> Result<(), String> {
     use windows::Win32::Media::MediaFoundation::*;
-    let (g, size) = Grabber::new().ok_or("no screen or DC")?;
+    let (g, size) = Grabber::new(None).ok_or("no screen or DC")?;
     let (w, h) = (g.tw as u32, g.th as u32);
 
     // output: H.264; the MP4 sink is picked from the file extension
@@ -384,5 +486,22 @@ mod tests {
         unsafe { std::env::remove_var("USERPROFILE") };
         assert!(p.starts_with(r"D:\u\Videos"), "{p:?}");
         assert!(p.extension().is_some_and(|x| x == "mp4"));
+    }
+
+    #[test]
+    fn gif_magic_needs_the_signature_and_the_trailer() {
+        let mut b = vec![0u8; 2048];
+        b[..6].copy_from_slice(b"GIF89a");
+        assert!(!looks_like_gif(&b), "no trailer means the encoder never finished");
+        *b.last_mut().unwrap() = 0x3B;
+        assert!(looks_like_gif(&b));
+        b[..6].copy_from_slice(b"GIF87a");
+        assert!(!looks_like_gif(&b), "the recorder writes GIF89a only");
+    }
+
+    #[test]
+    fn websafe_palette_covers_256_entries() {
+        let p = websafe_palette();
+        assert_eq!(p.len(), 256 * 3, "the global table must be a full 256-entry block");
     }
 }

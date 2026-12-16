@@ -3874,6 +3874,16 @@ unsafe fn paint(hwnd: HWND) {
         if let Some(x) = l.lead_pos(TASKVIEW) {
             regions.push(region(TASKVIEW, x, l.bw, t!("Представление задач", "Task view", zh: "任务视图", tw: "工作檢視").to_string()));
         }
+        // every app button: name = the button's title, invoke = a synthesized click at its center (the word is
+        // the button index, the same index a mouse click reports), running the whole activate/minimize path
+        let n_btns = BTNS.with_borrow(|b| b.len().min(PRIMARY_N.get()));
+        for i in 1..=n_btns as i32 {
+            let name = BTNS.with_borrow(|b| b.get((i - 1) as usize).map(|b| b.title.clone())).unwrap_or_default();
+            if name.is_empty() {
+                continue;
+            }
+            regions.push(region(i, l.btn_pos(i), l.btn_width(i), name));
+        }
         winrust_common::uia::set_regions(hwnd, regions);
     }
     let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
@@ -5105,7 +5115,20 @@ unsafe fn wndproc_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
             winrust_common::fg::take_foreground(hwnd);
             return 0;
         }
-        msg if msg == winrust_common::uia::invoke_msg() => click(wp as i32, true, false), // a UIA Invoke on a bar region: the same click the mouse would make
+        msg if msg == winrust_common::uia::invoke_msg() => {
+            let id = wp as i32;
+            if id >= 1 {
+                // an app button: synthesize a real mouse click at the region's center (lParam carries it), so
+                // the whole mouse path runs unchanged — activate, minimize, the multi-window pick or the menu
+                let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+                let at = ((x as i16 as isize) & 0xFFFF) | (((y as i16 as isize) & 0xFFFF) << 16);
+                SendMessageW(hwnd, WM_LBUTTONDOWN, 1 /* MK_LBUTTON */, at);
+                SendMessageW(hwnd, WM_LBUTTONUP, 0, at);
+                return 0;
+            } else {
+                click(id, true, false) // the fixed chrome (Start, search, task view, clock)
+            }
+        }
         WM_PAINT => paint(hwnd),
         WM_ERASEBKGND => return 1,
         WM_TIMER if wp == 2 => {

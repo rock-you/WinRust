@@ -340,7 +340,14 @@ struct RegionInvoke {
 impl IInvokeProvider_Impl for RegionInvoke_Impl {
     fn Invoke(&self) -> windows::core::Result<()> {
         let Some(r) = region_at(self.hwnd, self.index) else { return Ok(()) }; // the layout dropped it meanwhile
-        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(self.hwnd.0, invoke_msg(), r.id as usize, 0) };
+        // word = the region's id; lParam = the region's center in client pixels, so a handler without a
+        // per-id click arm can synthesize a real mouse click at the exact spot (the bar's app buttons)
+        let cx = (r.rect.0 + r.rect.2 / 2.0) as i32;
+        let cy = (r.rect.1 + r.rect.3 / 2.0) as i32;
+        let mut c = windows_sys::Win32::Foundation::POINT { x: cx, y: cy };
+        unsafe { windows_sys::Win32::Graphics::Gdi::ScreenToClient(self.hwnd.0, &mut c) };
+        let lp = ((c.x as i16 as isize) & 0xFFFF) | (((c.y as i16 as isize) & 0xFFFF) << 16);
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(self.hwnd.0, invoke_msg(), r.id as usize, lp) };
         Ok(())
     }
 }

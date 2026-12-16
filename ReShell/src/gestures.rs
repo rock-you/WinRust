@@ -138,6 +138,14 @@ unsafe fn is_bypassed(fg: HWND) -> bool {
 }
 
 unsafe extern "system" fn mouse_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // the net: a panic inside a low-level mouse hook would first hang the hook (the system's timeout removes
+    // it — gestures die until restart) and then abort reshell as it unwinds out of the FFI boundary. Caught
+    // here, the hook has logged the backtrace and gestures keep working; the click falls through the chain.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { mouse_hook_body(n, w, l) }))
+        .unwrap_or_else(|_| unsafe { CallNextHookEx(MOUSE_HOOK.load(Relaxed) as _, n, w, l) })
+}
+
+unsafe fn mouse_hook_body(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if n >= 0 {
         let m = &*(l as *const MSLLHOOKSTRUCT);
         if m.flags & LLMHF_INJECTED == 0 {

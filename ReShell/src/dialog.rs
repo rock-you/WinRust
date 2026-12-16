@@ -339,6 +339,11 @@ unsafe fn layout_and_show_bar(dlg: HWND) {
 }
 
 unsafe extern "system" fn bar_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { bar_proc_body(hw, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(hw, msg, wp, lp) })
+}
+
+unsafe fn bar_proc_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => return 1,
         WM_PAINT => {
@@ -419,6 +424,11 @@ unsafe fn ensure_bar_hwnd() -> HWND {
 }
 
 unsafe extern "system" fn search_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { search_proc_body(hw, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(hw, msg, wp, lp) })
+}
+
+unsafe fn search_proc_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_COMMAND if (wp >> 16) as u32 == 0x0300 /* EN_CHANGE */ => {
             let edit = SEARCH_EDIT.load(Relaxed) as HWND;
@@ -581,6 +591,11 @@ pub unsafe fn open_search_popup(dlg: HWND) {
 }
 
 unsafe extern "system" fn win_event_proc(_: HWINEVENTHOOK, _ev: u32, hw: HWND, id_obj: i32, id_child: i32, _tid: u32, _ms: u32) {
+    // the net: a dropped foreground event self-heals on the next one, an aborted reshell does not
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { win_event_body(hw, id_obj, id_child) }));
+}
+
+unsafe fn win_event_body(hw: HWND, id_obj: i32, id_child: i32) {
     if id_obj != 0 || id_child != 0 {
         return;
     }

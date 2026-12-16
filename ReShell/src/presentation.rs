@@ -427,6 +427,11 @@ fn toggle_spotlight() {
 }
 
 unsafe extern "system" fn spotlight_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { spotlight_body(hwnd, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
+}
+
+unsafe fn spotlight_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
             let cs = &*(lp as *const CREATESTRUCTW);
@@ -574,6 +579,11 @@ unsafe fn position_and_show_keycast(hwnd: HWND, text: &str) {
 }
 
 unsafe extern "system" fn keycast_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { keycast_body(hwnd, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
+}
+
+unsafe fn keycast_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_KEYCAST_UPDATE => {
             let text = KEYCAST_TEXT.lock().map(|g| g.clone()).unwrap_or_default();

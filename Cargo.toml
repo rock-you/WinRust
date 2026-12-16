@@ -70,7 +70,8 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"
-strip = true
+strip = false # on MSVC strip=true suppresses the pdb entirely; the exe barely embeds debug info anyway
+debug = "line-tables-only" # line tables in a pdb beside the exe: crash.rs's backtrace.log names file:line
 
 [profile.release.package.rs-du]
 opt-level = 3 # MFT parsing: speed over size, as before the workspace

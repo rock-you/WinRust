@@ -558,7 +558,16 @@ unsafe fn update_marquee_selection(list: HWND, mr: RECT, base: &[usize]) -> RECT
     dirty
 }
 
-unsafe extern "system" fn desk_list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+unsafe extern "system" fn desk_list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, id: usize, data: usize) -> LRESULT {
+    // A TLS RefCell re-entry (a nested message hitting a live borrow) panics inside here, and a panic unwinding
+    // out of an extern "system" fn aborts the whole process — the desktop would go down with it (the freeze
+    // incident). The panic hook has already logged crash.log + backtrace.log by the time we catch; catching
+    // keeps the window alive and the desktop repaints on the next message.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { desk_list_sub_body(h, m, wp, lp, id, data) }))
+        .unwrap_or_else(|_| unsafe { DefSubclassProc(h, m, wp, lp) })
+}
+
+unsafe fn desk_list_sub_body(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
     let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
     match m {
         WM_ERASEBKGND => return 1,

@@ -5,7 +5,10 @@
 //! escapes this filter (or a filter that cannot write) is still caught by Windows. The filter path never
 //! allocates and never locks — the heap or a lock may be the very thing that crashed — it works on stack
 //! buffers and raw Win32 only. A stack overflow is best-effort: the filter then runs on the overflowed stack
-//! with little room left.
+//! with little room left. Rust panics never reach the filter (they unwind and abort, and fail-fast bypasses
+//! handlers), so the panic hook is their whole record: the crash.log line gains raw frame addresses, and the
+//! symbolized trace goes to `backtrace.log` beside it — file:line names appear there when the build's pdb sits
+//! next to the exe.
 use std::{
     ffi::OsString,
     os::windows::ffi::{OsStrExt, OsStringExt},
@@ -174,7 +177,7 @@ fn try_dump_in(
     put_str(&mut line, &mut m, b" dump=");
     put_str(&mut line, &mut m, if dumped { b"yes" } else { b"no" });
     put_str(&mut line, &mut m, b"\r\n");
-    append_log(dir, &line[..m]);
+    append_log(dir, b"crash.log", &line[..m]);
 
     if dumped {
         *out = Some(PathBuf::from(OsString::from_wide(&name[..n])));
@@ -182,23 +185,25 @@ fn try_dump_in(
     dumped
 }
 
-/// `<dir>\crash.log`, one open-at-end + write per line: nothing needs to stay open, errors are ignored (a crash
+/// `<dir>\<name>`, one open-at-end + write per line: nothing needs to stay open, errors are ignored (a crash
 /// log must never turn into the second crash).
-fn append_log(dir: &[u16], line: &[u8]) {
+fn append_log(dir: &[u16], name: &[u8], line: &[u8]) {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, GENERIC_WRITE, INVALID_HANDLE_VALUE},
         Storage::FileSystem::{FILE_END, FILE_SHARE_READ, OPEN_ALWAYS, CreateFileW, SetFilePointer, WriteFile},
     };
     let mut p = [0u16; 320];
     let mut n = 0usize;
-    if dir.len() + 11 > p.len() {
+    if dir.len() + name.len() + 1 > p.len() {
         return;
     }
     for &c in dir {
         p[n] = c;
         n += 1;
     }
-    put_str(&mut p, &mut n, b"\\crash.log");
+    p[n] = b'\\' as u16;
+    n += 1;
+    put_str(&mut p, &mut n, name);
     p[n] = 0;
     let h = unsafe { CreateFileW(p.as_ptr(), GENERIC_WRITE, FILE_SHARE_READ, std::ptr::null(), OPEN_ALWAYS, 0, std::ptr::null_mut()) };
     if h != INVALID_HANDLE_VALUE && !h.is_null() {
@@ -211,12 +216,15 @@ fn append_log(dir: &[u16], line: &[u8]) {
 }
 
 /// The panic hook's line: panics do not reach the SEH filter (they unwind and abort in Rust), so they are logged
-/// here, same file, same format minus the exception code.
+/// here, same file, same format minus the exception code, plus raw frame addresses; the symbolized trace goes to
+/// backtrace.log. force_capture walks the stack without touching the panicking machinery; this path may allocate
+/// (a logic panic means the heap is fine) where the SEH filter may not.
 fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
     let (dir, dir_len) = (DIR_PTR.load(Relaxed), DIR_LEN.load(Relaxed));
     if dir == 0 || dir_len == 0 {
         return;
     }
+    let dir = unsafe { std::slice::from_raw_parts(dir as *const u16, dir_len) };
     use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
     let mut msg = match info.payload().downcast_ref::<&str>() {
         Some(s) => (*s).to_string(),
@@ -224,15 +232,36 @@ fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
     };
     msg.truncate(200);
     let loc = info.location().map_or("?".into(), |l| format!("{}:{}", l.file(), l.line()));
-    let line = format!(
-        "panic {} pid={} tid={} at {} msg={}\r\n",
+    let mut line = format!(
+        "panic {} pid={} tid={} at {} msg={}",
         app_name(),
         unsafe { GetCurrentProcessId() },
         unsafe { GetCurrentThreadId() },
         loc,
         msg
     );
-    append_log(unsafe { std::slice::from_raw_parts(dir as *const u16, dir_len) }, line.as_bytes());
+    let bt = std::backtrace::Backtrace::force_capture();
+    // The stable Backtrace API is Display-only: frames carry symbol names when the pdb sits beside the exe,
+    // bare 0x… addresses when it does not. Collect the hex tokens (newest first, capped) for the one-line
+    // record either way.
+    let text = format!("{bt}");
+    let mut addrs = String::new();
+    let mut count = 0usize;
+    for tok in text.split_whitespace() {
+        let hex = tok.strip_prefix("0x").unwrap_or("");
+        if count < 24 && !hex.is_empty() && hex.len() <= 16 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            addrs.push(' ');
+            addrs.push_str(tok);
+            count += 1;
+        }
+    }
+    if !addrs.is_empty() {
+        line.push_str(" bt=");
+        line.push_str(&addrs[1..]); // bt=0x… 0x…, newest frame first
+    }
+    line.push_str("\r\n");
+    append_log(dir, b"crash.log", line.as_bytes());
+    append_log(dir, b"backtrace.log", format!("{line}{text}\r\n").as_bytes());
 }
 
 /// Install-time pruning: the newest `MAX_DUMPS` dumps of all apps together stay, the rest go (an unattended

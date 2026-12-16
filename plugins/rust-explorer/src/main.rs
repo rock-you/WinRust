@@ -3329,6 +3329,14 @@ unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // Same net as desk_list_sub: a TLS panic unwinding out of this extern fn aborts the process, and both the
+    // file-manager windows and the desktop run through here. The hook has logged the backtrace; catching keeps
+    // the window alive.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { dispatch(h, m, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(h, m, wp, lp) })
+}
+
+unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if m == WM_GETOBJECT {
             let r = winrust_common::uia::handle_getobject(h, wp, lp);

@@ -9,8 +9,9 @@
 // Also: starts `rust-explorer.exe --desktop` (desktop icons), Win+D = show desktop / bring the windows back (winrust-common),
 // Win+E = file manager (rust-explorer.exe if next to us). Put rust-explorer.exe next to rs-shell.exe.
 // shortcuts: Win+D only minimizes ordinary top-level windows (no per-monitor / virtual-desktop logic),
-// Run/Startup entries are started through `cmd /c start` (no RunOnce, no startup-delay rules, no disabled-list in
-// StartupApproved), topbar's "open" still shells out to explorer.exe for /select; upgrade when those matter.
+// Run/Startup entries are started like the shell does: %vars% expanded, CreateProcess on the raw line, so unquoted
+// "C:\Program Files\…" entries launch whole; .lnk still through `cmd /c start`. No RunOnce, no startup-delay rules;
+// topbar's "open" still shells out to explorer.exe for /select; upgrade when those matter.
 use std::{os::windows::process::CommandExt, path::PathBuf, process::Command, ptr, thread, time::{Duration, Instant}};
 use windows_sys::{core::BOOL, Win32::{Foundation::{HWND, LPARAM, RECT}, UI::{Input::KeyboardAndMouse::{MOD_NOREPEAT, MOD_WIN, RegisterHotKey}, WindowsAndMessaging::*}}};
 use winrust_common::reg;
@@ -97,6 +98,36 @@ fn autostart() -> Vec<String> {
     // a Run entry whose exe is gone is skipped silently by explorer; `cmd /c start` would pop an error dialog (Rave did)
     v.retain(|c| exe_path(c).is_none_or(|p| std::path::Path::new(&p).exists()));
     v
+}
+
+/// Starts one autostart line the way the shell does: expand %vars%, then CreateProcess on the raw command line —
+/// its loader walks the space-split prefixes itself, so an unquoted `C:\Program Files\…` launches whole instead of
+/// dying as a "C:\Program not found" dialog (`start` chops at the first space). Shortcuts keep going through start,
+/// which ShellExecutes them; CreateProcess cannot run .lnk.
+fn start_entry(c: &str) -> std::io::Result<()> {
+    if c.to_lowercase().ends_with(".lnk") {
+        return quiet("cmd").raw_arg(format!("/c start \"\" {c}")).creation_flags(NO_WINDOW).spawn().map(|_| ());
+    }
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::{Environment::ExpandEnvironmentStringsW, Threading::{CreateProcessW, CREATE_NO_WINDOW, PROCESS_INFORMATION, STARTUPINFOW}},
+    };
+    let raw: Vec<u16> = c.encode_utf16().chain([0]).collect();
+    let mut dst = [0u16; 1024];
+    let n = unsafe { ExpandEnvironmentStringsW(raw.as_ptr(), dst.as_mut_ptr(), dst.len() as u32) } as usize;
+    let mut line = if n > 1 && n <= dst.len() { dst[..n - 1].to_vec() } else { raw[..raw.len() - 1].to_vec() }; // n counts the nul
+    line.push(0);
+    let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        CreateProcessW(ptr::null(), line.as_mut_ptr(), ptr::null(), ptr::null(), 0, CREATE_NO_WINDOW, ptr::null(), ptr::null(), &si, &mut pi)
+    } != 0;
+    if ok {
+        unsafe { CloseHandle(pi.hProcess) }; // fire and forget: the autostart program outlives the shell
+        unsafe { CloseHandle(pi.hThread) };
+    }
+    ok.then_some(()).ok_or_else(std::io::Error::last_os_error)
 }
 
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
@@ -198,8 +229,8 @@ fn run_shell() {
     let list = autostart();
     log(&format!("autostart: {} entries", list.len()));
     for c in list {
-        let r = quiet("cmd").raw_arg(format!("/c start \"\" {c}")).creation_flags(NO_WINDOW).spawn();
-        log(&format!("start {c} -> {:?}", r.map(|_| ())));
+        let r = start_entry(&c);
+        log(&format!("start {c} -> {r:?}"));
     }
     thread::sleep(Duration::from_secs(4)); // topbar may already have been started by its own Run entry
     set_wallpaper();
@@ -580,6 +611,13 @@ mod tests {
         // Squirrel: the app it starts, not Update.exe
         let sq = [r#"C:\Users\u\AppData\Local\Discord\Update.exe --processStart Discord.exe"#.to_string(), r#""C:\S\Update.exe" --processStart "slack.exe" --process-start-args "--startup""#.to_string()];
         assert_eq!(super::expected_autostart(&sq).0, ["discord.exe", "slack.exe"]);
+    }
+    #[test]
+    fn start_entry_expands_vars_and_reports_failures() {
+        // a real launch: %vars% expanded, the loader resolves the raw line, the process runs and exits at once
+        assert!(super::start_entry(r"%windir%\system32\cmd.exe /c exit").is_ok());
+        // a dead path: Err comes back to the log instead of a "file not found" dialog
+        assert!(super::start_entry(r"Z:\no such dir\tool.exe /x").is_err());
     }
     #[test]
     fn finds_the_exe_in_run_commands() {

@@ -4042,6 +4042,11 @@ fn bin_wanted() -> bool {
 
 fn main() {
     winrust_common::crash::install("rust-explorer");
+    // dev-only: prove the instrumentation end to end — panic after install, then read %LOCALAPPDATA%\WinRust\crash\
+    // (crash.log gains raw frame addresses, backtrace.log names file:line through the pdb beside the exe). Exits 101.
+    if env::args().nth(1).as_deref() == Some("--panic-test") {
+        panic!("--panic-test: deliberate panic so the hook's backtrace.log can be checked for file:line names");
+    }
     if env::args().nth(1).as_deref() == Some("--settings") {
         return winrust_common::settings::open_and_wait(&env::args().nth(2).unwrap_or_default());
     }

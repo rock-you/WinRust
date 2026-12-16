@@ -61,15 +61,17 @@ members = [
     "plugins/wintools",
     "tools/winrust-sign",
 ]
-# Stay separate projects with their own target\ and Cargo.lock, because they need panic = "unwind" (the profile below is
-# shared by every member): rust-search's service threads must not take the process down, chrome-rs catches panics per page.
+# Stay separate projects with their own target\ and Cargo.lock: they predate the workspace, run their own build
+# scripts and keep their own dependency history. The profile below defaults to unwind since the panic nets in the
+# resident shell processes (rust-explorer/topbar) depend on it — catch_unwind cannot catch under panic = "abort".
 exclude = ["plugins/rust-search", "plugins/chrome-rs"]
 
 [profile.release]
 opt-level = "s"
 lto = true
 codegen-units = 1
-panic = "abort"
+# no panic = "abort": the panic nets around the shell window procedures catch a TLS re-entry panic inside the FFI
+# boundary (the desktop-freeze incident) — abort would run the hook and then kill the process anyway, desktop and all
 strip = false # on MSVC strip=true suppresses the pdb entirely; the exe barely embeds debug info anyway
 debug = "line-tables-only" # line tables in a pdb beside the exe: crash.rs's backtrace.log names file:line
 

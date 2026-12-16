@@ -102,6 +102,18 @@ fn dock() -> bool {
 mod floating_bar_tests {
     use super::{i18n::style::Side, Style};
 
+    /// The panic nets around the window procedures only work while the profile unwinds: `panic = "abort"` runs
+    /// the hook and then kills the process anyway, making every net decorative. Under abort this very test does
+    /// not fail — the whole test process aborts, loudly.
+    #[test]
+    fn panic_net_catches_under_the_release_profile() {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| panic!("net proof")));
+        std::panic::set_hook(prev);
+        assert!(caught.is_err(), "catch_unwind must catch — the profile has grown a panic = abort again");
+    }
+
     #[test]
     fn floating_bar_is_gated_by_autohide_and_bottom_edge() {
         assert!(super::floats(Style::Dock, Side::Bottom, false, false));
@@ -608,6 +620,11 @@ unsafe fn tf_progress(n: i32) -> f32 {
 }
 
 unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { fly_body(hwnd, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
+}
+
+unsafe fn fly_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let cell_at = |lp: LPARAM| -> i32 {
         let (x, y) = ((lp & 0xffff) as i16 as i32 - sc(8), ((lp >> 16) & 0xffff) as i16 as i32 - sc(8));
         let (cols, _, _) = fly_size();
@@ -775,6 +792,11 @@ unsafe fn tip_font() -> HFONT {
 }
 
 unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { tip_body(hwnd, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
+}
+
+unsafe fn tip_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_GETOBJECT {
         let r = winrust_common::uia::handle_getobject(hwnd, wp, lp);
         if r != 0 {
@@ -1247,6 +1269,11 @@ unsafe fn alt_done(cancel: bool) {
 }
 
 unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { sw_body(hwnd, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
+}
+
+unsafe fn sw_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let (x, y) = ((lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
     let at = || SW_CARDS.with_borrow(|(r, _)| thumbs::card_at(r, x, y));
     let close_at = |k| SW_CARDS.with_borrow(|(r, _)| {
@@ -5011,6 +5038,12 @@ unsafe fn appbar_new(hwnd: HWND) {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // the panic net (see profile.release): a TLS panic caught inside the FFI boundary, hook already logged
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { wndproc_body(hwnd, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
+}
+
+unsafe fn wndproc_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if (msg == WM_THEMECHANGED || (msg == WM_SETTINGCHANGE && wp == 0)) && i18n::style::refresh_windows_look() {
         // A saved look can change the bar's shape and opacity too, not just its RGB palette.
         if BAR.load(Relaxed) != 0 { relook(true); }

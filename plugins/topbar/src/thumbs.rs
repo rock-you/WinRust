@@ -264,6 +264,11 @@ pub(crate) unsafe fn hide_preview() {
 }
 
 pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { pv_body(hwnd, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefSubclassProc(hwnd, msg, wp, lp) })
+}
+
+unsafe fn pv_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let (x, y) = ((lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
     match msg {
         WM_GETOBJECT => {

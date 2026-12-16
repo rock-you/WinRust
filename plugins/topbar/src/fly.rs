@@ -1581,6 +1581,64 @@ fn more(tile: u8) -> Option<Act> {
     }
 }
 
+/// Human-readable label for a panel element, for the UIA tree. Pragmatic: covers the common
+/// cases with localized names, falls back to a generic descriptor for the rest.
+fn act_label(act: &Act, _k: Kind) -> String {
+    match act {
+        Act::Tile(i) => match i {
+            0 => t!("Wi-Fi", "Wi-Fi", zh: "Wi-Fi", tw: "Wi-Fi").to_string(),
+            1 => t!("Bluetooth", "Bluetooth", zh: "蓝牙", tw: "藍牙").to_string(),
+            2 => t!("飞行模式", "Airplane mode", zh: "飞行模式", tw: "飛航模式").to_string(),
+            3 => t!("省电模式", "Battery saver", zh: "省电模式", tw: "省電模式").to_string(),
+            4 => t!("夜灯", "Night light", zh: "夜灯", tw: "夜間模式").to_string(),
+            5 => t!("辅助功能", "Accessibility", zh: "辅助功能", tw: "協助工具").to_string(),
+            6 => t!("热点", "Hotspot", zh: "热点", tw: "熱點").to_string(),
+            7 => t!("投影", "Cast", zh: "投影", tw: "投影").to_string(),
+            8 => t!("附近共享", "Nearby sharing", zh: "附近共享", tw: "附近共用").to_string(),
+            _ => format!("Tile {i}"),
+        },
+        Act::Media(0) => t!("上一首", "Previous track", zh: "上一首", tw: "上一首").to_string(),
+        Act::Media(1) => t!("播放 / 暂停", "Play / pause", zh: "播放 / 暂停", tw: "播放 / 暫停").to_string(),
+        Act::Media(2) => t!("下一首", "Next track", zh: "下一首", tw: "下一首").to_string(),
+        Act::BrightSlide => t!("亮度", "Brightness", zh: "亮度", tw: "亮度").to_string(),
+        Act::Mute => t!("静音", "Mute", zh: "静音", tw: "靜音").to_string(),
+        Act::VolSlide => t!("音量", "Volume", zh: "音量", tw: "音量").to_string(),
+        Act::Outputs => t!("音频输出", "Audio outputs", zh: "音频输出", tw: "音訊輸出").to_string(),
+        Act::CalPrev => t!("上个月", "Previous month", zh: "上个月", tw: "上個月").to_string(),
+        Act::CalNext => t!("下个月", "Next month", zh: "下个月", tw: "下個月").to_string(),
+        Act::CalToday => t!("今天", "Today", zh: "今天", tw: "今天").to_string(),
+        Act::CalDay(d) => format!("{} {d}", t!("日", "Day", zh: "日", tw: "日")),
+        Act::Net(i) => NETS.with_borrow(|n| n.get(*i).map(|n| n.ssid.clone()).unwrap_or_default()),
+        Act::NetOff => t!("断开连接", "Disconnect", zh: "断开连接", tw: "中斷連線").to_string(),
+        Act::WifiMore => t!("Wi-Fi 设置", "Wi-Fi settings", zh: "Wi-Fi 设置", tw: "Wi-Fi 設定").to_string(),
+        Act::NoteClear => t!("清除通知", "Clear notifications", zh: "清除通知", tw: "清除通知").to_string(),
+        Act::Settings(s) => format!("Settings: {s}"),
+        Act::Power(0) => t!("锁屏", "Lock", zh: "锁屏", tw: "鎖定").to_string(),
+        Act::Power(1) => t!("睡眠", "Sleep", zh: "睡眠", tw: "睡眠").to_string(),
+        Act::Keyboard => t!("触摸键盘", "Touch keyboard", zh: "触摸键盘", tw: "觸控鍵盤").to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Reports the flyout panel's interactive elements as UIA regions (screen px), so Narrator can
+/// read and invoke them. Called after every paint; the rects come from the same `rects(k)` that
+/// hit testing uses, so the tree is always in sync with what is on screen.
+fn fly_uia_regions(hw: HWND, k: Kind) {
+    let acts = rects(k);
+    let mut org = POINT { x: 0, y: 0 };
+    unsafe { ClientToScreen(hw, &mut org) };
+    let regions = acts
+        .iter()
+        .enumerate()
+        .map(|(i, (r, act))| winrust_common::uia::Region {
+            id: i as i32,
+            name: act_label(act, k),
+            rect: ((org.x + r.left) as f64, (org.y + r.top) as f64, (r.right - r.left) as f64, (r.bottom - r.top) as f64),
+        })
+        .collect();
+    winrust_common::uia::set_regions(hw, regions);
+}
+
 fn rects(k: Kind) -> Vec<(RECT, Act)> {
     let (w, h) = size(k);
     match k {
@@ -3244,6 +3302,14 @@ unsafe fn fly_panel_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         return DefWindowProcW(hw, msg, wp, lp); // ghost or a window still being created
     }
     let Some(k) = FLY.get() else { return DefWindowProcW(hw, msg, wp, lp) };
+    if msg == winrust_common::uia::invoke_msg() {
+        // a UIA Invoke on a flyout panel element (word = the rects(k) index, lParam = the center in client
+        // px): synthesize a real mouse click there so the existing act_at handler runs the action unchanged
+        let (cx, cy) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+        SendMessageW(hw, WM_LBUTTONDOWN, 1 /* MK_LBUTTON */, ((cx as i16 as isize) & 0xFFFF) | (((cy as i16 as isize) & 0xFFFF) << 16));
+        SendMessageW(hw, WM_LBUTTONUP, 0, ((cx as i16 as isize) & 0xFFFF) | (((cy as i16 as isize) & 0xFFFF) << 16));
+        return 0;
+    }
     let (x, y) = ((lp & 0xffff) as i16 as i32, (lp >> 16 & 0xffff) as i16 as i32);
     match msg {
         READS_READY => deliver_reads(hw, k),
@@ -3255,7 +3321,10 @@ unsafe fn fly_panel_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
             });
             deliver_reads(hw, k);
         }
-        WM_PAINT => paint(hw, k),
+        WM_PAINT => {
+            paint(hw, k);
+            fly_uia_regions(hw, k);
+        }
         WM_ERASEBKGND => return 1,
         WM_APP_ICON => {
             ICON_POSTED.store(false, Release);

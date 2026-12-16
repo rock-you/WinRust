@@ -1506,6 +1506,7 @@ unsafe fn wnd_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             0
         }
         WM_DESTROY => {
+            winrust_common::uia::detach(hw);
             UI.with_borrow_mut(|slot| {
                 if let Some(u) = slot.take() {
                     for (_, hb) in u.thumbs {

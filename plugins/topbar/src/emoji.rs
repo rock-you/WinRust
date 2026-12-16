@@ -503,6 +503,7 @@ unsafe fn emoji_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             0
         }
         WM_DESTROY => {
+            winrust_common::uia::detach(hw);
             STATE.with_borrow_mut(|s| {
                 if let Some(p) = s.take() {
                     if !p.font_ui.is_null() { DeleteObject(p.font_ui as _); }

@@ -270,6 +270,7 @@ unsafe fn clip_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             0
         }
         WM_DESTROY => {
+            winrust_common::uia::detach(hw);
             PostQuitMessage(0);
             0
         }

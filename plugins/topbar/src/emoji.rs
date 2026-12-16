@@ -330,6 +330,24 @@ unsafe fn paint(hw: HWND) {
         }
     });
 
+    // the visible emoji cells as UIA regions (screen px): Narrator reads each emoji and Invoke inserts it
+    let _ = STATE.with_borrow(|s| {
+        let Some(p) = s.as_ref() else { return };
+        let mut org = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(hw, &mut org) };
+        let regions = p
+            .cell_rects
+            .iter()
+            .enumerate()
+            .map(|(_, (r, idx))| winrust_common::uia::Region {
+                id: *idx as i32,
+                name: p.items.get(*idx).map(|ch| ch.to_string()).unwrap_or_default(),
+                rect: ((org.x + r.left) as f64, (org.y + r.top) as f64, (r.right - r.left) as f64, (r.bottom - r.top) as f64),
+            })
+            .collect();
+        winrust_common::uia::set_regions(hw, regions);
+    });
+
     BitBlt(wdc, 0, 0, w, h, dc, 0, 0, SRCCOPY);
     SelectObject(dc, old);
     DeleteObject(bmp);
@@ -395,6 +413,19 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
 }
 
 unsafe fn emoji_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == winrust_common::uia::invoke_msg() {
+        // a UIA Invoke on an emoji cell: select it and run the same insert path a mouse click would
+        let idx = wp as usize;
+        STATE.with_borrow_mut(|s| {
+            if let Some(p) = s.as_mut() {
+                if idx < p.items.len() {
+                    p.sel = idx;
+                }
+            }
+        });
+        pick_selected();
+        return 0;
+    }
     match msg {
         WM_ERASEBKGND => 1,
         WM_PAINT => {
@@ -526,7 +557,7 @@ pub unsafe fn show(_bar: HWND) {
         x, y, w, h,
         null_mut(), null_mut(), inst, null(),
     );
-    winrust_common::uia::attach_name(hw, "WinRust Emoji Picker");
+    winrust_common::uia::attach_tree(hw, "WinRust Emoji Picker");
     if hw.is_null() {
         OPEN.store(false, Relaxed);
         return;

@@ -1196,6 +1196,7 @@ unsafe fn paint(hw: HWND) {
             let mut msg = wide(t!("История буфера обмена пуста", "Clipboard history is empty", zh: "剪贴板历史为空"));
             DrawTextW(dc, msg.as_mut_ptr(), -1, &mut er, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         } else {
+            let mut uia_rows: Vec<(usize, String, RECT)> = Vec::new();
             for (pos, &si) in ui.filtered.iter().enumerate() {
                 let y = body_top + pos as i32 * ROW_H - ui.scroll;
                 if y + ROW_H < body_top || y > body_bot {
@@ -1286,6 +1287,21 @@ unsafe fn paint(hw: HWND) {
                     DrawTextW(dc, xbtn.as_mut_ptr(), -1, &mut xr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
                 ui.row_rects.push((si, r, cr_btn));
+                uia_rows.push((si, e.preview.clone(), r));
+            }
+
+            // The rows as UIA regions (screen px): Narrator reads each entry and Invoke pastes it
+            let mut org = POINT { x: 0, y: 0 };
+            if ClientToScreen(hw, &mut org) != 0 {
+                let regions = uia_rows
+                    .iter()
+                    .map(|(si, name, r)| winrust_common::uia::Region {
+                        id: *si as i32,
+                        name: name.chars().take(120).collect(),
+                        rect: ((org.x + r.left) as f64, (org.y + r.top) as f64, (r.right - r.left) as f64, (r.bottom - r.top) as f64),
+                    })
+                    .collect();
+                winrust_common::uia::set_regions(hw, regions);
             }
         }
         SelectClipRgn(dc, null_mut());
@@ -1470,6 +1486,11 @@ unsafe extern "system" fn wnd_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             refresh_list(hw);
             0
         }
+        m if m == winrust_common::uia::invoke_msg() => {
+            // a UIA Invoke on a history row: the same paste a mouse click would run
+            paste_indices(&[wp as usize], false);
+            0
+        }
         WM_CLOSE => {
             DestroyWindow(hw);
             0
@@ -1539,7 +1560,7 @@ pub unsafe fn show(bar: HWND, cx: i32) {
         x, y, PANEL_W, PANEL_H,
         bar, null_mut(), hi, null(),
     );
-    winrust_common::uia::attach_name(hw, "WinRust Clipboard History");
+    winrust_common::uia::attach_tree(hw, "WinRust Clipboard History");
     if hw.is_null() {
         return;
     }

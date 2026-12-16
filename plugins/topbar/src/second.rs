@@ -74,7 +74,10 @@ pub(crate) unsafe fn sync() {
         let hi = GetModuleHandleW(null());
         let class = wide("topbar_second");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..zeroed() });
-        let made = want.iter().map(|&m| (CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, m[0], m[1], 1, 1, null_mut(), null_mut(), hi, null()), m)).collect();
+        let made: Vec<(windows_sys::Win32::Foundation::HWND, [i32; 4])> = want.iter().map(|&m| (CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, m[0], m[1], 1, 1, null_mut(), null_mut(), hi, null()), m)).collect();
+        for (w, _) in &made {
+            winrust_common::uia::attach_name(*w, "WinRust Taskbar (second monitor)");
+        }
         BARS.set(made);
     }
     for (w, m) in bars() {

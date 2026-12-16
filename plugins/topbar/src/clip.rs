@@ -107,6 +107,7 @@ unsafe fn run() {
     wc.lpszClassName = cls.as_ptr();
     RegisterClassW(&wc); // 0 when it exists already (a second clip): fine
     let hw = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, cls.as_ptr(), null(), WS_POPUP | WS_VISIBLE, vx, vy, w, h, null_mut(), null_mut(), hi, null());
+    winrust_common::uia::attach_name(hw, "WinRust Screen Clipper");
     if !hw.is_null() {
         super::force_fg(hw);
         let mut m: MSG = std::mem::zeroed();

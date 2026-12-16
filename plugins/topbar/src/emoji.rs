@@ -516,6 +516,7 @@ pub unsafe fn show(_bar: HWND) {
         x, y, w, h,
         null_mut(), null_mut(), inst, null(),
     );
+    winrust_common::uia::attach_name(hw, "WinRust Emoji Picker");
     if hw.is_null() {
         OPEN.store(false, Relaxed);
         return;

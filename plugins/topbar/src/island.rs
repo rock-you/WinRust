@@ -166,6 +166,7 @@ pub(crate) unsafe fn update() {
         let class = wide(CLASS);
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_HAND), lpszClassName: class.as_ptr(), ..zeroed() });
         let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null());
+        winrust_common::uia::attach_name(h, "WinRust Dynamic Island");
         if h.is_null() {
             return;
         }

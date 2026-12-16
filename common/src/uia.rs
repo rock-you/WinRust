@@ -349,6 +349,9 @@ impl IInvokeProvider_Impl for RegionInvoke_Impl {
 
 /// Registers a named provider for `hwnd`; call when the window is created. Reattaching replaces the name.
 pub fn attach_name(hwnd: windows_sys::Win32::Foundation::HWND, name: &str) {
+    if hwnd.is_null() {
+        return; // a failed CreateWindowExW must not register a null-key entry
+    }
     let simple: IRawElementProviderSimple = WindowNameProvider { hwnd: HWND(hwnd), name: BSTR::from(name) }.into();
     PROVIDERS.get_or_init(Default::default)
         .lock().unwrap()

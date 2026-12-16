@@ -1539,6 +1539,7 @@ pub unsafe fn show(bar: HWND, cx: i32) {
         x, y, PANEL_W, PANEL_H,
         bar, null_mut(), hi, null(),
     );
+    winrust_common::uia::attach_name(hw, "WinRust Clipboard History");
     if hw.is_null() {
         return;
     }

@@ -259,6 +259,11 @@ unsafe fn restyle(h: HWND) {
 }
 
 unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { proc_body(h, m, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(h, m, wp, lp) })
+}
+
+unsafe fn proc_body(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if m == winrust_common::style::msg() {
         winrust_common::style::reload(); // style or language switched: whichever window gets it first must not paint stale
         restyle(h);

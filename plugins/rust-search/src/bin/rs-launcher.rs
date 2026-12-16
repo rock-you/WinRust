@@ -871,6 +871,14 @@ unsafe fn apply_style(main: HWND) {
 }
 
 unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // the net: the launcher is the Alt+Space surface — a TLS re-entry panic unwinding out of this extern fn
+    // aborts the process and Alt+Space dies until the bar's search button restarts it. Caught here, the
+    // crash::install hook has logged the trace and the window keeps living.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { wndproc_body(h, m, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(h, m, wp, lp) })
+}
+
+unsafe fn wndproc_body(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if m == winrust_common::style::msg() {
         winrust_common::style::reload();
         apply_style(h);
@@ -2148,16 +2156,20 @@ fn kill_search_host() {
 /// the launcher's whole idle CPU). A full look every 30 s catches one that never makes a window.
 fn search_host_guard() {
     use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
-    unsafe extern "system" fn created(_: HWINEVENTHOOK, _: u32, w: HWND, id: i32, child: i32, _: u32, _: u32) {
-        thread_local! { static LAST: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; } // one app opens many windows in a row
-        let mut pid = 0u32;
-        if id != 0 || child != 0 || unsafe { GetWindowThreadProcessId(w, &mut pid) } == 0 || pid == 0 || LAST.replace(pid) == pid {
-            return;
+        unsafe extern "system" fn created(_: HWINEVENTHOOK, _: u32, w: HWND, id: i32, child: i32, _: u32, _: u32) {
+            // the net: a dropped window event self-heals on the next one, an aborted launcher does not
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { created_body(w, id, child) }));
         }
-        if winrust_common::proc::exe_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("SearchHost.exe")) {
-            winrust_common::proc::kill(pid);
+        unsafe fn created_body(w: HWND, id: i32, child: i32) {
+            thread_local! { static LAST: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; } // one app opens many windows in a row
+            let mut pid = 0u32;
+            if id != 0 || child != 0 || unsafe { GetWindowThreadProcessId(w, &mut pid) } == 0 || pid == 0 || LAST.replace(pid) == pid {
+                return;
+            }
+            if winrust_common::proc::exe_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("SearchHost.exe")) {
+                winrust_common::proc::kill(pid);
+            }
         }
-    }
     kill_search_host();
     unsafe {
         // EVENT_OBJECT_CREATE, out of context (delivered in this thread's GetMessageW), not for our own windows

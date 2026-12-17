@@ -1,52 +1,52 @@
 <p align="center"><img src="assets/logo.svg" alt="WinRust" width="140"></p>
 
-<h1 align="center">WinRust</h1>
+<h1 align="center">WinRust <span align="center"><sub>(rock-you fork)</sub></span></h1>
 
-<p align="center"><b>Your Windows, minus the bloat.</b><br>The taskbar, File Explorer, file search and Task Manager rebuilt in Rust: native, tiny and fast.</p>
+<p align="center"><b>Your Windows, minus the bloat — and the crashes.</b><br>The taskbar, File Explorer, file search and Task Manager rebuilt in Rust, plus screen recording, a searchable clipboard, crash-proof shells and search that also reads exFAT drives.</p>
 
 <p align="center">
-  <a href="https://github.com/Lemxy/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/Lemxy/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
-  <a href="https://github.com/Lemxy/WinRust/releases"><img src="https://img.shields.io/github/downloads/Lemxy/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
-  <a href="https://github.com/Lemxy/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Lemxy/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
-  <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
+  <a href="https://github.com/rock-you/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/rock-you/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
+  <a href="https://github.com/rock-you/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/rock-you/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
+  <a href="https://github.com/Lemxy/WinRust"><img src="https://img.shields.io/badge/upstream-Lemxy%2FWinRust-5865F2?style=for-the-badge&logo=github" alt="Upstream"></a>
 </p>
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D4?style=flat-square" alt="Windows 10 | 11 x64">
   <img src="https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/no-.NET%20%C2%B7%20Electron-6E5494?style=flat-square" alt="No .NET, no Electron">
   <img src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-555?style=flat-square" alt="License">
-  <a href="https://github.com/Lemxy/WinRust/stargazers"><img src="https://img.shields.io/github/stars/Lemxy/WinRust?style=flat-square&logo=github&color=E3B341" alt="Stars"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Lemxy/WinRust/releases/latest"><b>⬇ Download WinRust.exe</b></a> ·
+  <a href="https://github.com/rock-you/WinRust/releases/latest"><b>⬇ Download WinRust.exe</b></a> ·
   <a href="#install">Install</a> ·
   <a href="#what-gets-installed">What's inside</a> ·
-  <a href="#community">Community</a> ·
-  <a href="https://discord.gg/5H4r7kBsxP">Discord</a>
+  <a href="#recording-reliability-and-accessibility">Fork additions</a> ·
+  <a href="#benchmark">Benchmark</a>
 </p>
 
 <p align="center">English | <a href="README.ru.md">Русский</a> | <a href="README.ja.md">日本語</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.zh.md">简体中文</a> | <a href="README.ko.md">한국어</a> | <a href="README.fr.md">Français</a></p>
+
+> **This is rock-you's fork of [Lemxy/WinRust](https://github.com/Lemxy/WinRust)** — the upstream base is credited and linked everywhere below; this README describes what the fork ships now, merged with upstream through v0.8.4. See [ROADMAP.md](ROADMAP.md) for every change and how far it was verified.
 
 ![The WinRust bar with its settings menu, Ruby theme](docs/screenshots/taskbar.webp)
 
 > [!WARNING]
 > **Read this first.** WinRust turns off Windows Search, hides the taskbar and can turn off Explorer as the shell. The exe is not code-signed, so SmartScreen will warn you. The installer tries to create a restore point first (Windows makes one only with System Protection on, at most once in 24 hours), so try it on a spare machine or a VM first.
 >
-> **Download only from [GitHub Releases](https://github.com/Lemxy/WinRust/releases).** WinRust has no website: `winrust.com` is not ours.
+> **Download only from [GitHub Releases](https://github.com/rock-you/WinRust/releases).** WinRust has no website: `winrust.com` is not ours.
 
 ## Why WinRust
 
 <table>
 <tr>
-<td width="33%" valign="top">⚡ <b>Fast</b><br>A folder window opens in 60 ms instead of 420 ms, a search over the whole C: drive takes 45 ms (<a href="#benchmark">measurements</a>).</td>
+<td width="33%" valign="top">⚡ <b>Fast</b><br>A folder window opens in 60 ms instead of 420 ms, a search over the whole C: drive takes 45 ms — and the search also reads <b>exFAT/FAT32 drives</b> and file contents (<code>content:</code>) (<a href="#benchmark">measurements</a>).</td>
 <td width="33%" valign="top">🪶 <b>Light</b><br>The whole shell takes 46 MB of memory, explorer.exe took 366 MB.</td>
 <td width="33%" valign="top">🦀 <b>Native</b><br>Small Win32 programs: no .NET, no Electron.</td>
 </tr>
 <tr>
 <td width="33%" valign="top">↩️ <b>Reversible</b><br>Every value is saved before it is changed and put back on uninstall. One button removes everything.</td>
+<td width="33%" valign="top">🛡️ <b>Survivable</b><br>Every window procedure of the shell runs under a panic net: a bug repaints instead of killing the session, and the crash lands in <code>crash.log</code> with a symbolized stack and a minidump.</td>
 <td width="33%" valign="top">🎨 <b>Yours</b><br>Eight styles (Ruby, Terminal, Floating dock, Windows 98 and more), any colour, the bar on any edge, 12 languages.</td>
-<td width="33%" valign="top">💬 <b>Together</b><br>Help, ideas and setups in English and Russian on <a href="https://discord.gg/5H4r7kBsxP">Discord</a>.</td>
 </tr>
 </table>
 
@@ -62,7 +62,7 @@
 
 ## Install
 
-1. Download `WinRust.exe` from the [latest release](https://github.com/Lemxy/WinRust/releases/latest) (Windows 10/11, x64).
+1. Download `WinRust.exe` from the [latest release](https://github.com/rock-you/WinRust/releases/latest) (Windows 10/11, x64).
 2. Run it as administrator.
 3. Pick **Express (recommended)** and press **Install**: search, Task Manager, the bar, Settings, disk analysis and the photo viewer, nothing removed and Explorer left in place. Or pick **Custom (advanced)** to tick the components yourself, including `rust-explorer` (replaces the Windows Explorer shell; also the **Replace Explorer** switch behind the gear on the topbar row) and the extras. They are installed in the right order; one that fails or is skipped does not stop the others, and the last page lists each component with its result.
 
@@ -75,9 +75,7 @@ Windows Search is optional: on a stripped Windows (for example a debloated LTSC 
 
 If UAC asks for **another administrator's** password, the per-user settings (startup entries, scheduled tasks, PowerShell profile, search permissions) still go to the user who is signed in, not to the administrator you typed. If the installer cannot tell who that is, it stops before changing anything.
 
-**Automatic updates:** after the first install, a `WinRust-update` scheduled task (runs as SYSTEM, no UAC prompt) checks the latest release at boot and once a day. It downloads the new `WinRust.exe` (and any program a release ships on its own), checks each file against a manifest signed with the project's key (a tampered or unsigned release is refused); the new `WinRust.exe` then replaces the installed programs that differ from the ones it carries. Only files that are already installed are replaced. A running program switches to the new version the next time it starts (sign-in or reboot). Log: `%ProgramData%\plugin-launcher\install.log` (`autoupdate:` lines). To turn it off, disable the `WinRust-update` task in Task Scheduler; **Remove WinRust** deletes it.
-
-**Manual update:** download the new `WinRust.exe` from the releases page, run it as administrator and press **Update** on the Express card (it reinstalls what is installed and adds what is missing), or use Custom. An existing `rust-explorer` stays ticked. Your settings and the saved original Windows values stay.
+**Updates in this fork are manual.** Download the new `WinRust.exe` from the [releases page](https://github.com/rock-you/WinRust/releases), run it as administrator and press **Update** on the Express card (it reinstalls what is installed and adds what is missing), or use Custom. An existing `rust-explorer` stays ticked. Your settings and the saved original Windows values stay. The fork ships **without the auto-updater task** on purpose — no download runs on its own.
 
 The installer is in English. Its corner holds a language drop-down — English, Русский, 日本語, Português (Brasil), 简体中文, Čeština, Español, Deutsch, Français, Türkçe, 繁體中文, 한국어 (a text without a translation shows in English); the same list sits behind the gear on the bar (**Bar settings → Language**), and rust-settings has it on its Personalization page (**Interface language**). The choice is stored in `%ProgramData%\WinRust\lang.txt` (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`, `ko`); every running WinRust program switches within a second, no restart needed (a window that builds some texts when it opens, such as menus or column headers, shows those in the new language the next time it opens).
 
@@ -91,7 +89,7 @@ Some antivirus programs (Kaspersky, ESET, a few engines on VirusTotal) flag `Win
 
 To check what you downloaded:
 
-- `Get-FileHash WinRust.exe` must match the hash in the same release's `manifest.txt` (signed with the project's key, the auto-updater checks the same file);
+- `Get-FileHash WinRust.exe` must match the hash in the same release's `manifest.txt` (signed with the project's key);
 - all the source is in this repository, and CI builds and tests every push.
 
 If the installer says a file was removed, your antivirus took it: restore it from quarantine, and please report it to the vendor as a false positive (most have a web form for that).
@@ -109,9 +107,9 @@ On uninstall, `rust-explorer` restores the service startup values and the svchos
 
 | Plugin | What you get | What it changes in Windows |
 |---|---|---|
-| **rust-search** | File search over all NTFS drives, Alt+Space. With topbar, Win+R opens its Run mode: history, folder completion (Tab), Ctrl+Shift+Enter runs as administrator. Win+S opens the search too. Instant rows above the files: a calculator (`2+2*2`, Enter copies), Windows tools and settings by name, `kill <name>` ends a program, the commands of your mods. The **mod store** is pinned at the top of Start (or type `mods`): community mods in the WinRust mod language (hotkeys, search commands, timers, reactions to windows / battery / clipboard, widgets on the bar, text expansions; sandboxed, with permissions shown before installing), marked **✓ Checked by a moderator** when reviewed and signed ([make your own](mods/README.md)). To keep folders out of the results, list them in `%APPDATA%\WinRust\search-exclude.txt`, one per line: `D:\Builds` (that folder and everything in it), `W:` (the whole drive) or `node_modules` (files or folders with that name anywhere); the next search uses the file. To stop indexing a drive, disable its `rs-search-<letter>` task in Task Scheduler (admin): reinstalling and updating keep it disabled | Disables the Windows Search service, blocks SearchHost.exe, hides the taskbar search box |
-| **rtaskmgr-win32** | Task Manager (Ctrl+Shift+Esc opens it) | `taskmgr.exe` is redirected to it (the system file is untouched). Also installs the **rs-du** disk cleaner. The **Speed** page has opt-in, reversible switches: Game / Work profiles (stop background services, close launchers or sync apps, start them again; while Game is on, background programs that keep a CPU core busy get efficiency mode), clear the memory standby cache (now, or automatically while topbar runs), block the Windows Start menu, widgets and Phone Link processes, one weekly `winget upgrade` instead of third-party updaters, Defender exclusions for build caches and game libraries, faster NTFS (no last-access times, no 8.3 names), an ad-blocking hosts file, less background work (Store apps kept out of the background, no peer-to-peer update sharing, no startup delay), and turning off virtualization-based security / memory integrity (faster games, weaker kernel protection; asks first). **Startup** also lists logon/boot tasks and third-party auto-start services, with how much each slowed the last boots (Windows' own boot log). **What's slow** shows driver time (DPC/interrupts), hung windows, slow disk and boot times. Uninstall turns all of it back |
-| **topbar** | A Windows 11-style bar: windows, clock, volume, menus Pop-up notifications without Explorer; Search, Task View and the gear can be hidden; a wide search field, text size and a touch keyboard button. New options: the app row centered; each bar showing only its monitor's windows; previews on click for several windows; PrtSc capturing a region; no Alt+Tab hover or store banner. A click on a notification shows its full text, and the network list has a VPN button. | Hides the stock taskbar. Also installs **reshell** (hotkeys: Win+Ctrl+1/2/3 and Win+\` switch desktops (Win+1..9 open the bar's app buttons), Win+D shows the desktop, Win+I opens Settings, Win+E the file manager; brings the taskbar back if the bar dies), **rs-du**, and a block in your PowerShell profile (`zoxide`, `grep`=rg, `ll`=eza, `cat`=bat; does nothing if they are missing). The gear (or **Bar settings** in the bar's right-click menu) opens a settings window with sections on the left: Theme and colors (the style, any colour of the bar and the WinRust windows, the bar's opacity), Saved looks (save your own looks and switch between them), Position and size (bottom / top / left / right edge, auto-hide, bar, icon and text size), Buttons on the bar (centered or at the left end like Windows 10, Start in the far left corner, which buttons show), Windows and notifications (snapping, tiling, a bar on every monitor, Alt+Tab), Language and Reset; changes apply at once, the keyboard works too (arrows, Enter, Tab, Esc). App buttons are reordered by dragging Also: Start groups apps by their Start menu folder (pinned apps stay on top, the rest stay listed); with the wide search field on, you type right in it and the results open over it; built-in CPU and memory widgets; each extra monitor's bar can show its own tray icons; a middle click while dragging a window sends it to the next monitor. |
+| **rust-search** | File search over all NTFS drives, Alt+Space. With topbar, Win+R opens its Run mode: history, folder completion (Tab), Ctrl+Shift+Enter runs as administrator. Win+S opens the search too. Instant rows above the files: a calculator (`2+2*2`, Enter copies), Windows tools and settings by name, `kill <name>` ends a program, the commands of your mods. The **mod store** is pinned at the top of Start (or type `mods`): community mods in the WinRust mod language (hotkeys, search commands, timers, reactions to windows / battery / clipboard, widgets on the bar, text expansions; sandboxed, with permissions shown before installing), marked **✓ Checked by a moderator** when reviewed and signed ([make your own](mods/README.md)). **Fork additions:** exFAT/FAT32 drives are searched too (a bounded directory walk; fixed ones get a background service), `content:` searches inside text, OOXML and PDF files, Pinyin initials match CJK names, and paths in `%APPDATA%\WinRust\search-exclude.txt` (`D:\Builds`, `W:` or `node_modules`, one per line) stay out of the results | Disables the Windows Search service, blocks SearchHost.exe, hides the taskbar search box |
+| **rtaskmgr-win32** | Task Manager (Ctrl+Shift+Esc opens it). **Fork additions:** a **Handles** page (kernel object types per process), a **Modules** page with per-module signature marks (local WinVerifyTrust, filled in the background), a GPU line on the Overview row (per-process engine time, the Task Manager way), a **Connections & ports** page right after Details (protocol, local/remote address, owning process, disconnect), a process **tree view**, PerMonitorV2 rendering (crisp on mixed-scale desks), and `--diag-selftest` that checks its own data paths headless. | `taskmgr.exe` is redirected to it (the system file is untouched). Also installs the **rs-du** disk cleaner. The **Speed** page has opt-in, reversible switches: Game / Work profiles (stop background services, close launchers or sync apps, start them again; while Game is on, background programs that keep a CPU core busy get efficiency mode), clear the memory standby cache (now, or automatically while topbar runs), block the Windows Start menu, widgets and Phone Link processes, one weekly `winget upgrade` instead of third-party updaters, Defender exclusions for build caches and game libraries, faster NTFS (no last-access times, no 8.3 names), an ad-blocking hosts file, less background work (Store apps kept out of the background, no peer-to-peer update sharing, no startup delay), and turning off virtualization-based security / memory integrity (faster games, weaker kernel protection; asks first). **Startup** also lists logon/boot tasks and third-party auto-start services, with how much each slowed the last boots (Windows' own boot log). **What's slow** shows driver time (DPC/interrupts), hung windows, slow disk and boot times. Uninstall turns all of it back |
+| **topbar** | A Windows 11-style bar: windows, clock, volume, menus Pop-up notifications without Explorer; Search, Task View and the gear can be hidden; a wide search field, text size and a touch keyboard button. New options: the app row centered; each bar showing only its monitor's windows; previews on click for several windows; PrtSc capturing a region; no Alt+Tab hover or store banner. A click on a notification shows its full text, and the network list has a VPN button. **Fork additions:** **screen recording** from the bar (Ctrl+Alt+R toggles start/stop, a red dot by the clock; MP4/GIF, whole screen / one monitor / one window — see [Recording](#recording-reliability-and-diagnostics)); a **persistent searchable clipboard** (Alt+V: text, images, files, colors; OCR, pinyin, merge paste); a **Win+. emoji picker**; **virtual-desktop-aware window lists** (a window on another desktop drops off the bar); **wake handling** (after a Modern-Standby sleep the bar re-places itself and the clock is right); the notification block under the calendar shows 6 rows. | Hides the stock taskbar. Also installs **reshell** (hotkeys: Win+Ctrl+1/2/3 and Win+\` switch desktops (Win+1..9 open the bar's app buttons), Win+D shows the desktop, Win+I opens Settings, Win+E the file manager; brings the taskbar back if the bar dies), **rs-du**, and a block in your PowerShell profile (`zoxide`, `grep`=rg, `ll`=eza, `cat`=bat; does nothing if they are missing). The gear (or **Bar settings** in the bar's right-click menu) opens a settings window with sections on the left: Theme and colors (the style, any colour of the bar and the WinRust windows, the bar's opacity), Saved looks (save your own looks and switch between them), Position and size (bottom / top / left / right edge, auto-hide, bar, icon and text size), Buttons on the bar (centered or at the left end like Windows 10, Start in the far left corner, which buttons show), Windows and notifications (snapping, tiling, a bar on every monitor, Alt+Tab), Language and Reset; changes apply at once, the keyboard works too (arrows, Enter, Tab, Esc). App buttons are reordered by dragging Also: Start groups apps by their Start menu folder (pinned apps stay on top, the rest stay listed); with the wide search field on, you type right in it and the results open over it; built-in CPU and memory widgets; each extra monitor's bar can show its own tray icons; a middle click while dragging a window sends it to the next monitor. |
 | **rust-explorer** | A file manager with tabs, and the desktop Recycle Bin, WSL and OneDrive in the left pane; Open in Terminal / VS Code; optionally all folders in one window; files copy to and from phones. | Folders and drives open in it; **Explorer stops being the shell** (comes back by itself if topbar fails). On fresh installs, adjusts the startup settings of InventorySvc and DoSvc, and the svchost grouping threshold, when their values can be backed up. Its own copier (several files at once on SSDs, unbuffered for big files, progress in the status line) and right-click **Compress to ZIP** (all cores) / **Extract here** (ZIP and 7z), our own ZIP engine; a `.zip` opens like a folder (browse, copy out, open files from it). "Show in folder" from other programs selects the file (for the common folders: Downloads, Documents, Desktop, Pictures, Music, Videos and pinned ones, also when no window is open); the mouse back / forward buttons work; right click the desktop to hide or scale its icons and text, or for Display settings and Personalize; the desktop and folder menus also open cmd or PowerShell as administrator in that folder; phones and cameras show up under Portable devices (browse, open files). Requires topbar |
 | **rust-explorer-app** | Only the rust-explorer file manager, next to the regular Windows taskbar ("WinRust Explorer" in Start); topbar is not needed. In Custom under Extras | Nothing, apart from the file and a shortcut |
 | **wiztree** | A disk-usage map ("WinRust Disk" in Start) | Nothing, apart from the file and a shortcut |
@@ -134,6 +132,13 @@ Built directly into the native WinRust shell processes (with zero extra backgrou
 - **Search & Preview Upgrades**: `rust-search` 3-tier memory (`fast`/`balanced`/`sleep`), Pinyin initials matching, browser bookmarks (`bm:`) & workspace search (`ws:`), SIMD text search (`content:`), read-only JSON-RPC MCP server (`--mcp`), Rhai Text Expander (`;sig`), and `photoview --quicklook` (`Space` in `rs-launcher`, `rust-explorer`, or Windows Explorer/Desktop).
 - **Window & File Utilities**: Searchable `Alt+Tab` (type-to-filter, Pinyin, `1-9` jump, `W` close, `Ctrl+Tab` virtual desktop scope), `Alt+` ` same-app switcher, custom `SnapZones` (`Shift+Drag`, `Ctrl` multi-zone merge, `Win+Alt+0..9`), **Workspaces** capture/restore & `.lnk` shortcuts, Always-on-Top (`Ctrl+Win+T`), Focus Border (`Win11`), `Ctrl+Win+Wheel` opacity, File Locksmith (`rtaskmgr --unlock` + HKCU context menu), and `#32770` Dialog Jump Assistant (`Ctrl+G`).
 - **Global Input & Backup**: Remote-desktop passthrough guard & double-Right-Ctrl / `Ctrl+Alt+Backspace` unstick, opt-in Mouse Gestures & Keyboard Remapper (`0 hooks` when disabled), PBKDF2 + AES-256-GCM `.wrbak` cloud sync backup, and secret-redacted `.zip` diagnostics.
+
+## Recording, reliability and accessibility (the fork's additions)
+
+- **Screen recording** (`rust-capture --record [seconds]`): the whole virtual screen, one monitor (`--monitor primary` or a 1-based index) or one window (`--window <title part>`, following it across moves and resizes), 30 fps H.264 into MP4 — or a 10 fps GIF with `--out file.gif`. Ctrl+Alt+R on the bar toggles start/stop with a red dot by the clock; a stop still finalizes a playable file; a Modern-Standby sleep resyncs the frame schedule instead of encoding the gap; frames that pass the encoder's 4K ceiling are scaled to fit. `--record-selftest [gif|stop|monitor|window]` proves every path headless.
+- **Crash-proof shells**: every window procedure of topbar, rust-explorer, rs-shell, reshell and rs-launcher runs under a panic net — a bug repaints the window instead of killing the session. Every binary writes `crash.log` (with the still-open borrows that name re-entrancy conflicts), a symbolized `backtrace.log` and a minidump to `%LOCALAPPDATA%\WinRust\crash`; the installer registers the same folder as Windows' WER LocalDumps. All named pipes serve their answers with a SYSTEM+admins+you DACL ([SECURITY.md](SECURITY.md)).
+- **UI Automation**: the bar's buttons and flyout panels, the search card, the emoji picker, the clipboard panel and the task manager's sidebar are named, hit-testable, invokable UIA trees — Narrator walks them, and an Invoke runs the same click a mouse would.
+- **Selftests**: `plugin-launcher selftest [capture|taskmgr]` runs every exe selftest in one table (exit 0 when none failed); `scripts\bench-bg.ps1` samples the resident processes' idle CPU, working set and handles before and after a change.
 
 ## Styles
 
@@ -198,13 +203,8 @@ What changed: the bar follows window events instead of listing every window twic
 
 ## Community
 
-<p align="center">
-  <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-WinRust%20community-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord" height="42"></a>
-</p>
-<p align="center">Questions, help, ideas and your setups: chat with other users and the developer, in English and Russian.</p>
-
-- **Found a bug or want a feature?** [Open an issue](https://github.com/Lemxy/WinRust/issues/new). Say your Windows version and which plugins are installed; if the installer is involved, attach the end of `%ProgramData%\plugin-launcher\install.log`. English or Russian are both fine.
-- **Pull requests are welcome.** One fix or one feature per PR, built and tested (`cargo test --workspace`). Big PRs that mix many changes are hard to review and get closed.
+- **This fork**: personal-use, built and deployed on one machine; every change is recorded in [ROADMAP.md](ROADMAP.md) with its verification level (tests / built / ran / live), and [SECURITY.md](SECURITY.md) documents the IPC trust model. Issues on [rock-you/WinRust](https://github.com/rock-you/WinRust/issues) are read, but fixes land on the fork's schedule, not upstream's.
+- **The base project**: WinRust is [Lemxy/WinRust](https://github.com/Lemxy/WinRust) — its [Discord](https://discord.gg/5H4r7kBsxP), its [issue tracker](https://github.com/Lemxy/WinRust/issues/new) and its [CONTRIBUTING.md](CONTRIBUTING.md) are the place for anything that belongs in upstream (this fork deliberately keeps its own additions out of upstream PRs).
 - **Translations** live in the code: the `t!` / `tf!` macros in `common/`. A new language means adding it there and to every text.
 
 ---

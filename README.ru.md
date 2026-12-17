@@ -2,6 +2,8 @@
 
 <h1 align="center">WinRust</h1>
 
+> **This is rock-you's fork of [Lemxy/WinRust](https://github.com/Lemxy/WinRust)**: screen recording (MP4/GIF — whole screen, one monitor or one window), crash-proof shells (panic nets + minidumps + symbolized stacks), UI Automation trees, search that also reads exFAT/FAT32 drives and file contents, a PerMonitorV2 Task Manager with per-module signature marks, a searchable clipboard and an emoji picker — and no auto-updater or restart/shutdown buttons by choice. Merged with upstream through v0.8.4. **The English [README.md](README.md) and [ROADMAP.md](ROADMAP.md) are the current feature documentation**; updates are manual (download the new WinRust.exe → Update). This translation describes the upstream base.
+
 <p align="center"><b>Windows без лишнего.</b><br>Панель задач, Проводник, поиск файлов и диспетчер задач, переписанные на Rust: нативно, компактно и быстро.</p>
 
 <p align="center">

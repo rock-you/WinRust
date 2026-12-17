@@ -667,6 +667,42 @@ fn serve_walk(drive: char, allow: Option<String>) -> Result<(), String> {
             Err(e) => eprintln!("rescan {drive}: {e}"),
         }
     });
+    // the same memory discipline as the NTFS server: after enough idle time the walked index is dropped
+    // (a WAKE query re-walks it back — there is no snapshot to load on such a volume)
+    let sh = idx.clone();
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_secs(15));
+        let cfg = winrust_common::config::load().search;
+        let idle = now_secs().saturating_sub(LAST_QUERY_SECS.load(Relaxed));
+        let mut g = sh.lock().unwrap();
+        if g.sleeping {
+            continue;
+        }
+        if cfg.memory_tier == "sleep" && idle >= cfg.idle_sleep_sec {
+            g.idx = Index::new();
+            g.idx.ents.shrink_to_fit();
+            g.idx.arena.shrink_to_fit();
+            g.sleeping = true;
+            g.dirty = false;
+            unsafe {
+                windows_sys::Win32::System::Memory::SetProcessWorkingSetSizeEx(
+                    windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                    usize::MAX,
+                    usize::MAX,
+                    0,
+                );
+            }
+        } else if cfg.memory_tier == "balanced" && idle >= cfg.idle_trim_sec {
+            unsafe {
+                windows_sys::Win32::System::Memory::SetProcessWorkingSetSizeEx(
+                    windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                    usize::MAX,
+                    usize::MAX,
+                    0,
+                );
+            }
+        }
+    });
 
     let name: Vec<u16> = pipe_name(drive).encode_utf16().chain([0]).collect();
     // the index names every file on the drive, other users' too: it is answered on this PC only, never over the network
@@ -683,9 +719,24 @@ fn serve_walk(drive: char, allow: Option<String>) -> Result<(), String> {
             let mut f = ManuallyDrop::new(unsafe { File::from_raw_handle(pipe as _) });
             let mut buf = [0u8; 4096];
             if let Ok(n) = f.read(&mut buf) {
+                LAST_QUERY_SECS.store(now_secs(), Relaxed);
                 let raw_req = String::from_utf8_lossy(&buf[..n]).to_string();
                 let req_trim = raw_req.trim();
-                let out = if let Some(dir_q) = req_trim.strip_prefix("DIR_ONLY ") {
+                let out = if req_trim == "WAKE" {
+                    // the memory governor dropped the walked index: rebuild it here, outside the lock
+                    if idx.lock().unwrap().sleeping {
+                        match walk_index(drive) {
+                            Ok(fresh) => {
+                                let mut g = idx.lock().unwrap();
+                                g.idx = fresh;
+                                g.sleeping = false;
+                                g.dirty = false;
+                            }
+                            Err(e) => eprintln!("wake re-walk {drive}: {e}"),
+                        }
+                    }
+                    "OK\n".to_string()
+                } else if let Some(dir_q) = req_trim.strip_prefix("DIR_ONLY ") {
                     // the run box's folder completion: same answer, directories only
                     let terms = split_terms(dir_q);
                     if terms.is_empty() {

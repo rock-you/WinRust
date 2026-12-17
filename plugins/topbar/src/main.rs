@@ -5721,6 +5721,52 @@ mod tests {
         }
     }
 
+    /// The survey's P2 guard, in its testable form: the exact resource lifecycle of a paint cycle
+    /// (BeginPaint, back buffer, fonts, fill, text, present, and every release) run 300 times must
+    /// return the process to its GDI/USER baseline — a slow leak in the shared drawing stack would
+    /// show up here long before the 10,000-object ceiling killed a real bar.
+    #[test]
+    fn the_paint_stack_returns_to_its_gdi_baseline() {
+        use super::*;
+        use winrust_common::gdi;
+        unsafe {
+            let cls = wide("WinRustPaintLeakTest");
+            let hi = GetModuleHandleW(null());
+            let wc = WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: hi, lpszClassName: cls.as_ptr(), ..zeroed() };
+            RegisterClassW(&wc);
+            let hwnd = CreateWindowExW(0, cls.as_ptr(), null(), WS_POPUP | WS_VISIBLE, 0, 0, 200, 60, null_mut(), null_mut(), hi, null());
+            assert!(!hwnd.is_null(), "the leak-test window must exist");
+            let (g0, u0) = gdi::current_counts();
+            for _ in 0..300 {
+                let mut ps: PAINTSTRUCT = zeroed();
+                let wdc = BeginPaint(hwnd, &mut ps);
+                let mut cr: RECT = zeroed();
+                GetClientRect(hwnd, &mut cr);
+                let dc = CreateCompatibleDC(wdc);
+                let (bmp, bits) = back_buffer(wdc, cr.right, cr.bottom, false);
+                let old = SelectObject(dc, bmp);
+                SetBkMode(dc, TRANSPARENT as i32);
+                let fonts = bar_fonts();
+                let of = SelectObject(dc, fonts[0]);
+                fill(dc, cr, pal().bg, 0);
+                text(dc, "0123 温度 45", RECT { left: 4, top: 4, right: cr.right - 4, bottom: cr.bottom - 4 }, pal().text, DT_LEFT);
+                let bg = vec![0u32; (cr.right * cr.bottom).max(1) as usize];
+                present(hwnd, wdc, dc, bits, &bg, cr, 255);
+                SelectObject(dc, of);
+                SelectObject(dc, old);
+                DeleteObject(bmp);
+                DeleteDC(dc);
+                EndPaint(hwnd, &ps);
+            }
+            let (g1, u1) = gdi::current_counts();
+            DestroyWindow(hwnd);
+            // other tests run in parallel and hold a DC or two of their own; a leaked cycle moves the
+            // count by hundreds
+            assert!((g1 as i32 - g0 as i32).abs() <= 3, "GDI objects drifted {} -> {} over 300 paint cycles", g0, g1);
+            assert!((u1 as i32 - u0 as i32).abs() <= 3, "USER objects drifted {} -> {} over 300 paint cycles", u0, u1);
+        }
+    }
+
     #[test]
     fn switcher_close_preserves_selection_until_the_window_closes() {
         use super::*;

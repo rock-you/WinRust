@@ -1400,6 +1400,10 @@ impl App {
         if tab == crate::inspector::InspectTab::Handles && !deep.handles_loaded {
             crate::inspector::load_handle_types(&mut deep);
         }
+        if tab == crate::inspector::InspectTab::Modules {
+            // background thread: the marks appear one by one as WinVerifyTrust answers
+            crate::inspector::start_module_sigs(&deep);
+        }
         self.ui.borrow_mut().inspect_cache = Some(deep);
     }
 

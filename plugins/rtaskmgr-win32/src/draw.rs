@@ -526,10 +526,18 @@ impl App {
                     if deep.modules.is_empty() {
                         g.text(R::new(p.l + pad, y, p.r - pad, y + g.px(24.0)), t!("Модули недоступны (нет прав)", "Modules unavailable (access denied)", zh: "无法枚举模块（权限不足）", tw: "無法列舉模組（權限不足）"), Font::Small, th.dim);
                     } else {
-                        for m in &deep.modules {
+                        for (mi, m) in deep.modules.iter().enumerate() {
                             let rh = g.px(20.0);
                             if y + rh >= body.t && y <= body.b {
-                                g.text(R::new(p.l + pad, y, p.r - pad - g.px(64.0), y + rh), &m.name, Font::Small, th.text);
+                                g.text(R::new(p.l + pad, y, p.r - pad - g.px(96.0), y + rh), &m.name, Font::Small, th.text);
+                                // the signature mark fills in as the background check reaches the module
+                                let (mark, col) = match crate::inspector::module_sig(pr.pid, pr.birth_ticks, mi) {
+                                    crate::suspect::Sig::Signed => ("✓", crate::ui::Rgb(0x4C, 0xAF, 0x50)),
+                                    crate::suspect::Sig::Invalid => ("✗", crate::ui::Rgb(0xE5, 0x39, 0x35)),
+                                    crate::suspect::Sig::Unsigned => ("–", th.dim),
+                                    crate::suspect::Sig::Unknown => ("", th.dim),
+                                };
+                                g.text(R::new(p.r - pad - g.px(96.0), y, p.r - pad - g.px(64.0), y + rh), mark, Font::Small, col);
                                 g.text_right(R::new(p.r - pad - g.px(64.0), y, p.r - pad, y + rh), &format!("{} KB", m.size_kb), Font::Small, th.dim);
                             }
                             y += rh;

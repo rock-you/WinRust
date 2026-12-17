@@ -701,6 +701,10 @@ fn serve_walk(drive: char, allow: Option<String>) -> Result<(), String> {
                             .collect();
                         if dirs.is_empty() { String::new() } else { format!("{}\n", dirs.join("\n")) }
                     }
+                } else if let Some(cq_raw) = req_trim.strip_prefix("CONTENT ") {
+                    // content search does not care where the index came from: the paths are real files
+                    // on this volume either way
+                    handle_content_query(drive, &idx, cq_raw)
                 } else {
                     let terms = split_terms(req_trim);
                     if terms.is_empty() {
@@ -1203,6 +1207,21 @@ mod tests {
         assert!(fs_of('C').is_some());
         assert!(!fixed_non_ntfs_drives().contains(&'C'), "C: must not appear in the walk list");
         assert!(!fixed_ntfs_drives().contains(&'Q'), "a missing drive letter is neither list");
+    }
+
+    /// Live, only while the FAT32 test VHD of the walk tests is mounted as W: with a file containing
+    /// "walkme" (see ROADMAP): content search does not care where the index came from — the served
+    /// walk index answers `content:` queries exactly like the MFT one.
+    #[test]
+    fn content_query_runs_over_the_walk_index() {
+        if fs_of('W').map(|fs| !fs.eq_ignore_ascii_case("FAT32")).unwrap_or(true) {
+            return;
+        }
+        let idx = walk_index('W').unwrap();
+        assert!(idx.len() >= 3, "the test volume holds at least the readme, a folder and the report");
+        let sh = Mutex::new(Shared { idx, jid: 0, usn: 0, dirty: false, sleeping: false });
+        let out = handle_content_query('W', &sh, "walkme");
+        assert!(out.contains("readme"), "the readme with 'walkme' inside is a content hit: {out}");
     }
 
     #[test]

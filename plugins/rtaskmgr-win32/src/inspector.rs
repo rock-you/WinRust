@@ -1,5 +1,12 @@
 //! On-demand process inspection: modules (DLLs), threads, network endpoints, security token, env vars, open files.
-use std::{ffi::c_void, mem::size_of, ptr::null_mut};
+use std::{
+    collections::HashMap,
+    ffi::c_void,
+    mem::size_of,
+    ptr::null_mut,
+    sync::Mutex,
+};
+use crate::suspect::Sig;
 use winapi::um::{
     handleapi::CloseHandle as CloseWinApiHandle,
     libloaderapi::{GetModuleHandleW, GetProcAddress},
@@ -416,6 +423,50 @@ pub fn load_handle_types(deep: &mut ProcDeep) {
             .collect();
         deep.handles_loaded = true;
     }
+}
+
+// ---------- module signatures ----------
+//
+// WinVerifyTrust costs tens of milliseconds per file, and a process links dozens: the check runs on a
+// background thread and fills a cache keyed by (pid, birth, module index). The draw loop asks the cache
+// every repaint, so the marks appear one by one; a change of selection (new pid or birth) starts fresh.
+
+pub static MODULE_SIGS: std::sync::LazyLock<Mutex<HashMap<(u32, u64, usize), Sig>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static SIGS_BUSY: Mutex<Option<(u32, u64)>> = Mutex::new(None);
+
+/// Queues the not-yet-checked modules of this process for signature verification, one background
+/// thread per process; a thread already running for the same (pid, birth) is not duplicated.
+pub fn start_module_sigs(deep: &ProcDeep) {
+    let key = (deep.pid, deep.birth);
+    let mut busy = SIGS_BUSY.lock().unwrap();
+    if *busy == Some(key) {
+        return;
+    }
+    let todo: Vec<(usize, String)> = deep
+        .modules
+        .iter()
+        .enumerate()
+        .filter(|(i, m)| MODULE_SIGS.lock().unwrap().get(&(key.0, key.1, *i)).copied().unwrap_or(Sig::Unknown) == Sig::Unknown)
+        .map(|(i, m)| (i, m.path.clone()))
+        .filter(|(_, p)| !p.is_empty())
+        .collect();
+    if todo.is_empty() {
+        return;
+    }
+    *busy = Some(key);
+    std::thread::spawn(move || {
+        for (i, path) in todo {
+            let sig = crate::suspect::verify(&path);
+            MODULE_SIGS.lock().unwrap().insert((key.0, key.1, i), sig);
+        }
+        *SIGS_BUSY.lock().unwrap() = None;
+    });
+}
+
+/// The verified signature of module `i`, Unknown while the background thread has not reached it.
+pub fn module_sig(pid: u32, birth: u64, i: usize) -> Sig {
+    MODULE_SIGS.lock().unwrap().get(&(pid, birth, i)).copied().unwrap_or(Sig::Unknown)
 }
 
 pub fn format_report(name: &str, pid: u32, pairs: &[(&str, String)], deep: Option<&ProcDeep>) -> String {

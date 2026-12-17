@@ -76,7 +76,15 @@ fn diag_selftest() -> i32 {
     let ok = types.iter().any(|t| t.name == "File") && !deep.security.integrity.is_empty();
     let pmv2 = dpi_awareness_is_permonitorv2();
     println!("dpi awareness = {}", if pmv2 { "PerMonitorV2" } else { "not PerMonitorV2 (manifest not honored)" });
-    if ok && pmv2 {
+    // the Modules-tab signature path: a system dll must come back Signed through the same WinVerifyTrust
+    // call the background check uses
+    let k32 = format!(
+        "{}\\System32\\kernel32.dll",
+        std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())
+    );
+    let sig = crate::suspect::verify(&k32);
+    println!("signature check: kernel32 = {sig:?}");
+    if ok && pmv2 && sig == crate::suspect::Sig::Signed {
         0
     } else {
         2

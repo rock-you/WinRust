@@ -42,6 +42,8 @@ enum Act {
     Note(u32), // dismiss this notification
     NoteOpen(u32), // read it in full (#339)
     NoteClear,
+    NoteGroup(u32), // fold / unfold an app group, by the app's stable key
+    NoteClearApp(u32), // every notification of that app
     App(usize), // index into the filtered list
     Power(u8),  // 0 lock, 1 sleep (restart and shut down were removed)
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
@@ -1087,11 +1089,30 @@ const CAL_H: i32 = 340; // the month
 const REM_ROWS: usize = 3; // the reminders of the picked day that fit under the month
 const REM_H: i32 = 76 + 30 * REM_ROWS as i32 + 8; // the reminders: title, input, rows
 const NOTE_Y: i32 = CAL_H + REM_H; // the notifications start below the reminders
-const NOTES_H: i32 = 40 + 56 * crate::notif::ROWS as i32 + 8; // the notifications below it (#126)
 
-/// The dismiss button of notification row `i`.
+/// The notification block's height from its grouped slots: the 40 px title band, 56 px per slot, the bottom pad.
+fn notes_h() -> i32 { 40 + 56 * crate::notif::slots_now().len() as i32 + 8 }
+
+/// The top of notification slot `i`; headers, rows and the more line share the 56 px pitch.
+fn note_top(i: i32) -> i32 { NOTE_Y + 40 + 56 * i }
+
+/// The dismiss (or clear-group) button of slot `i`.
 fn note_x(w: i32, i: i32) -> RECT {
-    r(w - 48, NOTE_Y + 48 + 56 * i, w - 20, NOTE_Y + 76 + 56 * i)
+    r(w - 48, note_top(i) + 8, w - 20, note_top(i) + 36)
+}
+
+/// The local HH:MM of a notification's unix time, for its row.
+fn note_time(ts: i64) -> String {
+    if ts <= 0 { return String::new(); }
+    let ft = (ts + 11_644_473_600) * 10_000_000;
+    let f = FILETIME { dwLowDateTime: (ft & 0xFFFF_FFFF) as u32, dwHighDateTime: ((ft >> 32) & 0xFFFF_FFFF) as u32 };
+    unsafe {
+        let (mut st, mut loc): (SYSTEMTIME, SYSTEMTIME) = (zeroed(), zeroed());
+        if FileTimeToSystemTime(&f, &mut st) == 0 || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &st, &mut loc) == 0 {
+            return String::new();
+        }
+        format!("{:02}:{:02}", loc.wHour, loc.wMinute)
+    }
 }
 
 /// Monday-first column of the 1st, and the days in month `m` of year `y`.
@@ -1357,7 +1378,7 @@ fn rem_commit() {
 fn size(k: Kind) -> (i32, i32) {
     match k {
         Kind::Quick => (360, SL_TOP + 44 * sliders() + OUTPUT_H + 12 + (MEDIA_H - 8) + 12 + 48),
-        Kind::Cal => (330, CAL_H + REM_H + NOTES_H),
+        Kind::Cal => (330, CAL_H + REM_H + notes_h()),
         Kind::Wifi => (360, wifi_rows().2),
         Kind::Start => (560, start_h()),
         Kind::Menu => (MW, menu_rows().1),
@@ -1612,6 +1633,10 @@ fn act_label(act: &Act, _k: Kind) -> String {
         Act::NetOff => t!("断开连接", "Disconnect", zh: "断开连接", tw: "中斷連線").to_string(),
         Act::WifiMore => t!("Wi-Fi 设置", "Wi-Fi settings", zh: "Wi-Fi 设置", tw: "Wi-Fi 設定").to_string(),
         Act::NoteClear => t!("清除通知", "Clear notifications", zh: "清除通知", tw: "清除通知").to_string(),
+        Act::NoteOpen(id) => crate::notif::text_of(*id).unwrap_or_else(|| t!("通知", "Notification", zh: "通知", tw: "通知").to_string()),
+        Act::Note(_) => t!("关闭这条通知", "Dismiss notification", zh: "关闭这条通知", tw: "關閉這條通知").to_string(),
+        Act::NoteGroup(_) => t!("展开或折叠这一组", "Expand or collapse the group", zh: "展开或折叠这一组", tw: "展開或摺疊這一組").to_string(),
+        Act::NoteClearApp(_) => t!("清除这个应用的通知", "Clear this app's notifications", zh: "清除这个应用的通知", tw: "清除這個應用的通知").to_string(),
         Act::Settings(s) => format!("Settings: {s}"),
         Act::Power(0) => t!("锁屏", "Lock", zh: "锁屏", tw: "鎖定").to_string(),
         Act::Power(1) => t!("睡眠", "Sleep", zh: "睡眠", tw: "睡眠").to_string(),
@@ -1679,12 +1704,22 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v.push((rem_input(w), Act::RemInput));
             v.push((rem_add(w), Act::RemAdd));
             v.extend((0..crate::rem::on_day(pick_day()).len().min(REM_ROWS)).map(|i| (rem_del(w, i as i32), Act::RemDel(i))));
-            if let Some(list) = crate::notif::LIST.lock().unwrap().as_ref().filter(|l| !l.is_empty()) {
+            if crate::notif::LIST.lock().unwrap().as_ref().is_some_and(|l| !l.is_empty()) {
                 v.push((r(w - 110, NOTE_Y + 6, w - 16, NOTE_Y + 34), Act::NoteClear));
-                v.extend(list.iter().take(crate::notif::ROWS).enumerate().flat_map(|(i, n)| {
-                    let top = NOTE_Y + 40 + 56 * i as i32;
-                    [(r(14, top, w - 14, top + 50), Act::NoteOpen(n.id)), (note_x(w, i as i32), Act::Note(n.id))]
-                }));
+                for (i, slot) in crate::notif::slots_now().into_iter().enumerate() {
+                    let top = note_top(i as i32);
+                    match slot {
+                        crate::notif::Slot::Header { key, .. } => {
+                            v.push((r(14, top, w - 56, top + 50), Act::NoteGroup(key)));
+                            v.push((note_x(w, i as i32), Act::NoteClearApp(key)));
+                        }
+                        crate::notif::Slot::Note(n) => {
+                            v.push((r(14, top, w - 14, top + 50), Act::NoteOpen(n.id)));
+                            v.push((note_x(w, i as i32), Act::Note(n.id)));
+                        }
+                        crate::notif::Slot::More(_) => {}
+                    }
+                }
             }
             v
         }
@@ -2406,6 +2441,8 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         Act::Note(id) => crate::notif::dismiss(id),
         Act::NoteOpen(id) => crate::notif::open(id),
         Act::NoteClear => crate::notif::clear(),
+        Act::NoteGroup(key) => crate::notif::toggle_collapsed(key),
+        Act::NoteClearApp(key) => crate::notif::dismiss_app(key),
         Act::CalToday => {
             let mut t: SYSTEMTIME = zeroed();
             GetLocalTime(&mut t);
@@ -2855,7 +2892,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             if rems.len() > REM_ROWS {
                 text(dc, &format!("+{}", rems.len() - REM_ROWS), r(20, CAL_H + 74 + 30 * REM_ROWS as i32 - 4, w - 20, CAL_H + REM_H), pal().dim, DT_RIGHT);
             }
-            // notifications
+            // notifications, grouped by app: a header per app (chevron folds it), its newest rows under it
             fill(dc, r(16, NOTE_Y - 2, w - 16, NOTE_Y - 1), pal().line, 0);
             SelectObject(dc, f_semi);
             text(dc, t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知", es: "Notificaciones", de: "Benachrichtigungen", tr: "Bildirimler", tw: "通知", ko: "알림"), r(20, NOTE_Y + 6, w - 120, NOTE_Y + 34), pal().text, DT_LEFT);
@@ -2866,17 +2903,44 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     g(Act::NoteClear, clear, pal().bg, pal().hover, sc(8));
                     SelectObject(dc, f_small);
                     text(dc, t!("Очистить", "Clear all", ja: "すべて消去", pt: "Limpar tudo", zh: "全部清除", es: "Borrar todo", de: "Alle löschen", fr: "Tout effacer", tr: "Hepsini temizle", tw: "全部清除"), clear, pal().dim, DT_CENTER);
-                    for (i, n) in list.iter().flatten().take(crate::notif::ROWS).enumerate() {
-                        let top = NOTE_Y + 40 + 56 * i as i32;
-                        g(Act::NoteOpen(n.id), r(14, top, w - 14, top + 50), card, mix(card, pal().text, 0.06), sc(10));
-                        SelectObject(dc, f_label);
-                        text(dc, &n.app, r(24, top + 6, w - 56, top + 24), pal().text, DT_LEFT);
-                        SelectObject(dc, f_small);
-                        text(dc, &n.text, r(24, top + 26, w - 56, top + 44), pal().dim, DT_LEFT);
-                        let x = note_x(w, i as i32);
-                        g(Act::Note(n.id), x, card, mix(card, pal().text, 0.12), sc(14));
-                        SelectObject(dc, f_gs);
-                        text(dc, "\u{E711}", x, pal().dim, DT_CENTER);
+                    for (i, slot) in crate::notif::slots_now().iter().enumerate() {
+                        let top = note_top(i as i32);
+                        match slot {
+                            crate::notif::Slot::Header { key, app, count, latest, expanded } => {
+                                g(Act::NoteGroup(*key), r(14, top, w - 56, top + 50), card, mix(card, pal().text, 0.06), sc(10));
+                                SelectObject(dc, f_label);
+                                text(dc, app, r(24, top + 6, w - 150, top + 24), pal().text, DT_LEFT);
+                                SelectObject(dc, f_small);
+                                if *count > 1 {
+                                    text(dc, &format!("×{count}"), r(w - 150, top + 6, w - 104, top + 24), pal().dim, DT_RIGHT);
+                                }
+                                if !expanded {
+                                    text(dc, latest, r(24, top + 26, w - 60, top + 44), pal().dim, DT_LEFT);
+                                }
+                                SelectObject(dc, f_gs);
+                                text(dc, if *expanded { "\u{E70E}" } else { "\u{E70D}" }, r(w - 104, top + 8, w - 80, top + 36), pal().dim, DT_CENTER);
+                                let x = note_x(w, i as i32);
+                                g(Act::NoteClearApp(*key), x, card, mix(card, pal().text, 0.12), sc(14));
+                                text(dc, "\u{E711}", x, pal().dim, DT_CENTER);
+                            }
+                            crate::notif::Slot::Note(n) => {
+                                g(Act::NoteOpen(n.id), r(14, top, w - 14, top + 50), card, mix(card, pal().text, 0.06), sc(10));
+                                SelectObject(dc, f_small);
+                                text(dc, &n.text, r(34, top + 15, w - 84, top + 37), pal().text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                                let tm = note_time(n.ts);
+                                if !tm.is_empty() {
+                                    text(dc, &tm, r(w - 84, top + 15, w - 56, top + 37), pal().dim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                                }
+                                let x = note_x(w, i as i32);
+                                g(Act::Note(n.id), x, card, mix(card, pal().text, 0.12), sc(14));
+                                SelectObject(dc, f_gs);
+                                text(dc, "\u{E711}", x, pal().dim, DT_CENTER);
+                            }
+                            crate::notif::Slot::More(h) => {
+                                SelectObject(dc, f_small);
+                                text(dc, &tf!("И ещё {} …", "{} more …", ja: "他 {} 件 …", pt: "{} mais …", zh: "还有 {} 条…", es: "{} más …", de: "{} weitere …", fr: "{} de plus …", tr: "{} daha …", tw: "還有 {} 條…", h), r(16, top, w - 16, top + 50), pal().dim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                            }
+                        }
                     }
                 }
                 other => {
@@ -3401,6 +3465,14 @@ unsafe fn fly_panel_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         WM_TIMER => {
             if k == Kind::Cal {
                 crate::notif::refresh();
+                // the grouped block's height follows its slots; a change re-places the panel above the bar
+                let (w, h) = (sc(size(k).0), sc(size(k).1));
+                let mut rc = zeroed::<RECT>();
+                GetWindowRect(hw, &mut rc);
+                if rc.bottom - rc.top != h {
+                    SetWindowPos(hw, null_mut(), rc.left, pop_y(h) + sc(14), w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+                    InvalidateRect(hw, null(), 0);
+                }
             }
             if k == Kind::Quick {
                 QUICK_READ.with_borrow_mut(|slot| slot.requested = true);

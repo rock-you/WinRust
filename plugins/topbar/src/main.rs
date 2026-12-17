@@ -71,6 +71,7 @@ use windows_sys::Win32::{
         Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
         SystemInformation::{GetLocalTime, GetTickCount64},
         Threading::{OpenProcess, QueryFullProcessImageNameW, TerminateProcess},
+        Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
     },
     UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
@@ -5488,7 +5489,21 @@ fn main() {
                 fly::menu(GetSystemMetrics(SM_CXSCREEN) / 2, Some((null_mut(), "\u{E8A5}", "Notepad".into(), sub)), items, |_| {});
                 fly::menu_closer(|_| {});
             } else {
-                fly::toggle(if p == "wifi" { fly::Kind::Wifi } else { fly::Kind::Quick });
+                if p == "cal" {
+                    // sample rows, so the grouped block can be looked at without a live notification source
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+                    let n = |id: u32, app: &str, text: &str, ago: i64| crate::notif::Note { id, app: app.into(), text: text.into(), ts: now - ago };
+                    *crate::notif::LIST.lock().unwrap() = Some(vec![
+                        n(1, "Почта", "Письмо от Анны: отчёт за пятницу", 120),
+                        n(2, "Чат", "Маша: созвон в 15:00?", 300),
+                        n(3, "Чат", "Маша: отправила файл", 360),
+                        n(4, "Чат", "Дима: спасибо, посмотрю", 900),
+                        n(5, "Обновления", "Обновление до 0.8.5 готово", 1800),
+                        n(6, "Календарь", "Завтра в 10:00 — планирование", 2400),
+                        n(7, "Почта", "Доставка заказа отправлена", 3000),
+                    ]);
+                }
+                fly::toggle(if p == "wifi" { fly::Kind::Wifi } else if p == "cal" { fly::Kind::Cal } else { fly::Kind::Quick });
             }
             let mut msg: MSG = zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

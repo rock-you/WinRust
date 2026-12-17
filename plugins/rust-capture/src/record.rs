@@ -12,6 +12,8 @@
 //! path the same way: ten seconds requested, a stop after half a second, the file must end early and stay playable.
 //! `--monitor primary` (or a 1-based index) records one monitor instead of the whole virtual screen: a single
 //! 4K screen then fits the encoder's ceiling exactly, where the triple-screen grab had to scale itself down.
+//! `--window <title part>` records one top-level window instead, following it across moves and resizes; the
+//! recording ends when the window closes (an MP4/GIF is still finalized) and skips frames while it is minimized.
 use std::{
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -21,13 +23,14 @@ use std::{
 
 use windows_sys::Win32::{
     Foundation::{LPARAM, RECT, SYSTEMTIME},
+    Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
     Graphics::Gdi::{
         CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC, GetDIBits,
         GetMonitorInfoW, ReleaseDC, SelectObject, SetStretchBltMode, StretchBlt, HALFTONE, BITMAPINFO, BITMAPINFOHEADER,
         DIB_RGB_COLORS, HDC, HGDIOBJ, HMONITOR, MONITORINFO, SRCCOPY,
     },
     System::SystemInformation::GetLocalTime,
-    UI::{HiDpi::SetThreadDpiAwarenessContext, WindowsAndMessaging::{GetSystemMetrics, MessageBoxW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, MB_ICONERROR}},
+    UI::{HiDpi::SetThreadDpiAwarenessContext, WindowsAndMessaging::{EnumWindows, GetSystemMetrics, GetWindow, GetWindowRect, GetWindowTextW, IsIconic, IsWindow, IsWindowVisible, MessageBoxW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, MB_ICONERROR}},
 };
 
 use winrust_common::t;
@@ -37,12 +40,24 @@ const BITRATE: u32 = 8_000_000; // 1080p30 class; the encoder drops it when the 
 const GIF_FPS: u32 = 10; // GIF frames are palette-quantized per frame: 10 fps keeps the cost sane
 const GIF_MAX_W: i32 = 1600; // GIFs are for sharing: a 1600-wide frame keeps files reasonable
 
-/// `--record [seconds] [--out path] [--monitor primary|n]`: returns the process exit code. Seconds 0 (the
-/// Ctrl+Alt+R toggle) records until a stop request, with a hard cap of an hour so a lost request cannot run
-/// forever; no argument takes `capture.record_seconds` from the config. An `--out` path ending in `.gif`
-/// records an animated GIF instead of an MP4 (10 fps, palette per frame, width capped at 1600 px — GIFs are
-/// for sharing, not for 4K). `--monitor` narrows the grab to one monitor (`primary`, or a 1-based index in
-/// `EnumDisplayMonitors` order); without it the whole virtual screen is recorded, as before.
+/// What the grabber records: the whole virtual screen (default), one monitor (`--monitor`), or one
+/// top-level window (`--window`), following it across moves and resizes until it closes.
+#[derive(Clone, Copy)]
+enum Source {
+    Screen,
+    Monitor([i32; 4]),
+    Window(windows_sys::Win32::Foundation::HWND),
+}
+
+/// `--record [seconds] [--out path] [--monitor primary|n] [--window <title part>]`: returns the process
+/// exit code. Seconds 0 (the Ctrl+Alt+R toggle) records until a stop request, with a hard cap of an hour
+/// so a lost request cannot run forever; no argument takes `capture.record_seconds` from the config. An
+/// `--out` path ending in `.gif` records an animated GIF instead of an MP4 (10 fps, palette per frame,
+/// width capped at 1600 px — GIFs are for sharing, not for 4K). `--monitor` narrows the grab to one
+/// monitor (`primary`, or a 1-based index in `EnumDisplayMonitors` order); `--window` narrows it to one
+/// top-level window (the first visible one whose title contains the text, case-insensitive), following it
+/// across moves and resizes and ending when it closes; without either the whole virtual screen is
+/// recorded, as before.
 pub fn cli(args: &[String]) -> i32 {
     let secs: u32 = match args.get(1).and_then(|s| s.parse::<u32>().ok()) {
         Some(s) => s.min(3600),
@@ -52,12 +67,30 @@ pub fn cli(args: &[String]) -> i32 {
         Some(p) => PathBuf::from(p),
         None => default_out(),
     };
-    let spec = args.iter().position(|a| a == "--monitor").and_then(|i| args.get(i + 1).cloned());
-    let src = match monitor_source(spec.as_deref()) {
-        Ok(src) => src,
-        Err(e) => {
-            error_box(&e);
-            return 6;
+    let monitor = args.iter().position(|a| a == "--monitor").and_then(|i| args.get(i + 1).cloned());
+    let window = args.iter().position(|a| a == "--window").and_then(|i| args.get(i + 1).cloned());
+    let src = if let Some(spec) = window {
+        match unsafe { find_window(&spec) } {
+            Some(w) => {
+                if unsafe { IsIconic(w) } != 0 {
+                    error_box(&format!("the window matching {spec:?} is minimized — restore it first"));
+                    return 6;
+                }
+                Source::Window(w)
+            }
+            None => {
+                error_box(&format!("no visible window whose title contains {spec:?}"));
+                return 6;
+            }
+        }
+    } else {
+        match monitor_source(monitor.as_deref()) {
+            Ok(Some(r)) => Source::Monitor(r),
+            Ok(None) => Source::Screen,
+            Err(e) => {
+                error_box(&e);
+                return 6;
+            }
         }
     };
     let is_gif = out.extension().is_some_and(|x| x.eq_ignore_ascii_case("gif"));
@@ -78,10 +111,13 @@ pub fn cli(args: &[String]) -> i32 {
     match r {
         Ok(Ok(())) => 0,
         Ok(Err(e)) => {
+            // a GUI process has no console: the message also lands in %TEMP% so a CLI run leaves a trace
+            let _ = std::fs::write(std::env::temp_dir().join("winrust-record-error.txt"), &e);
             error_box(&format!("{}: {e}", t!("Запись экрана не удалась", "Screen recording failed", zh: "屏幕录制失败")));
             4
         }
         Err(_) => {
+            let _ = std::fs::write(std::env::temp_dir().join("winrust-record-error.txt"), "panic");
             error_box(&t!("Запись экрана не удалась", "Screen recording failed", zh: "屏幕录制失败"));
             4
         }
@@ -141,6 +177,49 @@ fn monitor_source_impl(list: &[MonRect], spec: Option<&str>) -> Result<Option<[i
     Ok(Some(list[idx].r))
 }
 
+/// Case-insensitive "title contains the text": the `--window` match rule, kept pure for the tests.
+fn title_matches(title: &str, spec: &str) -> bool {
+    !spec.is_empty() && title.to_lowercase().contains(&spec.to_lowercase())
+}
+
+/// The first visible top-level window whose title contains `spec` (case-insensitive). None = nothing
+/// matched, which the CLI reports (exit 6) instead of recording the wrong thing.
+unsafe fn find_window(spec: &str) -> Option<windows_sys::Win32::Foundation::HWND> {
+    unsafe extern "system" fn each(h: windows_sys::Win32::Foundation::HWND, lp: LPARAM) -> i32 {
+        let (spec, out) = unsafe { &mut *(lp as *mut (String, Option<windows_sys::Win32::Foundation::HWND>)) };
+        if out.is_some() {
+            return 1;
+        }
+        if unsafe { IsWindowVisible(h) == 0 || !GetWindow(h, 4 /* GW_OWNER */).is_null() } {
+            return 1; // invisible, or owned by another window (a dialog): not a recording target
+        }
+        let mut b = [0u16; 512];
+        let n = unsafe { GetWindowTextW(h, b.as_mut_ptr(), 512) } as usize;
+        if title_matches(&String::from_utf16_lossy(&b[..n]), spec) {
+            *out = Some(h);
+            return 0; // stop the enumeration
+        }
+        1
+    }
+    let mut state = (spec.to_string(), None);
+    unsafe { EnumWindows(Some(each), &mut state as *mut _ as LPARAM) };
+    state.1
+}
+
+/// The window rectangle to grab, physical pixels (the probe runs under a per-monitor thread context, like
+/// the monitor enumeration). DWM's extended frame bounds first — plain `GetWindowRect` includes the
+/// invisible resize borders — falling back to it when DWM says no (a hung DWM must not kill the recording).
+unsafe fn window_rect(h: windows_sys::Win32::Foundation::HWND) -> Option<[i32; 4]> {
+    let prev = SetThreadDpiAwarenessContext(-4isize as _);
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let hr = unsafe { DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS as u32, &mut r as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32) };
+    if hr != 0 {
+        unsafe { GetWindowRect(h, &mut r) };
+    }
+    SetThreadDpiAwarenessContext(prev);
+    (r.right - r.left > 0 && r.bottom - r.top > 0).then_some([r.left, r.top, r.right, r.bottom])
+}
+
 /// The encoded frame size: the source rectangle scaled down to fit the encoder ceiling (or kept, if it fits),
 /// rounded down to even because the H.264 encoder needs even dimensions. The old Grabber math, now testable.
 fn fit_frame(sw: i32, sh: i32, max_w: i32, max_h: i32) -> (i32, i32) {
@@ -187,6 +266,8 @@ pub fn stop_cli() -> i32 {
 /// the file must end early and stay playable.
 /// `--record-selftest monitor`: the single-monitor path — twenty frames from the primary monitor, the frame
 /// must come out at the monitor's own size (no triple-screen downscale).
+/// `--record-selftest window`: the window path — the selftest creates its own top-level window, records it
+/// through the same `--window <title part>` match a user types, and the MP4 must come out.
 pub fn selftest_cli(args: &[String]) -> i32 {
     if args.get(1).map(String::as_str) == Some("gif") {
         return gif_selftest();
@@ -197,10 +278,13 @@ pub fn selftest_cli(args: &[String]) -> i32 {
     if args.get(1).map(String::as_str) == Some("monitor") {
         return monitor_selftest();
     }
+    if args.get(1).map(String::as_str) == Some("window") {
+        return unsafe { window_selftest() };
+    }
     let frames: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(FPS).clamp(1, 600);
     let out = std::env::temp_dir().join(format!("winrust-record-selftest-{}.mp4", std::process::id()));
     let _ = std::fs::remove_file(&out);
-    match std::panic::catch_unwind(|| unsafe { record(&out, frames, None) }) {
+    match std::panic::catch_unwind(|| unsafe { record(&out, frames, Source::Screen) }) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
             let _ = std::fs::write(out.with_extension("err.txt"), format!("{e}"));
@@ -226,7 +310,7 @@ fn monitor_selftest() -> i32 {
     let expect = fit_frame(src[2] - src[0], src[3] - src[1], MAX_W, MAX_H);
     let out = std::env::temp_dir().join(format!("winrust-record-monitor-selftest-{}.mp4", std::process::id()));
     let _ = std::fs::remove_file(&out);
-    match std::panic::catch_unwind(|| unsafe { record(&out, 20, Some(src)) }) {
+    match std::panic::catch_unwind(|| unsafe { record(&out, 20, Source::Monitor(src)) }) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
             let _ = std::fs::write(out.with_extension("err.txt"), format!("{e}"));
@@ -243,6 +327,58 @@ fn monitor_selftest() -> i32 {
         format!("src={src:?} frame={expect:?}"),
     );
     0
+}
+
+/// The window half of the selftest: creates its own top-level window, records it through the same
+/// `--window <title part>` path a user types, and the MP4 must come out — which exercises the match, the
+/// DWM-bounds grab and the follow loop in one live run.
+unsafe fn window_selftest() -> i32 {
+    use std::ptr::null;
+    use windows_sys::Win32::{
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::{CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WNDCLASSW, WS_VISIBLE},
+    };
+    unsafe extern "system" fn defproc(h: windows_sys::Win32::Foundation::HWND, m: u32, wp: usize, lp: isize) -> isize {
+        unsafe { DefWindowProcW(h, m, wp, lp) }
+    }
+    let cls = wide("WinRustRecordWindowSelftest");
+    let title = "WinRust Recorder Selftest Window";
+    let hwnd = unsafe {
+        let hi = GetModuleHandleW(std::ptr::null());
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(defproc),
+            hInstance: hi,
+            lpszClassName: cls.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        RegisterClassW(&wc);
+        CreateWindowExW(0, cls.as_ptr(), wide(title).as_ptr(), WS_VISIBLE, 100, 100, 480, 320, null_mut(), null_mut(), hi, null())
+    };
+    if hwnd.is_null() {
+        let _ = std::fs::write(std::env::temp_dir().join("winrust-record-window-selftest-err.txt"), "the selftest window could not be created");
+        return 4;
+    }
+    // no message pump: the window stays blank on purpose, and GetWindowTextW from the *creating* thread
+    // reaches the window procedure directly (a pump on another thread would make the cross-thread
+    // SendMessage in the enumeration hang out to the system's hung-window timeout and read an empty title)
+    let matched = unsafe { find_window("recorder selftest") };
+    let out = std::env::temp_dir().join(format!("winrust-record-window-selftest-{}.mp4", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    let r = std::panic::catch_unwind(|| unsafe { record(&out, 20, Source::Window(hwnd)) });
+    unsafe { DestroyWindow(hwnd) };
+    if matched != Some(hwnd) {
+        let _ = std::fs::write(out.with_extension("err.txt"), format!("the match went to {matched:?}, not our window"));
+        return 3;
+    }
+    match r {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            let _ = std::fs::write(out.with_extension("err.txt"), format!("{e}"));
+            return 4;
+        }
+        Err(_) => return 4,
+    }
+    validate_mp4(&out)
 }
 
 /// 0 = a playable MP4 (removed on success), 3 = not (the reason is left next to it as `.err.txt`).
@@ -267,7 +403,7 @@ fn validate_mp4(out: &Path) -> i32 {
 fn gif_selftest() -> i32 {
     let out = std::env::temp_dir().join(format!("winrust-record-gif-selftest-{}.gif", std::process::id()));
     let _ = std::fs::remove_file(&out);
-    match std::panic::catch_unwind(|| unsafe { gif_record(&out, 20, None) }) {
+    match std::panic::catch_unwind(|| unsafe { gif_record(&out, 20, Source::Screen) }) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
             let _ = std::fs::write(out.with_extension("err.txt"), format!("{e}"));
@@ -302,7 +438,7 @@ fn stop_selftest() -> i32 {
         winrust_common::recstate::stop_request(); // no state file: the request is written anyway, as a recorder honours it
     });
     let started = Instant::now();
-    match std::panic::catch_unwind(|| unsafe { record(&out, 10 * FPS, None) }) {
+    match std::panic::catch_unwind(|| unsafe { record(&out, 10 * FPS, Source::Screen) }) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
             let _ = std::fs::write(out.with_extension("err.txt"), format!("{e}"));
@@ -379,6 +515,7 @@ struct Grabber {
     sh: i32,
     tw: i32, // the encoded frame: the same screen scaled down when it passes the H.264 encoder's 4K limit
     th: i32,
+    follow: Option<windows_sys::Win32::Foundation::HWND>, // --window: re-read the rectangle every frame
 }
 
 /// The H.264 encoder MFT refuses media types past 4K (this machine's triple screen is wider than that), so the
@@ -389,11 +526,17 @@ const MAX_H: i32 = 2160;
 impl Grabber {
     /// (grabber, frame buffer length). Dimensions are rounded down to even: the H.264 encoder needs that.
     /// `max_w` caps the frame width (None = the 4K H.264 limit); GDI scales the grab while it stretches.
-    /// `src` is the grab rectangle in physical pixels (None = the whole virtual screen); it comes from
-    /// `monitor_source`, which enumerated the monitors under the same per-monitor DPI context.
-    unsafe fn new(max_w: Option<i32>, src: Option<[i32; 4]>) -> Option<(Grabber, usize)> {
+    /// `src` is what to record: the whole virtual screen, one monitor rectangle (both fixed), or a window
+    /// that the grabber follows — the frame size is frozen at the window's initial rectangle and a moved
+    /// or resized window is stretched to fit it.
+    unsafe fn new(max_w: Option<i32>, src: Source) -> Option<(Grabber, usize)> {
         let prev = SetThreadDpiAwarenessContext(-4isize as _);
-        let (vx, vy, sw, sh) = match src {
+        let (follow, rect) = match src {
+            Source::Screen => (None, None),
+            Source::Monitor(r) => (None, Some(r)),
+            Source::Window(h) => (Some(h), window_rect(h)),
+        };
+        let (vx, vy, sw, sh) = match rect {
             Some([l, t, r, b]) => (l, t, r - l, b - t),
             None => {
                 let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -406,7 +549,11 @@ impl Grabber {
             return None;
         }
         let (max_w, max_h) = max_w.map_or((MAX_W, MAX_H), |mw| (mw, i32::MAX));
-        let (tw, th) = fit_frame(sw, sh, max_w, max_h);
+        let (mut tw, mut th) = fit_frame(sw, sh, max_w, max_h);
+        // the H.264 encoder refuses media types below 64 pixels: a tiny source (a nearly hidden window,
+        // an iconic rect) is stretched up to a real frame rather than failing the recording
+        tw = tw.max(64) & !1;
+        th = th.max(64) & !1;
         let sdc = GetDC(null_mut());
         let mem = CreateCompatibleDC(sdc);
         let bmp = CreateCompatibleBitmap(sdc, tw, th);
@@ -415,11 +562,19 @@ impl Grabber {
         }
         SetStretchBltMode(mem, HALFTONE); // the downscale reads as smooth video, not as dropped pixel rows
         let old = SelectObject(mem, bmp);
-        Some((Grabber { sdc, mem, bmp, old, vx, vy, sw, sh, tw, th }, (tw * th * 4) as usize))
+        Some((Grabber { sdc, mem, bmp, old, vx, vy, sw, sh, tw, th, follow }, (tw * th * 4) as usize))
     }
 
-    /// One frame into `buf` (bottom-up BGRA). false = the grab failed this frame (skipped, not fatal).
-    unsafe fn grab(&self, buf: &mut [u8]) -> bool {
+    /// One frame into `buf` (bottom-up BGRA). false = the grab failed this frame (skipped, not fatal);
+    /// a followed window that is minimized skips its frame, one that moved or resized moves the source.
+    unsafe fn grab(&mut self, buf: &mut [u8]) -> bool {
+        if let Some(h) = self.follow {
+            if unsafe { IsIconic(h) } != 0 {
+                return false; // a minimized window has no meaningful rectangle (the iconic -32000 one)
+            }
+            let Some([l, t, r, b]) = window_rect(h) else { return false };
+            (self.vx, self.vy, self.sw, self.sh) = (l, t, r - l, b - t);
+        }
         // CAPTUREBLT (0x4000_0000) keeps layered windows in the frame, like the screenshot path
         if StretchBlt(self.mem, 0, 0, self.tw, self.th, self.sdc, self.vx, self.vy, self.sw, self.sh, SRCCOPY | 0x4000_0000) == 0
             || buf.len() < (self.tw * self.th * 4) as usize
@@ -449,7 +604,7 @@ impl Drop for Grabber {
 }
 
 /// The recording itself: `frames` frames at `FPS` into `out`. Every error is a string; the CLI surfaces it.
-unsafe fn record(out: &Path, frames: u32, src: Option<[i32; 4]>) -> Result<(), String> {
+unsafe fn record(out: &Path, frames: u32, src: Source) -> Result<(), String> {
     let com_here = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
     if com_here.is_err() && com_here != windows::Win32::Foundation::RPC_E_CHANGED_MODE {
         return Err(format!("CoInitializeEx: {com_here:?}"));
@@ -466,9 +621,11 @@ unsafe fn record(out: &Path, frames: u32, src: Option<[i32; 4]>) -> Result<(), S
 }
 
 /// The GIF recording: `frames` frames at `GIF_FPS` into `out`, every frame palette-quantized on the fly and
-/// streamed to the file (no memory accumulation). Honours the stop request like the MP4 loop.
-unsafe fn gif_record(out: &Path, frames: u32, src: Option<[i32; 4]>) -> Result<(), String> {
-    let (g, size) = Grabber::new(Some(GIF_MAX_W), src).ok_or("no screen or DC")?;
+/// streamed to the file (no memory accumulation). Honours the stop request like the MP4 loop; a followed
+/// window that closes ends the recording early (the GIF trailer is still written).
+unsafe fn gif_record(out: &Path, frames: u32, src: Source) -> Result<(), String> {
+    let (mut g, size) = Grabber::new(Some(GIF_MAX_W), src).ok_or("no screen or DC")?;
+    let win = g.follow;
     let (w, h) = (g.tw as u16, g.th as u16);
     let file = std::fs::File::create(out).map_err(|e| format!("create: {e}"))?;
     let mut enc = gif::Encoder::new(file, w, h, &websafe_palette()).map_err(|e| format!("GIF encoder: {e}"))?;
@@ -477,6 +634,12 @@ unsafe fn gif_record(out: &Path, frames: u32, src: Option<[i32; 4]>) -> Result<(
     let mut buf = vec![0u8; size];
     let mut start = Instant::now();
     for i in 0..frames {
+        // a followed window that closed ends the recording: the frames so far are a finished clip
+        if let Some(h) = win {
+            if unsafe { IsWindow(h) } == 0 {
+                break;
+            }
+        }
         if i > 0 && winrust_common::recstate::stop_pending() {
             break;
         }
@@ -522,9 +685,10 @@ fn websafe_palette() -> Vec<u8> {
 }
 
 /// The SinkWriter session, between MFStartup and MFShutdown: media types, then one WriteSample per frame.
-unsafe fn record_inner(out: &Path, frames: u32, src: Option<[i32; 4]>) -> Result<(), String> {
+unsafe fn record_inner(out: &Path, frames: u32, src: Source) -> Result<(), String> {
     use windows::Win32::Media::MediaFoundation::*;
-    let (g, size) = Grabber::new(None, src).ok_or("no screen or DC")?;
+    let (mut g, size) = Grabber::new(None, src).ok_or("no screen or DC")?;
+    let win = g.follow;
     let (w, h) = (g.tw as u32, g.th as u32);
 
     // output: H.264; the MP4 sink is picked from the file extension
@@ -561,10 +725,10 @@ unsafe fn record_inner(out: &Path, frames: u32, src: Option<[i32; 4]>) -> Result
     let mut buf = vec![0u8; size];
     let mut start = Instant::now();
     for i in 0..frames {
-        // the stop request: leave the loop early, the MP4 is still finalized below. Not before the first frame:
-        // a request that arrives while the encoder is still starting must not leave the sink zero samples
-        // (Finalize fails on that, 0xC00D4A44).
-        if i > 0 && winrust_common::recstate::stop_pending() {
+        // a followed window that closed ends the recording: the frames so far finalize into a finished MP4.
+        // Not before the first frame either way: a request (or a close) that arrives while the encoder is
+        // still starting must not leave the sink zero samples (Finalize fails on that, 0xC00D4A44).
+        if i > 0 && (winrust_common::recstate::stop_pending() || win.map_or(false, |h| unsafe { IsWindow(h) } == 0)) {
             break;
         }
         // pace to FPS: drift-free because each tick is an absolute offset from the start — except after a
@@ -684,5 +848,14 @@ mod tests {
             "past the slack resyncs by the whole overshoot"
         );
         assert_eq!(missed_schedule(planned + Duration::from_secs(3600), planned, RESYNC_SLACK), Some(Duration::from_secs(3600)), "a slept-through hour does not become a 108k-frame burst");
+    }
+
+    #[test]
+    fn window_match_is_case_insensitive_and_rejects_empty() {
+        assert!(title_matches("WinRust Recorder Selftest Window", "recorder SELFTEST"));
+        assert!(title_matches("file.txt - Notepad", "- notepad"));
+        assert!(!title_matches("Anything", ""), "an empty --window would match everything: the CLI reports no match instead");
+        assert!(!title_matches("Notepad", "wordpad"));
+        assert!(!title_matches("Terminal", "windows"));
     }
 }

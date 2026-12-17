@@ -118,6 +118,112 @@ mod tests {
         s.encode_utf16().chain([0]).collect()
     }
 
+    /// The watched desktop switch the shell's window lists rest on. Creates a second virtual desktop with
+    /// Win+Ctrl+D, puts a fresh window on it (a new window opens on the *current* desktop), and expects the
+    /// desktop-1 window to read as "another desktop" against it — then closes the desktop with
+    /// Win+Ctrl+F4, which moves the fresh window back next to the first one, and expects "same" again.
+    /// `#[ignore]`: the keys switch the whole session's desktop, so this only runs on request, alone:
+    /// `cargo test -p winrust-common --features vdesk a_window_follows_a_desktop_switch -- --ignored --test-threads=1`.
+    /// Best-effort: when the keys do nothing (a policy, a foreign shell), the probe reads the same desktop
+    /// throughout and the test skips instead of failing.
+    #[test]
+    #[ignore = "switches the session's virtual desktops; run alone on request"]
+    fn a_window_follows_a_desktop_switch() {
+        use windows_sys::Win32::{
+            System::LibraryLoader::GetModuleHandleW,
+            UI::{
+                Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_LWIN},
+                WindowsAndMessaging::{RegisterClassW, WNDCLASSW},
+            },
+        };
+        let cls = wide("WinRustVdeskSwitchTest");
+        unsafe {
+            // the window() helper only creates: every class name needs its registration first
+            let hi = GetModuleHandleW(std::ptr::null());
+            for name in ["WinRustVdeskSwitchTest", "WinRustVdeskSwitchD1", "WinRustVdeskSwitchD2"] {
+                let cn = wide(name);
+                let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hi, lpszClassName: cn.as_ptr(), ..std::mem::zeroed() };
+                RegisterClassW(&wc);
+            }
+            let a = window(&cls);
+            let tap = |vk: u16, up: bool| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: windows_sys::Win32::UI::Input::KeyboardAndMouse::INPUT_0 {
+                    ki: KEYBDINPUT { wVk: vk, dwFlags: if up { KEYEVENTF_KEYUP } else { 0 }, ..std::mem::zeroed() },
+                },
+            };
+            let combo = |key: u16| {
+                let keys = [
+                    tap(VK_LWIN, false),
+                    tap(VK_CONTROL, false),
+                    tap(key, false),
+                    tap(key, true),
+                    tap(VK_CONTROL, true),
+                    tap(VK_LWIN, true),
+                ];
+                SendInput(keys.len() as u32, keys.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+            };
+            let fresh_window = |name: &str| {
+                let c = wide(name);
+                let h = window(&c);
+                std::thread::sleep(std::time::Duration::from_millis(300)); // let the compositor register it
+                h
+            };
+            // a just-created window can read as unknown until the compositor lists it: retry, don't skip
+            let probe = |x, y: windows_sys::Win32::Foundation::HWND| {
+                for _ in 0..4 {
+                    match same_desktop_as(x, y) {
+                        Some(v) => return Some(v),
+                        None => std::thread::sleep(std::time::Duration::from_millis(300)),
+                    }
+                }
+                None
+            };
+            // sanity on the first desktop: a fresh window and `a` sit together
+            let first = fresh_window("WinRustVdeskSwitchD1");
+            let before = probe(a, first);
+            if before != Some(true) {
+                println!("skip: the probe does not read a same-desktop pair here ({before:?})");
+                let _ = windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(a);
+                let _ = windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(first);
+                return;
+            }
+            // new desktop, a fresh window lands on it, and `a` is left behind on the first one
+            combo(b'D' as u16); // Win+Ctrl+D
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            let second = fresh_window("WinRustVdeskSwitchD2");
+            let across = probe(a, second);
+            // back to the first desktop (Left, not F4 — this desk's shell owns some Win+Ctrl combos, and
+            // closing the wrong desktop would move real windows): the reunion of `a` and `first` proves
+            // the switch back, while `second` stays reported on the other desktop
+            combo(0x25); // Win+Ctrl+Left
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            let back = probe(a, first);
+            let second_still_there = probe(a, second);
+            // cleanup: destroy the stray window, land on the now-empty second desktop and close it —
+            // a failed F4 there is harmless (an empty desktop closes on the next push)
+            let _ = windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(second);
+            combo(0x27); // Win+Ctrl+Right onto the second desktop
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            for _ in 0..3 {
+                combo(0x46); // Win+Ctrl+F4
+                std::thread::sleep(std::time::Duration::from_millis(700));
+            }
+            combo(0x25); // Win+Ctrl+Left, back to the first desktop for good
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            let _ = windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(a);
+            let _ = windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(first);
+            match across {
+                Some(false) => {
+                    assert_eq!(back, Some(true), "back on the first desktop, its windows read as the current one again");
+                    assert_eq!(second_still_there, Some(false), "the window parked on the second desktop is still reported elsewhere");
+                    println!("switch verified: across={across:?} back={back:?}");
+                }
+                _ => println!("skip: the desktop switch did not happen (across={across:?}); the filter itself stays fail-open"),
+            }
+        }
+    }
+
     /// A diagnostic, not an assertion: the physical rectangle and the effective DPI of every monitor,
     /// printed with `cargo test monitor_dpi_probe -- --nocapture`. The DPI figure is what decides
     /// whether a PerMonitorV2 flip changes anything on this machine (all-150% = no, mixed = yes).

@@ -369,10 +369,16 @@ pub(crate) fn rx_install() -> Result<(), String> {
     let has_snapshot = AUTO_RESTART_SHELL.load(trim_read)?.is_some();
     let setup_pending = trim_read(RX_SETUP_PENDING)? == Some(1);
     let first_setup = setup_pending || (!rx_dir().join("rust-explorer.exe").is_file() && !has_snapshot);
-    with_payload(&["rust-explorer.exe", "rs-shell.exe"], |d| {
+    let mut stopped = false;
+    let r = with_payload(&["rust-explorer.exe", "rs-shell.exe"], |d| {
+        // an antivirus may delete a freshly unpacked exe: find out before the running copies are stopped
+        for n in ["rust-explorer.exe", "rs-shell.exe"] {
+            staged(&d.join(n))?;
+        }
         for n in ["rs-shell.exe", "rust-explorer.exe"] {
             let _ = run("taskkill", &["/f", "/im", n]); // an update: a running exe cannot be overwritten
         }
+        stopped = true;
         fs::create_dir_all(rx_dir()).map_err(|e| e.to_string())?;
         if first_setup && !setup_pending {
             reg_create_key(RX_STATE)?;
@@ -411,8 +417,7 @@ pub(crate) fn rx_install() -> Result<(), String> {
         }
         // A logon task starts the overlay right at sign-in; Explorer runs the Run key only after its own startup delay (~20 s of
         // plain Windows on screen). Limited run level: the shell side must never run elevated. Fallback: the Run key.
-        let task = format!("{} Register-ScheduledTask -TaskName rs-overlay -Force -Action (New-ScheduledTaskAction -Execute '{}' -Argument '--overlay') -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited) -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 4) | Out-Null", task_user(), sh.display());
-        let task_ok = run("powershell", &["-NoProfile", "-Command", &task]).is_ok();
+        let task_ok = user_task("rs-overlay", &sh, "--overlay", false, crate::task::When::Logon).is_ok();
         if task_ok {
             let _ = reg_del_val(RUN_KEY, "rs-overlay");
         } else {
@@ -440,11 +445,17 @@ pub(crate) fn rx_install() -> Result<(), String> {
         let lnk = rx_lnk();
         let _ = fs::create_dir_all(lnk.parent().unwrap());
         soft(t!("overlay не запущен сейчас: он стартует при следующем входе", "overlay is not running now: it starts at the next logon", ja: "オーバーレイは現在動作していません: 次回のログオン時に起動します", pt: "o overlay não está em execução agora: ele inicia no próximo logon", zh: "rs-overlay 当前未运行：它会在下次登录时启动", es: "el overlay no está en marcha ahora: se iniciará en el próximo inicio de sesión", de: "overlay läuft derzeit nicht: Es startet bei der nächsten Anmeldung", fr: "la surcouche n’est pas active pour le moment : elle démarrera à la prochaine ouverture de session", tr: "Arayüz şuan çalışmıyor:bir sonraki açışında belki gözükür", tw: "overlay 目前未執行：它將在下次登入時啟動"), shortcut(&lnk, &sh, "--overlay"));
-        if !(task_ok && run("schtasks", &["/run", "/tn", "rs-overlay"]).is_ok()) {
+        if !(task_ok && crate::task::run("rs-overlay").is_ok()) {
             let _ = Command::new(winrust_common::sys_exe("explorer.exe")).arg(&lnk).spawn();
         }
         Ok(())
-    })
+    });
+    // An update that failed after the overlay was stopped (the antivirus took the new rs-shell.exe, a registry write was
+    // denied): start the installed one again instead of leaving the session without its desktop until the next sign-in.
+    if r.is_err() && stopped && !first_setup && rx_dir().join("rs-shell.exe").is_file() && crate::task::run("rs-overlay").is_err() {
+        let _ = Command::new("explorer.exe").arg(rx_lnk()).spawn();
+    }
+    r
 }
 
 pub(crate) fn rx_uninstall() -> Result<(), String> {
@@ -469,7 +480,7 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
         WARN.lock().unwrap().push(MISSING_AUTO_RESTART_BACKUP.get().into());
     }
     let _ = reg_del_val(RUN_KEY, "rs-overlay");
-    let _ = run("schtasks", &["/delete", "/tn", "rs-overlay", "/f"]);
+    let _ = crate::task::delete("rs-overlay");
     // Only undo the installer-owned switch. NativeDesktop is a user preference that must survive a reinstall.
     let _ = winrust_common::reg::delete_value(RX_SWITCH, "ReplaceExplorer");
     let folder_restore = restore_folder_bindings();

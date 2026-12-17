@@ -5,7 +5,7 @@ use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformatio
 const DRIVE_FIXED: u32 = 3;
 
 #[allow(unused_imports)] // each binary uses its own part
-pub use winrust_common::search::{ask, drive_letters, pipe_name};
+pub use winrust_common::search::{ask, ask_excluding, drive_letters, excludes, parse_excludes, pipe_name, Exclude, REQUEST_MAX};
 
 fn root(drive: char) -> Vec<u16> {
     format!("{drive}:\\").encode_utf16().chain([0]).collect()

@@ -5736,6 +5736,29 @@ mod tests {
             RegisterClassW(&wc);
             let hwnd = CreateWindowExW(0, cls.as_ptr(), null(), WS_POPUP | WS_VISIBLE, 0, 0, 200, 60, null_mut(), null_mut(), hi, null());
             assert!(!hwnd.is_null(), "the leak-test window must exist");
+            // a few warm-up cycles: bar_fonts and the style palette allocate their caches on first use,
+            // and those one-off allocations must not count as leaks
+            for _ in 0..3 {
+                let mut ps: PAINTSTRUCT = zeroed();
+                let wdc = BeginPaint(hwnd, &mut ps);
+                let mut cr: RECT = zeroed();
+                GetClientRect(hwnd, &mut cr);
+                let dc = CreateCompatibleDC(wdc);
+                let (bmp, bits) = back_buffer(wdc, cr.right, cr.bottom, false);
+                let old = SelectObject(dc, bmp);
+                SetBkMode(dc, TRANSPARENT as i32);
+                let fonts = bar_fonts();
+                let of = SelectObject(dc, fonts[0]);
+                fill(dc, cr, pal().bg, 0);
+                text(dc, "warm-up", RECT { left: 4, top: 4, right: cr.right - 4, bottom: cr.bottom - 4 }, pal().text, DT_LEFT);
+                let bg = vec![0u32; (cr.right * cr.bottom).max(1) as usize];
+                present(hwnd, wdc, dc, bits, &bg, cr, 255);
+                SelectObject(dc, of);
+                SelectObject(dc, old);
+                DeleteObject(bmp);
+                DeleteDC(dc);
+                EndPaint(hwnd, &ps);
+            }
             let (g0, u0) = gdi::current_counts();
             for _ in 0..300 {
                 let mut ps: PAINTSTRUCT = zeroed();

@@ -30,6 +30,7 @@ pub mod mft;
 pub mod mods;
 pub mod pinyin;
 pub mod pipesec;
+pub mod place;
 pub mod power;
 pub mod proc;
 pub mod recstate;
@@ -40,6 +41,7 @@ pub mod settings;
 pub mod store;
 pub mod style;
 pub mod tables;
+pub mod utf16;
 pub mod svc;
 #[cfg(feature = "uia")]
 pub mod uia;
@@ -47,6 +49,7 @@ pub mod uia;
 pub mod vdesk;
 pub mod wallpaper;
 pub mod zipx;
+pub mod window_list;
 
 /// Console programs print the UI language, and Rust writes UTF-8: a console decodes those bytes with its output code page,
 /// which is 936 on a Chinese Windows, so every non-ASCII line would come out as noise. Switch this window's output code

@@ -1,12 +1,16 @@
 # WinRust: Roadmap
 
-(Русская версия: [ROADMAP.ru.md](ROADMAP.ru.md))
+(Русская версия: [ROADMAP.ru.md](ROADMAP.ru.md) · Version française : [ROADMAP.fr.md](ROADMAP.fr.md))
 
 Each item says how far it was checked: **tests** (unit tests), **built** (compiles, never run), **ran** (run by hand on a live system), **e2e** (full install/uninstall on a live system).
 
 ## Done
 
-### Next
+### v0.8.4
+
+- **Fixes from a full project review** (*tests, fuzzed parsers; not run on a live system*): the disk cleaner deletes only on an answer it understands; folder junctions when emptying the Recycle Bin, cleaning and moving; the browser no longer crashes on a broken colour or deeply nested CSS.
+
+### v0.8.3
 
 - **content search reaches non-NTFS drives, and the module list shows signatures** (*built, tests; the content path ran live on the test volume*): two finishing touches on the last round's additions. **the serve** — `serve_walk` (the walk-based server for exFAT/FAT32 externals) now answers `CONTENT ` queries through the same `handle_content_query` the NTFS server uses: content search never cared where the index came from, the paths are real files on the volume either way. The conditional live test (`content_query_runs_over_the_walk_index`, runs while the FAT32 test VHD is mounted) hits the readme with "walkme" inside through a walked index. **the manager** — the Modules tab of the inspector gains a signature mark per module: `suspect::verify` (the local `WinVerifyTrust` check the suspicious-process heuristics already use) runs on a background thread per (pid, birth) and fills a shared cache; the draw loop reads it every repaint, so ✓ / ✗ / – appear one by one instead of freezing the UI thread on dozens of trust checks. Green = valid signature, red = present but untrusted, grey dash = unsigned, blank = not reached yet. The survey note this round: **Snap Assist (#78) turned out to be already built** — `snap.rs` implements the 7-zone drag preview overlay, the forgiving drop zones, the DWM-border compensation and keyboard snapping, so the old survey list is now fully retired; what remains in the codebase are feature areas of their own (dual-pane explorer, deeper notification grouping), not gaps.
 

@@ -222,7 +222,7 @@ fn run_shell() {
     watch_stray_windows(); // Explorer is gone here: keep its dialogs (the "open this file" chooser) on screen (#191)
     // without explorer a minimized window is drawn as a little caption stub on the desktop (apps started with
     // --minimized left grey rectangles over the icons): hide them, the bar lists the windows anyway
-    let mut mm = MINIMIZEDMETRICS { cbSize: size_of::<MINIMIZEDMETRICS>() as u32, iWidth: 0, iHorzGap: 0, iVertGap: 0, iArrange: ARW_HIDE as i32 };
+    let mut mm = MINIMIZEDMETRICS { cbSize: size_of::<MINIMIZEDMETRICS>() as u32, iWidth: 0, iHorzGap: 0, iVertGap: 0, iArrange: ARW_HIDE };
     unsafe { SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, mm.cbSize, &mut mm as *mut _ as _, 0) };
     // the desktop is blank without explorer: repaint the user's wallpaper (again below, once the session has settled)
     thread::spawn(set_wallpaper); // the first conversion takes a second or two; do not hold up autostart
@@ -311,8 +311,8 @@ impl DesktopPolicy {
 /// Ends the Explorer that runs as the shell (started without arguments). Folder windows (started with a path) and the COM
 /// host (`/factory ... -Embedding`) are other explorer.exe processes and keep running.
 fn kill_shell_explorer() {
-    winrust_common::proc::kill_shell_explorers();
-    log("explorer shell stopped");
+    let n = winrust_common::proc::kill_shell_explorers();
+    log(&format!("explorer shell stopped: {n}"));
 }
 
 /// How long after the overlay starts Explorer may be ended even without the markers below: newer Windows builds (26300)
@@ -338,17 +338,22 @@ fn startup_run() -> bool {
 /// What Explorer's autostart should leave running: the exe names (lowercase) of the entries we can recognise, and how many
 /// we cannot (Startup folder shortcuts, scripts, URIs).
 fn expected_autostart(list: &[String]) -> (Vec<String>, usize) {
+    // Script hosts and command shells run their script and quit at once: waiting for them to stay up would hold Explorer
+    // until the grace time when Explorer writes no session markers.
+    let transient = |name: &str| matches!(name, "wscript.exe" | "cscript.exe" | "mshta.exe" | "cmd.exe" | "powershell.exe" | "pwsh.exe");
     let exes: Vec<String> = list
         .iter()
         .filter_map(|c| {
             // Squirrel apps (Discord, Slack...) autostart as `Update.exe --processStart "App.exe"`: Update.exe quits at once,
             // the app is what keeps running
             let lc = c.to_lowercase();
-            if let Some(i) = lc.find("--processstart") {
+            let name = if let Some(i) = lc.find("--processstart") {
                 let app = c[i + "--processstart".len()..].trim_start().trim_start_matches('"');
-                return app.split(['"', ' ']).next().filter(|a| a.to_lowercase().ends_with(".exe")).map(str::to_lowercase);
-            }
-            exe_path(c).and_then(|p| std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().to_lowercase()))
+                app.split(['"', ' ']).next().filter(|a| a.to_lowercase().ends_with(".exe")).map(str::to_lowercase)
+            } else {
+                exe_path(c).and_then(|p| std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().to_lowercase()))
+            }?;
+            (!transient(&name)).then_some(name)
         })
         .collect();
     let untracked = list.len() - exes.len();
@@ -611,6 +616,9 @@ mod tests {
         // Squirrel: the app it starts, not Update.exe
         let sq = [r#"C:\Users\u\AppData\Local\Discord\Update.exe --processStart Discord.exe"#.to_string(), r#""C:\S\Update.exe" --processStart "slack.exe" --process-start-args "--startup""#.to_string()];
         assert_eq!(super::expected_autostart(&sq).0, ["discord.exe", "slack.exe"]);
+        // script hosts and shells exit after their script: counted as untracked, not as apps that must keep running
+        let scripts = [r#"wscript.exe "C:\x\a.vbs""#.to_string(), r#"powershell.exe -File C:\x\b.ps1"#.to_string(), r#""C:\Windows\System32\cmd.exe" /c C:\x\c.cmd"#.to_string()];
+        assert_eq!(super::expected_autostart(&scripts), (vec![], 3));
     }
     #[test]
     fn start_entry_expands_vars_and_reports_failures() {

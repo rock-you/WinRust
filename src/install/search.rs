@@ -74,7 +74,7 @@ pub(crate) fn uninstall() -> Result<(), String> {
     journal()?.undo()?;
     let _ = run("taskkill", &["/f", "/im", "rs-launcher.exe"]);
     let _ = reg_del_val(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "rs-launcher");
-    let _ = run("schtasks", &["/delete", "/tn", "rs-launcher", "/f"]);
+    let _ = crate::task::delete("rs-launcher");
     if i18n::svc::start_mode("WSearch").is_some_and(|m| m.ends_with("auto")) {
         let _ = i18n::svc::start("WSearch");
     }

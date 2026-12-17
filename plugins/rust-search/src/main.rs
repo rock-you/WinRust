@@ -198,7 +198,7 @@ impl Index {
         }
         let arena = b[HEADER + n_ents * 12..].to_vec();
         let (mut ents, mut seen, mut used) = (Vec::with_capacity(n_ents), 0usize, 0usize);
-        for c in b[HEADER..HEADER + n_ents * 12].chunks_exact(12) {
+        for c in b[HEADER..HEADER + n_ents * 12].as_chunks::<12>().0 {
             let e = Ent { parent: u32::from_le_bytes(c[0..4].try_into().unwrap()), off: u32::from_le_bytes(c[4..8].try_into().unwrap()), len: u16::from_le_bytes(c[8..10].try_into().unwrap()) };
             if e.len > 0 {
                 let name = arena.get(e.off as usize..e.off as usize + e.len as usize)?;
@@ -248,7 +248,7 @@ fn records(b: &[u8], mut f: impl FnMut(u64, u64, u32, String)) {
         let reason = u32::from_le_bytes(r[40..44].try_into().unwrap());
         let nlen = u16::from_le_bytes(r[56..58].try_into().unwrap()) as usize;
         let noff = u16::from_le_bytes(r[58..60].try_into().unwrap()) as usize;
-        let name: Vec<u16> = r[noff..noff + nlen].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let name: Vec<u16> = r[noff..noff + nlen].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         f(frn, parent, reason, String::from_utf16_lossy(&name));
         off += len;
     }
@@ -501,11 +501,32 @@ fn name_hit(name: &str, rec: u32, terms: &[String], ascii_terms: bool, pinyin_on
     Some((!app, rank, n.len(), rec))
 }
 
-fn query(idx: &Index, drive: char, terms: &[String]) -> (Vec<String>, usize) {
+/// A record the user's exclusions hide: its path's names are compared on the way up to the root, no String is built.
+fn excluded(idx: &Index, drive: char, mut rec: u32, rules: &[Exclude]) -> bool {
+    let mut names = Vec::with_capacity(16);
+    while let Some((parent, name)) = idx.get(rec) {
+        names.push(name);
+        rec = parent;
+        if names.len() > 256 {
+            break;
+        }
+    }
+    names.reverse();
+    rules.iter().any(|r| r.hides(drive, &names))
+}
+
+fn query(idx: &Index, drive: char, terms: &[String], rules: &[Exclude]) -> (Vec<String>, usize) {
     if terms.is_empty() {
         return (Vec::new(), 0);
     }
-    let (hits, total) = idx.candidates(terms);
+    let (hits, _) = idx.candidates(terms);
+    // excluded records are dropped before their paths are built: no String for a hidden file, and the
+    // total counts only what survives — hidden files cannot crowd the reply or the "... N more" line
+    let hits: Vec<_> = hits
+        .into_iter()
+        .filter(|&(_, _, _, rec)| rules.is_empty() || !excluded(idx, drive, rec, rules))
+        .collect();
+    let total = hits.len();
     let mut paths: Vec<_> = hits.into_iter().map(|(_, _, _, rec)| full_path(idx, drive, rec)).collect();
     // Use the client's ranking before cutting to SHOW: it cannot recover a discarded app.
     winrust_common::search::sort_paths(&mut paths, &terms.join(" "));
@@ -513,8 +534,8 @@ fn query(idx: &Index, drive: char, terms: &[String]) -> (Vec<String>, usize) {
     (paths, total)
 }
 
-fn render(idx: &Index, drive: char, terms: &[String]) -> String {
-    let (paths, total) = query(idx, drive, terms);
+fn render(idx: &Index, drive: char, terms: &[String], rules: &[Exclude]) -> String {
+    let (paths, total) = query(idx, drive, terms, rules);
     let mut out = paths.join("\n");
     if !out.is_empty() {
         out.push('\n');
@@ -627,8 +648,8 @@ fn walk_index(drive: char) -> Result<Index, String> {
     Ok(w.idx)
 }
 
-fn scan_dir_tree(drive: char, terms: &[String]) -> Result<String, String> {
-    Ok(render(&walk_index(drive)?, drive, terms))
+fn scan_dir_tree(drive: char, terms: &[String], rules: &[Exclude]) -> Result<String, String> {
+    Ok(render(&walk_index(drive)?, drive, terms, rules))
 }
 
 /// Pipe security: only SYSTEM, Administrators and `allow` (a user SID) get access. None = Windows' default for a pipe
@@ -717,7 +738,7 @@ fn serve_walk(drive: char, allow: Option<String>) -> Result<(), String> {
         if ok != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED {
             // ManuallyDrop: the pipe handle is reused for the next client, so File must not close it
             let mut f = ManuallyDrop::new(unsafe { File::from_raw_handle(pipe as _) });
-            let mut buf = [0u8; 4096];
+            let mut buf = [0u8; REQUEST_MAX];
             if let Ok(n) = f.read(&mut buf) {
                 LAST_QUERY_SECS.store(now_secs(), Relaxed);
                 let raw_req = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -761,7 +782,7 @@ fn serve_walk(drive: char, allow: Option<String>) -> Result<(), String> {
                     if terms.is_empty() {
                         String::new()
                     } else {
-                        render(&idx.lock().unwrap().idx, drive, &terms)
+                        render(&idx.lock().unwrap().idx, drive, &terms, &excludes())
                     }
                 };
                 let _ = f.write_all(out.as_bytes());
@@ -852,7 +873,7 @@ fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
                     let terms = split_terms(req_trim);
                     if !terms.is_empty() {
                         wake_if_needed(drive, &idx);
-                        let out = render(&idx.lock().unwrap().idx, drive, &terms);
+                        let out = render(&idx.lock().unwrap().idx, drive, &terms, &excludes());
                         let _ = f.write_all(out.as_bytes());
                         let _ = f.sync_all(); // FlushFileBuffers: wait until the client has read the reply
                     }
@@ -979,7 +1000,7 @@ fn bench(drive: char, args: &[String]) -> Result<(), String> {
     let idx = scan(open_volume(drive)?)?;
     for _ in 0..5 {
         let t = Instant::now();
-        let (_, total) = query(&idx, drive, &terms);
+        let (_, total) = query(&idx, drive, &terms, &[]);
         println!("query {:?} -> {total} hits in {:?}", terms, t.elapsed());
     }
     Ok(())
@@ -1008,6 +1029,24 @@ fn install_dir() -> std::path::PathBuf {
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| std::path::PathBuf::from("C:\\Program Files"));
     pf.join("rs-search")
+}
+
+/// Registers and starts one boot task per drive. A drive whose task was disabled (Task Scheduler, `Disable-ScheduledTask`)
+/// stays disabled and is not started: reinstalling or updating must not bring back a drive the user turned off.
+fn task_script(drives: &[char], exe: &str, sid: &str) -> String {
+    let list = drives.iter().map(|d| format!("'{d}'")).collect::<Vec<_>>().join(",");
+    format!(
+        "$off = @(Get-ScheduledTask -TaskName '{TASK}-*' -ErrorAction SilentlyContinue | Where-Object State -eq 'Disabled' | ForEach-Object TaskName); \
+         Unregister-ScheduledTask -TaskName {TASK} -Confirm:$false -ErrorAction SilentlyContinue; \
+         $t = New-ScheduledTaskTrigger -AtStartup; \
+         $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Priority 4 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1); \
+         foreach ($d in {list}) {{ \
+           $n = \"{TASK}-$d\"; \
+           $a = New-ScheduledTaskAction -Execute '{exe}' -Argument \"-d $d --serve --allow {sid}\"; \
+           Register-ScheduledTask -TaskName $n -Action $a -Trigger $t -Settings $s -User SYSTEM -RunLevel Highest -Force | Out-Null; \
+           if ($off -contains $n) {{ Disable-ScheduledTask -TaskName $n | Out-Null; \"off $d\" }} else {{ Start-ScheduledTask -TaskName $n }} \
+         }}"
+    )
 }
 
 /// Runs `rs --serve` for every fixed NTFS drive at boot, as SYSTEM, from Program Files (admin-only writable:
@@ -1044,20 +1083,12 @@ fn install() -> Result<(), String> {
     if me.canonicalize().ok() != dst.canonicalize().ok() {
         std::fs::copy(&me, &dst).map_err(|e| format!("copy to {}: {e}", dst.display()))?;
     }
-    let list = drives.iter().map(|d| format!("'{d}'")).collect::<Vec<_>>().join(",");
-    ps(&format!(
-        "Unregister-ScheduledTask -TaskName {TASK} -Confirm:$false -ErrorAction SilentlyContinue; \
-         $t = New-ScheduledTaskTrigger -AtStartup; \
-         $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Priority 4 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1); \
-         foreach ($d in {list}) {{ \
-           $a = New-ScheduledTaskAction -Execute '{exe}' -Argument \"-d $d --serve --allow {sid}\"; \
-           Register-ScheduledTask -TaskName \"{TASK}-$d\" -Action $a -Trigger $t -Settings $s -User SYSTEM -RunLevel Highest -Force | Out-Null; \
-           Start-ScheduledTask -TaskName \"{TASK}-$d\" \
-         }}",
-        exe = dst.display()
-    ))?;
-    let names: Vec<String> = drives.iter().map(|d| format!("{d}:")).collect();
+    let off: Vec<String> = ps(&task_script(&drives, &dst.display().to_string(), &sid))?.lines().filter_map(|l| l.trim().strip_prefix("off ")).map(|d| format!("{d}:")).collect();
+    let names: Vec<String> = drives.iter().map(|d| format!("{d}:")).filter(|d| !off.contains(d)).collect();
     println!("installed to {} for {} and started; runs at every boot. Query with: rs <term>", dst.display(), names.join(" "));
+    if !off.is_empty() {
+        println!("kept disabled: {}", off.join(" "));
+    }
     Ok(())
 }
 
@@ -1130,10 +1161,11 @@ fn main() {
         std::process::exit(2);
     }
 
-    // Ask every drive's service; a missing pipe only means that drive has none.
+    // Ask every drive's service; a missing pipe only means that drive has none (or the user excluded the whole drive).
+    let rules = excludes();
     let mut answered = false;
     for d in explicit.map_or_else(drive_letters, |d| vec![d]) {
-        match ask(d, &q) {
+        match ask_excluding(d, &q, &rules) {
             Some(Ok(out)) => {
                 answered = true;
                 print!("{out}");
@@ -1167,9 +1199,9 @@ fn main() {
                 std::process::exit(1);
             });
             eprintln!("no server running; indexed {} entries on {d}: in {:?}", idx.len(), t.elapsed());
-            print!("{}", render(&idx, d, &terms));
+            print!("{}", render(&idx, d, &terms, &rules));
         } else {
-            match scan_dir_tree(d, &terms) {
+            match scan_dir_tree(d, &terms, &rules) {
                 Ok(out) => print!("{out}"),
                 Err(e) => eprintln!("{e}"),
             }
@@ -1201,7 +1233,7 @@ mod tests {
         idx.insert(13, 6, "renamed.txt");
         idx.remove((3 << 48) | 7);
         assert_eq!(full_path(&idx, 'C', 13), "C:\\Users\\Docs\\renamed.txt");
-        assert_eq!(query(&idx, 'C', &["report".into()]).1, 1); // "Report Final.TXT" is gone
+        assert_eq!(query(&idx, 'C', &["report".into()], &[]).1, 1); // "Report Final.TXT" is gone
         assert_eq!(idx.len(), 7);
     }
 
@@ -1220,7 +1252,7 @@ mod tests {
         let (back, jid, usn) = Index::read_from(&snapshot(&idx)).unwrap();
         assert_eq!((jid, usn, back.len(), back.garbage), (42, 1000, idx.len(), idx.garbage));
         assert_eq!(full_path(&back, 'C', 13), "C:\\Users\\Docs\\new name");
-        assert_eq!(query(&back, 'C', &["report".into()]).1, 1); // record 7 stays deleted
+        assert_eq!(query(&back, 'C', &["report".into()], &[]).1, 1); // record 7 stays deleted
     }
 
     #[test]
@@ -1232,11 +1264,11 @@ mod tests {
         w.insert_entry("Users\\Docs", "Report Final.TXT", false);
         assert_eq!(w.idx.len(), 4);
         assert_eq!(full_path(&w.idx, 'E', docs), "E:\\Users\\Docs");
-        let (paths, total) = query(&w.idx, 'E', &["report".into()]);
+        let (paths, total) = query(&w.idx, 'E', &["report".into()], &[]);
         assert_eq!(paths, vec!["E:\\Users\\Docs\\Report Final.TXT".to_string()]);
         assert_eq!(total, 1);
         // the drive prefix comes from the render call, not from the walk
-        assert!(render(&w.idx, 'F', &["readme".into()]).starts_with("F:\\Users\\readme.txt\n"));
+        assert!(render(&w.idx, 'F', &["readme".into()], &[]).starts_with("F:\\Users\\readme.txt\n"));
     }
 
     #[test]
@@ -1302,7 +1334,7 @@ mod tests {
         idx.insert(33, 32, "My Editor.lnk");
         idx.insert(34, 6, "editor"); // exact name match, but not an app shortcut
         idx.insert(35, 6, "My Editor.lnk"); // .lnk outside the Start Menu (e.g. Recent): second tier, after the apps
-        let (p, _) = query(&idx, 'C', &["editor".into()]);
+        let (p, _) = query(&idx, 'C', &["editor".into()], &[]);
         assert_eq!(p[0], "C:\\ProgramData\\Start Menu\\Programs\\My Editor.lnk");
         assert!(p[1].ends_with("My Editor.lnk") && !p[1].contains("Start Menu"), "other shortcuts come right after the apps");
         assert_eq!(p[2], "C:\\Users\\Docs\\editor");
@@ -1351,7 +1383,7 @@ mod tests {
             idx.insert(i + 3, 2, &format!("Code {i}.lnk"));
         }
         idx.insert(1001, 0, "Code.EXE");
-        let reply = render(&idx, 'C', &split_terms("CODE"));
+        let reply = render(&idx, 'C', &split_terms("CODE"), &[]);
         assert_eq!(reply.lines().next(), Some(r"C:\Code.EXE"));
         assert_eq!(reply.lines().count(), SHOW + 1);
         assert!(reply.ends_with("... 1 more\n"));
@@ -1365,10 +1397,10 @@ mod tests {
         idx.insert(3, 0, "报告.txt");
         idx.insert(4, 0, "REPORT.TXT");
         idx.insert(5, 0, "Kelvin.exe");
-        let (paths, total) = query(&idx, 'D', &split_terms("  TXT  报告 Äpfel "));
+        let (paths, total) = query(&idx, 'D', &split_terms("  TXT  报告 Äpfel "), &[]);
         assert_eq!(total, 1);
         assert_eq!(paths, [r"D:\报告 ÄPFEL.TXT"]);
-        assert_eq!(query(&idx, 'D', &split_terms("kelvin")).1, 1);
+        assert_eq!(query(&idx, 'D', &split_terms("kelvin"), &[]).1, 1);
     }
 
     // cargo test --release -- --ignored --nocapture
@@ -1382,16 +1414,39 @@ mod tests {
         }
         for q in ["name_77", "报告", "file 报告", "dat"] {
             let terms = split_terms(q);
-            let (_, total) = query(&idx, 'C', &terms);
+            let (_, total) = query(&idx, 'C', &terms, &[]);
             let mut times = [Duration::ZERO; 9];
             for elapsed in &mut times {
                 let t = Instant::now();
-                let (_, hits) = query(&idx, 'C', &terms);
+                let (_, hits) = query(&idx, 'C', &terms, &[]);
                 *elapsed = t.elapsed();
                 assert_eq!(hits, total);
             }
             times.sort_unstable();
             eprintln!("{q:?} over {} names: median {:?}, {total} hits", idx.len(), times[times.len() / 2]);
+        }
+    }
+
+    // cargo test --release bench_exclusions -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn bench_exclusions_over_1_5m_names_six_folders_deep() {
+        let mut idx = Index::new();
+        for (i, n) in ["Users", "Alice", "src", "app", "node_modules", "pkg"].iter().enumerate() {
+            idx.insert(10 + i as u64, if i == 0 { 0 } else { 9 + i as u64 }, n);
+        }
+        for i in 100..1_500_000u64 {
+            idx.insert(i, 15, &format!("Some_File_Name_{i}.dat"));
+        }
+        // none of them matches: the worst case, every hit is walked up to the root and kept
+        let rules = parse_excludes("C:\\Temp\nbuild\n.git\nAppData\\Local\\Temp");
+        for terms in [["name_77".to_string()], ["file".to_string()]] {
+            let t = Instant::now();
+            let (_, all) = query(&idx, 'C', &terms, &[]);
+            let plain = t.elapsed();
+            let t = Instant::now();
+            let (_, left) = query(&idx, 'C', &terms, &rules);
+            eprintln!("{terms:?}: {all} hits in {plain:?}; with 4 exclusions {left} hits in {:?}", t.elapsed());
         }
     }
 
@@ -1423,7 +1478,7 @@ mod tests {
 
     #[test]
     fn os_component_stores_rank_last_within_a_tie() {
-        let (p, total) = query(&sample(), 'C', &["hosts".into()]);
+        let (p, total) = query(&sample(), 'C', &["hosts".into()], &[]);
         assert_eq!(total, 2);
         assert_eq!(p, vec!["C:\\Users\\Docs\\hosts", "C:\\WinSxS\\hosts"]);
     }
@@ -1433,7 +1488,7 @@ mod tests {
         let mut idx = sample();
         idx.insert(20, 6, "tool.txt");
         idx.insert(21, 0, "tooling.exe"); // longer name and path than tool.txt, must still be first
-        let (p, _) = query(&idx, 'C', &["tool".into()]);
+        let (p, _) = query(&idx, 'C', &["tool".into()], &[]);
         assert_eq!(p[0], "C:\\tooling.exe");
     }
 
@@ -1445,12 +1500,12 @@ mod tests {
     #[test]
     fn ranks_exact_then_prefix_and_requires_all_terms() {
         let idx = sample();
-        let (p, total) = query(&idx, 'C', &["report".into()]);
+        let (p, total) = query(&idx, 'C', &["report".into()], &[]);
         assert_eq!(total, 2);
         assert_eq!(p[0], "C:\\Users\\Docs\\report");
         assert_eq!(p[1], "C:\\Users\\Docs\\Report Final.TXT");
-        assert_eq!(query(&idx, 'C', &["report".into(), "txt".into()]).1, 1);
-        assert_eq!(query(&idx, 'C', &["nope".into()]).1, 0);
+        assert_eq!(query(&idx, 'C', &["report".into(), "txt".into()], &[]).1, 1);
+        assert_eq!(query(&idx, 'C', &["nope".into()], &[]).1, 0);
     }
 
     #[test]
@@ -1464,5 +1519,38 @@ mod tests {
         let b = next_backoff(b, Duration::from_secs(5));
         assert_eq!(b, 120);
         assert_eq!(next_backoff(b, Duration::from_secs(60)), 15);
+    }
+
+    #[test]
+    fn excluded_folders_are_not_hits_and_cannot_crowd_out_the_rest() {
+        let mut idx = sample();
+        idx.insert(40, 0, "Tmp");
+        for i in 0..150u64 {
+            idx.insert(100 + i, 40, &format!("r{i}.json")); // C:\Tmp\r0.json: shorter than any real hit, so it fills the rows
+        }
+        idx.insert(41, 6, "real.json");
+        let json = [".json".to_string()];
+        let (p, total) = query(&idx, 'C', &json, &[]);
+        assert_eq!((total, p.len()), (151, SHOW));
+        assert!(!p.iter().any(|p| p.ends_with("real.json")), "without exclusions the folder takes every row");
+
+        let (p, total) = query(&idx, 'C', &json, &parse_excludes(r"C:\Tmp"));
+        assert_eq!((total, p), (1, vec![r"C:\Users\Docs\real.json".to_string()]));
+        assert_eq!(query(&idx, 'C', &["tmp".into()], &parse_excludes(r"c:\tmp")).1, 0, "the folder itself");
+        assert_eq!(query(&idx, 'C', &json, &parse_excludes(r"D:\Tmp")).1, 151, "another drive's folder");
+        assert_eq!(query(&idx, 'C', &json, &parse_excludes("tmp")).1, 1, "a name without a drive: anywhere");
+        assert_eq!(query(&idx, 'C', &["report".into()], &parse_excludes(r"Users\Docs")).1, 0);
+        assert!(excluded(&idx, 'C', 7, &parse_excludes("docs")) && !excluded(&idx, 'C', 11, &parse_excludes("docs")));
+    }
+
+    #[test]
+    fn reinstall_keeps_disabled_drive_tasks_off() {
+        let s = task_script(&['C', 'W'], r"C:\Program Files\rs-search\rs.exe", "S-1-5-21-1-2-3-1001");
+        let (off, reg) = (s.find("$off = ").unwrap(), s.find("Register-ScheduledTask").unwrap());
+        assert!(off < reg, "the disabled tasks are read before they are replaced");
+        assert!(s[..reg].contains("Where-Object State -eq 'Disabled'"));
+        assert!(s.contains("foreach ($d in 'C','W')"));
+        assert!(s[reg..].contains("if ($off -contains $n) { Disable-ScheduledTask -TaskName $n"), "{s}");
+        assert!(s.contains(r#"-Execute 'C:\Program Files\rs-search\rs.exe' -Argument "-d $d --serve --allow S-1-5-21-1-2-3-1001""#), "{s}");
     }
 }

@@ -12,12 +12,14 @@ use std::{
 
 #[cfg(feature = "audio")]
 pub mod audio;
+pub mod borrowlog;
 pub mod config;
 pub mod crash;
 pub mod desktop;
 pub mod eco;
 pub mod fg;
 pub mod files;
+pub mod gdi;
 pub mod journal;
 pub mod locksmith;
 pub mod lunar;
@@ -41,6 +43,8 @@ pub mod tables;
 pub mod svc;
 #[cfg(feature = "uia")]
 pub mod uia;
+#[cfg(feature = "vdesk")]
+pub mod vdesk;
 pub mod wallpaper;
 pub mod zipx;
 

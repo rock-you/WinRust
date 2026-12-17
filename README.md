@@ -247,6 +247,7 @@ plugin-launcher update <plugin>|all        (reinstall from payload\ next to the 
 plugin-launcher uninstall <plugin>
 plugin-launcher rollback --yes           (remove everything)
 plugin-launcher try [minutes]            (the bar for 15 min from a temporary folder, then everything as it was)
+plugin-launcher selftest [capture|taskmgr|...]  (runs every exe selftest — one table, exit 0 when none failed)
 ```
 
 Before installing, run `plugin-launcher install rust-explorer topbar --dry-run --json`. It prints one JSON object to stdout with a `components` array. Each entry has a one-based `order`, a `name` and a `warning`. For example, `topbar` is listed before `rust-explorer` even if you name it second. This is the order in which `install` considers the selected components. An actual install skips components that are already installed. The preview leaves settings and files alone, including the installer language. Use both flags without `--yes` or `--lang`.

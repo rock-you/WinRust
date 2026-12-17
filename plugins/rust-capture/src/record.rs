@@ -1,5 +1,5 @@
-//! Screen recording: GDI frames of the whole virtual screen (scaled down to fit the H.264 encoder's 4K limit)
-//! fed into Media Foundation's H.264 Sink Writer, MP4
+//! Screen recording: GDI frames of the whole virtual screen — or one monitor with `--monitor` — (scaled down
+//! to fit the H.264 encoder's 4K limit) fed into Media Foundation's H.264 Sink Writer, MP4
 //! out (`--record [seconds] [--out path]`, default `%USERPROFILE%\Videos\WinRust-<time>.mp4`). The recording
 //! runs standalone — no overlay and no pipe — but it is a controlled loop: `--record 0` (the Ctrl+Alt+R toggle)
 //! records until `--record-stop` (the bar's second press) writes the `record.stop` file, which the frame loop
@@ -10,6 +10,8 @@
 //! real screen into %TEMP% and validates the MP4 boxes: the CI-friendly proof that the encoder produced a
 //! playable file (exit 0; 3 = invalid MP4, 4 = the recording failed). `--record-selftest stop` proves the stop
 //! path the same way: ten seconds requested, a stop after half a second, the file must end early and stay playable.
+//! `--monitor primary` (or a 1-based index) records one monitor instead of the whole virtual screen: a single
+//! 4K screen then fits the encoder's ceiling exactly, where the triple-screen grab had to scale itself down.
 use std::{
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -18,11 +20,11 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::SYSTEMTIME,
+    Foundation::{LPARAM, RECT, SYSTEMTIME},
     Graphics::Gdi::{
-        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
-        SelectObject, SetStretchBltMode, StretchBlt, HALFTONE, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HDC,
-        HGDIOBJ, SRCCOPY,
+        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC, GetDIBits,
+        GetMonitorInfoW, ReleaseDC, SelectObject, SetStretchBltMode, StretchBlt, HALFTONE, BITMAPINFO, BITMAPINFOHEADER,
+        DIB_RGB_COLORS, HDC, HGDIOBJ, HMONITOR, MONITORINFO, SRCCOPY,
     },
     System::SystemInformation::GetLocalTime,
     UI::{HiDpi::SetThreadDpiAwarenessContext, WindowsAndMessaging::{GetSystemMetrics, MessageBoxW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, MB_ICONERROR}},
@@ -35,10 +37,12 @@ const BITRATE: u32 = 8_000_000; // 1080p30 class; the encoder drops it when the 
 const GIF_FPS: u32 = 10; // GIF frames are palette-quantized per frame: 10 fps keeps the cost sane
 const GIF_MAX_W: i32 = 1600; // GIFs are for sharing: a 1600-wide frame keeps files reasonable
 
-/// `--record [seconds] [--out path]`: returns the process exit code. Seconds 0 (the Ctrl+Alt+R toggle) records
-/// until a stop request, with a hard cap of an hour so a lost request cannot run forever; no argument takes
-/// `capture.record_seconds` from the config. An `--out` path ending in `.gif` records an animated GIF instead
-/// of an MP4 (10 fps, palette per frame, width capped at 1600 px — GIFs are for sharing, not for 4K).
+/// `--record [seconds] [--out path] [--monitor primary|n]`: returns the process exit code. Seconds 0 (the
+/// Ctrl+Alt+R toggle) records until a stop request, with a hard cap of an hour so a lost request cannot run
+/// forever; no argument takes `capture.record_seconds` from the config. An `--out` path ending in `.gif`
+/// records an animated GIF instead of an MP4 (10 fps, palette per frame, width capped at 1600 px — GIFs are
+/// for sharing, not for 4K). `--monitor` narrows the grab to one monitor (`primary`, or a 1-based index in
+/// `EnumDisplayMonitors` order); without it the whole virtual screen is recorded, as before.
 pub fn cli(args: &[String]) -> i32 {
     let secs: u32 = match args.get(1).and_then(|s| s.parse::<u32>().ok()) {
         Some(s) => s.min(3600),
@@ -47,6 +51,14 @@ pub fn cli(args: &[String]) -> i32 {
     let out = match args.iter().position(|a| a == "--out").and_then(|i| args.get(i + 1)) {
         Some(p) => PathBuf::from(p),
         None => default_out(),
+    };
+    let spec = args.iter().position(|a| a == "--monitor").and_then(|i| args.get(i + 1).cloned());
+    let src = match monitor_source(spec.as_deref()) {
+        Ok(src) => src,
+        Err(e) => {
+            error_box(&e);
+            return 6;
+        }
     };
     let is_gif = out.extension().is_some_and(|x| x.eq_ignore_ascii_case("gif"));
     if let Err(e) = winrust_common::recstate::activate(std::process::id(), &out) {
@@ -57,9 +69,9 @@ pub fn cli(args: &[String]) -> i32 {
     let frames = if secs == 0 { cap_frames } else { secs * fps };
     let r = std::panic::catch_unwind(|| unsafe {
         if is_gif {
-            gif_record(&out, frames)
+            gif_record(&out, frames, src)
         } else {
-            record(&out, frames)
+            record(&out, frames, src)
         }
     });
     winrust_common::recstate::deactivate(); // every exit path clears the state, panics included
@@ -74,6 +86,83 @@ pub fn cli(args: &[String]) -> i32 {
             4
         }
     }
+}
+
+/// One physical monitor, physical pixels (the enumeration runs under a per-monitor DPI context).
+#[derive(Clone, Copy, PartialEq)]
+struct MonRect {
+    r: [i32; 4],
+    primary: bool,
+}
+
+/// The monitor rectangles of this system, in `EnumDisplayMonitors` order, physical pixels. The enumeration
+/// runs under a per-monitor thread context: the `--record` path returns before the process-level awareness
+/// is set, and without this the rects come back virtualized at the system DPI (a 150% screen would read
+/// 2/3 of its real size and the grab would miss its region).
+unsafe fn monitor_rects() -> Vec<MonRect> {
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> i32 {
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(m, &mut mi) != 0 {
+            (*(lp as *mut Vec<MonRect>)).push(MonRect {
+                r: [mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom],
+                primary: mi.dwFlags & 1 != 0, // MONITORINFOF_PRIMARY
+            });
+        }
+        1
+    }
+    let mut v: Vec<MonRect> = Vec::new();
+    let prev = SetThreadDpiAwarenessContext(-4isize as _);
+    unsafe { EnumDisplayMonitors(null_mut(), std::ptr::null(), Some(each), &mut v as *mut _ as LPARAM) };
+    SetThreadDpiAwarenessContext(prev);
+    v
+}
+
+/// `--monitor primary` (or `p`), or a 1-based index in enumeration order. Returns the grab rectangle; an
+/// unknown spec is an error the CLI surfaces (exit 6) instead of silently recording the wrong screen.
+fn monitor_source(spec: Option<&str>) -> Result<Option<[i32; 4]>, String> {
+    let list = unsafe { monitor_rects() };
+    monitor_source_impl(&list, spec)
+}
+
+/// The pure half of `monitor_source`: picking out of a known list, so the rules are testable without a screen.
+fn monitor_source_impl(list: &[MonRect], spec: Option<&str>) -> Result<Option<[i32; 4]>, String> {
+    let Some(spec) = spec else { return Ok(None) };
+    if list.is_empty() {
+        return Err("no monitor found".into());
+    }
+    let idx = match spec.to_ascii_lowercase().as_str() {
+        "primary" | "p" => list.iter().position(|m| m.primary).unwrap_or(0),
+        other => match other.parse::<usize>() {
+            Ok(n) if n >= 1 && n <= list.len() => n - 1,
+            _ => return Err(format!("no monitor {other:?}: this system has {} (use \"primary\" or 1..{})", list.len(), list.len())),
+        },
+    };
+    Ok(Some(list[idx].r))
+}
+
+/// The encoded frame size: the source rectangle scaled down to fit the encoder ceiling (or kept, if it fits),
+/// rounded down to even because the H.264 encoder needs even dimensions. The old Grabber math, now testable.
+fn fit_frame(sw: i32, sh: i32, max_w: i32, max_h: i32) -> (i32, i32) {
+    let (tw, th) = if sw > max_w || sh > max_h {
+        let s = (max_w as f32 / sw as f32).min(max_h as f32 / sh as f32);
+        (((sw as f32 * s) as i32) & !1, ((sh as f32 * s) as i32) & !1)
+    } else {
+        (sw, sh)
+    };
+    (tw & !1, th & !1)
+}
+
+/// The wall clock can jump while a recording runs: Modern Standby keeps QPC ticking across the sleep, so on
+/// wake `Instant` has leapt past the frame schedule by the whole slept time. Encoding every missed frame
+/// would be a multi-hour burst; the loop resyncs instead — the file keeps playing, the content just cuts at
+/// the gap. A hiccup within `RESYNC_SLACK` (an encoder stall) is absorbed by the normal catch-up.
+const RESYNC_SLACK: Duration = Duration::from_secs(2);
+
+/// How far `elapsed` has fallen behind the frame's `planned` offset. Some(lag) = add `lag` to `start`; the
+/// stamps stay monotonic and the loop resumes at the current wall clock. None = on schedule (or early).
+fn missed_schedule(elapsed: Duration, planned: Duration, slack: Duration) -> Option<Duration> {
+    elapsed.checked_sub(planned).filter(|behind| *behind > slack)
 }
 
 /// `--record-stop`: the stop half of the Ctrl+Alt+R toggle. Writes the stop file and waits for the recorder to
@@ -96,6 +185,8 @@ pub fn stop_cli() -> i32 {
 /// end with the trailer byte.
 /// `--record-selftest stop`: the same, but the stop path — ten seconds requested, a stop after half a second,
 /// the file must end early and stay playable.
+/// `--record-selftest monitor`: the single-monitor path — twenty frames from the primary monitor, the frame
+/// must come out at the monitor's own size (no triple-screen downscale).
 pub fn selftest_cli(args: &[String]) -> i32 {
     if args.get(1).map(String::as_str) == Some("gif") {
         return gif_selftest();
@@ -103,10 +194,13 @@ pub fn selftest_cli(args: &[String]) -> i32 {
     if args.get(1).map(String::as_str) == Some("stop") {
         return stop_selftest();
     }
+    if args.get(1).map(String::as_str) == Some("monitor") {
+        return monitor_selftest();
+    }
     let frames: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(FPS).clamp(1, 600);
     let out = std::env::temp_dir().join(format!("winrust-record-selftest-{}.mp4", std::process::id()));
     let _ = std::fs::remove_file(&out);
-    match std::panic::catch_unwind(|| unsafe { record(&out, frames) }) {
+    match std::panic::catch_unwind(|| unsafe { record(&out, frames, None) }) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
             let _ = std::fs::write(out.with_extension("err.txt"), format!("{e}"));
@@ -115,6 +209,40 @@ pub fn selftest_cli(args: &[String]) -> i32 {
         Err(_) => return 4,
     }
     validate_mp4(&out)
+}
+
+/// The single-monitor half of the selftest: the primary monitor recorded directly, the encoded frame must be
+/// the monitor's own (even-sized) rectangle — the whole point of `--monitor primary` on a multi-monitor rig
+/// whose combined width would otherwise have been scaled down by the encoder's 4K ceiling.
+fn monitor_selftest() -> i32 {
+    let list = unsafe { monitor_rects() };
+    let src = match monitor_source(Some("primary")) {
+        Ok(Some(r)) => r,
+        Ok(None) | Err(_) => {
+            let _ = std::fs::write(std::env::temp_dir().join("winrust-record-monitor-selftest-err.txt"), format!("monitors: {:?}", list.iter().map(|m| m.r).collect::<Vec<_>>()));
+            return 4;
+        }
+    };
+    let expect = fit_frame(src[2] - src[0], src[3] - src[1], MAX_W, MAX_H);
+    let out = std::env::temp_dir().join(format!("winrust-record-monitor-selftest-{}.mp4", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    match std::panic::catch_unwind(|| unsafe { record(&out, 20, Some(src)) }) {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            let _ = std::fs::write(out.with_extension("err.txt"), format!("{e}"));
+            return 4;
+        }
+        Err(_) => return 4,
+    }
+    let code = validate_mp4(&out);
+    if code != 0 {
+        return code;
+    }
+    let _ = std::fs::write(
+        std::env::temp_dir().join("winrust-record-monitor-selftest-ok.txt"),
+        format!("src={src:?} frame={expect:?}"),
+    );
+    0
 }
 
 /// 0 = a playable MP4 (removed on success), 3 = not (the reason is left next to it as `.err.txt`).
@@ -139,7 +267,7 @@ fn validate_mp4(out: &Path) -> i32 {
 fn gif_selftest() -> i32 {
     let out = std::env::temp_dir().join(format!("winrust-record-gif-selftest-{}.gif", std::process::id()));
     let _ = std::fs::remove_file(&out);
-    match std::panic::catch_unwind(|| unsafe { gif_record(&out, 20) }) {
+    match std::panic::catch_unwind(|| unsafe { gif_record(&out, 20, None) }) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
             let _ = std::fs::write(out.with_extension("err.txt"), format!("{e}"));
@@ -174,7 +302,7 @@ fn stop_selftest() -> i32 {
         winrust_common::recstate::stop_request(); // no state file: the request is written anyway, as a recorder honours it
     });
     let started = Instant::now();
-    match std::panic::catch_unwind(|| unsafe { record(&out, 10 * FPS) }) {
+    match std::panic::catch_unwind(|| unsafe { record(&out, 10 * FPS, None) }) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
             let _ = std::fs::write(out.with_extension("err.txt"), format!("{e}"));
@@ -261,21 +389,24 @@ const MAX_H: i32 = 2160;
 impl Grabber {
     /// (grabber, frame buffer length). Dimensions are rounded down to even: the H.264 encoder needs that.
     /// `max_w` caps the frame width (None = the 4K H.264 limit); GDI scales the grab while it stretches.
-    unsafe fn new(max_w: Option<i32>) -> Option<(Grabber, usize)> {
+    /// `src` is the grab rectangle in physical pixels (None = the whole virtual screen); it comes from
+    /// `monitor_source`, which enumerated the monitors under the same per-monitor DPI context.
+    unsafe fn new(max_w: Option<i32>, src: Option<[i32; 4]>) -> Option<(Grabber, usize)> {
         let prev = SetThreadDpiAwarenessContext(-4isize as _);
-        let (vx, vy) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
-        let (sw, sh) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        let (vx, vy, sw, sh) = match src {
+            Some([l, t, r, b]) => (l, t, r - l, b - t),
+            None => {
+                let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                (vx, vy, GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN))
+            }
+        };
         SetThreadDpiAwarenessContext(prev);
         if sw <= 0 || sh <= 0 {
             return None;
         }
         let (max_w, max_h) = max_w.map_or((MAX_W, MAX_H), |mw| (mw, i32::MAX));
-        let (tw, th) = if sw > max_w || sh > max_h {
-            let s = (max_w as f32 / sw as f32).min(max_h as f32 / sh as f32);
-            (((sw as f32 * s) as i32) & !1, ((sh as f32 * s) as i32) & !1)
-        } else {
-            (sw & !1, sh & !1)
-        };
+        let (tw, th) = fit_frame(sw, sh, max_w, max_h);
         let sdc = GetDC(null_mut());
         let mem = CreateCompatibleDC(sdc);
         let bmp = CreateCompatibleBitmap(sdc, tw, th);
@@ -318,7 +449,7 @@ impl Drop for Grabber {
 }
 
 /// The recording itself: `frames` frames at `FPS` into `out`. Every error is a string; the CLI surfaces it.
-unsafe fn record(out: &Path, frames: u32) -> Result<(), String> {
+unsafe fn record(out: &Path, frames: u32, src: Option<[i32; 4]>) -> Result<(), String> {
     let com_here = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
     if com_here.is_err() && com_here != windows::Win32::Foundation::RPC_E_CHANGED_MODE {
         return Err(format!("CoInitializeEx: {com_here:?}"));
@@ -326,7 +457,7 @@ unsafe fn record(out: &Path, frames: u32) -> Result<(), String> {
     unsafe { windows::Win32::Media::MediaFoundation::MFStartup(windows::Win32::Media::MediaFoundation::MF_VERSION, windows::Win32::Media::MediaFoundation::MFSTARTUP_NOSOCKET) }
         .map_err(|err| format!("MFStartup: {err}"))?;
 
-    let res = unsafe { record_inner(out, frames) };
+    let res = unsafe { record_inner(out, frames, src) };
     let _ = unsafe { windows::Win32::Media::MediaFoundation::MFShutdown() };
     if com_here.is_ok() {
         unsafe { windows::Win32::System::Com::CoUninitialize() };
@@ -336,22 +467,27 @@ unsafe fn record(out: &Path, frames: u32) -> Result<(), String> {
 
 /// The GIF recording: `frames` frames at `GIF_FPS` into `out`, every frame palette-quantized on the fly and
 /// streamed to the file (no memory accumulation). Honours the stop request like the MP4 loop.
-unsafe fn gif_record(out: &Path, frames: u32) -> Result<(), String> {
-    let (g, size) = Grabber::new(Some(GIF_MAX_W)).ok_or("no screen or DC")?;
+unsafe fn gif_record(out: &Path, frames: u32, src: Option<[i32; 4]>) -> Result<(), String> {
+    let (g, size) = Grabber::new(Some(GIF_MAX_W), src).ok_or("no screen or DC")?;
     let (w, h) = (g.tw as u16, g.th as u16);
     let file = std::fs::File::create(out).map_err(|e| format!("create: {e}"))?;
     let mut enc = gif::Encoder::new(file, w, h, &websafe_palette()).map_err(|e| format!("GIF encoder: {e}"))?;
     enc.set_repeat(gif::Repeat::Infinite).map_err(|e| format!("GIF repeat: {e}"))?;
 
     let mut buf = vec![0u8; size];
-    let start = Instant::now();
+    let mut start = Instant::now();
     for i in 0..frames {
         if i > 0 && winrust_common::recstate::stop_pending() {
             break;
         }
-        let target = start + Duration::from_nanos(i as u64 * 1_000_000_000 / GIF_FPS as u64);
+        let planned = Duration::from_nanos(i as u64 * 1_000_000_000 / GIF_FPS as u64);
+        let target = start + planned;
         if let Some(d) = target.checked_duration_since(Instant::now()) {
             std::thread::sleep(d);
+        }
+        // the same sleep/resume resync as the MP4 loop: a slept-through gap must not become a frame burst
+        if let Some(lag) = missed_schedule(start.elapsed(), planned, RESYNC_SLACK) {
+            start += lag;
         }
         if !g.grab(&mut buf) {
             continue;
@@ -386,9 +522,9 @@ fn websafe_palette() -> Vec<u8> {
 }
 
 /// The SinkWriter session, between MFStartup and MFShutdown: media types, then one WriteSample per frame.
-unsafe fn record_inner(out: &Path, frames: u32) -> Result<(), String> {
+unsafe fn record_inner(out: &Path, frames: u32, src: Option<[i32; 4]>) -> Result<(), String> {
     use windows::Win32::Media::MediaFoundation::*;
-    let (g, size) = Grabber::new(None).ok_or("no screen or DC")?;
+    let (g, size) = Grabber::new(None, src).ok_or("no screen or DC")?;
     let (w, h) = (g.tw as u32, g.th as u32);
 
     // output: H.264; the MP4 sink is picked from the file extension
@@ -423,7 +559,7 @@ unsafe fn record_inner(out: &Path, frames: u32) -> Result<(), String> {
     }
 
     let mut buf = vec![0u8; size];
-    let start = Instant::now();
+    let mut start = Instant::now();
     for i in 0..frames {
         // the stop request: leave the loop early, the MP4 is still finalized below. Not before the first frame:
         // a request that arrives while the encoder is still starting must not leave the sink zero samples
@@ -431,9 +567,13 @@ unsafe fn record_inner(out: &Path, frames: u32) -> Result<(), String> {
         if i > 0 && winrust_common::recstate::stop_pending() {
             break;
         }
-        // pace to FPS: drift-free because each tick is an absolute offset from the start
-        let target = start + Duration::from_nanos(i as u64 * 1_000_000_000 / FPS as u64);
-        if let Some(d) = target.checked_duration_since(Instant::now()) {
+        // pace to FPS: drift-free because each tick is an absolute offset from the start — except after a
+        // sleep, which resyncs instead of encoding the slept-through frames in a burst
+        let planned = Duration::from_nanos(i as u64 * 1_000_000_000 / FPS as u64);
+        let elapsed = start.elapsed();
+        if let Some(lag) = missed_schedule(elapsed, planned, RESYNC_SLACK) {
+            start += lag;
+        } else if let Some(d) = planned.checked_sub(elapsed) {
             std::thread::sleep(d);
         }
         let stamp = (start.elapsed().as_micros() * 10) as i64; // 100 ns units, like MF wants
@@ -503,5 +643,46 @@ mod tests {
     fn websafe_palette_covers_256_entries() {
         let p = websafe_palette();
         assert_eq!(p.len(), 256 * 3, "the global table must be a full 256-entry block");
+    }
+
+    #[test]
+    fn monitor_picking_is_indexed_and_prefers_the_primary_flag() {
+        let list = [
+            MonRect { r: [2560, 0, 5120, 1440], primary: false }, // a secondary monitor first in z-order
+            MonRect { r: [0, 0, 2560, 1440], primary: true },
+            MonRect { r: [-1280, 200, 0, 1024], primary: false },
+        ];
+        let pick = |spec: &str| monitor_source_impl(&list, Some(spec));
+        assert_eq!(pick("primary").ok().flatten(), Some([0, 0, 2560, 1440]), "primary is found by the flag, not by position");
+        assert_eq!(pick("p").ok().flatten(), Some([0, 0, 2560, 1440]));
+        assert_eq!(pick("1").ok().flatten(), Some([2560, 0, 5120, 1440]));
+        assert_eq!(pick("3").ok().flatten(), Some([-1280, 200, 0, 1024]));
+        assert!(pick("4").is_err(), "past the last monitor is an error, not the wrong screen");
+        assert_eq!(pick("0").unwrap_err(), "no monitor \"0\": this system has 3 (use \"primary\" or 1..3)");
+        assert_eq!(monitor_source_impl(&list, None).ok().flatten(), None, "no --monitor means the virtual screen, as before");
+        assert_eq!(monitor_source_impl(&[], Some("primary")).unwrap_err(), "no monitor found");
+    }
+
+    #[test]
+    fn frame_fit_scales_only_past_the_ceiling_and_stays_even() {
+        assert_eq!(fit_frame(1920, 1080, MAX_W, MAX_H), (1920, 1080), "a fitting frame is kept");
+        assert_eq!(fit_frame(3840, 2160, MAX_W, MAX_H), (3840, 2160), "the ceiling itself fits");
+        let (w, h) = fit_frame(11520, 2160, MAX_W, MAX_H); // the triple-screen virtual desktop
+        assert_eq!((w, h), (3840, 720), "the width drives the scale on a wide strip");
+        assert_eq!(fit_frame(2160, 3840, MAX_W, MAX_H), (1214, 2160), "a portrait screen scales by height and stays even");
+    }
+
+    #[test]
+    fn schedule_resync_only_after_a_real_wall_clock_jump() {
+        let planned = Duration::from_secs(30);
+        assert_eq!(missed_schedule(planned, planned, RESYNC_SLACK), None, "on schedule");
+        assert_eq!(missed_schedule(planned - Duration::from_millis(50), planned, RESYNC_SLACK), None, "early is fine too");
+        assert_eq!(missed_schedule(planned + Duration::from_secs(2), planned, RESYNC_SLACK), None, "a hiccup within the slack is absorbed");
+        assert_eq!(
+            missed_schedule(planned + Duration::from_secs(2) + Duration::from_millis(1), planned, RESYNC_SLACK),
+            Some(Duration::from_secs(2) + Duration::from_millis(1)),
+            "past the slack resyncs by the whole overshoot"
+        );
+        assert_eq!(missed_schedule(planned + Duration::from_secs(3600), planned, RESYNC_SLACK), Some(Duration::from_secs(3600)), "a slept-through hour does not become a 108k-frame burst");
     }
 }

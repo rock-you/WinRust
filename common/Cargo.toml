@@ -13,8 +13,9 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Globa
 
 windows-core = { version = "0.62", optional = true }
 windows-implement = { version = "0.60.2", optional = true }
-windows = { version = "0.62", optional = true, features = ["Win32_Devices_FunctionDiscovery", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Shell_PropertiesSystem"] }
+windows = { version = "0.62", optional = true, features = ["Win32_Devices_FunctionDiscovery", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem"] }
 
 [features]
 audio = ["dep:windows", "dep:windows-core"]
 uia = ["dep:windows", "dep:windows-core", "dep:windows-implement"]
+vdesk = ["dep:windows"]

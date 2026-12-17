@@ -1657,6 +1657,13 @@ unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
     let ours = String::from_utf16_lossy(&cls[..n]) == "topbar";
     let skipped = SKIP.with_borrow(|s| s.contains(&h));
     if IsWindowVisible(h) != 0 && GetWindow(h, GW_OWNER).is_null() && cloaked == 0 && !ours && GetWindowTextLengthW(h) > 0 && app_style(ex) && !skipped {
+        // a classic Win32 window on another virtual desktop is not cloaked: ask the manager. The foreground
+        // window is the reference (the desktop the user is looking at); an unknown answer keeps the window —
+        // the list only ever loses windows the manager positively reports as elsewhere (common::vdesk).
+        let fg = GetForegroundWindow();
+        if !fg.is_null() && winrust_common::vdesk::same_desktop_as(h, fg) == Some(false) {
+            return 1;
+        }
         (*(lp as *mut Vec<HWND>)).push(h);
     }
     1
@@ -5376,6 +5383,16 @@ unsafe fn wndproc_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
             }
         }
         WM_DISPLAYCHANGE => place(hwnd),
+        WM_POWERBROADCAST => {
+            // waking from sleep: the clock may have jumped and Modern Standby may have re-enumerated the
+            // monitors under the bar — re-place (which resyncs the second bars too) and repaint everything
+            if wp == PBT_APMRESUMEAUTOMATIC as usize || wp == PBT_APMRESUMESUSPEND as usize {
+                place(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+                return 1; // TRUE: handled
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp); // power queries keep their default answer
+        }
         WM_SETTINGCHANGE if wp == SPI_SETWORKAREA as usize => {
             if work_area_drifted() && may_fix_drift() { place(hwnd); }
         }

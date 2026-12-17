@@ -259,6 +259,14 @@ fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
         line.push_str(" bt=");
         line.push_str(&addrs[1..]); // bt=0x… 0x…, newest frame first
     }
+    // The audited RefCells of this thread (common::borrowlog): when the panic is the TLS re-entry class
+    // ("already borrowed"), the open borrows and their call sites name the conflict directly.
+    let borrows = crate::borrowlog::snapshot();
+    if !borrows.is_empty() {
+        line.push_str(" borrows=[");
+        line.push_str(&borrows);
+        line.push(']');
+    }
     line.push_str("\r\n");
     append_log(dir, b"crash.log", line.as_bytes());
     append_log(dir, b"backtrace.log", format!("{line}{text}\r\n").as_bytes());

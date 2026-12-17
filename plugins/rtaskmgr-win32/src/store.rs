@@ -1,6 +1,11 @@
 //! Настройки, правила и история в %APPDATA%\rtaskmgr (обычные текстовые файлы).
 use std::{collections::HashMap, fs, io::Write, path::PathBuf};
 
+/// Версия раскладки боковой панели, записанная в settings.ini как `nav=`. Файл без `nav=`
+/// написан раскладкой 1, где «Подключения» стояли последними — при чтении номер открытой
+/// страницы переводится на новую раскладку (см. `parse`).
+pub const NAV_VER: u32 = 2;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum RuleAct {
     Lower,        // понизить приоритет
@@ -59,8 +64,8 @@ pub fn dir() -> PathBuf {
 
 pub fn render(s: &Settings) -> String {
     let mut t = format!(
-        "view={}\npsort={}\ndesc={}\nx={}\ny={}\nw={}\nh={}\nto_tray={}\ntray_asked={}\ntheme={}\netw={}\ngputemp={}\nhidesys={}\npanel={}\ntree={}\n",
-        s.view, s.sort, s.desc as u8, s.pos.0, s.pos.1, s.size.0, s.size.1, s.to_tray as u8, s.tray_asked as u8, s.theme, s.etw as u8, s.gpu_temp_always as u8, s.hide_system as u8, s.details_panel as u8, s.tree_view as u8
+        "nav={}\nview={}\npsort={}\ndesc={}\nx={}\ny={}\nw={}\nh={}\nto_tray={}\ntray_asked={}\ntheme={}\netw={}\ngputemp={}\nhidesys={}\npanel={}\ntree={}\n",
+        NAV_VER, s.view, s.sort, s.desc as u8, s.pos.0, s.pos.1, s.size.0, s.size.1, s.to_tray as u8, s.tray_asked as u8, s.theme, s.etw as u8, s.gpu_temp_always as u8, s.hide_system as u8, s.details_panel as u8, s.tree_view as u8
     );
     for r in &s.rules {
         let act = match r.act {
@@ -83,9 +88,11 @@ pub fn render(s: &Settings) -> String {
 
 pub fn parse(text: &str) -> Settings {
     let mut s = Settings::default();
+    let mut nav = 1u32; // файл без `nav=` написан старой раскладкой
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
         match k {
+            "nav" => nav = v.parse().unwrap_or(1),
             "view" => s.view = v.parse().unwrap_or(s.view),
             "psort" => s.sort = v.parse().unwrap_or(s.sort), // «sort» из версии v1 имел другой смысл — не читаем
             "desc" => s.desc = v == "1",
@@ -139,6 +146,15 @@ pub fn parse(text: &str) -> Settings {
             }
             _ => {}
         }
+    }
+    // раскладка 1 держала «Подключения» последними (номер 11); теперь они сразу после «Подробностей» (номер 6),
+    // а Services…Boost съехали на один вниз. `colw` ключуется номером страницы-enum и переезда не заметил.
+    if nav < 2 {
+        s.view = match s.view {
+            11 => 6,
+            6..=10 => s.view + 1,
+            _ => s.view,
+        };
     }
     // защита от мусора в файле: окно не должно быть крошечным или улетать за экран
     s.size = (s.size.0.clamp(640, 4000), s.size.1.clamp(480, 3000));
@@ -216,5 +232,22 @@ mod tests {
         assert_eq!(s.pos.0, -200);
         assert!(s.rules.is_empty());
         assert_eq!(s.view, 0);
+    }
+
+    #[test]
+    fn nav1_view_migrates_to_nav2_layout() {
+        // старая раскладка: Connections = 11, Services…Boost = 6…10
+        assert_eq!(parse("view=11").view, 6, "Connections moved after Details");
+        assert_eq!(parse("view=6").view, 7);
+        assert_eq!(parse("view=10").view, 11);
+        assert_eq!(parse("view=5").view, 5, "Everything before Details stays put");
+        // новая раскладка (nav=2) читается как написано
+        assert_eq!(parse("nav=2\nview=6").view, 6);
+        assert_eq!(parse("nav=2\nview=11").view, 11);
+        // цикл записи и чтения: ни один номер не мигрирует дважды
+        for v in 0..12 {
+            let s = Settings { view: v, ..Settings::default() };
+            assert_eq!(parse(&render(&s)).view, v);
+        }
     }
 }

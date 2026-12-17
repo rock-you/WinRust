@@ -456,7 +456,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[test]
     fn gpu_percent_scales_the_delta_by_wall_and_clamps() {
         assert_eq!(gpu_percent(2_500_000, 10_000_000), Some(25.0)); // 0.25 s of engine time in 1 s
         assert_eq!(gpu_percent(20_000_000, 10_000_000), Some(100.0)); // three busy engines clamp, no 200%
@@ -472,18 +471,6 @@ mod tests {
         match gpu_engine_running() {
             Some(list) => eprintln!("gpu engine pids: {}, ours: {:?}", list.len(), list.iter().find(|g| g.pid == std::process::id())),
             None => eprintln!("no GPU Engine counter set on this machine"),
-        }
-    }
-
-    fn real_adapters_have_names_and_directx() {
-        if std::env::var_os("CI").is_some() {
-            return; // GitHub's VMs have no GPU (DXGI lists no adapter)
-        }
-        let a = adapters();
-        assert!(!a.is_empty(), "DXGI должен вернуть хотя бы один адаптер");
-        for g in &a {
-            eprintln!("{g:?} temp={:?}", temperature(g.luid));
-            assert!(!g.name.is_empty() && g.dx.starts_with("DirectX"), "{g:?}");
         }
     }
 }

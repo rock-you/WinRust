@@ -157,7 +157,8 @@ fn bring_running_forward(hidden: bool) -> bool {
             return false; // окна не нашли (у первой копии другой язык): лучше второе окно, чем никакого
         }
         ShowWindow(h, if IsIconic(h) != 0 { SW_RESTORE } else { SW_SHOW });
-        winrust_common::fg::force(h as _); // a plain SetForegroundWindow is refused over another app's window (#272)
+        // SAFETY: the live window of the already-running copy, found just above
+        unsafe { winrust_common::fg::force(h as _) }; // a plain SetForegroundWindow is refused over another app's window (#272)
         true
     }
 }
@@ -267,7 +268,8 @@ fn main() {
         enable_file_drop(h as _);
         let hs = h as *mut std::ffi::c_void;
         winrust_common::uia::attach_tree(hs, "WinRust Task Manager");
-        winrust_common::uia::subclass(hs); // nwg owns the procedure: a comctl32 subclass answers WM_GETOBJECT
+        // SAFETY: the task manager's own main window, just created, on its creating thread
+        unsafe { winrust_common::uia::subclass(hs) }; // nwg owns the procedure: a comctl32 subclass answers WM_GETOBJECT
         UIA_HWND.with(|s| s.set(Some(h as isize)));
     }
     let mut search = nwg::TextInput::default();
@@ -525,7 +527,8 @@ fn main() {
     });
     // started by a hotkey or another process: Windows may keep it behind the app in front (#272)
     if app.win.visible() && let Some(h) = app.win.handle.hwnd() {
-        winrust_common::fg::force(h as _);
+        // SAFETY: the task manager's own main window, just created, on this thread
+        unsafe { winrust_common::fg::force(h as _) };
     }
 
     // Enter — запустить, Esc — закрыть: клавиши приходят в поле ввода, до окна они не доходят

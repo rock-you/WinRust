@@ -367,17 +367,11 @@ impl Default for WorkspaceWindow {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct WorkspaceSnapshot {
     pub name: String,
     pub windows: Vec<WorkspaceWindow>,
-}
-
-impl Default for WorkspaceSnapshot {
-    fn default() -> Self {
-        Self { name: String::new(), windows: Vec::new() }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -577,7 +571,7 @@ impl Default for BackupConfig {
 pub fn data_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir())
+        .unwrap_or_else(std::env::temp_dir)
         .join("WinRust")
 }
 
@@ -630,18 +624,18 @@ pub fn reload() -> Config {
 }
 
 pub fn load_from(path: &Path) -> Config {
-    if let Ok(text) = fs::read_to_string(path) {
-        if let Ok(mut cfg) = serde_json::from_str::<Config>(&text) {
-            cfg.schema_version = SCHEMA_VERSION;
-            return cfg;
-        }
+    if let Ok(text) = fs::read_to_string(path)
+        && let Ok(mut cfg) = serde_json::from_str::<Config>(&text)
+    {
+        cfg.schema_version = SCHEMA_VERSION;
+        return cfg;
     }
     let bak = store::bak_path(path);
-    if let Ok(text) = fs::read_to_string(&bak) {
-        if let Ok(mut cfg) = serde_json::from_str::<Config>(&text) {
-            cfg.schema_version = SCHEMA_VERSION;
-            return cfg;
-        }
+    if let Ok(text) = fs::read_to_string(&bak)
+        && let Ok(mut cfg) = serde_json::from_str::<Config>(&text)
+    {
+        cfg.schema_version = SCHEMA_VERSION;
+        return cfg;
     }
     Config::default()
 }
@@ -658,11 +652,11 @@ pub fn save(cfg: &Config) -> Result<(), String> {
     save_to(cfg, &config_path())?;
     let now = now_ms();
     LAST_CHECK_MS.store(now, Relaxed);
-    if let Some(cache) = CACHE.get() {
-        if let Ok(mut g) = cache.lock() {
-            g.0 = now;
-            g.1 = cfg.clone();
-        }
+    if let Some(cache) = CACHE.get()
+        && let Ok(mut g) = cache.lock()
+    {
+        g.0 = now;
+        g.1 = cfg.clone();
     }
     unsafe { PostMessageW(HWND_BROADCAST, msg(), 0, 0) };
     Ok(())
@@ -710,10 +704,10 @@ fn parse_vk(k: &str) -> Option<u32> {
             _ => None,
         };
     }
-    if let Some(num) = k.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()) {
-        if (1..=24).contains(&num) {
-            return Some(0x70 + num - 1);
-        }
+    if let Some(num) = k.strip_prefix('f').and_then(|n| n.parse::<u32>().ok())
+        && (1..=24).contains(&num)
+    {
+        return Some(0x70 + num - 1);
     }
     match k {
         "space" => Some(0x20),

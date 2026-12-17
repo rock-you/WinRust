@@ -22,7 +22,9 @@ use windows_sys::Win32::{
 /// Sent to a window of ours: take the foreground from inside its own message loop. Only our own windows understand it.
 pub const WM_FORCE: u32 = 0x0400 + 0x51; // WM_APP + 0x51
 
-pub fn force(h: HWND) {
+/// # Safety
+/// `h` must be null or a live window handle; call on the thread that owns `h`.
+pub unsafe fn force(h: HWND) {
     if h.is_null() {
         return;
     }
@@ -57,7 +59,10 @@ pub fn force(h: HWND) {
 /// Restores a minimized window and brings it to the front. `SwitchToThisWindow` is what Alt+Tab uses: it activates and
 /// restores in one step, but it returns before the window is actually in front, so the caller used to follow it with
 /// `force()` at once. Here the restore is confirmed first, and `force` is only the fallback for a window that stays behind.
-pub fn force_restore(h: HWND) {
+///
+/// # Safety
+/// `h` must be null or a live window handle; call on the thread that owns `h`.
+pub unsafe fn force_restore(h: HWND) {
     if h.is_null() {
         return;
     }
@@ -77,7 +82,10 @@ pub fn force_restore(h: HWND) {
 }
 
 /// The receiving side of `WM_FORCE`, for a window proc: take the foreground, then let the caller continue.
-pub fn take_foreground(h: HWND) {
+///
+/// # Safety
+/// `h` must be a live window handle; call from that window's procedure.
+pub unsafe fn take_foreground(h: HWND) {
     unsafe {
         SetForegroundWindow(h);
         BringWindowToTop(h);

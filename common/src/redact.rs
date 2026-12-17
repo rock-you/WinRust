@@ -208,17 +208,17 @@ pub fn aes_gcm_decrypt(passphrase: &str, blob: &[u8]) -> Result<Vec<u8>, String>
 /// Redacts sensitive PII/secrets from diagnostic logs (usernames, home dirs, emails, IPv4, API tokens).
 pub fn redact_text(input: &str) -> String {
     let mut s = input.to_string();
-    if let Ok(user) = std::env::var("USERNAME") {
-        if !user.is_empty() {
-            s = s.replace(&format!(r"C:\Users\{user}"), r"C:\Users\<USER>");
-            s = s.replace(&format!(r"c:\users\{user}"), r"C:\Users\<USER>");
-            s = s.replace(&format!("/{user}/"), "/<USER>/");
-        }
+    if let Ok(user) = std::env::var("USERNAME")
+        && !user.is_empty()
+    {
+        s = s.replace(&format!(r"C:\Users\{user}"), r"C:\Users\<USER>");
+        s = s.replace(&format!(r"c:\users\{user}"), r"C:\Users\<USER>");
+        s = s.replace(&format!("/{user}/"), "/<USER>/");
     }
-    if let Ok(home) = std::env::var("USERPROFILE") {
-        if !home.is_empty() {
-            s = s.replace(&home, "<USERPROFILE>");
-        }
+    if let Ok(home) = std::env::var("USERPROFILE")
+        && !home.is_empty()
+    {
+        s = s.replace(&home, "<USERPROFILE>");
     }
     // Redact known token prefixes, emails, and IPv4s in a single line-aware pass
     let mut out = String::with_capacity(s.len());
@@ -261,11 +261,13 @@ fn mask_emails(line: &str) -> String {
     for tok in line.split_inclusive(char::is_whitespace) {
         let trimmed = tok.trim_end();
         let ws = &tok[trimmed.len()..];
-        if let Some((local, dom)) = trimmed.split_once('@') {
-            if !local.is_empty() && dom.contains('.') && !dom.contains('@') {
-                out.push(format!("<EMAIL>{ws}"));
-                continue;
-            }
+        if let Some((local, dom)) = trimmed.split_once('@')
+            && !local.is_empty()
+            && dom.contains('.')
+            && !dom.contains('@')
+        {
+            out.push(format!("<EMAIL>{ws}"));
+            continue;
         }
         out.push(tok.to_string());
     }

@@ -467,10 +467,11 @@ fn read_colors() -> [u32; 7] {
 fn parse_colors(text: &str) -> [u32; 7] {
     let mut o = [u32::MAX; 7];
     for l in text.split(['\n', ';']) {
-        if let Some((k, v)) = l.split_once('=') {
-            if let (Some(i), Ok(v)) = (COLOR_NAMES.iter().position(|n| *n == k.trim()), u32::from_str_radix(v.trim(), 16)) {
-                if v <= 0xFFFFFF { o[i] = rgb((v >> 16) as u8, (v >> 8) as u8, v as u8); }
-            }
+        if let Some((k, v)) = l.split_once('=')
+            && let (Some(i), Ok(v)) = (COLOR_NAMES.iter().position(|n| *n == k.trim()), u32::from_str_radix(v.trim(), 16))
+            && v <= 0xFFFFFF
+        {
+            o[i] = rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
         }
     }
     o

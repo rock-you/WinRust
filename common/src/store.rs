@@ -165,7 +165,7 @@ pub fn read_checked(path: &Path, expected_version: u32) -> Result<Vec<u8>, Strin
 /// Encrypts `plain` for the current Windows user via DPAPI (`CRYPTPROTECT_UI_FORBIDDEN`).
 pub fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
     const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
-    let mut in_blob = CryptoBlob {
+    let in_blob = CryptoBlob {
         cb_data: plain.len() as u32,
         pb_data: plain.as_ptr() as *mut u8,
     };
@@ -173,7 +173,7 @@ pub fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
     let descr = wide("WinRust");
     let ok = unsafe {
         CryptProtectData(
-            &mut in_blob,
+            &in_blob,
             descr.as_ptr(),
             null(),
             null_mut(),
@@ -193,14 +193,14 @@ pub fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
 /// Decrypts bytes protected by `dpapi_protect`.
 pub fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
     const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
-    let mut in_blob = CryptoBlob {
+    let in_blob = CryptoBlob {
         cb_data: cipher.len() as u32,
         pb_data: cipher.as_ptr() as *mut u8,
     };
     let mut out_blob = CryptoBlob { cb_data: 0, pb_data: null_mut() };
     let ok = unsafe {
         CryptUnprotectData(
-            &mut in_blob,
+            &in_blob,
             null_mut(),
             null(),
             null_mut(),

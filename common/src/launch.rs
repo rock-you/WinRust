@@ -52,10 +52,10 @@ fn is_uri(t: &str) -> bool {
 /// Splits a command string into `(exe, args)`, preserving unquoted paths containing spaces.
 fn split_command(target: &str) -> (&str, &str) {
     let t = target.trim();
-    if let Some(rest) = t.strip_prefix('"') {
-        if let Some(end) = rest.find('"') {
-            return (&rest[..end], rest[end + 1..].trim());
-        }
+    if let Some(rest) = t.strip_prefix('"')
+        && let Some(end) = rest.find('"')
+    {
+        return (&rest[..end], rest[end + 1..].trim());
     }
     if is_program(t) {
         return (t, "");

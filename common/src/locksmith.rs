@@ -88,7 +88,7 @@ unsafe fn load_rm() -> Option<RmApi> {
     macro_rules! sym {
         ($name:expr, $ty:ty) => {{
             let p = unsafe { GetProcAddress(m, concat!($name, "\0").as_ptr()) }?;
-            unsafe { std::mem::transmute::<_, $ty>(p) }
+            unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, $ty>(p) }
         }};
     }
     Some(RmApi {

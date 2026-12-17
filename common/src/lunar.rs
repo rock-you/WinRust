@@ -127,7 +127,7 @@ const TERM_CN: [&str; 24] = ["小寒", "大寒", "立春", "雨水", "惊蛰", "
 
 /// The day of the month that solar term `n` (1 = 小寒 .. 24 = 冬至) falls on in year `y`; two terms per month.
 pub fn term_day(y: i32, n: usize) -> Option<i32> {
-    if y < 1900 || y > 2100 || n < 1 || n > 24 { return None; }
+    if !(1900..=2100).contains(&y) || !(1..=24).contains(&n) { return None; }
     let t = TERM_INFO[(y - 1900) as usize];
     let chunk = (n - 1) / 4;
     let part = (n - 1) % 4;
@@ -147,7 +147,7 @@ pub fn term_day(y: i32, n: usize) -> Option<i32> {
 pub fn solar_term(y: i32, m: i32, d: i32) -> Option<&'static str> {
     for (k, name) in TERM_CN.iter().enumerate() {
         let n = k + 1;
-        let tm = (n + 1) / 2;
+        let tm = (n + 1).div_ceil(2);
         if tm == m as usize && term_day(y, n) == Some(d) { return Some(name); }
     }
     None

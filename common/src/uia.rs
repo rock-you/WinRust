@@ -405,7 +405,10 @@ pub fn handle_getobject(hwnd: windows_sys::Win32::Foundation::HWND, wp: usize, l
 /// that answers `WM_GETOBJECT` before the framework sees the message. Call once after the window exists;
 /// `attach_name` gives it the name. The subclass stays installed for the life of the window — one per process
 /// is nothing, and a framework-owned procedure cannot gain an arm any other way.
-pub fn subclass(hwnd: windows_sys::Win32::Foundation::HWND) {
+///
+/// # Safety
+/// `hwnd` must be a live top-level window of this process; call once after the window exists.
+pub unsafe fn subclass(hwnd: windows_sys::Win32::Foundation::HWND) {
     unsafe extern "system" fn sub_proc(
         hwnd: windows_sys::Win32::Foundation::HWND,
         msg: u32,

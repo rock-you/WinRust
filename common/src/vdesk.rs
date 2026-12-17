@@ -37,7 +37,10 @@ fn manager() -> Option<IVirtualDesktopManager> {
 /// Is `window` on the same virtual desktop as `reference` (the caller passes the foreground window)?
 /// `None` = unknown: the COM object is missing, or either window's desktop id could not be read (some
 /// system windows refuse it). The caller keeps the window listed in that case.
-pub fn same_desktop_as(window: windows_sys::Win32::Foundation::HWND, reference: windows_sys::Win32::Foundation::HWND) -> Option<bool> {
+///
+/// # Safety
+/// Both handles must be live top-level windows; stale or foreign handles answer `None` or a wrong desktop.
+pub unsafe fn same_desktop_as(window: windows_sys::Win32::Foundation::HWND, reference: windows_sys::Win32::Foundation::HWND) -> Option<bool> {
     let m = manager()?;
     unsafe {
         let a = desktop_id(&m, window)?;

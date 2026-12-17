@@ -13,8 +13,9 @@ pub struct Note {
     pub text: String,
 }
 
-/// How many the panel shows.
-pub const ROWS: usize = 3;
+/// How many the panel shows. The calendar flyout sizes its notification block from this (56 px a row),
+/// so raising it just makes the panel taller — every hit-test and button derives from the same constant.
+pub const ROWS: usize = 6;
 
 /// None: not read yet or Windows does not let us.
 pub static LIST: Mutex<Option<Vec<Note>>> = Mutex::new(None);

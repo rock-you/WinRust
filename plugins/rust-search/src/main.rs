@@ -572,9 +572,10 @@ impl WalkIndex {
     }
 }
 
-/// The walk itself: DFS over `{drive}:\\` with the shared stack. The top-level failure (no volume, no
-/// rights) is an error; a directory that vanishes mid-walk is just skipped.
-fn scan_dir_tree(drive: char, terms: &[String]) -> Result<String, String> {
+/// The walk itself: DFS over `{drive}:\\` with the shared stack, into the same `Index` the MFT scan
+/// fills. The top-level failure (no volume, no rights) is an error; a directory that vanishes mid-walk
+/// is just skipped.
+fn walk_index(drive: char) -> Result<Index, String> {
     let mut w = WalkIndex::new();
     let debug = std::env::var_os("RS_WALK_DEBUG").is_some();
     let mut stack: Vec<(String, usize)> = vec![(String::new(), 0)]; // (sub path, depth)
@@ -610,7 +611,7 @@ fn scan_dir_tree(drive: char, terms: &[String]) -> Result<String, String> {
                 if w.insert_entry(&sub, &name, attrs & FILE_ATTRIBUTE_DIRECTORY != 0).is_none() {
                     unsafe { FindClose(find) };
                     eprintln!("walk stopped at the {}-entry cap on {drive}:", WALK_MAX);
-                    return Ok(render(&w.idx, drive, terms));
+                    return Ok(w.idx);
                 }
                 if WalkIndex::descends(attrs) && depth < WALK_DEPTH {
                     let child = if sub.is_empty() { name.clone() } else { format!("{sub}\\{name}") };
@@ -623,7 +624,11 @@ fn scan_dir_tree(drive: char, terms: &[String]) -> Result<String, String> {
         }
         unsafe { FindClose(find) };
     }
-    Ok(render(&w.idx, drive, terms))
+    Ok(w.idx)
+}
+
+fn scan_dir_tree(drive: char, terms: &[String]) -> Result<String, String> {
+    Ok(render(&walk_index(drive)?, drive, terms))
 }
 
 /// Pipe security: only SYSTEM, Administrators and `allow` (a user SID) get access. None = Windows' default for a pipe
@@ -640,7 +645,85 @@ fn pipe_security(allow: Option<&str>) -> Result<Option<SECURITY_ATTRIBUTES>, Str
     Ok(Some(SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 }))
 }
 
+/// The serving variant for the filesystems the MFT cannot read (exFAT/FAT32, #159): the index comes from
+/// the bounded directory walk — no USN journal to follow, no snapshot to save — and is fully rebuilt
+/// every `RESCAN_EVERY`, since such a volume offers no change notifications. Everything else (the pipe,
+/// the query, the ranking) is the NTFS serve verbatim; the memory governor stays off, the walked index
+/// of a capped drive fits comfortably and a wake would mean a full re-walk anyway.
+const RESCAN_EVERY: Duration = Duration::from_secs(15 * 60);
+
+fn serve_walk(drive: char, allow: Option<String>) -> Result<(), String> {
+    let sa = pipe_security(allow.as_deref())?;
+    let t = Instant::now();
+    let idx = walk_index(drive)?;
+    eprintln!("walked {} entries in {:?}, serving {}", idx.len(), t.elapsed(), pipe_name(drive));
+    let idx = Arc::new(Mutex::new(Shared { idx, jid: 0, usn: 0, dirty: false, sleeping: false }));
+    LAST_QUERY_SECS.store(now_secs(), Relaxed);
+    let sh = idx.clone();
+    thread::spawn(move || loop {
+        thread::sleep(RESCAN_EVERY);
+        match walk_index(drive) {
+            Ok(fresh) => sh.lock().unwrap().idx = fresh,
+            Err(e) => eprintln!("rescan {drive}: {e}"),
+        }
+    });
+
+    let name: Vec<u16> = pipe_name(drive).encode_utf16().chain([0]).collect();
+    // the index names every file on the drive, other users' too: it is answered on this PC only, never over the network
+    let pipe = unsafe {
+        CreateNamedPipeW(name.as_ptr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 1 << 16, 1 << 16, 0, sa.as_ref().map_or(ptr::null(), |s| s as *const _))
+    };
+    if pipe == INVALID_HANDLE_VALUE {
+        return Err(format!("cannot create pipe (error {}); is a server already running?", unsafe { GetLastError() }));
+    }
+    loop {
+        let ok = unsafe { ConnectNamedPipe(pipe, ptr::null_mut()) };
+        if ok != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED {
+            // ManuallyDrop: the pipe handle is reused for the next client, so File must not close it
+            let mut f = ManuallyDrop::new(unsafe { File::from_raw_handle(pipe as _) });
+            let mut buf = [0u8; 4096];
+            if let Ok(n) = f.read(&mut buf) {
+                let raw_req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let req_trim = raw_req.trim();
+                let out = if let Some(dir_q) = req_trim.strip_prefix("DIR_ONLY ") {
+                    // the run box's folder completion: same answer, directories only
+                    let terms = split_terms(dir_q);
+                    if terms.is_empty() {
+                        String::new()
+                    } else {
+                        let g = idx.lock().unwrap();
+                        let (hits, _) = g.idx.candidates(&terms);
+                        let dirs: Vec<String> = hits
+                            .into_iter()
+                            .map(|(_, _, _, rec)| full_path(&g.idx, drive, rec))
+                            .filter(|p| std::path::Path::new(p).is_dir())
+                            .take(30)
+                            .collect();
+                        if dirs.is_empty() { String::new() } else { format!("{}\n", dirs.join("\n")) }
+                    }
+                } else {
+                    let terms = split_terms(req_trim);
+                    if terms.is_empty() {
+                        String::new()
+                    } else {
+                        render(&idx.lock().unwrap().idx, drive, &terms)
+                    }
+                };
+                let _ = f.write_all(out.as_bytes());
+                let _ = f.sync_all();
+            }
+        } else {
+            break;
+        }
+        unsafe { DisconnectNamedPipe(pipe) }; // the client's read_to_string ends at the disconnect
+    }
+    Ok(())
+}
+
 fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
+    if !is_ntfs(drive) {
+        return serve_walk(drive, allow);
+    }
     let sa = pipe_security(allow.as_deref())?;
     let h = open_volume(drive)?;
     let j = journal(h)?; // read the cursor BEFORE scanning so no change is missed
@@ -888,9 +971,15 @@ fn install() -> Result<(), String> {
     if !winrust_common::reg::valid_sid(&sid) {
         return Err(format!("cannot determine your SID from: {who}"));
     }
-    let drives = fixed_ntfs_drives();
+    // every fixed drive gets a server: NTFS ones through the MFT, the rest (exFAT/FAT32 externals) through
+    // the walk, which serve() picks per filesystem
+    let drives = {
+        let mut v = fixed_ntfs_drives();
+        v.extend(fixed_non_ntfs_drives());
+        v
+    };
     if drives.is_empty() {
-        return Err("no fixed NTFS drives found".into());
+        return Err("no fixed drives found".into());
     }
     let _ = ps(&format!("Get-ScheduledTask -TaskName '{TASK}*' -ErrorAction SilentlyContinue | Stop-ScheduledTask; Start-Sleep 1"));
     let dir = install_dir();

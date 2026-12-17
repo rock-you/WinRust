@@ -74,7 +74,23 @@ fn diag_selftest() -> i32 {
         _ => println!("gpu counters: none (VM or disabled)"),
     }
     let ok = types.iter().any(|t| t.name == "File") && !deep.security.integrity.is_empty();
-    if ok { 0 } else { 2 }
+    let pmv2 = dpi_awareness_is_permonitorv2();
+    println!("dpi awareness = {}", if pmv2 { "PerMonitorV2" } else { "not PerMonitorV2 (manifest not honored)" });
+    if ok && pmv2 {
+        0
+    } else {
+        2
+    }
+}
+
+/// The manifest's PerMonitorV2, as the process actually runs: the thread default is the process default
+/// (nothing in this process changes it), so comparing it against the PMV2 handle proves the system
+/// honored the manifest — which is the whole point of the flip.
+fn dpi_awareness_is_permonitorv2() -> bool {
+    use windows_sys::Win32::UI::HiDpi::{
+        AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetThreadDpiAwarenessContext,
+    };
+    unsafe { AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) != 0 }
 }
 
 /// Самопроверка ETW: сессия + трафик через localhost + чтение счётчиков своего процесса. Результат — в файл.
@@ -364,6 +380,15 @@ fn main() {
             WM_GETMINMAXINFO => unsafe {
                 let mmi = &mut *(l as *mut MINMAXINFO);
                 mmi.ptMinTrackSize = winapi::shared::windef::POINT { x: (860.0 * a.scale) as i32, y: (560.0 * a.scale) as i32 };
+                Some(0)
+            },
+            WM_DPICHANGED => unsafe {
+                // the window moved to a monitor with a different scale (PerMonitorV2 manifest): take the
+                // system-suggested size so the window keeps its physical size, and let WM_SIZE invalidate.
+                // The fonts and layout scale stay the startup monitor's until a rescale lands — the text
+                // stays crisp either way, which is what the manifest flip buys.
+                let r = &*(l as *const winapi::shared::windef::RECT);
+                SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
                 Some(0)
             },
             WM_SIZE => {

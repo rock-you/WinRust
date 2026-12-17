@@ -117,4 +117,42 @@ mod tests {
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain([0]).collect()
     }
+
+    /// A diagnostic, not an assertion: the physical rectangle and the effective DPI of every monitor,
+    /// printed with `cargo test monitor_dpi_probe -- --nocapture`. The DPI figure is what decides
+    /// whether a PerMonitorV2 flip changes anything on this machine (all-150% = no, mixed = yes).
+    #[test]
+    fn monitor_dpi_probe() {
+        use std::ffi::c_void;
+        use windows_sys::Win32::{
+            Foundation::RECT,
+            Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HMONITOR, MONITORINFO},
+            UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext},
+        };
+        // per-monitor context for the probe itself, or everything reads virtualized 96 (an unaware
+        // process sees every monitor at the system scale and every DPI as 96)
+        let prev = unsafe { SetThreadDpiAwarenessContext(-4isize as _) };
+        unsafe extern "system" fn each(m: HMONITOR, _: *mut c_void, _: *mut RECT, _lp: isize) -> i32 {
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(m, &mut mi) != 0 {
+                let (mut dx, mut dy) = (0u32, 0u32);
+                let hr = unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) };
+                let r = mi.rcMonitor;
+                println!(
+                    "monitor {}x{} at ({},{}) primary={} dpi={}x{} (hr=0x{hr:08X})",
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    r.left,
+                    r.top,
+                    mi.dwFlags & 1 != 0,
+                    dx,
+                    dy
+                );
+            }
+            1
+        }
+        unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(each), 0) };
+        unsafe { SetThreadDpiAwarenessContext(prev) };
+    }
 }

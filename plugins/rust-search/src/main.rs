@@ -3,7 +3,7 @@
 // With a server running, `rs <term>` answers in milliseconds; without one it scans the volume itself.
 // rs --install / --uninstall   (admin) run the server at every boot as a SYSTEM scheduled task.
 use std::{
-    collections::BinaryHeap,
+    collections::{BinaryHeap, HashMap},
     env,
     fs::{self, File},
     io::{self, BufWriter, Read, Write},
@@ -525,6 +525,107 @@ fn render(idx: &Index, drive: char, terms: &[String]) -> String {
     out
 }
 
+/// One-shot search over the drives the MFT cannot read (exFAT/FAT32 sticks, ROADMAP #159): a bounded
+/// `FindFirstFileW` walk feeds the same `Index` — synthetic record numbers, each child linked to its
+/// directory's record — so matching, ranking and rendering are exactly the NTFS ones. Reparse points are
+/// listed but never descended (a junction loop would burn the cap); the entry cap bounds a sick or huge
+/// volume, the depth cap bounds pathological nesting.
+const WALK_MAX: usize = 1_000_000;
+const WALK_DEPTH: usize = 48;
+
+struct WalkIndex {
+    idx: Index,
+    dirs: HashMap<String, u32>, // sub path (no drive, no trailing backslash) -> its record
+    next: u32,
+}
+
+impl WalkIndex {
+    fn new() -> Self {
+        Self { idx: Index::new(), dirs: HashMap::new(), next: 1 }
+    }
+
+    /// Inserts `name` under `parent_dir` ("" = the volume root); a directory keeps its record in the map
+    /// so later children link to it. None = the cap was reached: the caller stops feeding entries.
+    fn insert_entry(&mut self, parent_dir: &str, name: &str, is_dir: bool) -> Option<u32> {
+        let parent = if parent_dir.is_empty() { 0 } else { *self.dirs.get(parent_dir)? };
+        if self.next as usize >= WALK_MAX {
+            return None;
+        }
+        let rec = self.next;
+        self.next += 1;
+        self.idx.insert(rec as u64, parent as u64, name);
+        if is_dir {
+            let mut path = String::from(parent_dir);
+            if !path.is_empty() {
+                path.push('\\');
+            }
+            path.push_str(name);
+            self.dirs.insert(path, rec);
+        }
+        Some(rec)
+    }
+
+    /// A directory is walked into unless it is a reparse point: a mounted folder or a symlink to a
+    /// directory would loop the walk (its target is reachable through its real path anyway).
+    fn descends(attrs: u32) -> bool {
+        attrs & FILE_ATTRIBUTE_DIRECTORY != 0 && attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    }
+}
+
+/// The walk itself: DFS over `{drive}:\\` with the shared stack. The top-level failure (no volume, no
+/// rights) is an error; a directory that vanishes mid-walk is just skipped.
+fn scan_dir_tree(drive: char, terms: &[String]) -> Result<String, String> {
+    let mut w = WalkIndex::new();
+    let debug = std::env::var_os("RS_WALK_DEBUG").is_some();
+    let mut stack: Vec<(String, usize)> = vec![(String::new(), 0)]; // (sub path, depth)
+    while let Some((sub, depth)) = stack.pop() {
+        let pat: Vec<u16> = if sub.is_empty() {
+            format!("{drive}:\\*").encode_utf16().chain([0]).collect()
+        } else {
+            format!("{drive}:\\{sub}\\*").encode_utf16().chain([0]).collect()
+        };
+        let mut fd: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+        let find = unsafe { FindFirstFileW(pat.as_ptr(), &mut fd) };
+        if debug {
+            eprintln!("walk find {pat:?} -> handle_valid={}", find != INVALID_HANDLE_VALUE);
+        }
+        if find == INVALID_HANDLE_VALUE {
+            if stack.is_empty() && w.idx.len() == 0 {
+                // nothing found anywhere and even the root refused: that is a real error, not a race
+                return Err(format!("cannot walk {drive}: (error {}). Non-NTFS volumes are searched by walking; removable ones only with an explicit `-d {drive}:`.", unsafe { GetLastError() }));
+            }
+            continue;
+        }
+        loop {
+            // cFileName is NUL-terminated and the rest of the 260-slot array is undefined: take up to
+            // the first NUL (a lossy conversion of the whole array would carry the next field's memory
+            // into the name, and a NUL inside a directory name truncates the next find's pattern).
+            let end = fd.cFileName.iter().position(|&c| c == 0).unwrap_or(fd.cFileName.len());
+            let name = String::from_utf16_lossy(&fd.cFileName[..end]);
+            let attrs = fd.dwFileAttributes;
+            if debug {
+                eprintln!("walk {sub:?} -> {name:?} attrs={attrs:#x}");
+            }
+            if name != "." && name != ".." {
+                if w.insert_entry(&sub, &name, attrs & FILE_ATTRIBUTE_DIRECTORY != 0).is_none() {
+                    unsafe { FindClose(find) };
+                    eprintln!("walk stopped at the {}-entry cap on {drive}:", WALK_MAX);
+                    return Ok(render(&w.idx, drive, terms));
+                }
+                if WalkIndex::descends(attrs) && depth < WALK_DEPTH {
+                    let child = if sub.is_empty() { name.clone() } else { format!("{sub}\\{name}") };
+                    stack.push((child, depth + 1));
+                }
+            }
+            if unsafe { FindNextFileW(find, &mut fd) } == 0 {
+                break;
+            }
+        }
+        unsafe { FindClose(find) };
+    }
+    Ok(render(&w.idx, drive, terms))
+}
+
 /// Pipe security: only SYSTEM, Administrators and `allow` (a user SID) get access. None = Windows' default for a pipe
 /// (full control for SYSTEM, Administrators and the owner; others may read but cannot send a query).
 fn pipe_security(allow: Option<&str>) -> Result<Option<SECURITY_ATTRIBUTES>, String> {
@@ -903,15 +1004,32 @@ fn main() {
     if answered {
         return;
     }
-    // No service anywhere: scan the volume(s) ourselves (needs an admin shell).
-    for d in explicit.map_or_else(fixed_ntfs_drives, |d| vec![d]) {
+    // No service anywhere: scan the volume(s) ourselves. NTFS volumes are read through the MFT (needs an
+    // admin shell); any other filesystem is searched by walking the directory tree (#159) — an explicit
+    // `-d` reaches removable drives too, the implicit loop covers fixed non-NTFS ones.
+    let targets: Vec<char> = match explicit {
+        Some(d) => vec![d],
+        None => {
+            let mut v = fixed_ntfs_drives();
+            v.extend(fixed_non_ntfs_drives());
+            v
+        }
+    };
+    for d in targets {
         let t = Instant::now();
-        let idx = open_volume(d).and_then(scan).unwrap_or_else(|e| {
-            eprintln!("{e}");
-            std::process::exit(1);
-        });
-        eprintln!("no server running; indexed {} entries on {d}: in {:?}", idx.len(), t.elapsed());
-        print!("{}", render(&idx, d, &terms));
+        if is_ntfs(d) {
+            let idx = open_volume(d).and_then(scan).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                std::process::exit(1);
+            });
+            eprintln!("no server running; indexed {} entries on {d}: in {:?}", idx.len(), t.elapsed());
+            print!("{}", render(&idx, d, &terms));
+        } else {
+            match scan_dir_tree(d, &terms) {
+                Ok(out) => print!("{out}"),
+                Err(e) => eprintln!("{e}"),
+            }
+        }
     }
 }
 
@@ -959,6 +1077,43 @@ mod tests {
         assert_eq!((jid, usn, back.len(), back.garbage), (42, 1000, idx.len(), idx.garbage));
         assert_eq!(full_path(&back, 'C', 13), "C:\\Users\\Docs\\new name");
         assert_eq!(query(&back, 'C', &["report".into()]).1, 1); // record 7 stays deleted
+    }
+
+    #[test]
+    fn walk_entries_link_children_to_their_directories_and_match() {
+        let mut w = WalkIndex::new();
+        w.insert_entry("", "Users", true);
+        let docs = w.insert_entry("Users", "Docs", true).unwrap();
+        w.insert_entry("Users", "readme.txt", false);
+        w.insert_entry("Users\\Docs", "Report Final.TXT", false);
+        assert_eq!(w.idx.len(), 4);
+        assert_eq!(full_path(&w.idx, 'E', docs), "E:\\Users\\Docs");
+        let (paths, total) = query(&w.idx, 'E', &["report".into()]);
+        assert_eq!(paths, vec!["E:\\Users\\Docs\\Report Final.TXT".to_string()]);
+        assert_eq!(total, 1);
+        // the drive prefix comes from the render call, not from the walk
+        assert!(render(&w.idx, 'F', &["readme".into()]).starts_with("F:\\Users\\readme.txt\n"));
+    }
+
+    #[test]
+    fn the_walk_never_descends_a_reparse_point_and_honors_the_cap() {
+        assert!(WalkIndex::descends(FILE_ATTRIBUTE_DIRECTORY), "a plain directory is walked");
+        assert!(!WalkIndex::descends(FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT), "a junction is listed but not descended");
+        assert!(!WalkIndex::descends(FILE_ATTRIBUTE_NORMAL), "files are not descended");
+        assert!(!WalkIndex::descends(0), "no attributes means no descent");
+
+        let mut capped = WalkIndex::new();
+        capped.next = (WALK_MAX - 1) as u32;
+        assert_eq!(capped.insert_entry("", "last.txt", false).map(|r| r as usize), Some(WALK_MAX - 1));
+        assert_eq!(capped.insert_entry("", "one more.txt", false), None, "the cap stops feeding entries");
+    }
+
+    #[test]
+    fn the_system_drive_is_ntfs_and_the_filters_agree() {
+        assert!(is_ntfs('C'), "C: is NTFS on any normal Windows");
+        assert!(fs_of('C').is_some());
+        assert!(!fixed_non_ntfs_drives().contains(&'C'), "C: must not appear in the walk list");
+        assert!(!fixed_ntfs_drives().contains(&'Q'), "a missing drive letter is neither list");
     }
 
     #[test]

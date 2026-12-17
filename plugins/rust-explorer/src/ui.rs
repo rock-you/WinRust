@@ -196,7 +196,7 @@ pub unsafe fn restyle(h: HWND) {
     let brush = BRUSH.replace(0);
     if brush != 0 { DeleteObject(brush as HGDIOBJ); }
     let (a, b) = FONTS.replace((0, 0)); // keep old fonts alive until the controls switch to their replacements
-    let (list, edit) = ST.with_borrow(|s| (s.list, s.edit));
+    let (list, edit) = ST.with_borrow(|s| (s.p().list, s.edit));
     if list.is_null() { EnumChildWindows(h, Some(each), 0); } // Recycle Bin owns its controls
     else { style_browser_list(list, edit); }
     for f in [a, b].into_iter().filter(|&f| f != 0) {
@@ -296,7 +296,10 @@ fn items_text(k: usize) -> String {
 pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
     let cd = &*(lp as *const NMLVCUSTOMDRAW);
     let list = cd.nmcd.hdr.hwndFrom;
-    let (drives, thumbs) = ST.with(|c| c.try_borrow().map_or((false, true), |s| (this_pc(&s.dir) && !searching(), s.thumbs)));
+    let (drives, thumbs) = ST.with(|c| c.try_borrow().map_or((false, true), |s| {
+        let pane = s.pane_of(list).unwrap_or(s.focus);
+        (this_pc(&s.panes[pane].dir) && !searching(), s.thumbs)
+    }));
     if thumbs && !drives { return CDRF_DODEFAULT as isize; }
     let dc = cd.nmcd.hdc;
     let mut cr: RECT = std::mem::zeroed();
@@ -324,9 +327,11 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             let i = cd.nmcd.dwItemSpec;
             let row = ST.with(|c| {
                 let mut st = c.try_borrow_mut().ok()?;
-                let State { dir, rows, .. } = &mut *st;
+                let pane = st.pane_of(list).unwrap_or(st.focus);
+                let era = st.panes[pane].era;
+                let Pane { dir, rows, .. } = &mut st.panes[pane];
                 let r = rows.get_mut(i)?;
-                let ic = if r.hdr { r.icon } else { row_icon(r, dir) }; // own-icon files may resolve on the worker
+                let ic = if r.hdr { r.icon } else { row_icon(r, dir, pane, era) }; // own-icon files may resolve on the worker
                 Some((r.name.clone(), r.dir, r.time, r.size, ic, r.hdr))
             });
             let Some((name, is_dir, time, size, icon, hdr)) = row else { return CDRF_DODEFAULT as isize };
@@ -467,7 +472,7 @@ unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id:
                     it.pszText = buf.as_mut_ptr();
                     it.cchTextMax = 128;
                     SendMessageW(hdr, HDM_GETITEMW, i, &mut it as *mut _ as isize);
-                    let drives = ST.with(|s| s.try_borrow().is_ok_and(|s| this_pc(&s.dir))) && !searching();
+                    let drives = ST.with(|s| s.try_borrow().is_ok_and(|s| this_pc(&s.p().dir))) && !searching();
                     let sorted = !drives && SORT_COL.load(Relaxed) == i;
                     let arrow = if !sorted { "" } else if SORT_ASC.load(Relaxed) { "  \u{2191}" } else { "  \u{2193}" };
                     let f = font(13, if sorted { 600 } else { 400 }, ui_face()) as HFONT;
@@ -506,7 +511,7 @@ fn layout(cw: i32, n: usize) -> Layout {
     let search = rc(view.left - sc(4) - bs, by0, view.left - sc(4), by1);
     let reload = btn(3);
     // command buttons only while the address pill keeps a usable width
-    let drives = ST.with(|s| s.try_borrow().is_ok_and(|s| this_pc(&s.dir)));
+    let drives = ST.with(|s| s.try_borrow().is_ok_and(|s| this_pc(&s.p().dir)));
     let cmds: Vec<RECT> = if cw >= sc(900) && !drives { (4..9).map(btn).collect() } else { vec![] };
     let pill = rc(cmds.last().unwrap_or(&reload).right + sc(8), by0, search.left - sc(8), by1);
     Layout { tabs, close, plus, back: btn(0), fwd: btn(1), up: btn(2), reload, pill, search, view, more, cmds }
@@ -518,7 +523,7 @@ fn inside(r: &RECT, x: i32, y: i32) -> bool { x >= r.left && x < r.right && y >=
 pub unsafe fn tab_at(chrome: HWND, x: i32, y: i32) -> Option<usize> {
     let mut r: RECT = std::mem::zeroed();
     GetClientRect(chrome, &mut r);
-    let n = ST.with(|c| c.try_borrow().map_or(1, |s| s.tabs.len()));
+    let n = ST.with(|c| c.try_borrow().map_or(1, |s| s.p().tabs.len()));
     layout(r.right, n).tabs.iter().position(|t| inside(t, x, y))
 }
 
@@ -613,7 +618,7 @@ unsafe fn paint_chrome(hwnd: HWND) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut cr);
     // everything painting needs from the window state, copied out so nothing is borrowed while drawing
-    let snap = ST.with(|c| c.try_borrow().ok().map(|s| (s.tabs.iter().map(label).collect::<Vec<_>>(), s.active, s.hist.pos > 0, s.hist.pos + 1 < s.hist.v.len(), s.thumbs, s.edit, s.dir.clone())));
+    let snap = ST.with(|c| c.try_borrow().ok().map(|s| (s.p().tabs.iter().map(label).collect::<Vec<_>>(), s.p().active, s.p().hist.pos > 0, s.p().hist.pos + 1 < s.p().hist.v.len(), s.thumbs, s.edit, s.p().dir.clone())));
     let Some((labels, active, can_back, can_fwd, thumbs, edit, dir)) = snap else { EndPaint(hwnd, &ps); return };
     BUSY.set(false);
     let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
@@ -719,6 +724,17 @@ unsafe fn paint_chrome(hwnd: HWND) {
 }
 
 /// Item / selection counts and the sort order, along the bottom edge.
+/// The hairline between the two panes: the lists leave a DIV_W gap the parent paints over.
+pub unsafe fn paint_divider(h: HWND) {
+    if let Some(x) = divider_x() {
+        let mut cr: RECT = unsafe { std::mem::zeroed() };
+        unsafe { GetClientRect(h, &mut cr) };
+        let dc = unsafe { GetDC(h) };
+        fill(dc, rc(x, sc(CHROME_H), x + DIV_W, cr.bottom - sc(STATUS_H)), pal().line, 0);
+        unsafe { ReleaseDC(h, dc) };
+    }
+}
+
 pub unsafe fn paint_status(h: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let dc = BeginPaint(h, &mut ps);
@@ -735,13 +751,13 @@ pub unsafe fn paint_status(h: HWND) {
             // selected count and the total size of the selected files
             let (mut n, mut bytes, mut i) = (0usize, 0u64, -1isize);
             loop {
-                i = SendMessageW(s.list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
-                let Some(r) = usize::try_from(i).ok().and_then(|i| s.rows.get(i)) else { break };
+                i = SendMessageW(s.p().list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
+                let Some(r) = usize::try_from(i).ok().and_then(|i| s.p().rows.get(i)) else { break };
                 if r.hdr { continue; }
                 n += 1;
                 if !r.dir { bytes += r.size; }
             }
-            (s.positions.len(), n, bytes, this_pc(&s.dir) && !searching(), s.filter.clone(), s.all_rows.as_ref().map(|v| v.iter().filter(|r| !r.hdr).count())) // one position per file or folder, excluding date headers
+            (s.p().positions.len(), n, bytes, this_pc(&s.p().dir) && !searching(), s.p().filter.clone(), s.p().all_rows.as_ref().map(|v| v.iter().filter(|r| !r.hdr).count())) // one position per file or folder, excluding date headers
         })
     });
     if let Some((n, sel, bytes, drives, filter, total)) = snap {
@@ -797,7 +813,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
     let layout_now = || {
         let mut r: RECT = std::mem::zeroed();
         GetClientRect(h, &mut r);
-        layout(r.right, ST.with(|c| c.try_borrow().map_or(1, |s| s.tabs.len())))
+        layout(r.right, ST.with(|c| c.try_borrow().map_or(1, |s| s.p().tabs.len())))
     };
     match m {
         WM_PAINT => paint_chrome(h),
@@ -1113,18 +1129,86 @@ pub fn nav_dirty() {
     if !h.is_null() { unsafe { InvalidateRect(h, ptr::null(), 0) }; }
 }
 
-/// Chrome on top, the pane on the left (hidden when the window is narrow), the list takes the rest.
+/// Chrome on top, the nav pane on the left (hidden when the window is narrow), the list takes the rest.
+/// In dual-pane mode the rest is split by `split`, each pane at least `PANE_MIN` wide; a window too
+/// narrow for two falls back to one (the mode comes back when it widens, like the nav pane's 760).
 pub unsafe fn layout_children(cw: i32, ch: i32) {
-    let (chrome, list) = ST.with(|c| c.try_borrow().map_or((ptr::null_mut(), ptr::null_mut()), |s| (s.tab, s.list)));
+    let (chrome, list, list2, dual, split) = ST.with(|c| c.try_borrow().map_or((ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), false, 0), |s| {
+        let l2 = s.panes.get(1).map(|p| p.list).unwrap_or(ptr::null_mut());
+        (s.tab, s.p().list, l2, s.dual, s.split)
+    }));
     let nav = NAVWND.get() as HWND;
     let (top, status) = (sc(CHROME_H), sc(STATUS_H));
     let nw = if cw > sc(760) { sc(NAV_W) } else { 0 };
     let h = (ch - top - status).max(0);
     MoveWindow(chrome, 0, 0, cw, top, 1);
     MoveWindow(nav, 0, top, nw, h, 1);
-    MoveWindow(list, nw, top, cw - nw, h, 1);
+    let widths = split_widths(cw - nw, sc(PANE_MIN), split).filter(|_| dual);
+    match widths {
+        Some((lw, rw)) => {
+            MoveWindow(list, nw, top, lw, h, 1);
+            if !list2.is_null() { MoveWindow(list2, nw + lw + DIV_W, top, rw - DIV_W, h, 1); }
+        }
+        None => {
+            MoveWindow(list, nw, top, cw - nw, h, 1);
+            if !list2.is_null() { MoveWindow(list2, 0, 0, 0, 0, 1); }
+        }
+    }
     fit_columns(list);
+    if !list2.is_null() { fit_columns(list2); }
 }
+
+/// Width of the gap between the two panes (the parent paints the hairline there).
+pub const DIV_W: i32 = 2;
+/// The narrowest a pane may get in dual-pane mode, in DIP.
+pub const PANE_MIN: i32 = 280;
+
+/// The split of the list area: `(left, right)`, or `None` when it is too narrow for two panes.
+pub fn split_widths(avail: i32, min: i32, split: i32) -> Option<(i32, i32)> {
+    (avail >= 2 * min).then(|| {
+        let left = split.clamp(min, avail - min);
+        (left, avail - left)
+    })
+}
+
+/// Where the divider sits in client coordinates, when there is one: `(x, nav width, list height top)`.
+pub fn divider_x() -> Option<i32> {
+    ST.with_borrow(|s| {
+        if !s.dual { return None; }
+        let mut cr: RECT = unsafe { std::mem::zeroed() };
+        unsafe { GetClientRect(chrome_wnd(), &mut cr) };
+        let cw = cr.right;
+        let nw = if cw > sc(760) { sc(NAV_W) } else { 0 };
+        let (lw, _) = split_widths(cw - nw, sc(PANE_MIN), s.split)?;
+        Some(nw + lw)
+    })
+}
+
+fn chrome_wnd() -> HWND {
+    ST.with_borrow(|s| s.tab)
+}
+
+/// Repaints the chrome (tabs, toolbar, address pill) — the focused pane's tab strip and folder changed.
+pub unsafe fn chrome_dirty() {
+    let t = chrome_wnd();
+    if !t.is_null() { unsafe { InvalidateRect(t, ptr::null(), 0) }; }
+}
+
+/// Re-runs the child layout for the main window `h`.
+pub unsafe fn relayout(h: HWND) {
+    let mut cr: RECT = unsafe { std::mem::zeroed() };
+    unsafe { GetClientRect(h, &mut cr) };
+    layout_children(cr.right, cr.bottom);
+}
+
+/// The list area's width in client px (the window without its nav pane), for a default split.
+pub fn client_w() -> i32 {
+    let mut cr: RECT = unsafe { std::mem::zeroed() };
+    unsafe { GetClientRect(chrome_wnd(), &mut cr) };
+    cr.right
+}
+
+pub fn nav_w() -> i32 { sc(NAV_W) }
 
 /// The pane's scroll offset after moving by `by` px: never past the first or the last item.
 fn nav_clamp(cur: i32, by: i32, content: i32, view: i32) -> i32 {
@@ -1185,11 +1269,15 @@ unsafe fn paint_nav(hwnd: HWND) {
     SetBkMode(dc, TRANSPARENT as i32);
     let (f_txt, f_head, f_glyph, f_small) = (font(13, 400, ui_face()) as HFONT, font(12, 600, ui_face()) as HFONT, font(16, 400, winrust_common::style::icon_face()) as HFONT, font(11, 400, ui_face()) as HFONT);
     let of = SelectObject(dc, f_txt);
-    // where we are = the deepest item that contains the current folder
-    let cur = ST.with(|c| c.try_borrow().ok().map(|s| s.dir.to_string_lossy().to_lowercase())).unwrap_or_default();
+    // where we are = the deepest item that contains the current folder; the other pane's folder glows dimmer
+    let (cur, cur2) = ST.with(|c| c.try_borrow().ok().map(|s| {
+        let low = |p: &std::path::Path| p.to_string_lossy().to_lowercase();
+        (low(&s.p().dir), if s.dual { s.panes.get(1 - s.focus).map(|p| low(&p.dir)).unwrap_or_default() } else { String::new() })
+    })).unwrap_or_default();
     let hot = NAVHOT.get();
     NAV.with_borrow(|n| {
-        let here = n.iter().enumerate().filter(|(_, it)| !it.path.as_os_str().is_empty() && cur.starts_with(&it.path.to_string_lossy().to_lowercase())).max_by_key(|(_, it)| it.path.as_os_str().len()).map(|(i, _)| i);
+        let deepest = |q: &str| n.iter().enumerate().filter(|(_, it)| !it.path.as_os_str().is_empty() && q.starts_with(&it.path.to_string_lossy().to_lowercase())).max_by_key(|(_, it)| it.path.as_os_str().len()).map(|(i, _)| i);
+        let (here, here2) = (deepest(&cur), deepest(&cur2));
         let mut y = sc(8) - NAVSCROLL.get();
         for (i, it) in n.iter().enumerate() {
             if it.path.as_os_str().is_empty() {
@@ -1200,7 +1288,8 @@ unsafe fn paint_nav(hwnd: HWND) {
             }
             let hgt = nav_h(it);
             let r = rc(sc(8), y, cr.right - sc(8), y + hgt);
-            let (th, ta) = (hv(5000 + i as i32, hot == i as i32), hv(6000 + i as i32, here == Some(i)));
+            let other = here2 == Some(i) && here != Some(i); // the unfocused pane is here too: dimmer
+            let (th, ta) = (hv(5000 + i as i32, hot == i as i32), if other { hv(6000 + i as i32, true) * 0.45 } else { hv(6000 + i as i32, here == Some(i)) });
             let p = press_t(5000 + i as i32);
             if th.max(ta) > 0.01 || p > 0.0 { fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), pal().active, ta), pal().accent, 0.3 * p), sc(10)); }
             if ta > 0.01 { fill(dc, rc(r.left, y + sc(10), r.left + sc(3), y + hgt - sc(10)), mix(pal().active, pal().accent, ta), sc(3)); }
@@ -1342,5 +1431,17 @@ mod nav_tests {
         assert_eq!(h0, h1);
         assert_eq!(top0, 4);
         assert_eq!(top1 + h1, 396);
+    }
+
+    #[test]
+    fn the_panes_split_inside_their_minimum() {
+        use super::split_widths;
+        // fits: the split is clamped into [min, avail - min], the sides always add up
+        assert_eq!(split_widths(1000, 300, 500), Some((500, 500)));
+        assert_eq!(split_widths(1000, 300, 0), Some((300, 700))); // a wild drag cannot fold a pane away
+        assert_eq!(split_widths(1000, 300, 5000), Some((700, 300)));
+        // too narrow for two: one pane (None) — the mode waits for a wider window
+        assert_eq!(split_widths(599, 300, 500), None);
+        assert_eq!(split_widths(600, 300, 500), Some((300, 300)));
     }
 }

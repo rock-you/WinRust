@@ -339,7 +339,8 @@ impl Drop for RenderGuard { fn drop(&mut self) { RENDERING.set(false); } }
 unsafe fn refresh_layout(list: HWND, cw: i32, ch: i32) {
     let rows_snap: Vec<(String, i32)> = ST.with(|c| {
         let Ok(mut st) = c.try_borrow_mut() else { return vec![] };
-        let crate::State { dir, rows, .. } = &mut *st;
+        let pane = st.focus.min(st.panes.len().saturating_sub(1));
+        let crate::Pane { dir, rows, .. } = &mut st.panes[pane];
         rows.iter_mut().map(|r| { if r.icon < 0 && !r.hdr { r.icon = crate::icon_of(&dir.join(&r.name), r.dir); } (shown_name(&r.name, true), r.icon) }).collect()
     });
     let (scale, font_px) = (crate::desktop_scale() as i32, label_font_px());

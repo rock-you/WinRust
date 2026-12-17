@@ -91,7 +91,7 @@ unsafe fn ask(list: HWND) {
     if row < 0 || row == ROW.get() || off_marker().exists() || GetForegroundWindow() != GetAncestor(list, GA_ROOT) {
         return;
     }
-    let path = super::ST.with(|c| c.try_borrow().ok().and_then(|st| st.rows.get(row as usize).filter(|r| !r.hdr && !r.dir).map(|r| st.dir.join(&r.name))));
+    let path = super::ST.with(|c| c.try_borrow().ok().and_then(|st| st.p().rows.get(row as usize).filter(|r| !r.hdr && !r.dir).map(|r| st.p().dir.join(&r.name))));
     hide();
     let Some(path) = path.filter(|p| is_media(p)) else { return };
     ROW.set(row);

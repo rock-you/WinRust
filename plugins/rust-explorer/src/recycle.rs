@@ -128,13 +128,40 @@ pub fn bin_item(data: &Path) -> Option<(PathBuf, std::ffi::OsString)> {
     Some((info, Path::new(&orig).file_name()?.to_os_string()))
 }
 
-/// Restores a dropped item into `dir` under its old name (#282).
-// shortcut: a rename, so the same drive only; copy then delete if people need other drives
+/// Restores a dropped item into `dir` under its old name (#282). The same drive is a rename (instant);
+/// another drive copies the item over with its write times kept — Explorer's restores do — and lets it fall
+/// out of this drive's bin with its own record.
 pub fn restore_into(data: &Path, dir: &Path) -> io::Result<()> {
     let Some((info, name)) = bin_item(data) else { return Err(io::ErrorKind::InvalidInput.into()) };
-    fs::rename(data, free_name(&dir.join(name), |p| fs::symlink_metadata(p).is_ok()))?;
+    let to = free_name(&dir.join(name), |p| fs::symlink_metadata(p).is_ok());
+    if crate::jobs::same_volume(data, dir) {
+        fs::rename(data, &to)?;
+    } else {
+        copy_all(data, &to)?;
+        remove_all(data)?;
+    }
     let _ = fs::remove_file(info);
     Ok(())
+}
+
+/// Copies a bin item (file or tree) to another drive. Write times travel with the files (a directory's own
+/// time is set by its children and is not worth a Win32 date-stamp); links arrive as plain files.
+fn copy_all(src: &Path, dst: &Path) -> io::Result<()> {
+    let m = fs::symlink_metadata(src)?;
+    if m.is_dir() && !m.file_type().is_symlink() {
+        fs::create_dir(dst)?;
+        for e in fs::read_dir(src)? {
+            let e = e?;
+            copy_all(&e.path(), &dst.join(e.file_name()))?;
+        }
+        Ok(())
+    } else {
+        fs::copy(src, dst)?;
+        if let Ok(t) = m.modified() && let Ok(f) = fs::OpenOptions::new().write(true).open(dst) {
+            let _ = f.set_times(std::fs::FileTimes::new().set_modified(t));
+        }
+        Ok(())
+    }
 }
 
 /// Deletes an item for good.

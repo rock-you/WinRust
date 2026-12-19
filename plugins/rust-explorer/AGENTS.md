@@ -4,9 +4,10 @@ The file manager, Recycle Bin and desktop. `main.rs` holds types, shared state, 
 
 | File under `src/` | What |
 |---|---|
-| `main.rs` | types, shared state, the window procedure and its big arms, the async listing/sorting/navigation (the read runs on a worker and returns over `WM_DIR`), tabs (each remembers its selection and scroll), the desktop mode (`wall`, `sh`, `desk` inline), the parallel Shift+Delete executor, the command line. |
+| `main.rs` | types, shared state, the window procedure and its big arms, the async listing/sorting/navigation (the read runs on a worker and returns over `WM_DIR`; folder sizes walk with four workers and a write-time cache), tabs (each remembers its selection and scroll), the desktop mode (`wall`, `sh`, `desk` inline), the parallel Shift+Delete executor, the command line. |
 | `desk_alpha.rs` | the desktop's 32-bit per-pixel-alpha compositor (replaces the old colour-key window). |
 | `desk_icons.rs` | High-DPI desktop icon extraction (SHIL_LARGE / EXTRALARGE / JUMBO with GDI+ scaling) and translucent labels. |
+| `enum_dir.rs` | one-pass directory enumeration through FindFirstFileExW large fetch (name, size, write time, flags on the find handle — no stat per file), names cut at the first NUL. |
 | `erase_plan.rs` | the parallel permanent-delete plan: disjoint units (an item inside another selection is covered by the outer one), children before parents, at most eight workers that never share an ancestor chain. |
 | `extras.rs` | file extras: streaming SHA-256, multi-select batch rename, the "delete permanently?" confirm box of our own. |
 | `filters.rs` | the quick-filter / search syntax: `ext:`, `size:` (units, ranges, Everything's buckets), `dm:` (today, Nd, months, ranges, bounds), `file:`/`folder:`, whole-name globs, `!term` negation; the same query filters the folder, the subfolder walk and the service hits. |

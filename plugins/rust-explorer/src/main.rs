@@ -8,8 +8,9 @@
 // Clipboard is the system one (Ctrl+C/X/V interoperate with Explorer). Also: Alt+Left/Right back/forward, Alt+Up up,
 // Alt+Enter properties, F5 refresh, Ctrl+H hidden files, click a column header to sort, right click on empty space = folder menu,
 // middle click on a folder = open it in a new tab.
-// shortcuts: std::fs listing (not FindFirstFileEx large fetch, no MFT) — but it runs on a background thread now
-// (WM_DIR), so a big folder or a dead share cannot stall the window; icons are extension-based (exe/lnk/ico/url/scr
+// shortcuts: the listing is one FindFirstFileExW pass with the sizes riding on it (enum_dir, no MFT) and runs on a
+// background thread (WM_DIR), so a big folder or a dead share cannot stall the window; folder sizes walk with four
+// workers and a write-time cache; icons are extension-based (exe/lnk/ico/url/scr
 // per file); thumbnails have a disk cache (thumbs_cache) and skip what scrolled away; the search runs on a worker
 // (Esc cancels) and its quick-filter syntax (ext:, size:, dm:, globs, !term) lives in filters; Shift+Delete on
 // plain local paths erases in parallel (erase_plan) behind our own confirm box; a folder remembers its sort
@@ -28,6 +29,7 @@ use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, Invalida
 mod zipx; // our own ZIP engine (deflate, inflate, container)
 mod thumbs_cache; // list thumbnails on disk, keyed by path + size + write time
 mod erase_plan; // the parallel Shift+Delete plan: disjoint units, children before parents
+mod enum_dir; // one-pass directory enumeration (FindFirstFileExW large fetch): name, size, time, flags
 mod folderview; // per-folder sort memory with ancestor inheritance (Arke's folder memory)
 mod filters; // the quick-filter / search syntax: ext:, size:, dm:, globs, !negation, file:/folder:
 mod jobs; // our own copier, ZIP packer, ZIP/7z unpacker (background, progress in the status line)
@@ -1558,8 +1560,8 @@ fn label(dir: &PathBuf) -> String {
 }
 
 /// Rows of `dir`, folders first, sorted by `(col, asc)` — the folder's remembered order (`folderview`) or the
-/// global default. Desktop mode merges the public desktop (absolute names) and hides hidden files.
-/// None = `dir` itself is unreadable.
+/// global default. One FindFirstFileExW pass carries every row's data (`enum_dir`), no stat per file. Desktop
+/// mode merges the public desktop (absolute names) and hides hidden files. None = `dir` itself is unreadable.
 fn rows_of(dir: &PathBuf, col: usize, asc: bool) -> Option<Vec<Row>> {
     if this_pc(dir) { return Some(ui::drive_rows()); }
     if sh::is_portable(dir) {
@@ -1580,12 +1582,11 @@ fn rows_of(dir: &PathBuf, col: usize, asc: bool) -> Option<Vec<Row>> {
     // the desktop shows the Recycle Bin like Explorer's (#219): a row named by its shell address, opened by Explorer
     let mut rows = if desk() { vec![Row { name: BIN.into(), dir: false, size: 0, time: 0, id: 0, icon: -1, thumb: -2, hdr: false }] } else { vec![] };
     for (n, d) in dirs.iter().enumerate() {
-        let Ok(rd) = fs::read_dir(d) else { if n == 0 { return None } else { continue } };
-        for e in rd.flatten() {
-            let m = e.metadata().ok();
-            if (desk() || !SHOW_HIDDEN.load(Relaxed)) && m.as_ref().is_some_and(|m| m.file_attributes() & 2 != 0) { continue; } // FILE_ATTRIBUTE_HIDDEN
-            let name = if n == 0 { e.file_name().to_string_lossy().into_owned() } else { e.path().to_string_lossy().into_owned() };
-            rows.push(row(name, m.as_ref()));
+        let Some(es) = enum_dir::entries(d) else { if n == 0 { return None } else { continue } };
+        for e in es {
+            if (desk() || !SHOW_HIDDEN.load(Relaxed)) && e.hidden { continue; } // FILE_ATTRIBUTE_HIDDEN
+            let name = if n == 0 { e.name } else { d.join(&e.name).to_string_lossy().into_owned() };
+            rows.push(Row { name, dir: e.dir, size: e.size, time: e.time, id: 0, icon: -1, thumb: -2, hdr: false });
         }
     }
     sort_rows(&mut rows, col, asc);
@@ -1983,9 +1984,18 @@ fn search(h: HWND, q: &str) {
         let mut indexed = false; // some drive had a rust-search service
         let parsed = filters::Query::parse(&qq); // the service matched the words; the row filters apply here
         let today = today_ticks();
+        // every drive answers through its own service; asking them all at once (26 short threads, most fail
+        // the pipe open on the spot) makes the wait the slowest service instead of the sum of them all
+        let (txr, rxr) = std::sync::mpsc::channel::<(char, Option<String>)>();
         for d in 'A'..='Z' {
-            if SEARCH_SEQ.load(Relaxed) != seq { return; } // cancelled while a pipe was hanging
-            let Some(reply) = ask(d, &qq) else { continue };
+            let (txr, q) = (txr.clone(), qq.clone());
+            std::thread::spawn(move || { let _ = txr.send((d, ask(d, &q))); });
+        }
+        drop(txr);
+        let mut replies: Vec<(char, String)> = rxr.iter().filter_map(|(d, r)| r.map(|r| (d, r))).collect();
+        if SEARCH_SEQ.load(Relaxed) != seq { return; } // cancelled while the pipes were being read
+        replies.sort_by_key(|(d, _)| *d); // the drive order of the serial era
+        for (_, reply) in replies {
             indexed = true;
             for line in reply.lines() {
                 if line.starts_with("... ") { more = format!(", {}", line.trim_start_matches("... ")); continue; }
@@ -2160,40 +2170,79 @@ fn reset_thumbs(pane: usize) {
 }
 
 /// Bytes under `p`, not following junctions or symlinks (they point elsewhere, often back up the tree); stops when `stale`.
+/// One enumeration per directory, the sizes riding on it (`enum_dir`).
 fn tree_size(p: &std::path::Path, stale: &dyn Fn() -> bool) -> u64 {
-    const REPARSE: u32 = 0x400; // FILE_ATTRIBUTE_REPARSE_POINT
-    let Ok(rd) = fs::read_dir(p) else { return 0 };
+    let Some(es) = enum_dir::entries(p) else { return 0 };
     let mut n = 0;
-    for e in rd.flatten() {
+    for e in es {
         if stale() { return n; }
-        let Ok(m) = e.metadata() else { continue };
-        if m.file_attributes() & REPARSE != 0 { continue; }
-        n += if m.is_dir() { tree_size(&e.path(), stale) } else { m.len() };
+        if e.reparse { continue; }
+        n += if e.dir { tree_size(&p.join(&e.name), stale) } else { e.size };
     }
     n
 }
 
-/// Fills the Size column of the folders in `dir` in the background, one folder at a time; a new listing stops it.
-/// shortcut: walks with read_dir (no MFT, no cache); a drive root or spinning HDD is skipped so navigating folders
-/// does not saturate mechanical disks with recursive seeks.
+/// The folder-size cache: path → (write time, bytes). A folder's write time moves when something appears,
+/// vanishes or is renamed in it — the same cheap validity check Arke's tree keeps per child. A file that
+/// merely grew inside a kept subfolder is not noticed until something in the subfolder itself moves.
+static SIZES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (u64, u64)>>> = std::sync::OnceLock::new();
+
+/// A remembered size whose folder has not moved since, or none.
+fn size_cache_hit(p: &std::path::Path) -> Option<u64> {
+    let map = SIZES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let (t, n) = map.get(p)?;
+    if *t == enum_dir::write_time(p)? { Some(*n) } else { None }
+}
+
+/// Remembers a computed size against the folder's write time.
+fn size_cache_note(p: &std::path::Path, n: u64) {
+    if let Some(t) = enum_dir::write_time(p) {
+        SIZES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert(p.to_path_buf(), (t, n));
+    }
+}
+
+/// One folder's size for the Size column, posted back (`WM_DIRSIZE`).
+fn post_size(hw: usize, pane: usize, era: u32, id: u32, n: u64) {
+    let b = Box::into_raw(Box::new((pane, era, id, n)));
+    unsafe { if PostMessageW(hw as HWND, WM_DIRSIZE, b as usize, 0) == 0 { drop(Box::from_raw(b)); } }
+}
+
+/// Fills the Size column of the folders in `dir` in the background; a new listing stops it. Up to four
+/// walkers share one folder's children (Arke's WALKERS=4: on a 3.3M-file SSD four were the sweet spot), and
+/// each folder's size is cached against its write time, so revisiting an unchanged folder answers from
+/// memory. A drive root or spinning HDD is skipped so navigating folders does not saturate mechanical disks
+/// with recursive seeks.
 fn folder_sizes(h: HWND, dir: PathBuf, names: Vec<(u32, String)>) {
     if desk() || dir.parent().is_none() || names.is_empty() || jobs::seek_penalty(&dir) { return; }
+    const WALKERS: usize = 4;
     static DIRSIZE_TX: std::sync::OnceLock<std::sync::mpsc::Sender<(usize, u32, usize, PathBuf, Vec<(u32, String)>)>> = std::sync::OnceLock::new();
     let tx = DIRSIZE_TX.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<(usize, u32, usize, PathBuf, Vec<(u32, String)>)>();
         spawn_bg(move || {
             for (pane, era, hw, dir, names) in rx {
-                let stale = || era_of(pane) != era;
+                let stale = move || era_of(pane) != era; // Copy captures: every walker gets its own
                 if stale() { continue; }
+                // the cache answers the unchanged folders; the rest go to the walkers
+                let mut todo: std::collections::VecDeque<(u32, PathBuf)> = std::collections::VecDeque::new();
                 for (id, name) in names {
                     if stale() { break; }
-                    let n = tree_size(&dir.join(&name), &stale);
-                    if stale() { break; }
-                    let result = Box::into_raw(Box::new((pane, era, id, n)));
-                    if unsafe { PostMessageW(hw as HWND, WM_DIRSIZE, result as usize, 0) } == 0 {
-                        unsafe { drop(Box::from_raw(result)) };
-                        break;
+                    let p = dir.join(&name);
+                    match size_cache_hit(&p) {
+                        Some(n) => post_size(hw, pane, era, id, n),
+                        None => todo.push_back((id, p)),
                     }
+                }
+                if todo.is_empty() || stale() { continue; }
+                let q = std::sync::Arc::new(std::sync::Mutex::new(todo));
+                for _ in 0..WALKERS {
+                    let q = q.clone();
+                    spawn_bg(move || {
+                        while let Some((id, p)) = q.lock().map(|mut q| q.pop_front()).unwrap_or(None) {
+                            if stale() { break; } // the pane moved on: the rest of the queue is dead weight
+                            let n = tree_size(&p, &stale);
+                            if !stale() { post_size(hw, pane, era, id, n); size_cache_note(&p, n); }
+                        }
+                    });
                 }
             }
         });
@@ -4016,6 +4065,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     SetTimer(h, 11, 1500, None); // refresh_if_changed
                     MAIN_HW.store(h as isize, Relaxed);
                     spawn_bg(thumbs_worker);
+                    spawn_bg(thumbs_worker); // two decoders: one hung picture cannot stall the other's queue
                     spawn_bg(thumbs_cache::prune);
                 }
                 ST.with_borrow_mut(|st| { st.pm().list = list; st.pm().himl = himl0; st.tab = tab; st.edit = edit; st.pm().tabs = vec![Tab::new(PathBuf::new())]; });

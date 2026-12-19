@@ -37,6 +37,11 @@ pub fn set_notice(msg: String) {
     NOTICE.set(Some((msg, Instant::now())));
 }
 
+/// The notice has served its purpose (the folder listing arrived): wipe it even before its 6 s are up.
+pub fn clear_notice() {
+    NOTICE.with_borrow_mut(|n| *n = None);
+}
+
 pub fn notice() -> Option<String> {
     NOTICE.with_borrow_mut(|n| {
         if let Some((msg, at)) = n.as_ref() {
@@ -81,57 +86,7 @@ pub unsafe fn copy_text(hwnd: HWND, s: &str) -> bool {
 // ============================================================================
 // Current-folder instant quick-filter
 // ============================================================================
-
-fn glob_match(pat: &[char], text: &[char]) -> bool {
-    let (mut pi, mut ti) = (0usize, 0usize);
-    let (mut star_p, mut star_t) = (None, 0usize);
-    while ti < text.len() {
-        if pi < pat.len() && (pat[pi] == '?' || pat[pi] == text[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < pat.len() && pat[pi] == '*' {
-            star_p = Some(pi);
-            star_t = ti;
-            pi += 1;
-        } else if let Some(sp) = star_p {
-            pi = sp + 1;
-            star_t += 1;
-            ti = star_t;
-        } else {
-            return false;
-        }
-    }
-    while pi < pat.len() && pat[pi] == '*' {
-        pi += 1;
-    }
-    pi == pat.len()
-}
-
-/// Case-insensitive multi-term filter supporting `*`/`?` globs and `!term` negation.
-pub fn matches_filter(name: &str, query: &str) -> bool {
-    let q = query.trim();
-    if q.is_empty() {
-        return true;
-    }
-    let lower = name.to_lowercase();
-    let name_chars: Vec<char> = lower.chars().collect();
-    for raw in q.split_whitespace() {
-        let (neg, term) = match raw.strip_prefix('!') {
-            Some(rest) if !rest.is_empty() => (true, rest.to_lowercase()),
-            _ => (false, raw.to_lowercase()),
-        };
-        let hit = if term.contains('*') || term.contains('?') {
-            let pat: Vec<char> = term.chars().collect();
-            glob_match(&pat, &name_chars)
-        } else {
-            lower.contains(&term)
-        };
-        if neg == hit {
-            return false;
-        }
-    }
-    true
-}
+// The matching itself lives in `filters` (row-aware: ext:, size:, dm:, file:/folder:, globs, !negation).
 
 // ============================================================================
 // Streaming Windows CNG SHA-256 (bcrypt.dll, zero extra dependencies)
@@ -556,6 +511,104 @@ pub unsafe fn show_batch_rename(parent: HWND, paths: &[PathBuf]) -> usize {
     renamed
 }
 
+// ---------- the "delete permanently?" box of our own, for the parallel erase (the shell's box belongs to its single thread) ----------
+
+thread_local! {
+    static EHDLG: RefCell<Option<bool>> = const { RefCell::new(None) }; // answered: true = erase
+}
+const ID_ERASE_OK: usize = 1;
+
+unsafe extern "system" fn erase_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        match m {
+            WM_COMMAND => {
+                let ok = (wp & 0xFFFF) == ID_ERASE_OK;
+                EHDLG.with_borrow_mut(|s| *s = Some(ok));
+                DestroyWindow(h);
+                0
+            }
+            WM_CLOSE => {
+                EHDLG.with_borrow_mut(|s| *s = Some(false)); // the X and Esc mean no
+                DestroyWindow(h);
+                0
+            }
+            WM_KEYDOWN if wp == VK_ESCAPE as usize => {
+                EHDLG.with_borrow_mut(|s| *s = Some(false));
+                DestroyWindow(h);
+                0
+            }
+            _ => DefWindowProcW(h, m, wp, lp),
+        }
+    }
+}
+
+/// The modal confirm the parallel Shift+Delete shows instead of the shell's: `items` files and folders are
+/// about to go for good. Cancel is the default: Enter without reading must not delete anything.
+pub unsafe fn show_erase_confirm(parent: HWND, items: usize) -> bool {
+    unsafe {
+        let inst = GetModuleHandleW(null());
+        let cls = wide("WinRustEraseConfirm");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(erase_proc),
+            hInstance: inst,
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: (COLOR_BTNFACE + 1) as HBRUSH,
+            lpszClassName: cls.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        RegisterClassW(&wc);
+        let title = tf!("Удалить навсегда: {items} объект(ов)", "Delete {items} items permanently", ja: "{items} 件を完全に削除", pt: "Excluir {items} itens permanentemente", zh: "永久删除 {items} 项", es: "Eliminar {items} elementos permanentemente", de: "{items} Elemente endgültig löschen", fr: "Supprimer définitivement {items} éléments", tr: "{items} öğeyi kalıcı olarak sil", tw: "永久刪除 {items} 項");
+        let (w, h) = (430, 160);
+        let mut pr: RECT = std::mem::zeroed();
+        GetWindowRect(parent, &mut pr);
+        let x = pr.left + ((pr.right - pr.left - w) / 2).max(0);
+        let y = pr.top + ((pr.bottom - pr.top - h) / 2).max(0);
+        let hw = CreateWindowExW(
+            WS_EX_DLGMODALFRAME,
+            cls.as_ptr(),
+            wide(&title).as_ptr(),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            x, y, w, h,
+            parent, null_mut(), inst, null(),
+        );
+        if hw.is_null() {
+            return false;
+        }
+        let font = CreateFontW(-14, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, wide("Segoe UI").as_ptr());
+        let mk = |class: &str, text: &str, style: u32, x: i32, y: i32, cw: i32, ch: i32, id: i32| -> HWND {
+            let c = CreateWindowExW(0, wide(class).as_ptr(), wide(text).as_ptr(), WS_CHILD | WS_VISIBLE | style, x, y, cw, ch, hw, id as isize as HMENU, inst, null());
+            SendMessageW(c, WM_SETFONT, font as usize, 1);
+            c
+        };
+        mk(
+            "STATIC",
+            t!("Выбранное будет стёрто сразу: без корзины и без возможности вернуть.", "The selected items will be erased right away — they will not go to the Recycle Bin and cannot be restored.", ja: "選択した項目はすぐに削除され、ごみ箱には入らず、元に戻せません。", pt: "Os itens selecionados serão apagados imediatamente — sem passar pela Lixeira e sem restauração.", zh: "所选内容将被立即删除，不进回收站。此操作无法撤销。", es: "Los elementos seleccionados se borrarán de inmediato: no pasarán por la Papelera y no se podrán recuperar.", de: "Die Auswahl wird sofort gelöscht — ohne Papierkorb, ohne Wiederherstellen.", fr: "La sélection sera supprimée immédiatement — sans passer par la Corbeille, sans retour en arrière.", tr: "Seçilen öğeler hemen silinir — Geri Dönüşüm Kutusu'na gitmez, geri alınamaz.", tw: "所選內容將被立即刪除，不進資源回收筒。此操作無法復原。"),
+            0, 20, 24, w - 48, 44, 0,
+        );
+        // Cancel gets the focus (and the Enter), Delete is one Tab away
+        mk("BUTTON", t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消", es: "Cancelar", de: "Abbrechen", fr: "Annuler", tr: "İptal", tw: "取消"), WS_TABSTOP | 0x0001 /* BS_DEFPUSHBUTTON */, w - 230, h - 52, 100, 28, 2);
+        mk("BUTTON", t!("Удалить навсегда", "Delete permanently", ja: "完全に削除", pt: "Excluir permanentemente", zh: "永久删除", es: "Eliminar permanentemente", de: "Endgültig löschen", fr: "Supprimer définitivement", tr: "Kalıcı olarak sil", tw: "永久刪除"), WS_TABSTOP, w - 122, h - 52, 100, 28, ID_ERASE_OK as i32);
+
+        EHDLG.with_borrow_mut(|s| *s = None);
+        EnableWindow(parent, 0);
+        SetFocus(hw);
+        let mut msg: MSG = std::mem::zeroed();
+        while EHDLG.with_borrow(|s| s.is_none()) {
+            if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
+                break;
+            }
+            if IsDialogMessageW(hw, &msg) == 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        EnableWindow(parent, 1);
+        SetForegroundWindow(parent);
+        DeleteObject(font as _);
+        EHDLG.with_borrow(|s| s.unwrap_or(false))
+    }
+}
+
 /// Picks a non-colliding sibling path for duplicating `src` (`file - Copy.ext`, `file - Copy (2).ext`, ...).
 pub fn unique_copy_path(src: &Path) -> Option<PathBuf> {
     let dir = src.parent()?;
@@ -609,18 +662,6 @@ pub fn duplicate_items(paths: &[PathBuf]) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn quick_filter_supports_terms_globs_and_negation() {
-        assert!(matches_filter("main.rs", ""));
-        assert!(matches_filter("main.rs", "*.rs"));
-        assert!(matches_filter("Report_2026_Final.pdf", "report 2026"));
-        assert!(!matches_filter("Report_2026_Final.pdf", "report 2025"));
-        assert!(matches_filter("notes.txt", "notes !bak"));
-        assert!(!matches_filter("notes.bak.txt", "notes !bak"));
-        assert!(matches_filter("img01.png", "img??.png"));
-        assert!(!matches_filter("img100.png", "img??.png"));
-    }
 
     #[test]
     fn sha256_matches_standard_vectors() {

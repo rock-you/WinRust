@@ -376,6 +376,22 @@ fn extract_one(archive: &Path, out: &Path) -> Result<(), String> {
     extract_with(archive, out, &Progress::new(String::new()))
 }
 
+/// The selected entries of one archive (browsed like a folder) into a fresh folder next to it, with the same
+/// progress line and Esc-cancel as the whole-archive unpack. False = another job is already running.
+pub fn extract_selected(h: isize, archive: PathBuf, names: Vec<String>, out: PathBuf) -> bool {
+    let what = tf!("Распаковка {}", "Extracting {}", ja: "{} を展開中", pt: "Extraindo {}", zh: "正在解压 {}", es: "Extrayendo {}", de: "{} wird entpackt", fr: "Extraction de {}", tr: "{} çıkarılıyor", tw: "正在解壓縮 {}", archive.file_stem().unwrap_or_default().to_string_lossy());
+    spawn(h, what, move |p| {
+        match crate::zipx::extract_some_where(&archive, &names, &out,
+            |t| _ = p.total_bytes.fetch_add(t, Relaxed),
+            |n| { p.bytes.fetch_add(n, Relaxed); !p.cancelled() })
+        {
+            Ok(()) => Ok(()),
+            Err(_) if p.cancelled() => { let _ = fs::remove_dir_all(&out); Ok(()) } // the folder is the one just made for it
+            Err(e) => Err(e),
+        }
+    })
+}
+
 fn extract_with(archive: &Path, out: &Path, p: &Progress) -> Result<(), String> {
     let is7z = archive.extension().is_some_and(|e| e.eq_ignore_ascii_case("7z"));
     if is7z {

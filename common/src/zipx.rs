@@ -1223,6 +1223,12 @@ pub fn extract(archive: &Path, out: &Path, total: impl FnOnce(u64), step: impl F
 /// Only the entries under the given archive paths (files or folders, '/' separated): each lands in `out` under its own name,
 /// with the path above it cut off. Used to take a few things out of an archive that is browsed like a folder.
 pub fn extract_some(archive: &Path, names: &[String], out: &Path) -> Result<(), String> {
+    extract_some_where(archive, names, out, |_| {}, |_| true)
+}
+
+/// `extract_some` with the progress hooks of `extract`: `total` sees the uncompressed sum once, `step` sees
+/// each decoded block and returning false cancels (the error is "cancelled").
+pub fn extract_some_where(archive: &Path, names: &[String], out: &Path, total: impl FnOnce(u64), step: impl FnMut(u64) -> bool) -> Result<(), String> {
     let pick = |n: &str| {
         let n = n.replace('\\', "/");
         let n = n.trim_start_matches('/');
@@ -1232,7 +1238,7 @@ pub fn extract_some(archive: &Path, names: &[String], out: &Path) -> Result<(), 
             (n.trim_end_matches('/') == sel || n.starts_with(&format!("{sel}/"))).then(|| n[cut..].to_string())
         })
     };
-    extract_where(archive, out, pick, |_| {}, |_| true)
+    extract_where(archive, out, pick, total, step)
 }
 
 fn extract_where(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<String>, total: impl FnOnce(u64), mut step: impl FnMut(u64) -> bool) -> Result<(), String> {

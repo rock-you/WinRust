@@ -8,10 +8,12 @@
 // Clipboard is the system one (Ctrl+C/X/V interoperate with Explorer). Also: Alt+Left/Right back/forward, Alt+Up up,
 // Alt+Enter properties, F5 refresh, Ctrl+H hidden files, click a column header to sort, right click on empty space = folder menu,
 // middle click on a folder = open it in a new tab.
-// shortcuts: std::fs listing (not FindFirstFileEx large fetch), icons are extension-based (exe/lnk/ico/url/scr
-// per file) and synchronous (thumbnails: one background thread, 96px, no disk cache), internal copy/cut clipboard, silent rename errors,
-// search blocks the UI while it waits for the service (no async), the service pipe is admin-only so run as admin,
-// drops always land in the current folder (not on a folder row), tabs remember only the folder (no selection/scroll).
+// shortcuts: std::fs listing (not FindFirstFileEx large fetch, no MFT) — but it runs on a background thread now
+// (WM_DIR), so a big folder or a dead share cannot stall the window; icons are extension-based (exe/lnk/ico/url/scr
+// per file); thumbnails have a disk cache (thumbs_cache) and skip what scrolled away; the search runs on a worker
+// (Esc cancels) and its quick-filter syntax (ext:, size:, dm:, globs, !term) lives in filters; Shift+Delete on
+// plain local paths erases in parallel (erase_plan) behind our own confirm box; a folder remembers its sort
+// (folderview) and a tab its selection and scroll; a refused rename now reports in the status line.
 // upgrade: each of those one at a time; then register as the folder-open handler.
 // rust-explorer --desktop  - the desktop for rs-shell: borderless bottom-most color-keyed window with the Desktop folders
 //   (user + public) as big icons over the wallpaper it paints itself (without explorer nothing else does): reads the BMP
@@ -19,11 +21,15 @@
 //   shortcuts: wallpaper is loaded once (changing it needs a restart), icon labels are always white, no background menu /
 //   drag-to-position / auto-arrange, items from the public desktop can't be renamed.
 #![windows_subsystem = "windows"]
-use std::{cell::RefCell, env, fs, os::windows::fs::MetadataExt, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::Relaxed}};
+use std::{cell::RefCell, env, fs, os::windows::fs::MetadataExt, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicUsize, Ordering::Relaxed}};
 use winrust_common::{t, tf, THIS_PC, is_this_pc_address};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, InvalidateRect, ScreenToClient}, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::{GetCapture, GetKeyState, IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT}, Shell::*, WindowsAndMessaging::*}};
 
 mod zipx; // our own ZIP engine (deflate, inflate, container)
+mod thumbs_cache; // list thumbnails on disk, keyed by path + size + write time
+mod erase_plan; // the parallel Shift+Delete plan: disjoint units, children before parents
+mod folderview; // per-folder sort memory with ancestor inheritance (Arke's folder memory)
+mod filters; // the quick-filter / search syntax: ext:, size:, dm:, globs, !negation, file:/folder:
 mod jobs; // our own copier, ZIP packer, ZIP/7z unpacker (background, progress in the status line)
 mod shellwin; // registers the window as a shell window: "Show in folder" from other apps selects the file
 mod menu; // the folder's own menu, painted in our colours
@@ -185,7 +191,115 @@ fn desk_bottom() -> i32 {
 }
 const THUMB: i32 = 96;
 const WM_THUMB: u32 = WM_APP + 2; // worker -> UI: wp = Box<(pane, era, file ID, HBITMAP)>
-static TX: std::sync::OnceLock<std::sync::mpsc::Sender<(usize, u32, u32, PathBuf)>> = std::sync::OnceLock::new(); // (pane, era, file ID, path)
+
+// ---------- thumbnails: one background worker over a shared wanted set (Arke's loader model) ----------
+// The list asks only for visible rows (LVS_OWNERDATA), but scrolling fast still queues hundreds of rows
+// that are already gone. The wanted set is the visible range (+ a small margin, LVN_ODCACHEHINT); a job
+// popped after it left the range is dropped without decoding, and the disk cache answers the revisits.
+
+struct ThumbJob { pane: usize, era: u32, id: u32, path: PathBuf }
+type ThumbKey = (usize, u32, u32); // (pane, era, file ID)
+
+struct ThumbState { queue: Vec<(u64, ThumbJob)>, seq: u64, wanted: std::collections::HashSet<ThumbKey>, queued: std::collections::HashSet<ThumbKey>, in_flight: std::collections::HashSet<ThumbKey>, failed: std::collections::HashSet<ThumbKey> }
+
+impl ThumbState {
+    fn new() -> Self {
+        ThumbState { queue: Vec::new(), seq: 0, wanted: std::collections::HashSet::new(), queued: std::collections::HashSet::new(), in_flight: std::collections::HashSet::new(), failed: std::collections::HashSet::new() }
+    }
+    fn push(&mut self, job: ThumbJob) {
+        let key = (job.pane, job.era, job.id);
+        if self.in_flight.contains(&key) || self.queued.contains(&key) || self.failed.contains(&key) { return; }
+        self.seq += 1;
+        self.queued.insert(key);
+        self.queue.push((self.seq, job));
+    }
+    /// The oldest job that is still wanted: requests that scrolled away are dropped, never decoded.
+    fn pop(&mut self) -> Option<ThumbJob> {
+        loop {
+            let i = self.queue.iter().enumerate().min_by_key(|(_, (s, _))| *s)?.0;
+            let (_, job) = self.queue.swap_remove(i);
+            let key = (job.pane, job.era, job.id);
+            self.queued.remove(&key);
+            if !self.wanted.contains(&key) || self.in_flight.contains(&key) { continue; }
+            self.in_flight.insert(key);
+            return Some(job);
+        }
+    }
+    /// A decode finished (or gave up): the row is done until the folder changes.
+    fn done(&mut self, key: ThumbKey, ok: bool) {
+        self.in_flight.remove(&key);
+        self.wanted.remove(&key);
+        if !ok { self.failed.insert(key); } // a file with no thumbnail: not asked again until the folder reloads
+    }
+}
+
+static THUMB_M: std::sync::OnceLock<std::sync::Mutex<ThumbState>> = std::sync::OnceLock::new();
+static THUMB_CV: std::sync::Condvar = std::sync::Condvar::new();
+static MAIN_HW: AtomicIsize = AtomicIsize::new(0); // the window the workers post to
+
+/// The thumbnail queue, built once. Never panics on a poisoned lock: the queue survives a worker's panic.
+fn thumb_m() -> std::sync::MutexGuard<'static, ThumbState> {
+    THUMB_M.get_or_init(|| std::sync::Mutex::new(ThumbState::new())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn thumb_want(pane: usize, era: u32, id: u32, path: PathBuf) {
+    let mut q = thumb_m();
+    q.wanted.insert((pane, era, id));
+    q.push(ThumbJob { pane, era, id, path });
+    THUMB_CV.notify_all();
+}
+
+/// The list is about to paint rows `from..=to` (a scroll): wanted becomes exactly that range (+ a margin of
+/// 32 rows where the scroll lands next), and rows whose thumbnail is still pending are queued again.
+fn thumb_visible(pane: usize, era: u32, from: usize, to: usize) {
+    let jobs: Vec<ThumbJob> = ST.with_borrow(|st| {
+        let Some(p) = st.panes.get(pane) else { return vec![] };
+        let (a, b) = (from.saturating_sub(32), (to + 32).min(p.rows.len().saturating_sub(1)));
+        (a..=b).filter_map(|i| p.rows.get(i).filter(|r| !r.hdr && r.thumb < 0).map(|r| ThumbJob { pane, era, id: r.id, path: p.dir.join(&r.name) })).collect()
+    });
+    let keys: std::collections::HashSet<ThumbKey> = jobs.iter().map(|j| (j.pane, j.era, j.id)).collect();
+    let mut q = thumb_m();
+    q.wanted.retain(|k| !(k.0 == pane && k.1 == era) || keys.contains(k)); // scrolled away: no longer wanted
+    for j in jobs { q.push(j); }
+    THUMB_CV.notify_all();
+}
+
+/// The pane loaded another folder: its pending thumbnails are gone (each era's rows re-ask on paint).
+fn thumb_reset(pane: usize) {
+    let mut q = thumb_m();
+    q.wanted.retain(|k| k.0 != pane);
+    q.queued.retain(|k| k.0 != pane);
+    q.in_flight.retain(|k| k.0 != pane);
+    q.failed.retain(|k| k.0 != pane);
+}
+
+fn thumbs_worker() {
+    unsafe {
+        use windows_sys::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        let _ = CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as u32);
+    }
+    loop {
+        let job = {
+            let mut q = thumb_m();
+            loop {
+                match q.pop() {
+                    Some(j) => break j,
+                    None => {
+                        let (g, _) = THUMB_CV.wait_timeout(q, std::time::Duration::from_secs(30)).unwrap_or_else(|e| e.into_inner());
+                        q = g; // an idle worker just sleeps on; nothing runs when nothing is wanted
+                    }
+                }
+            }
+        };
+        let key = (job.pane, job.era, job.id);
+        let bmp = unsafe { sh::thumb_image(&job.path) };
+        if let Some(bmp) = bmp {
+            let b = Box::into_raw(Box::new((job.pane, job.era, job.id, bmp)));
+            unsafe { if PostMessageW(MAIN_HW.load(Relaxed) as HWND, WM_THUMB, b as usize, 0) == 0 { drop(Box::from_raw(b)); windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp as _); } }
+        }
+        thumb_m().done(key, bmp.is_some()); // a file with no thumbnail is not asked again until the folder reloads
+    }
+}
 const WM_GO: u32 = WM_APP + 1; // address bar: Enter (wp 13) / Esc (wp 27)
 static EDIT_OLD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static LABEL_OLD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0); // the rename box (only one exists at a time)
@@ -200,7 +314,7 @@ thread_local! { static BIN_SHOWN: std::cell::Cell<u8> = const { std::cell::Cell:
 /// The desktop's 2 s timer: the bin icon turns empty / full when its contents change, whoever emptied or filled it.
 fn follow_bin(list: HWND) {
     if !BIN_ASKING.swap(true, Relaxed) {
-        std::thread::spawn(|| {
+        spawn_bg(|| {
             use windows_sys::Win32::UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW};
             let mut q = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, i64Size: 0, i64NumItems: 0 };
             if unsafe { SHQueryRecycleBinW(ptr::null(), &mut q) } >= 0 { BIN_FULL.store(if q.i64NumItems > 0 { 2 } else { 1 }, Relaxed); }
@@ -232,13 +346,21 @@ impl Hist {
     fn forward(&mut self) -> Option<PathBuf> { if self.pos + 1 < self.v.len() { self.pos += 1; Some(self.v[self.pos].clone()) } else { None } }
 }
 
+/// One tab: the folder it shows plus what was selected and scrolled to in it, restored on return (Arke keeps
+/// tabs alive this way; a closed tab remembers its view until it is reopened or bumped out of the last 20).
+#[derive(Clone)]
+struct Tab { dir: PathBuf, sel: Vec<String>, top: i32 }
+impl Tab {
+    fn new(dir: PathBuf) -> Self { Tab { dir, sel: vec![], top: -1 } }
+}
+
 /// One half of the window: its list control and everything the listing needs. Dual-pane mode keeps two,
 /// single-pane mode one; every command acts on the focused pane (`State::p`).
-struct Pane { list: HWND, dir: PathBuf, rows: Vec<Row>, all_rows: Option<Vec<Row>>, filter: String, positions: Vec<u32>, tabs: Vec<PathBuf>, closed_tabs: Vec<PathBuf>, active: usize, hist: Hist, era: u32, changed_at: Option<std::time::SystemTime>, himl: isize }
+struct Pane { list: HWND, dir: PathBuf, rows: Vec<Row>, all_rows: Option<Vec<Row>>, filter: String, positions: Vec<u32>, tabs: Vec<Tab>, closed_tabs: Vec<Tab>, active: usize, hist: Hist, era: u32, changed_at: Option<std::time::SystemTime>, himl: isize, load_gen: u32 }
 
 impl Pane {
     fn new() -> Self {
-        Pane { list: 0 as _, dir: PathBuf::new(), rows: vec![], all_rows: None, filter: String::new(), positions: vec![], tabs: vec![], closed_tabs: vec![], active: 0, hist: Hist::default(), era: 0, changed_at: None, himl: 0 }
+        Pane { list: 0 as _, dir: PathBuf::new(), rows: vec![], all_rows: None, filter: String::new(), positions: vec![], tabs: vec![], closed_tabs: vec![], active: 0, hist: Hist::default(), era: 0, changed_at: None, himl: 0, load_gen: 0 }
     }
 
     /// File IDs survive a sort within one listing. Date headers have no ID and can come and go.
@@ -302,6 +424,24 @@ const TAB_MAGIC: usize = 0x5258_5441; // WM_COPYDATA's dwData for it
 const WM_JOB: u32 = WM_APP + 5; // jobs.rs worker finished: wp = Box<Option<String>> (the error, if any)
 const WM_HASH: u32 = WM_APP + 11; // extras::sha256_file worker -> UI: wp = Box<(String, Result<String, String>)>
 const WM_ICON: u32 = WM_APP + 12; // icon worker -> UI: wp = Box<(era, file ID, image-list index)>
+const WM_DIR: u32 = WM_APP + 13; // listing worker -> UI: wp = Box<DirResult> (+4 is ui::WM_UI, +6 shellwin::WM_SHELL_SELECT)
+const WM_SEARCH: u32 = WM_APP + 14; // search worker -> UI: wp = Box<SearchResult>
+
+/// What the listing worker brings back (`WM_DIR`): the rows of one pane's folder. `same` decides whether the
+/// install keeps the scroll (a reload) or resets it (a new folder); `seq` is dropped when the pane has asked
+/// for another folder since; `record` = this navigation belongs in the back / forward trail (the flag was up
+/// at request time: a back / forward step does not record itself again); `restore` = a tab being revisited:
+/// select these row names and land the scroll on `top` once the rows are in.
+struct DirResult { pane: usize, seq: u32, dir: PathBuf, same: bool, seen: Option<std::time::SystemTime>, rows: Result<Vec<Row>, String>, reselect: Vec<PathBuf>, record: bool, restore: Option<(Vec<String>, i32)> }
+
+/// Spawns a background thread at below-normal priority: never let background work compete with the UI for the CPU.
+fn spawn_bg(f: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(move || {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+        f();
+    });
+}
 
 fn row(name: String, m: Option<&fs::Metadata>) -> Row {
     Row { name, dir: m.is_some_and(|m| m.is_dir()), size: m.map_or(0, |m| m.len()), time: m.map_or(0, |m| m.last_write_time()), id: 0, icon: -1, thumb: -2, hdr: false }
@@ -430,6 +570,13 @@ fn bucket(time: u64) -> i32 {
         60..=364 => 6,
         _ => 7,
     }
+}
+
+/// The UTC ticks of this morning's local midnight: what `dm:today` means (`filters` pins its day terms with it).
+fn today_ticks() -> i64 {
+    bucket_refresh();
+    let (today, off) = BCTX.get();
+    today * DAY - off
 }
 
 /// A heading row ("Today", ...) before the first row of each date group. Its name starts with '?', which no file can have.
@@ -646,10 +793,12 @@ fn zip_menu(h: HWND, paths: &[PathBuf]) {
             Err(e) => warn(h, &e),
         },
         3 => {
-            // next to the archive, in a new folder named after it; no progress yet (shortcut: fire and forget)
+            // next to the archive, in a new folder named after it, with the job's progress line and Esc-cancel
             let (Some(parent), Some(stem)) = (arc.parent(), arc.file_stem()) else { return };
             let out = jobs::free_name(parent, &stem.to_string_lossy(), true);
-            std::thread::spawn(move || _ = zipx::extract_some(&arc, &names, &out));
+            if !jobs::extract_selected(h as isize, arc.clone(), names.clone(), out.clone()) {
+                std::thread::spawn(move || _ = zipx::extract_some(&arc, &names, &out)); // a job is running: quietly as before
+            }
         }
         _ => {}
     }
@@ -1036,6 +1185,10 @@ unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
     }
     if matches!(id, 13 | 14 | 20..=23 | 30 | 31) && !desk() {
         resort(ST.with_borrow(|st| st.p().list), SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
+        if matches!(id, 20..=23 | 30 | 31) && !ui::searching() && !this_pc(&dir) {
+            // the folder remembers its sort (Arke's folder memory); the date grouping of 13/14 is global
+            folderview::record(&folderview::file(), &dir, folderview::View { col: SORT_COL.load(Relaxed), asc: SORT_ASC.load(Relaxed) });
+        }
     } else if id != 0 {
         reload(h);
     }
@@ -1152,11 +1305,15 @@ fn give_to_open_window() -> bool {
 }
 
 /// Another app asked the shell to show `p` in a folder window (SHOpenFolderAndSelectItems): open its folder here, select it, come to front.
+/// A different folder is loaded in the background and the file reselected once its rows arrive; the same folder selects right away.
 fn shell_select(h: isize, p: PathBuf) {
     let h = h as HWND;
     let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else { return };
-    if !cur_dir().as_os_str().eq_ignore_ascii_case(dir.as_os_str()) { load(h, dir.to_path_buf()); }
-    select_row(&name.to_string_lossy());
+    if !cur_dir().as_os_str().eq_ignore_ascii_case(dir.as_os_str()) {
+        load_pane_impl(h, ST.with_borrow(|st| st.focus), dir.to_path_buf(), vec![p.clone()], None);
+    } else {
+        select_row(&name.to_string_lossy());
+    }
     unsafe {
         if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); }
         SetForegroundWindow(h);
@@ -1244,7 +1401,7 @@ static ICON_TX: std::sync::OnceLock<std::sync::mpsc::Sender<(usize, u32, u32, Pa
 
 fn start_icons(main: isize) -> std::sync::mpsc::Sender<(usize, u32, u32, PathBuf, bool)> {
     let (tx, rx) = std::sync::mpsc::channel::<(usize, u32, u32, PathBuf, bool)>();
-    std::thread::spawn(move || unsafe {
+    spawn_bg(move || unsafe {
         use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
         let _ = CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as u32); // a .lnk's icon may resolve through shell COM
         for (pane, era, id, path, dir) in rx {
@@ -1312,8 +1469,8 @@ fn write_active_tabs() {
         let act = st.p().dir.is_dir().then(|| st.p().dir.to_string_lossy().into_owned()).unwrap_or_default();
         let mut seen = Vec::new();
         for t in &st.p().tabs {
-            if t.is_dir() {
-                let s = t.to_string_lossy().into_owned();
+            if t.dir.is_dir() {
+                let s = t.dir.to_string_lossy().into_owned();
                 if !seen.contains(&s) {
                     seen.push(s);
                 }
@@ -1400,19 +1557,20 @@ fn label(dir: &PathBuf) -> String {
     dir.file_name().map_or_else(|| dir.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
 }
 
-/// Rows of `dir`, folders first. Desktop mode merges the public desktop (absolute names) and hides hidden files.
+/// Rows of `dir`, folders first, sorted by `(col, asc)` — the folder's remembered order (`folderview`) or the
+/// global default. Desktop mode merges the public desktop (absolute names) and hides hidden files.
 /// None = `dir` itself is unreadable.
-fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
+fn rows_of(dir: &PathBuf, col: usize, asc: bool) -> Option<Vec<Row>> {
     if this_pc(dir) { return Some(ui::drive_rows()); }
     if sh::is_portable(dir) {
         let mut rows: Vec<Row> = sh::portable_rows(dir)?.into_iter().map(|(name, folder)| Row { name, dir: folder, size: 0, time: 0, id: 0, icon: -1, thumb: -2, hdr: false }).collect();
-        sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
+        sort_rows(&mut rows, col, asc);
         return Some(rows);
     }
     if !desk() {
         if let Some((arc, inner)) = zipx::split_zip(dir) { // inside a .zip: its entries are the rows
             let mut rows: Vec<Row> = zipx::list_dir(&arc, &inner).ok()?.into_iter().map(|i| Row { name: i.name, dir: i.dir, size: i.size, time: zipx::dos_to_filetime(i.time), id: 0, icon: -1, thumb: -2, hdr: false }).collect();
-            sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
+            sort_rows(&mut rows, col, asc);
             add_headers(&mut rows);
             return Some(rows);
         }
@@ -1430,7 +1588,7 @@ fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
             rows.push(row(name, m.as_ref()));
         }
     }
-    sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
+    sort_rows(&mut rows, col, asc);
     add_headers(&mut rows);
     Some(rows)
 }
@@ -1459,7 +1617,7 @@ fn start_sha256(h: HWND, path: PathBuf) {
     extras::set_notice(tf!("Вычисление SHA-256: {}…", "Computing SHA-256: {}…", ja: "SHA-256 を計算中: {}…", pt: "Calculando SHA-256: {}…", zh: "正在计算 SHA-256：{}…", name));
     unsafe { ui::status_dirty(h) };
     let hw = h as isize;
-    std::thread::spawn(move || {
+    spawn_bg(move || {
         let res = extras::sha256_file(&path);
         unsafe { PostMessageW(hw as HWND, WM_HASH, Box::into_raw(Box::new((name, res))) as usize, 0) };
     });
@@ -1497,35 +1655,99 @@ unsafe fn refresh_if_changed(h: HWND) {
             || put(list, LVM_GETEDITCONTROL, 0, 0) != 0
     };
     if busy { return; }
-    reload(h);
-    let again: Vec<usize> = ST.with_borrow(|st| st.p().rows.iter().enumerate().filter(|(_, r)| !r.hdr && paths.contains(&st.p().dir.join(&r.name))).map(|(i, _)| i).collect());
-    for i in again {
-        let mut item: LVITEMW = unsafe { std::mem::zeroed() };
-        (item.stateMask, item.state) = (LVIS_SELECTED, LVIS_SELECTED);
-        put(list, LVM_SETITEMSTATE, i, &item as *const _ as isize);
-    }
+    load_pane_impl(h, ST.with_borrow(|st| st.focus), dir, paths, None); // the reselection rides along in the job
 }
 
 fn load(h: HWND, dir: PathBuf) { load_pane(h, ST.with_borrow(|st| st.focus), dir) }
 
-/// Loads `dir` into pane `pane` and its virtual list. The focused pane also drives the chrome:
-/// window title, address bar, tab bar. Never call with ST borrowed: the list sends GETDISPINFO back.
-fn load_pane(h: HWND, pane: usize, dir: PathBuf) {
-    let seen = changed_at(&dir); // taken before reading, so a change in between is not missed
-    let Some(rows) = rows_of(&dir) else { return };
+fn load_pane(h: HWND, pane: usize, dir: PathBuf) { load_pane_impl(h, pane, dir, vec![], None) }
+
+/// Loads with a tab's remembered view: the selection comes back and the scroll lands where it was.
+fn load_tab(h: HWND, dir: PathBuf, restore: Option<(Vec<String>, i32)>) {
+    load_pane_impl(h, ST.with_borrow(|st| st.focus), dir, vec![], restore)
+}
+
+/// Remembers what pane `pane`'s current tab shows: the selected row names and the top row, so coming back
+/// (a tab switch or a reopen) can put them back. Cheap: no repaint, just list queries.
+fn remember_tab(pane: usize) {
+    let (list, active) = ST.with_borrow(|st| (st.panes[pane].list, st.panes[pane].active));
+    let mut sel = vec![];
+    let mut k = -1isize;
+    loop {
+        k = put(list, LVM_GETNEXTITEM, k as usize, LVNI_SELECTED as isize);
+        if k < 0 { break; }
+        let n = ST.with_borrow(|st| st.panes[pane].rows.get(k as usize).filter(|r| !r.hdr).map(|r| r.name.clone()));
+        if let Some(n) = n { sel.push(n); }
+    }
+    let top = put(list, LVM_GETTOPINDEX, 0, 0) as i32;
+    ST.with_borrow_mut(|st| if let Some(t) = st.panes[pane].tabs.get_mut(active) { t.sel = sel; t.top = top; });
+}
+
+/// Asks for `dir` to be loaded into pane `pane`, `reselect` = full paths to select again once the fresh rows arrive.
+/// The listing runs on a background thread (`WM_DIR` brings it back): a folder of 100k entries or a dead share cannot
+/// stall the window — the rows on screen stay until the fresh ones arrive, and the status line says what is happening.
+/// This PC is resolved right here: its rows come from a cached inventory (a handful of calls, no disk walk), and that
+/// inventory lives on the UI thread. Never call with ST borrowed: the list sends GETDISPINFO back.
+fn load_pane_impl(h: HWND, pane: usize, dir: PathBuf, reselect: Vec<PathBuf>, restore: Option<(Vec<String>, i32)>) {
+    let (same, seq, focused, record) = ST.with_borrow_mut(|st| {
+        let p = &mut st.panes[pane];
+        p.load_gen += 1;
+        (p.dir == dir, p.load_gen, pane == st.focus, !NAV.load(Relaxed))
+    });
+    // the folder's own sort, or the nearest remembered ancestor, or the global sort.txt default
+    let (col, asc) = folderview::for_dir(&dir).map_or((SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed)), |v| (v.col, v.asc));
+    if this_pc(&dir) {
+        let seen = changed_at(&dir);
+        let rows = rows_of(&dir, col, asc).ok_or_else(|| dir.to_string_lossy().into_owned());
+        dir_ready(h, DirResult { pane, seq, dir, same, seen, rows, reselect, record, restore });
+        return;
+    }
+    if focused && !desk() {
+        unsafe { SetWindowTextW(h, w(&address_text(&dir)).as_ptr()) }; // where we are going, before the rows are in
+        let edit = ST.with_borrow(|st| st.edit);
+        unsafe { SetWindowTextW(edit, w(&address_text(&dir)).as_ptr()) };
+    }
+    if !desk() {
+        extras::set_notice(tf!("Чтение {}…", "Reading {}…", ja: "{} を読み込み中…", pt: "Lendo {}…", zh: "正在读取 {}…", es: "Leyendo {}…", de: "{} wird gelesen…", fr: "Lecture de {}…", tr: "{} okunuyor…", tw: "正在讀取 {}…", ko: "{} 읽는 중…", dir.to_string_lossy()));
+        unsafe { ui::status_dirty(h) };
+    }
+    let hw = h as isize;
+    spawn_bg(move || {
+        use windows_sys::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        unsafe { let _ = CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as u32); } // a phone's rows resolve through shell COM
+        let seen = changed_at(&dir); // taken before reading, so a change in between is not missed
+        let rows = rows_of(&dir, col, asc).ok_or_else(|| dir.to_string_lossy().into_owned());
+        let b = Box::into_raw(Box::new(DirResult { pane, seq, dir, same, seen, rows, reselect, record, restore }));
+        unsafe { if PostMessageW(hw as HWND, WM_DIR, b as usize, 0) == 0 { drop(Box::from_raw(b)); } }
+    });
+}
+
+/// Installs the rows the listing worker brought back (`WM_DIR`). The focused pane drives the chrome: window title,
+/// address bar, tab bar. Never call with ST borrowed: the list sends GETDISPINFO back.
+fn dir_ready(h: HWND, r: DirResult) {
+    let DirResult { pane, seq, dir, same, seen, rows, reselect, record, restore } = r;
+    if !ST.with_borrow(|st| st.panes.get(pane).is_some_and(|p| p.load_gen == seq)) { return; } // the pane has asked for another folder since
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(d) => {
+            ST.with_borrow_mut(|st| st.panes[pane].changed_at = seen); // the poll timer does not retry the same broken state
+            load_failed(h, pane, PathBuf::from(d));
+            return;
+        }
+    };
     let focused = ST.with_borrow(|st| pane == st.focus);
-    if focused && !desk() { unsafe { SetWindowTextW(h, w(&address_text(&dir)).as_ptr()) }; }
-    let same = ST.with_borrow(|st| st.panes[pane].dir == dir); // a reload keeps the scroll (#281)
     let (list, tab, edit, active, n) = ST.with_borrow_mut(|st| {
         let (tab, edit) = (st.tab, st.edit);
         let p = &mut st.panes[pane];
-        if let Some(t) = p.tabs.get_mut(p.active) { *t = dir.clone(); }
+        if let Some(t) = p.tabs.get_mut(p.active) {
+            if t.dir != dir { *t = Tab::new(dir.clone()); } else { t.dir = dir.clone(); } // a new folder wipes the tab's remembered view
+        }
         p.dir = dir.clone();
         p.all_rows = None;
         p.filter.clear();
         p.changed_at = seen;
         p.set_rows(rows);
-        if !NAV.load(Relaxed) { p.hist.visit(dir.clone()); }
+        if record { p.hist.visit(dir.clone()); }
         (p.list, tab, edit, p.active, p.rows.len())
     });
     if focused {
@@ -1546,8 +1768,49 @@ fn load_pane(h: HWND, pane: usize, dir: PathBuf) {
         put(list, LVM_DELETEALLITEMS, 0, 0);
         if desk() { desk::fill(list, n); } else { put(list, LVM_SETITEMCOUNT, n, 0); }
     }
+    if !reselect.is_empty() {
+        let again: Vec<usize> = ST.with_borrow(|st| st.panes[pane].rows.iter().enumerate().filter(|(_, r)| !r.hdr && reselect.contains(&st.panes[pane].dir.join(&r.name))).map(|(i, _)| i).collect());
+        for (k, i) in again.iter().enumerate() {
+            let mut item: LVITEMW = unsafe { std::mem::zeroed() };
+            (item.stateMask, item.state) = (LVIS_SELECTED, LVIS_SELECTED);
+            put(list, LVM_SETITEMSTATE, *i, &item as *const _ as isize);
+            if k == 0 { put(list, LVM_ENSUREVISIBLE, *i, 0); } // "show in folder" wants the file on screen
+        }
+    }
+    if let Some((sel, top)) = restore {
+        let mut first = -1isize;
+        for want in &sel {
+            let at: Vec<usize> = ST.with_borrow(|st| st.panes[pane].rows.iter().enumerate().filter(|(_, r)| !r.hdr && r.name.eq_ignore_ascii_case(want)).map(|(i, _)| i).collect());
+            for i in at {
+                let mut item: LVITEMW = unsafe { std::mem::zeroed() };
+                (item.stateMask, item.state) = (LVIS_SELECTED, LVIS_SELECTED);
+                put(list, LVM_SETITEMSTATE, i, &item as *const _ as isize);
+                if first < 0 { first = i as isize; }
+            }
+        }
+        if top > 0 && n > 0 {
+            put(list, LVM_ENSUREVISIBLE, (top as usize).min(n - 1), 0); // the scroll lands where it was
+        } else if first >= 0 {
+            put(list, LVM_ENSUREVISIBLE, first as usize, 0);
+        }
+    }
     if !this_pc(&dir) {
         folder_sizes(h, dir, ST.with_borrow(|st| st.panes[pane].rows.iter().filter(|r| r.dir && !r.hdr).map(|r| (r.id, r.name.clone())).collect()));
+    }
+    extras::clear_notice();
+    unsafe { ui::status_dirty(h) };
+}
+
+/// The folder could not be read (gone, denied, a share that never answered): the rows on screen stay (the ones the
+/// window really shows), the status line says what happened and the chrome goes back to the folder that is shown.
+fn load_failed(h: HWND, pane: usize, dir: PathBuf) {
+    let (focused, old) = ST.with_borrow(|st| (pane == st.focus, st.panes[pane].dir.clone()));
+    extras::set_notice(tf!("Не удалось открыть {}", "Could not open {}", ja: "{} を開けませんでした", pt: "Não foi possível abrir {}", zh: "无法打开 {}", es: "No se pudo abrir {}", de: "„{}“ ließ sich nicht öffnen", fr: "Impossible d’ouvrir {}", tr: "{} açılamadı", tw: "無法開啟 {}", ko: "{} 을(를) 열 수 없습니다", dir.to_string_lossy()));
+    unsafe { ui::status_dirty(h); SetTimer(h, 12, 6200, None); }
+    if focused && !desk() {
+        unsafe { SetWindowTextW(h, w(&address_text(&old)).as_ptr()) };
+        let edit = ST.with_borrow(|st| st.edit);
+        unsafe { SetWindowTextW(edit, w(&address_text(&old)).as_ptr()) };
     }
 }
 
@@ -1609,7 +1872,7 @@ fn dual_on(h: HWND) {
         let mut p = Pane::new();
         p.list = list2;
         p.himl = himl2;
-        p.tabs = vec![dir];
+        p.tabs = vec![Tab::new(dir)];
         st.panes.push(p);
     });
     load_pane(h, 1, cur_dir());
@@ -1699,43 +1962,151 @@ fn ask(d: char, q: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&out).into_owned())
 }
 
-/// Fills the list with search hits from every drive's service. Rows hold absolute paths, so joining them
-/// onto the current dir still yields the right file. Blocks the UI for the duration of the query (fast).
-/// Never call with ST borrowed.
+/// The search generation: a new query or Esc bumps it, and a worker's stale answer is dropped (by the worker
+/// itself on the way out, by the window proc on arrival).
+static SEARCH_SEQ: AtomicU32 = AtomicU32::new(0);
+
+/// What the search worker brings back (`WM_SEARCH`): the hits of one query.
+struct SearchResult { q: String, seq: u32, indexed: bool, rows: Vec<Row>, more: String }
+
+/// Fills the list with search hits from every drive's service; without services, a walk of the current folder and
+/// below. The query runs on a background thread: a slow pipe server and the per-hit metadata reads cannot stall the
+/// window, and Esc (or a new query) bumps the generation so a hanging answer is dropped. Rows hold absolute paths,
+/// so joining them onto the current dir still yields the right file. Never call with ST borrowed.
 fn search(h: HWND, q: &str) {
-    let mut rows = vec![];
-    let mut more = String::new();
-    let mut indexed = false; // some drive had a rust-search service
-    for d in 'A'..='Z' {
-        let Some(reply) = ask(d, q) else { continue };
-        indexed = true;
-        for line in reply.lines() {
-            if line.starts_with("... ") { more = format!(", {}", line.trim_start_matches("... ")); continue; }
-            let m = fs::metadata(line).ok();
-            rows.push(row(line.to_string(), m.as_ref()));
+    let seq = SEARCH_SEQ.fetch_add(1, Relaxed) + 1;
+    let (dir, hw) = (cur_dir(), h as isize);
+    let qq = q.to_string();
+    spawn_bg(move || {
+        let mut rows = vec![];
+        let mut more = String::new();
+        let mut indexed = false; // some drive had a rust-search service
+        let parsed = filters::Query::parse(&qq); // the service matched the words; the row filters apply here
+        let today = today_ticks();
+        for d in 'A'..='Z' {
+            if SEARCH_SEQ.load(Relaxed) != seq { return; } // cancelled while a pipe was hanging
+            let Some(reply) = ask(d, &qq) else { continue };
+            indexed = true;
+            for line in reply.lines() {
+                if line.starts_with("... ") { more = format!(", {}", line.trim_start_matches("... ")); continue; }
+                let m = fs::metadata(line).ok();
+                let r = row(line.to_string(), m.as_ref());
+                let fname = Path::new(line).file_name().and_then(|n| n.to_str()).unwrap_or(line);
+                if parsed.matches(today, fname, r.size, r.time, r.dir, true) { rows.push(r); }
+            }
         }
-    }
-    if !indexed {
-        // no rust-search installed: look through the current folder and below instead
-        let (local, cut, flipped) = local_search(&cur_dir(), q);
-        if flipped { more = tf!(" для «{}»", " for \u{201C}{}\u{201D}", ja: "「{}」として", pt: " para \u{201C}{}\u{201D}", zh: "（按「{}」）", es: " para «{}»", de: " für „{}“", fr: " pour « {} »", tr: "  “{}” için", flip_layout(q)); } // typed in the wrong layout: shown what was meant
-        rows = local;
-        if cut { more += t!(", остановлено: уточните запрос", ", stopped early: narrow the search", ja: "、中断: 検索範囲を狭めてください", pt: ", interrompido: refine a pesquisa", zh: "，已提前停止：请缩小搜索范围", es: ", se detuvo antes: afina la búsqueda", de: ", vorzeitig beendet: Suche eingrenzen", fr: ", arrêtée prématurément : affinez la recherche", tr: " , erken durduruldu: aramayı daralt"); }
-    }
-    let n = rows.len();
-    let where_ = if indexed { "" } else { t!(" в этой папке", " in this folder", ja: "（このフォルダー内）", pt: " nesta pasta", zh: "（仅此文件夹）", es: " en esta carpeta", de: " in diesem Ordner", fr: " dans ce dossier", tr: "  bu klasörde") };
+        if !indexed {
+            // no rust-search installed: look through the current folder and below instead
+            let (local, cut, flipped) = local_search(&dir, &qq);
+            if flipped { more = tf!(" для «{}»", " for \u{201C}{}\u{201D}", ja: "「{}」として", pt: " para \u{201C}{}\u{201D}", zh: "（按「{}」）", es: " para «{}»", de: " für „{}“", fr: " pour « {} »", tr: "  “{}” için", flip_layout(&qq)); } // typed in the wrong layout: shown what was meant
+            rows = local;
+            if cut { more += t!(", остановлено: уточните запрос", ", stopped early: narrow the search", ja: "、中断: 検索範囲を狭めてください", pt: ", interrompido: refine a pesquisa", zh: "，已提前停止：请缩小搜索范围", es: ", se detuvo antes: afina la búsqueda", de: ", vorzeitig beendet: Suche eingrenzen", fr: ", arrêtée prématurément : affinez la recherche", tr: " , erken durduruldu: aramayı daralt"); }
+        }
+        if SEARCH_SEQ.load(Relaxed) != seq { return; } // Esc or a new query won
+        let b = Box::into_raw(Box::new(SearchResult { q: qq, seq, indexed, rows, more }));
+        unsafe { if PostMessageW(hw as HWND, WM_SEARCH, b as usize, 0) == 0 { drop(Box::from_raw(b)); } }
+    });
+}
+
+/// Installs the search worker's answer (`WM_SEARCH`): the same title and list plumbing the blocking search had.
+/// Never call with ST borrowed.
+fn search_done(h: HWND, r: SearchResult) {
+    let n = r.rows.len();
+    let where_ = if r.indexed { "" } else { t!(" в этой папке", " in this folder", ja: "（このフォルダー内）", pt: " nesta pasta", zh: "（仅此文件夹）", es: " en esta carpeta", de: " in diesem Ordner", fr: " dans ce dossier", tr: "  bu klasörde") };
     let title = if n == 0 {
-        tf!("поиск: {} - ничего не найдено{}{}", "search: {} - nothing{}{}", ja: "検索: {} - 見つかりません{}{}", pt: "pesquisa: {} - nada encontrado{}{}", zh: "搜索：{} - 无结果{}{}", es: "búsqueda: {} - nada{}{}", de: "Suche: {} - nichts gefunden{}{}", fr: "recherche : {} — aucun résultat{}{}", tr: "arama: {} - sonuç yok{}{}", q, where_, "")
+        tf!("поиск: {} - ничего не найдено{}{}", "search: {} - nothing{}{}", ja: "検索: {} - 見つかりません{}{}", pt: "pesquisa: {} - nada encontrado{}{}", zh: "搜索：{} - 无结果{}{}", es: "búsqueda: {} - nada{}{}", de: "Suche: {} - nichts gefunden{}{}", fr: "recherche : {} — aucun résultat{}{}", tr: "arama: {} - sonuç yok{}{}", r.q, where_, "")
     } else {
-        tf!("поиск: {} - совпадений: {}{}{}", "search: {} - {} hits{}{}", ja: "検索: {} - {} 件{}{}", pt: "pesquisa: {} - {} resultados{}{}", zh: "搜索：{} - {} 个结果{}{}", es: "búsqueda: {} - {} resultados{}{}", de: "Suche: {} - {} Treffer{}{}", fr: "recherche : {} — {} résultats{}{}", tr: "arama: {} - {} sonuç{}{}", q, n, where_, more)
+        tf!("поиск: {} - совпадений: {}{}{}", "search: {} - {} hits{}{}", ja: "検索: {} - {} 件{}{}", pt: "pesquisa: {} - {} resultados{}{}", zh: "搜索：{} - {} 个结果{}{}", es: "búsqueda: {} - {} resultados{}{}", de: "Suche: {} - {} Treffer{}{}", fr: "recherche : {} — {} résultats{}{}", tr: "arama: {} - {} sonuç{}{}", r.q, n, where_, r.more)
     };
-    ui::set_search(Some(q.to_string()));
+    ui::set_search(Some(r.q));
     unsafe { SetWindowTextW(h, w(&title).as_ptr()) };
-    let list = ST.with_borrow_mut(|st| { st.pm().set_rows(rows); st.p().list });
+    let list = ST.with_borrow_mut(|st| { st.pm().set_rows(r.rows); st.p().list });
     list_view(list, false);
     reset_thumbs(ST.with_borrow(|st| st.focus));
     put(list, LVM_DELETEALLITEMS, 0, 0);
     put(list, LVM_SETITEMCOUNT, n, 0);
+}
+
+// ---------- parallel permanent delete (Shift+Delete on plain local paths) ----------
+
+static ERASE_TOTAL: AtomicUsize = AtomicUsize::new(0);
+static ERASE_DONE: AtomicUsize = AtomicUsize::new(0);
+static ERASE_CANCEL: AtomicBool = AtomicBool::new(false);
+
+/// The progress line while the erase runs (read by the status paint between the job text and the notices).
+fn erase_progress() -> Option<String> {
+    let total = ERASE_TOTAL.load(Relaxed);
+    if total == 0 || ERASE_CANCEL.load(Relaxed) { return None; }
+    let done = ERASE_DONE.load(Relaxed);
+    (done < total).then(|| tf!("Удаление: {done} из {total}…", "Deleting: {done} of {total}…", ja: "削除中: {done}/{total}…", pt: "Excluindo: {done} de {total}…", zh: "正在删除：{done}/{total}…", es: "Eliminando: {done} de {total}…", de: "Löschen: {done} von {total}…", fr: "Suppression : {done} sur {total}…", tr: "Siliniyor: {done}/{total}…", tw: "正在刪除：{done}/{total}…"))
+}
+
+/// One entry at the bottom of a unit: the read-only bit cleared (the shell clears it after its box, ours has
+/// no box per file; only that bit — FILE_ATTRIBUTE_NORMAL is not valid for a directory), then DeleteFile /
+/// RemoveDirectory — whichever this path answers to.
+unsafe fn erase_one(p: &Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let name = w(&p.to_string_lossy());
+    unsafe {
+        let a = GetFileAttributesW(name.as_ptr());
+        if a != INVALID_FILE_ATTRIBUTES && a & FILE_ATTRIBUTE_READONLY != 0 {
+            SetFileAttributesW(name.as_ptr(), a & !FILE_ATTRIBUTE_READONLY);
+        }
+        DeleteFileW(name.as_ptr()) != 0 || RemoveDirectoryW(name.as_ptr()) != 0
+    }
+}
+
+/// Shift+Delete on plain local paths: our own parallel erase — Arke wipes tens of thousands of files in a
+/// second or two where the shell's single thread needs ten. An own box confirms; disjoint units (children
+/// before parents, `erase_plan`) go to at most eight low-priority workers; Esc stops between files. Phones,
+/// the Recycle Bin, shares and .zip rows fall back to the shell, and the recycle-bin delete always used it.
+fn erase_forever(h: HWND, paths: &[PathBuf]) {
+    if !erase_plan::all_local(paths) { let _ = sh::fileop(h, sh::Op::Erase, paths, &cur_dir()); return; }
+    let units = erase_plan::build(paths);
+    let total: usize = units.iter().map(|u| u.order.len()).sum();
+    if total == 0 { return; }
+    if !unsafe { extras::show_erase_confirm(h, total) } { return; }
+    ERASE_TOTAL.store(total, Relaxed);
+    ERASE_DONE.store(0, Relaxed);
+    ERASE_CANCEL.store(false, Relaxed);
+    unsafe { ui::status_dirty(h) };
+    let hw = h as isize;
+    let k = erase_plan::MAX_WORKERS.min(units.len());
+    let queue = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(units)));
+    let fail: std::sync::Arc<std::sync::Mutex<Vec<String>>> = std::sync::Arc::default();
+    let alive = std::sync::Arc::new(AtomicUsize::new(k));
+    for _ in 0..k {
+        let (queue, fail, alive) = (queue.clone(), fail.clone(), alive.clone());
+        spawn_bg(move || {
+            while let Some(unit) = queue.lock().map(|mut q| q.pop_front()).unwrap_or(None) {
+                for p in unit.order {
+                    if ERASE_CANCEL.load(Relaxed) { break; }
+                    let ok = unsafe { erase_one(&p) };
+                    if !ok { let _ = fail.lock().map(|mut f| f.push(p.to_string_lossy().into_owned())); }
+                    ERASE_DONE.fetch_add(1, Relaxed);
+                }
+            }
+            // the last worker standing reports: WM_JOB reloads the folder and clears the progress line
+            if alive.fetch_sub(1, Relaxed) == 1 {
+                let bad = fail.lock().map(|f| f.len()).unwrap_or(0);
+                let msg = if ERASE_CANCEL.load(Relaxed) {
+                    Some(t!("Удаление остановлено.", "Deletion stopped.", ja: "削除を停止しました。", pt: "Exclusão interrompida.", zh: "删除已停止。", es: "Eliminación detenida.", de: "Löschen gestoppt.", fr: "Suppression arrêtée.", tr: "Silme durduruldu.", tw: "刪除已停止。").to_string())
+                } else if bad > 0 {
+                    Some(tf!("{bad} объект(ов) не удалось стереть (заняты или отказано).", "{bad} item(s) could not be erased (in use or denied).", ja: "{bad} 件を削除できませんでした（使用中またはアクセス拒否）。", pt: "{bad} item(ns) não puderam ser apagados (em uso ou acesso negado).", zh: "{bad} 项无法删除（占用中或被拒绝）。", es: "{bad} elemento(s) no se pudieron borrar (en uso o denegado).", de: "{bad} Element(e) ließen sich nicht löschen (in Benutzung oder verweigert).", fr: "{bad} élément(s) n’ont pas pu être supprimés (utilisé ou refusé).", tr: "{bad} öğe silinemedi (kullanımda veya erişim reddi).", tw: "{bad} 項無法刪除（使用中或被拒絕）。"))
+                } else { None };
+                let b = Box::into_raw(Box::new(msg));
+                unsafe { if PostMessageW(hw as HWND, WM_JOB, b as usize, 0) == 0 { drop(Box::from_raw(b)); } }
+            }
+        });
+    }
+    // the status strip repaints itself until the work is over (no timer runs for it)
+    spawn_bg(move || {
+        while ERASE_DONE.load(Relaxed) < ERASE_TOTAL.load(Relaxed) && !ERASE_CANCEL.load(Relaxed) {
+            unsafe { ui::status_dirty(hw as HWND) };
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        }
+        unsafe { ui::status_dirty(hw as HWND) };
+    });
 }
 
 /// The same keys typed in the other layout (QWERTY <-> ЙЦУКЕН): "сфкпщ" -> "cargo", "ljrevtyns" -> "документы".
@@ -1745,26 +2116,36 @@ fn flip_layout(q: &str) -> String {
     q.chars().map(|c| en.iter().position(|&x| x == c).map(|i| ru[i]).or_else(|| ru.iter().position(|&x| x == c).map(|i| en[i])).unwrap_or(c)).collect()
 }
 
-/// Files and folders under `dir` whose name contains `q` (any case), as rows with absolute names. Walks breadth-first and
-/// stops after LOCAL_MAX hits or LOCAL_MS so a search from C:\ cannot hang the window. The same walk also matches `q` typed
-/// in the other keyboard layout; those hits are used only when `q` itself found nothing.
-/// Returns (rows, stopped early, rows are for the other layout).
-/// shortcut: blocks the UI while it walks (up to LOCAL_MS); move to a thread if deeper searches are wanted.
+/// Files and folders under `dir` whose name contains the query's plain words (any case), as rows with absolute
+/// names; the row filters (`ext:`, `size:`, `dm:`, globs, `!term`) decide about each hit (`filters`). Walks
+/// breadth-first and stops after LOCAL_MAX hits or LOCAL_MS so a search from C:\ cannot hang the window. The
+/// same walk also matches the words typed in the other keyboard layout; those hits are used only when the
+/// query itself found nothing. Returns (rows, stopped early, rows are for the other layout).
+/// Runs on the search worker now — the UI never waits for it.
 fn local_search(dir: &Path, q: &str) -> (Vec<Row>, bool, bool) {
     const LOCAL_MAX: usize = 500;
     const LOCAL_MS: u128 = 1500;
+    let parsed = filters::Query::parse(q);
+    let words: Vec<String> = parsed.walk_words().into_iter().map(String::from).collect();
+    let today = today_ticks(); // pinned once: the dm day terms compare against this walk's morning
     let (q, t0) = (q.to_lowercase(), std::time::Instant::now());
     let alt = flip_layout(&q);
+    let parsed_alt = filters::Query::parse(&alt); // the wrong-layout hits matched the flipped words, not the query
     let (mut out, mut other, mut queue) = (vec![], vec![], std::collections::VecDeque::from([dir.to_path_buf()]));
     let mut cut = false;
+    let hit_words = |name: &str, ws: &[String]| ws.is_empty() || ws.iter().all(|w| name.contains(w));
     'walk: while let Some(d) = queue.pop_front() {
         for e in fs::read_dir(&d).into_iter().flatten().flatten() {
             if out.len() >= LOCAL_MAX || t0.elapsed().as_millis() > LOCAL_MS { cut = true; break 'walk; }
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() && !ft.is_symlink() { queue.push_back(e.path()); } // no junction loops
             let name = e.file_name().to_string_lossy().to_lowercase();
-            let hit = |v: &mut Vec<Row>| v.push(row(e.path().to_string_lossy().into_owned(), e.metadata().ok().as_ref()));
-            if name.contains(&q) { hit(&mut out); } else if alt != q && other.len() < LOCAL_MAX && name.contains(&alt) { hit(&mut other); }
+            let m = e.metadata().ok();
+            let hit = |v: &mut Vec<Row>, pq: &filters::Query| {
+                let r = row(e.path().to_string_lossy().into_owned(), m.as_ref());
+                if pq.matches(today, &r.name, r.size, r.time, r.dir, false) { v.push(r); }
+            };
+            if hit_words(&name, &words) { hit(&mut out, &parsed); } else if alt != q && other.len() < LOCAL_MAX && name.contains(&alt) { hit(&mut other, &parsed_alt); }
         }
     }
     if out.is_empty() && !other.is_empty() { (other, cut, true) } else { (out, cut, false) }
@@ -1775,6 +2156,7 @@ fn local_search(dir: &Path, q: &str) -> (Vec<Row>, bool, bool) {
 fn reset_thumbs(pane: usize) {
     let himl = ST.with_borrow(|st| st.panes.get(pane).map(|p| p.himl).unwrap_or(0));
     if himl != 0 { unsafe { ImageList_Remove(himl as _, -1) }; }
+    thumb_reset(pane); // the old folder's wanted / queued / failed entries mean nothing now
 }
 
 /// Bytes under `p`, not following junctions or symlinks (they point elsewhere, often back up the tree); stops when `stale`.
@@ -1799,7 +2181,7 @@ fn folder_sizes(h: HWND, dir: PathBuf, names: Vec<(u32, String)>) {
     static DIRSIZE_TX: std::sync::OnceLock<std::sync::mpsc::Sender<(usize, u32, usize, PathBuf, Vec<(u32, String)>)>> = std::sync::OnceLock::new();
     let tx = DIRSIZE_TX.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<(usize, u32, usize, PathBuf, Vec<(u32, String)>)>();
-        std::thread::spawn(move || {
+        spawn_bg(move || {
             for (pane, era, hw, dir, names) in rx {
                 let stale = || era_of(pane) != era;
                 if stale() { continue; }
@@ -1850,7 +2232,7 @@ fn col(list: HWND, i: i32, text: &str, width: i32, right: bool) {
 fn tab_new() {
     let tab = ST.with_borrow_mut(|st| {
         let p = st.pm();
-        p.tabs.push(p.dir.clone());
+        p.tabs.push(Tab::new(p.dir.clone()));
         p.active = p.tabs.len() - 1;
         st.tab
     });
@@ -1859,13 +2241,18 @@ fn tab_new() {
 
 /// Opens `dir` in a new tab, staying on the current one (middle click on a folder row).
 fn tab_open(dir: PathBuf) {
-    let tab = ST.with_borrow_mut(|st| { st.pm().tabs.push(dir); st.tab });
+    let tab = ST.with_borrow_mut(|st| { st.pm().tabs.push(Tab::new(dir)); st.tab });
     tab_text(tab, 0, "", true); // insert: the bar repaints with the new tab, the listing stays
 }
 
 fn tab_select(h: HWND, i: usize) {
-    let dir = ST.with_borrow_mut(|st| { st.pm().active = i; st.pm().tabs[i].clone() });
-    load(h, dir);
+    remember_tab(ST.with_borrow(|st| st.focus)); // the tab being left keeps its selection and scroll
+    let (dir, restore) = ST.with_borrow_mut(|st| {
+        let p = &mut st.pm();
+        p.active = i;
+        p.tabs.get(i).map_or((PathBuf::new(), None), |t| (t.dir.clone(), Some((t.sel.clone(), t.top))))
+    });
+    load_tab(h, dir, restore);
 }
 
 fn tab_close(h: HWND) {
@@ -1898,21 +2285,21 @@ fn tab_close_at(h: HWND, i: usize) {
     }
 }
 
-/// Reopens the most recently closed tab (`Ctrl+Shift+T`).
+/// Reopens the most recently closed tab (`Ctrl+Shift+T`), with the selection and scroll it had when closed.
 fn tab_reopen(h: HWND) {
     let target = ST.with_borrow_mut(|st| {
-        while let Some(dir) = st.pm().closed_tabs.pop() {
-            if dir.is_dir() || zipx::split_zip(&dir).is_some() {
-                st.pm().tabs.push(dir.clone());
+        while let Some(t) = st.pm().closed_tabs.pop() {
+            if t.dir.is_dir() || zipx::split_zip(&t.dir).is_some() {
+                st.pm().tabs.push(t.clone());
                 st.pm().active = st.pm().tabs.len() - 1;
-                return Some((st.tab, dir));
+                return Some((st.tab, t));
             }
         }
         None
     });
-    if let Some((tab, dir)) = target {
+    if let Some((tab, t)) = target {
         tab_text(tab, 0, "", true);
-        load(h, dir);
+        load_tab(h, t.dir.clone(), Some((t.sel, t.top)));
     }
 }
 
@@ -1952,18 +2339,21 @@ fn filter_focus() {
     }
 }
 
-/// Filters the current folder's rows in memory without touching disk or the rust-search service.
+/// Filters the current folder's rows in memory without touching disk or the rust-search service. The syntax
+/// (`ext:`, `size:`, `dm:`, `file:`/`folder:`, globs, `!term`) is `filters`'s.
 fn apply_local_filter(h: HWND, query: &str) {
     let q = query.trim();
     if q.is_empty() {
         return clear_local_filter(h);
     }
+    let parsed = filters::Query::parse(q);
     let (list, n) = ST.with_borrow_mut(|st| {
         let p = st.pm();
         let base = p.all_rows.get_or_insert_with(|| p.rows.clone()).clone();
+        let today = today_ticks();
         let filtered: Vec<Row> = base
             .into_iter()
-            .filter(|r| !r.hdr && extras::matches_filter(&r.name, q))
+            .filter(|r| !r.hdr && parsed.matches(today, &r.name, r.size, r.time, r.dir, false))
             .collect();
         p.filter = q.to_string();
         p.set_rows(filtered);
@@ -2233,26 +2623,40 @@ mod sh {
         }
     }
 
-    /// Background thumbnail loader: GetImage for each (pane, era, file ID, path), result posted to the main window.
-    pub fn start_thumbs(main: isize) -> std::sync::mpsc::Sender<(usize, u32, u32, PathBuf)> {
-        let (tx, rx) = std::sync::mpsc::channel::<(usize, u32, u32, PathBuf)>();
-        std::thread::spawn(move || unsafe {
+    /// One tile for the thumbnail worker: the disk cache answers a revisit in one read; a miss decodes through
+    /// the shell (which has its own cache for common types) and the padded 96×96 result is written back.
+    /// Some(HBITMAP) to delete after ImageList_Add, None = nothing this file can offer.
+    pub unsafe fn thumb_image(path: &PathBuf) -> Option<isize> {
+        unsafe {
+            use windows_sys::Win32::Graphics::Gdi::DeleteObject;
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            for (pane, era, id, path) in rx {
-                if era != super::era_of(pane) { continue; }
-                let Ok(f) = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide(&path).as_ptr()), None) else { continue };
-                let Ok(bmp) = f.GetImage(SIZE { cx: super::THUMB, cy: super::THUMB }, SIIGBF_BIGGERSIZEOK) else { continue };
-                let padded = pad(bmp.0);
-                windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp.0 as _);
-                if padded.is_null() { continue; }
-                let b = Box::into_raw(Box::new((pane, era, id, padded as isize)));
-                if PostMessageW(Some(HWND(main as *mut c_void)), super::WM_THUMB, WPARAM(b as usize), LPARAM(0)).is_err() {
-                    drop(Box::from_raw(b));
-                    windows_sys::Win32::Graphics::Gdi::DeleteObject(padded as _);
-                }
+            let m = std::fs::metadata(path).ok();
+            let (len, mt) = (m.as_ref().map_or(0, |m| m.len()), m.as_ref().map_or(0, |m| m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64)));
+            if let Some((w, h, bgra)) = super::thumbs_cache::load(path, len, mt) {
+                return bgra_bitmap(&bgra, w, h).map(|b| b as isize);
             }
-        });
-        tx
+            let Ok(f) = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide(path).as_ptr()), None) else { return None };
+            let Ok(bmp) = f.GetImage(SIZE { cx: super::THUMB, cy: super::THUMB }, SIIGBF_BIGGERSIZEOK) else { return None };
+            let (padded, bits) = pad(bmp.0);
+            DeleteObject(bmp.0 as _);
+            if padded.is_null() { return None; }
+            super::thumbs_cache::store(path, len, mt, super::THUMB, super::THUMB, &bits);
+            Some(padded as isize)
+        }
+    }
+
+    /// A raw BGRA tile from the cache as an HBITMAP the caller deletes.
+    unsafe fn bgra_bitmap(bgra: &[u8], w: i32, h: i32) -> Option<*mut c_void> {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        unsafe {
+            let mut bi: BITMAPINFO = std::mem::zeroed();
+            bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
+            let mut bits = std::ptr::null_mut();
+            let dst = CreateDIBSection(std::ptr::null_mut(), &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            if dst.is_null() { return None; }
+            std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, bgra.len());
+            Some(dst)
+        }
     }
 
     /// The item's picture, at most `size` on a side, as an HBITMAP the caller deletes. Blocks: for worker threads.
@@ -2267,7 +2671,8 @@ mod sh {
     }
 
     /// Centers `src` (any size up to THUMB, 32-bit with alpha) on a transparent THUMB x THUMB bitmap: ImageList_Add needs exact sizes.
-    unsafe fn pad(src: *mut c_void) -> *mut c_void {
+    /// Returns the bitmap and its BGRA bytes (the disk cache stores exactly this).
+    unsafe fn pad(src: *mut c_void) -> (*mut c_void, Vec<u8>) {
         use windows_sys::Win32::Graphics::Gdi::*;
         unsafe {
             let t = super::THUMB;
@@ -2277,13 +2682,14 @@ mod sh {
             bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: t, biHeight: -t, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
             let mut bits = std::ptr::null_mut();
             let dst = CreateDIBSection(std::ptr::null_mut(), &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
-            if dst.is_null() { return std::ptr::null_mut(); }
+            if dst.is_null() { return (std::ptr::null_mut(), vec![]); }
             let (dc, sdc) = (CreateCompatibleDC(std::ptr::null_mut()), CreateCompatibleDC(std::ptr::null_mut()));
             let (o1, o2) = (SelectObject(dc, dst), SelectObject(sdc, src as _));
             BitBlt(dc, (t - bm.bmWidth) / 2, (t - bm.bmHeight) / 2, bm.bmWidth, bm.bmHeight, sdc, 0, 0, SRCCOPY);
             SelectObject(dc, o1); SelectObject(sdc, o2);
             DeleteDC(dc); DeleteDC(sdc);
-            dst
+            let bytes = std::slice::from_raw_parts(bits as *const u8, (t * t * 4) as usize).to_vec();
+            (dst, bytes)
         }
     }
 
@@ -2623,7 +3029,7 @@ mod sh {
 
     impl DropT {
         /// The folder a drop at screen point `pt` goes into, lighting what the pointer is over (#187): a folder of the
-        /// left pane, a folder row (or desktop icon), else the folder shown.
+        /// left pane, a folder row (or the bin) of the pane under the pointer — else that pane's own folder.
         fn target(&self, pt: &POINTL) -> Option<PathBuf> {
             use windows_sys::Win32::{Foundation::POINT, Graphics::Gdi::ScreenToClient};
             let mut p = POINT { x: pt.x, y: pt.y };
@@ -2634,20 +3040,19 @@ mod sh {
                 super::ui::nav_hot(hit.as_ref().map_or(-1, |h| h.0 as i32));
                 return hit.map(|h| h.1).filter(|p| !super::this_pc(p));
             }
-            let list = super::ST.with_borrow(|st| st.p().list);
+            // the pane this target was registered on (dual panes have one each); the focused one used to be the only one
+            let pane = super::ST.with_borrow(|st| st.panes.iter().position(|p| p.list as isize == self.own).unwrap_or(st.focus));
+            let (list, dir) = super::ST.with_borrow(|st| { let p = &st.panes[pane]; (p.list, p.dir.clone()) });
             unsafe { ScreenToClient(list, &mut p) };
             let mut ht: super::LVHITTESTINFO = unsafe { std::mem::zeroed() };
             ht.pt = p;
             let i = super::put(list, super::LVM_HITTEST, 0, &mut ht as *mut _ as isize);
-            let row = super::ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.p().rows.get(i)).filter(|r| (r.dir || r.name == super::BIN) && !r.hdr).map(|r| st.p().dir.join(&r.name)));
+            let row = super::ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.panes[pane].rows.get(i)).filter(|r| (r.dir || r.name == super::BIN) && !r.hdr).map(|r| dir.join(&r.name)));
             // a folder that is being dragged is no target for itself
             let row = row.filter(|t| !self.dragged.borrow().contains(t));
             self.light(if row.is_some() { i } else { -1 });
             if super::in_zip() { return None; } // nothing can be dropped into an archive
-            row.or_else(|| {
-                let dir = super::cur_dir();
-                (!super::this_pc(&dir)).then_some(dir)
-            })
+            row.or_else(|| (!super::this_pc(&dir)).then_some(dir))
         }
 
         fn light(&self, i: isize) {
@@ -2780,7 +3185,7 @@ mod sh {
                 windows_sys::Win32::Graphics::Gdi::ScreenToClient(self.chrome as _, &mut p);
                 super::ui::tab_at(self.chrome as _, p.x, p.y)?
             };
-            let dir = super::ST.with(|c| c.try_borrow().ok().and_then(|s| s.p().tabs.get(i).cloned()))?;
+            let dir = super::ST.with(|c| c.try_borrow().ok().and_then(|s| s.p().tabs.get(i).map(|t| t.dir.clone())))?;
             dir.is_dir().then_some((i, dir))
         }
 
@@ -3609,9 +4014,11 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     SetTimer(h, 7, 2000, None); // live wallpaper on / off (desk::check_live)
                 } else {
                     SetTimer(h, 11, 1500, None); // refresh_if_changed
-                    let _ = TX.set(sh::start_thumbs(h as isize));
+                    MAIN_HW.store(h as isize, Relaxed);
+                    spawn_bg(thumbs_worker);
+                    spawn_bg(thumbs_cache::prune);
                 }
-                ST.with_borrow_mut(|st| { st.pm().list = list; st.pm().himl = himl0; st.tab = tab; st.edit = edit; st.pm().tabs = vec![PathBuf::new()]; });
+                ST.with_borrow_mut(|st| { st.pm().list = list; st.pm().himl = himl0; st.tab = tab; st.edit = edit; st.pm().tabs = vec![Tab::new(PathBuf::new())]; });
                 if !desk() { ui::place_edit(tab); }
                 if desk() { let _ = sh::register_drop(list as _, h as isize); } // the file-manager panes register inside make_list
                 if !desk() { let _ = sh::register_drop(ui::nav_window() as _, h as isize); } // drops onto the left pane's folders
@@ -3872,7 +4279,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                             if it.mask & LVIF_IMAGE != 0 && thumbs && !drives {
                                 if r.thumb == -2 {
                                     r.thumb = -1;
-                                    if let Some(tx) = TX.get() { let _ = tx.send((pane, era, r.id, dir.join(&r.name))); }
+                                    thumb_want(pane, era, r.id, dir.join(&r.name));
                                 }
                                 it.iImage = if r.thumb >= 0 { r.thumb } else { I_IMAGENONE };
                             } else if it.mask & LVIF_IMAGE != 0 {
@@ -3880,6 +4287,15 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                                 it.iImage = if desk() { desktop_icon(ic) } else { ic };
                             }
                         });
+                    }
+                    LVN_ODCACHEHINT => {
+                        // the list is about to paint a range (a scroll): the thumbnail wanted set becomes
+                        // exactly those rows (+ margin) and requests that scrolled away are dropped, not decoded
+                        let c = &*(lp as *const NMLVCACHEHINT);
+                        let hit = ST.with_borrow(|st| st.pane_of(nm.hwndFrom).map(|pane| (pane, st.panes[pane].era, st.thumbs)));
+                        if let Some((pane, era, true)) = hit {
+                            thumb_visible(pane, era, usize::try_from(c.iFrom.max(0)).unwrap_or(0), usize::try_from(c.iTo.max(0)).unwrap_or(0));
+                        }
                     }
                     LVN_ODFINDITEMW if nm.hwndFrom == list => {
                         // typing a name in the list selects the matching row (#130); -1 = no match, the selection stays
@@ -3936,6 +4352,10 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                         SORT_COL.store(c, Relaxed);
                         SORT_ASC.store(asc, Relaxed);
                         resort(list, c, asc);
+                        if !ui::searching() {
+                            let dir = ST.with_borrow(|st| st.pane_of(list).map(|i| st.panes[i].dir.clone()));
+                            if let Some(d) = dir { folderview::record(&folderview::file(), &d, folderview::View { col: c, asc }); } // the folder remembers
+                        }
                     }
                     LVN_BEGINDRAG => {
                         let (_, _, paths) = selected();
@@ -3976,8 +4396,13 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                         match vk {
                             0x08 => if let Some(p) = up_target(&dir) { load(h, p) },
                             0x1B if jobs::busy() => { jobs::cancel(); return 0; } // Esc stops packing / unpacking
+                            0x1B if ERASE_TOTAL.load(Relaxed) > ERASE_DONE.load(Relaxed) => { ERASE_CANCEL.store(true, Relaxed); return 0; } // and a parallel erase
+                            0x1B if ui::searching() => { SEARCH_SEQ.fetch_add(1, Relaxed); } // Esc cancels a hanging search
                             0x1B if !desk() && ST.with_borrow(|st| !st.p().filter.is_empty()) => { clear_local_filter(h); return 0; }
-                            0x2E if !paths.is_empty() && !in_zip() => { let _ = sh::fileop(h, if shift { sh::Op::Erase } else { sh::Op::Delete }, &paths, &dir); }
+                            0x2E if !paths.is_empty() && !in_zip() => {
+                                if shift { erase_forever(h, &paths); } // parallel on local paths, the shell elsewhere
+                                else { let _ = sh::fileop(h, sh::Op::Delete, &paths, &dir); }
+                            }
                             // Space: QuickLook preview (when enabled), falling back to default open
                             0x20 if !desk() => if let Some(p) = paths.first().filter(|p| p.is_file() || p.is_dir()) {
                                 if winrust_common::config::load().quicklook.enabled {
@@ -4091,7 +4516,16 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                             // reject separators so a rename can never move the item
                             if !new.is_empty() && !new.contains(['\\', '/', ':']) {
                                 let from = ST.with_borrow(|st| usize::try_from(it.iItem).ok().and_then(|i| st.p().rows.get(i)).map(|r| st.p().dir.join(&r.name)));
-                                if let Some(from) = from { let _ = sh::rename(h as _, &from, &new); } // the shell reports failures itself
+                                if let Some(from) = from {
+                                    // the shell reports its own clashes and "in use" boxes; a refused rename (invalid
+                                    // name, denied) was silent before — now the status line says what failed
+                                    if let Err(e) = sh::rename(h as _, &from, &new) {
+                                        let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                        extras::set_notice(tf!("Не удалось переименовать «{name}»: {e}", "Could not rename \u{201C}{name}\u{201D}: {e}", ja: "「{name}」の名前を変更できませんでした: {e}", pt: "Não foi possível renomear \u{201C}{name}\u{201D}: {e}", zh: "无法重命名“{name}”：{e}", es: "No se pudo renombrar \u{201C}{name}\u{201D}: {e}", de: "\u{201E}{name}\u{201C} ließ sich nicht umbenennen: {e}", fr: "Impossible de renommer \u{00AB} {name} \u{00BB} : {e}", tr: "{name} yeniden adlanamadı: {e}", tw: "無法重新命名「{name}」：{e}"));
+                                        ui::status_dirty(h);
+                                        SetTimer(h, 12, 6200, None);
+                                    }
+                                }
                                 PostMessageW(h, WM_APP, 0, 0); // reload after the edit control is gone
                             }
                         }
@@ -4136,6 +4570,16 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     });
                     put(list, LVM_REDRAWITEMS, i, i as isize);
                 }
+                0
+            }
+            WM_DIR => {
+                let r = *Box::from_raw(wp as *mut DirResult);
+                dir_ready(h, r);
+                0
+            }
+            WM_SEARCH => {
+                let r = *Box::from_raw(wp as *mut SearchResult);
+                if r.seq == SEARCH_SEQ.load(Relaxed) { search_done(h, r); } // stale: Esc or a newer query won
                 0
             }
             WM_THUMB => {
@@ -4191,6 +4635,8 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     clear_local_filter(h);
                     SetFocus(list);
                     return 0;
+                } else if wp == 27 && ui::searching() {
+                    SEARCH_SEQ.fetch_add(1, Relaxed); // the worker's answer will not be installed
                 }
                 SetWindowTextW(edit, w(&address_text(&cur_dir())).as_ptr()); // also undoes a bad path / Esc
                 SetFocus(list);
@@ -4517,10 +4963,10 @@ mod tests {
         w.add_prepared(zipx::prepare("inner/f.txt".into(), &d.join("f.txt")).unwrap()).unwrap();
         w.add_prepared(zipx::prepare("top.txt".into(), &d.join("f.txt")).unwrap()).unwrap();
         w.finish().unwrap();
-        let names = |dir: &PathBuf| rows_of(dir).unwrap().into_iter().map(|r| format!("{}{}", r.name, if r.dir { "/" } else { "" })).collect::<Vec<_>>();
+        let names = |dir: &PathBuf| rows_of(dir, 0, true).unwrap().into_iter().map(|r| format!("{}{}", r.name, if r.dir { "/" } else { "" })).collect::<Vec<_>>();
         assert_eq!(names(&z), ["inner/", "top.txt"]); // folders first
         assert_eq!(names(&z.join("inner")), ["f.txt"]);
-        assert!(rows_of(&d.join("nothing.zip")).is_none());
+        assert!(rows_of(&d.join("nothing.zip"), 0, true).is_none());
         let paths = [z.join("inner").join("f.txt"), z.join("top.txt")];
         let real = real_paths(&paths).unwrap();
         assert!(real.iter().all(|p| p.is_file() && fs::read_to_string(p).unwrap() == "hello"), "{real:?}");

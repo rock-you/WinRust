@@ -618,7 +618,7 @@ unsafe fn paint_chrome(hwnd: HWND) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut cr);
     // everything painting needs from the window state, copied out so nothing is borrowed while drawing
-    let snap = ST.with(|c| c.try_borrow().ok().map(|s| (s.p().tabs.iter().map(label).collect::<Vec<_>>(), s.p().active, s.p().hist.pos > 0, s.p().hist.pos + 1 < s.p().hist.v.len(), s.thumbs, s.edit, s.p().dir.clone())));
+    let snap = ST.with(|c| c.try_borrow().ok().map(|s| (s.p().tabs.iter().map(|t| label(&t.dir)).collect::<Vec<_>>(), s.p().active, s.p().hist.pos > 0, s.p().hist.pos + 1 < s.p().hist.v.len(), s.thumbs, s.edit, s.p().dir.clone())));
     let Some((labels, active, can_back, can_fwd, thumbs, edit, dir)) = snap else { EndPaint(hwnd, &ps); return };
     BUSY.set(false);
     let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
@@ -778,7 +778,7 @@ pub unsafe fn paint_status(h: HWND) {
                 (s, b) => format!("{}  \u{00B7}  {}  \u{00B7}  {}", items_text(n), selected(s), size_text(b)),
             }
         };
-        let left = crate::jobs::status_text().or_else(crate::extras::notice).unwrap_or(left); // copy/zip progress or SHA-256 / rename notice
+        let left = crate::jobs::status_text().or_else(crate::erase_progress).or_else(crate::extras::notice).unwrap_or(left); // copy/zip progress, erase progress, SHA-256 / rename notice
         let by = [
             t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称", es: "Nombre", fr: "Nom", tr: "Ad", tw: "名稱", ko: "이름"),
             t!("Дата", "Date", ja: "日付", pt: "Data", zh: "日期", es: "Fecha", de: "Datum", tr: "Tarih", tw: "日期", ko: "날짜"),

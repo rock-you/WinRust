@@ -66,25 +66,34 @@ fn place_desk_list(list: HWND) {
     desk::relayout(list); // the bar's strips or a monitor changed
 }
 /// Renders the wallpaper for the current monitor layout (at start and when monitors change), freeing the old one.
+/// A render that fails while a picture is up (the BMP locked mid-conversion, monitors mid-change) keeps the old
+/// picture instead of latching black: the 2 s timer retries until it succeeds.
 fn reload_wall() {
     let (vx, vy, cw, ch) = virt();
-    let old = WALL.replace((wall::load(vx, vy, cw, ch), cw, ch)).0;
-    if old != 0 { unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(old as _) }; }
+    let new = wall::load(vx, vy, cw, ch);
+    let old = WALL.replace((new, cw, ch));
+    if new == 0 && old.0 != 0 {
+        WALL.set(old);
+    } else if old.0 != 0 {
+        unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(old.0 as _) };
+    }
 }
 thread_local! {
     static WALL_STAMP: std::cell::RefCell<Option<(Option<PathBuf>, Option<std::time::SystemTime>)>> = const { std::cell::RefCell::new(None) };
 }
 /// Repaints the desktop when the wallpaper was changed (#188). Without explorer a change is not always announced, so the
-/// desktop's 2 s timer asks too. The first call only remembers what is there.
+/// desktop's 2 s timer asks too. The first call only remembers what is there. It also heals a latched load failure:
+/// no wallpaper while the source still exists means the last render failed, and the timer tries again.
 fn follow_wallpaper(h: HWND) {
     let now = winrust_common::wallpaper::stamp();
-    if WALL_STAMP.replace(Some(now.clone())).is_some_and(|old| old != now) {
-        winrust_common::wallpaper::bmp(true);
-        reload_wall();
-        unsafe { InvalidateRect(h, ptr::null(), 1) };
-        let list = ST.with_borrow(|st| st.p().list);
-        unsafe { desk_alpha::invalidate_wallpaper(list); InvalidateRect(list, ptr::null(), 1); }
-    }
+    let changed = WALL_STAMP.replace(Some(now.clone())).is_some_and(|old| old != now);
+    if !changed && WALL.get().0 != 0 { return; } // a picture is up and nothing changed
+    if !changed && winrust_common::wallpaper::bmp(false).is_none() { return; } // no wallpaper at all: blank is intended
+    if changed { winrust_common::wallpaper::bmp(true); }
+    reload_wall();
+    unsafe { InvalidateRect(h, ptr::null(), 1) };
+    let list = ST.with_borrow(|st| st.p().list);
+    unsafe { desk_alpha::invalidate_wallpaper(list); InvalidateRect(list, ptr::null(), 1); }
 }
 /// Where the file manager window was when it last closed: %APPDATA%\rust-explorer\window.txt, `max|normal left top right bottom`
 /// (the restored rectangle, so un-maximizing goes back to the size it had).

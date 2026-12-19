@@ -392,6 +392,24 @@ pub fn extract_selected(h: isize, archive: PathBuf, names: Vec<String>, out: Pat
     })
 }
 
+/// Rewrites one archive in place (`zipx::rewrite`: the new file is written beside it, read back and swapped
+/// in — a cancel or a crash leaves the old archive whole). Progress line and Esc like every job.
+/// False = another job is already running.
+pub fn rewrite_zip(h: isize, archive: PathBuf, edits: Vec<crate::zipx::Edit>) -> bool {
+    let name = archive.file_name().unwrap_or_default().to_string_lossy();
+    let what = tf!("重写压缩包 {name}…", "Rewriting {name}…", ja: "{name} を再構成中…", pt: "Reescrevendo {name}…", zh: "正在重写压缩包 {name}…", es: "Reescribiendo {name}…", de: "{name} wird umgeschrieben…", fr: "Réécriture de {name}…", tr: "{name} yeniden yazılıyor…", tw: "正在重寫壓縮包 {name}…");
+    spawn(h, what, move |p| {
+        match crate::zipx::rewrite(&archive, &edits,
+            |t| _ = p.total_bytes.fetch_add(t, Relaxed),
+            |n| { p.bytes.fetch_add(n, Relaxed); !p.cancelled() })
+        {
+            Ok(()) => Ok(()),
+            Err(_) if p.cancelled() => Ok(()),
+            Err(e) => Err(e),
+        }
+    })
+}
+
 fn extract_with(archive: &Path, out: &Path, p: &Progress) -> Result<(), String> {
     let is7z = archive.extension().is_some_and(|e| e.eq_ignore_ascii_case("7z"));
     if is7z {

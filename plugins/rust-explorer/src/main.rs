@@ -671,7 +671,12 @@ fn rename_new(name: Option<String>) {
 /// Copies and moves to another drive run in our own copier (jobs.rs: parallel on SSDs, unbuffered for big files); moves on the
 /// same drive (a rename), shell items, and folders that need elevation go through the shell.
 fn paste(h: HWND, dir: &PathBuf) {
-    if zipx::split_zip(dir).is_some() { return; } // an archive is read-only here
+    if let Some((arc, inner)) = zipx::split_zip(dir) {
+        // an archive is written through a rewrite: the clipboard's real files land under the folder shown
+        let Some((paths, _cut)) = sh::clip_get() else { return }; // a move out of a zip is a plain copy: the archive is rewritten whole
+        zip_add(h, &arc, &inner, &paths);
+        return;
+    }
     // shortcut: "cut" on a phone pastes as a copy, the originals stay
     let Some((paths, cut)) = sh::clip_get() else { let _ = sh::paste_items(h, dir); return };
     // a name already in `dir` goes to the shell, which asks what to do with it; our copier would only rename (#433)
@@ -682,6 +687,22 @@ fn paste(h: HWND, dir: &PathBuf) {
         let _ = sh::fileop(h, if cut { sh::Op::Move } else { sh::Op::Copy }, &paths, dir);
     }
     if cut { sh::clip_clear(); }
+}
+
+/// Adds real files and folders into `arc` under the folder `inner` shown ('/' separated, "" = the top): one
+/// rewrite, progress in the status line, Esc to stop. A name already in the archive refuses — delete it
+/// there first. Nothing starts while another job is running.
+fn zip_add(h: HWND, arc: &Path, inner: &str, paths: &[PathBuf]) {
+    let mut edits: Vec<zipx::Edit> = vec![];
+    for p in paths {
+        let Some(base) = p.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        let name = if inner.is_empty() { base } else { format!("{}/{}", inner.trim_matches('/'), base) };
+        edits.push(zipx::Edit::Add { name, path: p.clone() });
+    }
+    if edits.is_empty() { return; }
+    if !jobs::rewrite_zip(h as isize, arc.to_path_buf(), edits) {
+        warn(h, &tf!("已有任务在运行，压缩包稍后再写入。", "A job is already running — the archive was not written.", ja: "別のタスクが実行中のため、圧縮包は書き込まれませんでした。", pt: "Uma tarefa já está em execução — o arquivo não foi escrito.", zh: "已有任务在运行，压缩包稍后再写入。", es: "Ya hay una tarea en ejecución: el archivo no se escribió.", de: "Ein Auftrag läuft bereits — das Archiv wurde nicht geschrieben.", fr: "Une tâche est déjà en cours — l’archive n’a pas été écrite.", tr: "Bir görev zaten çalışıyor — arşiv yazılmadı.", tw: "已有任務在執行，壓縮包稍後再寫入。"));
+    }
 }
 
 const MENU_ZIP: u32 = 0x9001;
@@ -699,7 +720,8 @@ const MENU_SHA256: u32 = 0x900C;
 const MENU_BATCH_RENAME: u32 = 0x900D;
 const MENU_LOCKSMITH: u32 = 0x900E;
 
-/// True while the window shows the inside of a .zip: read-only, its rows are no files on disk.
+/// True while the window shows the inside of a .zip: its rows are no files on disk (paste, delete, rename
+/// and drops work through a whole-archive rewrite; extracted and copied-out items materialize in temp).
 fn in_zip() -> bool { zipx::split_zip(&cur_dir()).is_some() }
 
 fn warn(h: HWND, text: &str) {
@@ -3100,7 +3122,7 @@ mod sh {
             // a folder that is being dragged is no target for itself
             let row = row.filter(|t| !self.dragged.borrow().contains(t));
             self.light(if row.is_some() { i } else { -1 });
-            if super::in_zip() { return None; } // nothing can be dropped into an archive
+            // an archive accepts drops now: they land as a rewrite (paste's path)
             row.or_else(|| (!super::this_pc(&dir)).then_some(dir))
         }
 
@@ -3129,6 +3151,7 @@ mod sh {
                 *e = match to {
                     None => DROPEFFECT_NONE,
                     Some(to) if super::is_bin(&to) => DROPEFFECT_MOVE,
+                    Some(_) if super::in_zip() => DROPEFFECT_COPY, // a drop into an archive is a copy: the rewrite has no "move"
                     Some(to) if copies(k, self.dragged.borrow().first(), &to) => DROPEFFECT_COPY,
                     Some(_) => DROPEFFECT_MOVE,
                 }
@@ -4453,6 +4476,15 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                                 if shift { erase_forever(h, &paths); } // parallel on local paths, the shell elsewhere
                                 else { let _ = sh::fileop(h, sh::Op::Delete, &paths, &dir); }
                             }
+                            0x2E if !paths.is_empty() => {
+                                // inside a .zip: the entries go through a rewrite, nothing is recoverable — our own box asks
+                                if let Some((arc, names)) = zip_names(&paths) && extras::show_erase_confirm(h, names.len()) {
+                                    let edits: Vec<zipx::Edit> = names.into_iter().map(zipx::Edit::Remove).collect();
+                                    if !jobs::rewrite_zip(h as isize, arc, edits) {
+                                        warn(h, &tf!("已有任务在运行，压缩包稍后再写入。", "A job is already running — the archive was not written.", ja: "別のタスクが実行中のため、圧縮包は書き込まれました。", pt: "Uma tarefa já está em execução — o arquivo não foi escrito.", zh: "已有任务在运行，压缩包稍后再写入。", es: "Ya hay una tarea en ejecución: el archivo no se escribió.", de: "Ein Auftrag läuft bereits — das Archiv wurde nicht geschrieben.", fr: "Une tâche est déjà en cours — l’archive n’a pas été écrite.", tr: "Bir görev zaten çalışıyor — arşiv yazılmadı.", tw: "已有任務在執行，壓縮包稍後再寫入。"));
+                                    }
+                                }
+                            }
                             // Space: QuickLook preview (when enabled), falling back to default open
                             0x20 if !desk() => if let Some(p) = paths.first().filter(|p| p.is_file() || p.is_dir()) {
                                 if winrust_common::config::load().quicklook.enabled {
@@ -4567,9 +4599,19 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                             if !new.is_empty() && !new.contains(['\\', '/', ':']) {
                                 let from = ST.with_borrow(|st| usize::try_from(it.iItem).ok().and_then(|i| st.p().rows.get(i)).map(|r| st.p().dir.join(&r.name)));
                                 if let Some(from) = from {
+                                    if let Some((arc, names)) = zip_names(std::slice::from_ref(&from)) {
+                                        // inside a .zip: a rename is a rewrite — the entry (and everything under
+                                        // it, for a folder) takes the new name, the data is copied verbatim
+                                        if let Some(old) = names.into_iter().next() {
+                                            let to = match old.rsplit_once('/') { Some((d, _)) => format!("{d}/{new}"), None => new.clone() };
+                                            if !jobs::rewrite_zip(h as isize, arc, vec![zipx::Edit::Rename { from: old, to }]) {
+                                                warn(h, &tf!("已有任务在运行，压缩包稍后再写入。", "A job is already running — the archive was not written.", ja: "別のタスクが実行中のため、圧縮包は書き込まれませんでした。", pt: "Uma tarefa já está em execução — o arquivo não foi escrito.", zh: "已有任务在运行，压缩包稍后再写入。", es: "Ya hay una tarea en ejecución: el archivo no se escribió.", de: "Ein Auftrag läuft bereits — das Archiv wurde nicht geschrieben.", fr: "Une tâche est déjà en cours — l’archive n’a pas été écrite.", tr: "Bir görev zaten çalışıyor — arşiv yazılmadı.", tw: "已有任務在執行，壓縮包稍後再寫入。"));
+                                            }
+                                        }
+                                    }
                                     // the shell reports its own clashes and "in use" boxes; a refused rename (invalid
                                     // name, denied) was silent before — now the status line says what failed
-                                    if let Err(e) = sh::rename(h as _, &from, &new) {
+                                    else if let Err(e) = sh::rename(h as _, &from, &new) {
                                         let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                                         extras::set_notice(tf!("Не удалось переименовать «{name}»: {e}", "Could not rename \u{201C}{name}\u{201D}: {e}", ja: "「{name}」の名前を変更できませんでした: {e}", pt: "Não foi possível renomear \u{201C}{name}\u{201D}: {e}", zh: "无法重命名“{name}”：{e}", es: "No se pudo renombrar \u{201C}{name}\u{201D}: {e}", de: "\u{201E}{name}\u{201C} ließ sich nicht umbenennen: {e}", fr: "Impossible de renommer \u{00AB} {name} \u{00BB} : {e}", tr: "{name} yeniden adlanamadı: {e}", tw: "無法重新命名「{name}」：{e}"));
                                         ui::status_dirty(h);

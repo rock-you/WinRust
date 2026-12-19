@@ -1,4 +1,6 @@
 //! Our own ZIP: CRC-32, inflate, deflate (LZ77 + dynamic Huffman) and the container with ZIP64. No crates.
+//! Archives are writable through `rewrite`: the result is written beside the original, read back and swapped
+//! in, and untouched entries are copied verbatim — never recompressed.
 //! shortcuts: encrypted entries and methods other than stored / deflate are refused (upgrade when someone needs them); a sample
 //! with random-looking bytes is stored without trying to compress it, so a repeated random block would not be squeezed.
 use std::{
@@ -1307,6 +1309,222 @@ fn extract_where(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<Strin
 }
 
 
+// ---------- rewriting an archive in place: write beside it, read back, swap ----------
+
+/// One change a rewrite applies. Names are '/' separated, relative to the archive root.
+#[derive(Clone, Debug)]
+pub enum Edit {
+    /// A file or a whole folder from disk lands under `name`; a folder brings its children.
+    Add { name: String, path: PathBuf },
+    /// The entry and everything under it goes.
+    Remove(String),
+    /// The entry (and everything under it, for a folder) takes the new name; the data is copied verbatim.
+    Rename { from: String, to: String },
+}
+
+/// '/' separated, no leading or trailing slash: how entry names are compared and combined.
+fn norm_entry(s: &str) -> String {
+    s.replace('\\', "/").trim_start_matches('/').trim_end_matches('/').to_string()
+}
+
+/// A name that stays inside the archive: no drive, no "..", no junk parts — the same rules extract's
+/// safe_path holds for the way out, held for the way in.
+fn checked_name(name: &str) -> Result<String, String> {
+    let n = norm_entry(name);
+    if n.is_empty() {
+        return Err("the entry name is empty".into());
+    }
+    for c in n.split('/') {
+        if c.is_empty() || c == "." || c == ".." || c.contains(':') || Path::new(c).components().any(|k| !matches!(k, Component::Normal(_))) {
+            return Err(format!("{name}: bad entry name"));
+        }
+    }
+    Ok(n)
+}
+
+impl<W: Write> Writer<W> {
+    /// One entry copied verbatim from `src` (its central-directory row `e`): a fresh local header with the
+    /// sizes filled in (so no data descriptor is needed), then the compressed data exactly as it lies —
+    /// nothing is recompressed. `done` is told the bytes copied in each step; false stops ("cancelled").
+    fn add_raw<R: Read + Seek>(&mut self, src: &mut R, e: &Entry, mut done: impl FnMut(u64) -> bool) -> io::Result<()> {
+        let offset = self.pos;
+        let mut h = vec![];
+        if e.csize >= U32_MAX || e.usize >= U32_MAX {
+            // zip64: the real sizes ride in an extra field, uncompressed first then compressed
+            le32(&mut h, 0x0403_4b50);
+            le16(&mut h, 45);
+            le16(&mut h, 0x0800);
+            le16(&mut h, e.method);
+            le16(&mut h, e.time.0);
+            le16(&mut h, e.time.1);
+            le32(&mut h, e.crc);
+            le32(&mut h, U32_MAX as u32);
+            le32(&mut h, U32_MAX as u32);
+            le16(&mut h, e.name.len() as u16);
+            le16(&mut h, 20);
+            h.extend_from_slice(e.name.as_bytes());
+            le16(&mut h, 1);
+            le16(&mut h, 16);
+            le64(&mut h, e.usize);
+            le64(&mut h, e.csize);
+        } else {
+            local_header(&mut h, &e.name, e.time, e.method, e.crc, e.csize as u32, e.usize as u32, false);
+        }
+        self.put(&h)?;
+        let head = read_at(src, e.offset, 30)?;
+        src.seek(SeekFrom::Start(e.offset + 30 + u16_at(&head, 26) as u64 + u16_at(&head, 28) as u64))?;
+        let mut left = e.csize;
+        let mut buf = vec![0u8; CHUNK];
+        while left > 0 {
+            let k = left.min(CHUNK as u64) as usize;
+            src.read_exact(&mut buf[..k])?;
+            self.put(&buf[..k])?;
+            if !done(k as u64) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            }
+            left -= k as u64;
+        }
+        self.cd.push(Cd { name: e.name.clone(), time: e.time, method: e.method, crc: e.crc, csize: e.csize, usize: e.usize, offset, dir: e.name.ends_with('/') });
+        Ok(())
+    }
+}
+
+/// The archive's entries after `edits`: what stays (copied verbatim), what lands from disk, and the byte bill.
+struct Rewritten { rows: Vec<Entry>, adds: Vec<(String, PathBuf, bool)>, bill: u64 }
+
+/// Fills the landing list from one Add (a folder brings its children, each name checked and clash-free).
+fn collect_add(base: &str, path: &Path, adds: &mut Vec<(String, PathBuf, bool)>, names: &mut std::collections::BTreeSet<String>, bill: &mut u64) -> Result<(), String> {
+    let m = fs::symlink_metadata(path).map_err(|e| format!("{path:?}: {e}"))?;
+    if m.is_dir() && !m.file_type().is_symlink() {
+        let dn = format!("{base}/");
+        if !names.insert(dn.clone()) {
+            return Err(format!("{dn}: the name is already in the archive"));
+        }
+        adds.push((dn, path.to_path_buf(), true));
+        for e in fs::read_dir(path).map_err(|e| format!("{path:?}: {e}"))? {
+            let e = e.map_err(|x| x.to_string())?;
+            let child = e.file_name().to_string_lossy().into_owned();
+            collect_add(&format!("{base}/{child}"), &e.path(), adds, names, bill)?;
+        }
+    } else {
+        if !names.insert(base.to_string()) {
+            return Err(format!("{base}: the name is already in the archive"));
+        }
+        adds.push((base.to_string(), path.to_path_buf(), false));
+        *bill += m.len();
+    }
+    Ok(())
+}
+
+/// Resolves `edits` against the archive's central directory: removes and renames as pure name operations
+/// (renames touch the data never), adds walked and clash-checked, and the byte bill summed.
+fn resolve(archive: &Path, edits: &[Edit]) -> Result<Rewritten, String> {
+    let mut f = fs::File::open(archive).map_err(|e| e.to_string())?;
+    let old = central_directory(&mut f).map_err(|e| e.to_string())?;
+    let mut rows: Vec<Entry> = vec![];
+    let mut names: std::collections::BTreeSet<String> = Default::default();
+    let mut bill = 0u64;
+    for e in old {
+        let n = norm_entry(&e.name);
+        let gone = edits.iter().any(|ed| match ed {
+            Edit::Remove(r) => {
+                let r = norm_entry(r);
+                !r.is_empty() && (n == r || n.starts_with(&format!("{r}/")))
+            }
+            _ => false,
+        });
+        if gone {
+            continue;
+        }
+        let mut e = e;
+        for ed in edits {
+            if let Edit::Rename { from, to } = ed {
+                let (from, to) = (norm_entry(from), norm_entry(to));
+                if !from.is_empty() && (n == from || n.starts_with(&format!("{from}/"))) {
+                    e.name = if n == from { format!("{to}/") } else { format!("{to}/{}", &n[from.len() + 1..]) };
+                    break;
+                }
+            }
+        }
+        let was_dir = e.name.ends_with('/') || e.name.ends_with('\\'); // the name check trims it: a folder keeps its slash
+        e.name = checked_name(&e.name)?;
+        if was_dir {
+            e.name.push('/');
+        }
+        bill += e.csize;
+        let key = norm_entry(&e.name);
+        if !key.is_empty() && !names.insert(key) {
+            return Err(format!("{}: the archive holds two entries of this name", e.name));
+        }
+        rows.push(e);
+    }
+    let mut adds: Vec<(String, PathBuf, bool)> = vec![];
+    for ed in edits {
+        if let Edit::Add { name, path } = ed {
+            collect_add(&checked_name(name)?, path, &mut adds, &mut names, &mut bill)?;
+        }
+    }
+    Ok(Rewritten { rows, adds, bill })
+}
+
+/// Applies `edits` to `archive` the safe way (Arke's recipe): the result is written beside it as
+/// `<archive>.rx-new`, read back entry by entry, and only then swapped in — a full disk, a cancel or a
+/// crash leaves the old archive whole. Kept entries are copied verbatim, never recompressed. `total` is
+/// told the byte bill up front; `step` the bytes done in each step (false = stop, "cancelled").
+pub fn rewrite(archive: &Path, edits: &[Edit], total: impl FnOnce(u64), mut step: impl FnMut(u64) -> bool) -> Result<(), String> {
+    let r = resolve(archive, edits)?;
+    total(r.bill);
+    let newp = PathBuf::from(format!("{}.rx-new", archive.to_string_lossy()));
+    let bakp = PathBuf::from(format!("{}.rx-old", archive.to_string_lossy()));
+    let work = (|| -> Result<(), String> {
+        let mut out = fs::File::create(&newp).map_err(|e| e.to_string())?;
+        let mut src = fs::File::open(archive).map_err(|e| e.to_string())?;
+        let mut w = Writer::new(&mut out);
+        for e in &r.rows {
+            w.add_raw(&mut src, e, &mut step).map_err(|e| e.to_string())?;
+        }
+        for (name, path, is_dir) in &r.adds {
+            if *is_dir {
+                w.add_dir(name, dos_time(path)).map_err(|e| e.to_string())?;
+            } else {
+                w.add_stream(name.clone(), path, &mut step).map_err(|e| e.to_string())?;
+            }
+        }
+        let _ = w.finish().map_err(|e| e.to_string())?;
+        out.sync_all().map_err(|e| e.to_string())?;
+        // read back: the central directory must reparse, the entry count must match, and every kept entry
+        // must have kept its facts (the data was copied verbatim — if the bytes differ, the disk lied)
+        let mut chk = fs::File::open(&newp).map_err(|e| e.to_string())?;
+        let back = central_directory(&mut chk).map_err(|e| e.to_string())?;
+        if back.len() != r.rows.len() + r.adds.len() {
+            return Err("the new archive does not read back".into());
+        }
+        for e in &r.rows {
+            match back.iter().find(|b| b.name == e.name) {
+                Some(b) if (b.crc, b.csize, b.usize, b.method) == (e.crc, e.csize, e.usize, e.method) => {}
+                _ => return Err(format!("{}: the new archive does not read back", e.name)),
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = work {
+        let _ = fs::remove_file(&newp);
+        return Err(e);
+    }
+    // the swap: the old archive steps aside, the new one takes its name, the old one is gone; a failed
+    // second rename puts the old one back
+    let _ = fs::remove_file(&bakp);
+    fs::rename(archive, &bakp).map_err(|e| e.to_string())?;
+    if let Err(e) = fs::rename(&newp, archive) {
+        let _ = fs::rename(&bakp, archive);
+        let _ = fs::remove_file(&newp);
+        return Err(e.to_string());
+    }
+    let _ = fs::remove_file(&bakp);
+    Ok(())
+}
+
+
 /// Summary of an entry inside a ZIP archive for QuickLook and content indexing.
 #[derive(Clone, Debug)]
 pub struct ArchiveEntry {
@@ -1607,6 +1825,84 @@ mod tests {
         assert_eq!(split_zip(&z.join("dir").join("sub")), Some((z.clone(), "dir/sub".to_string())));
         assert_eq!(split_zip(&z), Some((z.clone(), String::new())));
         assert_eq!(split_zip(&d), None);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rewrite_adds_removes_and_renames_verbatim() {
+        let d = tmp("rw");
+        fs::write(d.join("small.txt"), sample(50_000, 3)).unwrap();
+        fs::write(d.join("big.txt"), sample(2_500_000, 7)).unwrap();
+        fs::write(d.join("new.txt"), sample(300_000, 9)).unwrap();
+        let mut w = Writer::new(fs::File::create(d.join("o.zip")).unwrap());
+        w.add_dir("dir", (0, 0x21)).unwrap();
+        w.add_prepared(prepare("dir/small.txt".into(), &d.join("small.txt")).unwrap()).unwrap();
+        w.add_stream("dir/big.txt".into(), &d.join("big.txt"), |_| true).unwrap();
+        w.finish().unwrap();
+        let z = d.join("o.zip");
+        let big_csize = list_all_entries(&z).unwrap().into_iter().find(|e| e.name == "dir/big.txt").unwrap().compressed_size;
+
+        let bill = std::cell::Cell::new(0u64);
+        rewrite(&z, &[
+            Edit::Remove("dir/small.txt".into()),
+            Edit::Rename { from: "dir".into(), to: "other".into() },
+            Edit::Add { name: "top.txt".into(), path: d.join("new.txt") },
+        ], |t| bill.set(t), |_| true).unwrap();
+        // the bill is what moves: the kept entry's compressed bytes verbatim + the fresh add's read bytes
+        assert_eq!(bill.get(), big_csize + 300_000);
+        assert!(big_csize < 2_500_000); // the sample compresses: the copy really was verbatim, not recompressed
+
+        // through our own reader (cross-checked against the zip crate by the plugin's tests):
+        // the removed entry is gone, the renamed one kept its bytes, the added one is there
+        let names: Vec<String> = list_all_entries(&z).unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["other/", "other/big.txt", "top.txt"]); // the folder keeps its slash, the rename worked
+        let bytes = read_entry_bytes(&z, "other/big.txt", 1 << 30).unwrap();
+        assert_eq!(bytes, sample(2_500_000, 7)); // the data was copied, not re-deflated into something else
+        let bytes = read_entry_bytes(&z, "top.txt", 1 << 30).unwrap();
+        assert_eq!(bytes, sample(300_000, 9));
+        extract(&z, &d.join("back"), |_| {}, |_| true).unwrap(); // the whole tree still unpacks
+        assert_eq!(fs::read(d.join("back/other/big.txt")).unwrap(), sample(2_500_000, 7));
+        assert!(!z.with_file_name("o.zip.rx-new").exists() && !z.with_file_name("o.zip.rx-old").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rewrite_cancel_keeps_the_old_archive_whole() {
+        let d = tmp("rwcancel");
+        fs::write(d.join("a.txt"), sample(2_000_000, 4)).unwrap();
+        fs::write(d.join("b.txt"), sample(2_000_000, 5)).unwrap();
+        let mut w = Writer::new(fs::File::create(d.join("o.zip")).unwrap());
+        w.add_prepared(prepare("a.txt".into(), &d.join("a.txt")).unwrap()).unwrap();
+        w.finish().unwrap();
+        let z = d.join("o.zip");
+        let before: Vec<String> = list_all_entries(&z).unwrap().into_iter().map(|e| e.name).collect();
+
+        // the step callback refuses the very first chunk: the half-made file goes, the original stays
+        let r = rewrite(&z, &[Edit::Add { name: "b.txt".into(), path: d.join("b.txt") }], |_| {}, |_| false);
+        assert!(r.is_err());
+        let after: Vec<String> = list_all_entries(&z).unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(before, after);
+        assert!(!z.with_file_name("o.zip.rx-new").exists() && !z.with_file_name("o.zip.rx-old").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rewrite_refuses_clashes_and_bad_names_and_harm_leaves_no_trace() {
+        let d = tmp("rwbad");
+        fs::write(d.join("a.txt"), "A").unwrap();
+        let mut w = Writer::new(fs::File::create(d.join("o.zip")).unwrap());
+        w.add_prepared(prepare("one.txt".into(), &d.join("a.txt")).unwrap()).unwrap();
+        w.finish().unwrap();
+        let z = d.join("o.zip");
+        let before: Vec<String> = list_all_entries(&z).unwrap().into_iter().map(|e| e.name).collect();
+
+        assert!(rewrite(&z, &[Edit::Add { name: "one.txt".into(), path: d.join("a.txt") }], |_| {}, |_| true).is_err());
+        assert!(rewrite(&z, &[Edit::Add { name: "../evil.txt".into(), path: d.join("a.txt") }], |_| {}, |_| true).is_err());
+        assert!(rewrite(&z, &[Edit::Add { name: "C:/evil.txt".into(), path: d.join("a.txt") }], |_| {}, |_| true).is_err());
+        assert!(rewrite(&z, &[Edit::Rename { from: "one.txt".into(), to: "a:b".into() }], |_| {}, |_| true).is_err());
+        assert!(rewrite(&z, &[Edit::Rename { from: "one.txt".into(), to: "two.txt".into() }, Edit::Add { name: "two.txt".into(), path: d.join("a.txt") }], |_| {}, |_| true).is_err());
+        let after: Vec<String> = list_all_entries(&z).unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(before, after); // every refusal leaves the archive exactly as it was
         let _ = fs::remove_dir_all(&d);
     }
 }

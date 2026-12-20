@@ -4819,17 +4819,18 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                             0x1B if ui::searching() => { SEARCH_SEQ.fetch_add(1, Relaxed); } // Esc cancels a hanging search
                             0x1B if !desk() && ST.with_borrow(|st| !st.p().filter.is_empty()) => { clear_local_filter(h); return 0; }
                             0x2E if !paths.is_empty() => delete_selection(h, &paths, &dir, shift),
-                            // Space: QuickLook preview (when enabled), falling back to default open
+                            // Space: QuickLook — photoview shows the picture (its viewer navigates the folder with
+                            // Left/Right, Esc or Space closes). Only a folder opens with the default app, a picture always with the viewer.
                             0x20 if !desk() => if let Some(p) = paths.first().filter(|p| p.is_file() || p.is_dir()) {
-                                if winrust_common::config::load().quicklook.enabled {
+                                if p.is_file() {
                                     let pv = winrust_common::program_files().join(r"photoview\photoview.exe");
                                     let beside = std::env::current_exe().ok().map(|e| e.with_file_name("photoview.exe"));
                                     if let Some(exe) = if pv.is_file() { Some(pv) } else { beside.filter(|x| x.is_file()) } {
-                                        let _ = std::process::Command::new(exe).args(["--quicklook", &p.to_string_lossy()]).spawn();
+                                        let _ = std::process::Command::new(exe).arg(&p).spawn();
                                         return 0;
                                     }
                                 }
-                                if p.is_file() { activate(h, p.clone(), false); }
+                                activate(h, p.clone(), false);
                             },
                             0x71 if !this_pc(&dir) && !in_zip() => {
                                 if paths.len() >= 2 {

@@ -362,12 +362,16 @@ impl Tab {
 
 /// One half of the window: its list control and everything the listing needs. Dual-pane mode keeps two,
 /// single-pane mode one; every command acts on the focused pane (`State::p`).
-struct Pane { list: HWND, dir: PathBuf, rows: Vec<Row>, all_rows: Option<Vec<Row>>, filter: String, positions: Vec<u32>, tabs: Vec<Tab>, closed_tabs: Vec<Tab>, active: usize, hist: Hist, era: u32, changed_at: Option<std::time::SystemTime>, himl: isize, load_gen: u32 }
+struct Pane { list: HWND, glist: HWND, dir: PathBuf, rows: Vec<Row>, all_rows: Option<Vec<Row>>, filter: String, positions: Vec<u32>, tabs: Vec<Tab>, closed_tabs: Vec<Tab>, active: usize, hist: Hist, era: u32, changed_at: Option<std::time::SystemTime>, himl: isize, load_gen: u32, grouped: bool, collapsed: u8 }
 
 impl Pane {
     fn new() -> Self {
-        Pane { list: 0 as _, dir: PathBuf::new(), rows: vec![], all_rows: None, filter: String::new(), positions: vec![], tabs: vec![], closed_tabs: vec![], active: 0, hist: Hist::default(), era: 0, changed_at: None, himl: 0, load_gen: 0 }
+        Pane { list: 0 as _, glist: 0 as _, dir: PathBuf::new(), rows: vec![], all_rows: None, filter: String::new(), positions: vec![], tabs: vec![], closed_tabs: vec![], active: 0, hist: Hist::default(), era: 0, changed_at: None, himl: 0, load_gen: 0, grouped: false, collapsed: 0 }
     }
+
+    /// The list that has the floor: the virtual one, or the grouped icon list when that view is on.
+    /// In the grouped view `rows` carries no heading rows, so a glist item's index is a row's index.
+    fn al(&self) -> HWND { if self.grouped && !self.glist.is_null() { self.glist } else { self.list } }
 
     /// File IDs survive a sort within one listing. Date headers have no ID and can come and go.
     fn set_rows(&mut self, mut rows: Vec<Row>) {
@@ -389,8 +393,8 @@ impl State {
     /// The focused pane: what the toolbar, the address bar, the menus and every shortcut act on.
     fn p(&self) -> &Pane { &self.panes[self.focus] }
     fn pm(&mut self) -> &mut Pane { &mut self.panes[self.focus] }
-    /// Which pane a notification came from, by its list control.
-    fn pane_of(&self, h: HWND) -> Option<usize> { self.panes.iter().position(|p| p.list == h) }
+    /// Which pane a notification came from, by its list control (the virtual one or the grouped icon list).
+    fn pane_of(&self, h: HWND) -> Option<usize> { self.panes.iter().position(|p| p.list == h || (!p.glist.is_null() && p.glist == h)) }
     /// The pane on the other side of the split (the focused one in single-pane mode).
     fn other(&self) -> usize { if self.panes.len() > 1 { 1 - self.focus } else { self.focus } }
 }
@@ -581,6 +585,8 @@ fn resort(list: HWND, col: usize, asc: bool) {
     if let Some(id) = focus { set(pos(id), LVIS_FOCUSED, LVIS_FOCUSED); }
     put(list, LVM_SETSELECTIONMARK, 0, anchor.map_or(-1, |id| pos(id) as isize));
     if n > 0 { put(list, LVM_REDRAWITEMS, 0, n as isize - 1); }
+    // the grouped icon view: the system list is the one on the floor, its groups are rebuilt in the new order
+    if ST.with_borrow(|st| st.p().grouped) { fill_icon_groups(ST.with_borrow(|st| st.focus), true); }
 }
 
 // ---------- grouping by date ("Group by date" in the folder's menu): Today, Yesterday, Earlier this week, ... ----------
@@ -613,8 +619,9 @@ fn single_marker() -> PathBuf { mixed_marker().with_file_name("single-window") }
 fn mixed_marker() -> PathBuf { PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join("rust-explorer").join("folders-mixed") }
 fn group_marker() -> PathBuf { PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join(r"rust-explorer\group-by-date") }
 static THUMBS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // thumbnail view: no headings
+static GROUPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // grouped icon view: a real list view whose date groups the system folds (Ctrl+Shift+G)
 // tests list folders as they are: the "Group by date" of whoever runs them would add headings and reorder the rows
-fn group_on() -> bool { !cfg!(test) && !desk() && !THUMBS.load(Relaxed) && group_marker().exists() }
+fn group_on() -> bool { !cfg!(test) && !desk() && !THUMBS.load(Relaxed) && !GROUPED.load(Relaxed) && group_marker().exists() }
 
 /// Takes "now" and the time zone offset once, so bucket() is plain arithmetic while a folder is sorted and painted.
 fn bucket_refresh() {
@@ -1924,7 +1931,7 @@ fn dir_ready(h: HWND, r: DirResult) {
         }
     };
     let focused = ST.with_borrow(|st| pane == st.focus);
-    let (list, tab, edit, active, n) = ST.with_borrow_mut(|st| {
+    let (list, al, tab, edit, active, n) = ST.with_borrow_mut(|st| {
         let (tab, edit) = (st.tab, st.edit);
         let p = &mut st.panes[pane];
         if let Some(t) = p.tabs.get_mut(p.active) {
@@ -1936,7 +1943,7 @@ fn dir_ready(h: HWND, r: DirResult) {
         p.changed_at = seen;
         p.set_rows(rows);
         if record { p.hist.visit(dir.clone()); }
-        (p.list, tab, edit, p.active, p.rows.len())
+        (p.list, p.al(), tab, edit, p.active, p.rows.len())
     });
     if focused {
         unsafe { SetWindowTextW(edit, w(&address_text(&dir)).as_ptr()) };
@@ -1947,7 +1954,13 @@ fn dir_ready(h: HWND, r: DirResult) {
     }
     ui::nav_dirty(); // the pane highlights where we are
     reset_thumbs(pane);
-    if same && !desk() {
+    let grouped = ST.with_borrow(|st| st.panes[pane].grouped);
+    if grouped && !desk() {
+        // the grouped icon list: rows keep no headings in this view, so item i is row i; the folds survive the same folder
+        sync_group_state(pane);
+        ST.with_borrow_mut(|st| if !same { st.panes[pane].collapsed = 0; });
+        fill_icon_groups(pane, same);
+    } else if same && !desk() {
         let mut none: LVITEMW = unsafe { std::mem::zeroed() };
         none.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
         put(list, LVM_SETITEMSTATE, usize::MAX, &none as *const _ as isize); // rows moved: selection would hit others
@@ -1961,8 +1974,8 @@ fn dir_ready(h: HWND, r: DirResult) {
         for (k, i) in again.iter().enumerate() {
             let mut item: LVITEMW = unsafe { std::mem::zeroed() };
             (item.stateMask, item.state) = (LVIS_SELECTED, LVIS_SELECTED);
-            put(list, LVM_SETITEMSTATE, *i, &item as *const _ as isize);
-            if k == 0 { put(list, LVM_ENSUREVISIBLE, *i, 0); } // "show in folder" wants the file on screen
+            put(al, LVM_SETITEMSTATE, *i, &item as *const _ as isize);
+            if k == 0 { put(al, LVM_ENSUREVISIBLE, *i, 0); } // "show in folder" wants the file on screen
         }
     }
     if let Some((sel, top)) = restore {
@@ -1972,14 +1985,14 @@ fn dir_ready(h: HWND, r: DirResult) {
             for i in at {
                 let mut item: LVITEMW = unsafe { std::mem::zeroed() };
                 (item.stateMask, item.state) = (LVIS_SELECTED, LVIS_SELECTED);
-                put(list, LVM_SETITEMSTATE, i, &item as *const _ as isize);
+                put(al, LVM_SETITEMSTATE, i, &item as *const _ as isize);
                 if first < 0 { first = i as isize; }
             }
         }
         if top > 0 && n > 0 {
-            put(list, LVM_ENSUREVISIBLE, (top as usize).min(n - 1), 0); // the scroll lands where it was
+            put(al, LVM_ENSUREVISIBLE, (top as usize).min(n - 1), 0); // the scroll lands where it was
         } else if first >= 0 {
-            put(list, LVM_ENSUREVISIBLE, first as usize, 0);
+            put(al, LVM_ENSUREVISIBLE, first as usize, 0);
         }
     }
     if !this_pc(&dir) {
@@ -2044,6 +2057,133 @@ fn make_list(h: HWND, edit: HWND) -> (HWND, isize) {
         let _ = sh::register_drop(list as _, h as isize);
     }
     (list, himl)
+}
+
+/// The grouped icon list: a real (non-virtual) SysListView32, so the system draws the date groups and folds them
+/// on a click. Icons come from the pane's thumb image list; pictures are asked for as items are painted.
+fn make_glist(h: HWND, pane: usize) -> HWND {
+    let inst = unsafe { GetModuleHandleW(ptr::null()) };
+    let (edit, himl) = ST.with_borrow(|st| (st.edit, st.panes[pane].himl));
+    let glist = unsafe { CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | LVS_ICON | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS, 0, 0, 0, 0, h, 0 as _, inst, ptr::null()) };
+    put(glist, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize);
+    put(glist, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, himl);
+    unsafe {
+        ui::style_browser_list(glist, edit);
+        if single_click() { put(glist, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_ONECLICKACTIVATE as usize, LVS_EX_ONECLICKACTIVATE as isize); }
+        preview::attach(glist);
+        let _ = sh::register_drop(glist as _, h as isize);
+    }
+    ST.with_borrow_mut(|st| st.panes[pane].glist = glist);
+    glist
+}
+
+/// Reads the groups' own folded flags back into `pane.collapsed` before the list is rebuilt or the view left.
+fn sync_group_state(pane: usize) {
+    let (glist, grouped) = ST.with_borrow(|st| (st.panes[pane].glist, st.panes[pane].grouped));
+    if !grouped || glist.is_null() { return; }
+    for b in 0..8usize {
+        let mut g: LVGROUP = unsafe { std::mem::zeroed() };
+        g.cbSize = size_of::<LVGROUP>() as u32;
+        g.mask = LVGF_STATE;
+        g.stateMask = LVGS_COLLAPSED;
+        g.iGroupId = b as i32 + 1;
+        if put(glist, LVM_GETGROUPINFO, b + 1, &mut g as *const _ as isize) >= 0 {
+            let folded = g.state & LVGS_COLLAPSED != 0;
+            ST.with_borrow_mut(|st| if folded { st.panes[pane].collapsed |= 1 << b; } else { st.panes[pane].collapsed &= !(1 << b); });
+        }
+    }
+}
+
+/// Fills the grouped icon list: one group per date bucket present, items in the details order inside it
+/// (`rows` carries no heading rows in this view, so item `i` is row `i`). `keep`: stay where it was scrolled.
+fn fill_icon_groups(pane: usize, keep: bool) {
+    bucket_refresh();
+    let (glist, specs, present, collapsed) = ST.with_borrow(|st| {
+        let p = &st.panes[pane];
+        let mut present = [false; 8];
+        let specs: Vec<(String, i32)> = p.rows.iter().map(|r| {
+            let b = bucket(r.time).clamp(0, 7) as usize;
+            present[b] = true;
+            (shown_name(&r.name, desk()), b as i32 + 1)
+        }).collect();
+        (p.glist, specs, present, p.collapsed)
+    });
+    if glist.is_null() { return; }
+    let mut was = POINT { x: 0, y: 0 };
+    if keep { put(glist, LVM_GETORIGIN, 0, &mut was as *const _ as isize); }
+    put(glist, LVM_DELETEALLITEMS, 0, 0);
+    put(glist, LVM_ENABLEGROUPVIEW, 0, 0);
+    for b in 0..8usize { put(glist, LVM_REMOVEGROUP, b + 1, 0); }
+    for b in 0..8usize {
+        if !present[b] { continue; }
+        let title = bucket_name(b);
+        let mut hdr = w(title);
+        let mut g: LVGROUP = unsafe { std::mem::zeroed() };
+        g.cbSize = size_of::<LVGROUP>() as u32;
+        g.mask = LVGF_HEADER | LVGF_GROUPID | LVGF_STATE;
+        g.pszHeader = hdr.as_mut_ptr();
+        g.cchHeader = title.encode_utf16().count() as i32;
+        g.iGroupId = b as i32 + 1;
+        g.stateMask = LVGS_COLLAPSIBLE | LVGS_COLLAPSED;
+        g.state = LVGS_COLLAPSIBLE; // laid out unfolded first, so the system measures the heading band
+        put(glist, LVM_INSERTGROUP, usize::MAX, &g as *const _ as isize);
+    }
+    for (i, (label, gid)) in specs.iter().enumerate() {
+        let mut text = w(label);
+        let mut it: LVITEMW = unsafe { std::mem::zeroed() };
+        it.mask = LVIF_TEXT | LVIF_GROUPID | LVIF_IMAGE;
+        it.iItem = i as i32;
+        it.pszText = text.as_mut_ptr();
+        it.iGroupId = *gid;
+        it.iImage = -1; // I_IMAGECALLBACK: LVN_GETDISPINFO asks for the icon as the item is painted
+        put(glist, LVM_INSERTITEMW, 0, &it as *const _ as isize);
+    }
+    put(glist, LVM_ENABLEGROUPVIEW, 1, 0);
+    for b in 0..8usize {
+        if collapsed & (1 << b) == 0 { continue; }
+        let mut g: LVGROUP = unsafe { std::mem::zeroed() };
+        g.cbSize = size_of::<LVGROUP>() as u32;
+        g.mask = LVGF_STATE;
+        g.iGroupId = b as i32 + 1;
+        g.stateMask = LVGS_COLLAPSED;
+        g.state = LVGS_COLLAPSIBLE | LVGS_COLLAPSED;
+        put(glist, LVM_SETGROUPINFO, b + 1, &g as *const _ as isize);
+    }
+    if keep {
+        let mut now = POINT { x: 0, y: 0 };
+        put(glist, LVM_GETORIGIN, 0, &mut now as *const _ as isize);
+        put(glist, LVM_SCROLL, 0, (was.y - now.y) as isize);
+    }
+}
+
+/// Grouped icon view on/off (Ctrl+Shift+G): the panes swap the virtual list for the system one with the
+/// date groups. The folders reload, so their rows drop the heading rows the glist cannot use.
+fn toggle_grouped(h: HWND) {
+    GROUPED.store(!GROUPED.load(Relaxed), Relaxed);
+    let dual = ST.with_borrow(|st| st.dual);
+    let panes = if dual { 2 } else { 1 };
+    for pane in 0..panes {
+        let on = GROUPED.load(Relaxed);
+        let (list, glist) = ST.with_borrow(|st| (st.panes[pane].list, st.panes[pane].glist));
+        let glist = if glist.is_null() { make_glist(h, pane) } else { glist };
+        sync_group_state(pane); // no-op while the view is not on; the folds are read before the flag flips
+        ST.with_borrow_mut(|st| {
+            let p = &mut st.panes[pane];
+            p.grouped = on;
+            if !on { p.collapsed = 0; }
+        });
+        unsafe {
+            if on { ShowWindow(list, SW_HIDE); ShowWindow(glist, SW_SHOW); }
+            else { ShowWindow(glist, SW_HIDE); ShowWindow(list, SW_SHOW); }
+        }
+    }
+    let mut cr: RECT = unsafe { std::mem::zeroed() };
+    unsafe { GetClientRect(h, &mut cr) };
+    unsafe { ui::layout_children(cr.right, cr.bottom) };
+    for pane in 0..panes {
+        let dir = ST.with_borrow(|st| st.panes[pane].dir.clone());
+        load_pane(h, pane, dir);
+    }
 }
 
 /// Turns dual-pane on: a second list beside the focused one, starting in the same folder (pick a target on the other side).
@@ -2446,10 +2586,10 @@ fn reload(h: HWND) { load(h, cur_dir()); }
 fn selected() -> (HWND, PathBuf, Vec<PathBuf>) {
     ST.with_borrow(|st| {
         // Drive roots are destinations, not ordinary rows you can cut, rename or delete.
-        if this_pc(&st.p().dir) && !ui::searching() { return (st.p().list, st.p().dir.clone(), Vec::new()); }
+        if this_pc(&st.p().dir) && !ui::searching() { return (st.p().al(), st.p().dir.clone(), Vec::new()); }
         let (mut sel, mut i) = (vec![], -1isize);
         loop {
-            i = put(st.p().list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
+            i = put(st.p().al(), LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
             let Some(r) = usize::try_from(i).ok().and_then(|i| st.p().rows.get(i)) else { break };
             if !r.hdr && r.name != BIN { sel.push(st.p().dir.join(&r.name)); } // the bin is no file: not deleted, copied or dragged
         }
@@ -4644,7 +4784,8 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 .unwrap_or_else(|| DefWindowProcW(h, m, wp, lp)),
             WM_NOTIFY => {
                 let nm = &*(lp as *const NMHDR);
-                let list = ST.with_borrow(|st| st.p().list);
+                let list = ST.with_borrow(|st| st.p().list); // the virtual list: its rows are painted by hand
+                let al = ST.with_borrow(|st| st.p().al()); // the list that has the floor (the glist in the grouped view)
                 match nm.code {
                     NM_CUSTOMDRAW if nm.hwndFrom == list && !desk() => return ui::list_draw(lp), // the rows are painted by hand
                     // a click into the other pane moves the focus (toolbar, address bar, menus follow)
@@ -4679,7 +4820,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                             let Ok(mut st) = c.try_borrow_mut() else { return };
                             let pane = st.pane_of(nm.hwndFrom).unwrap_or(st.focus);
                             let drives = this_pc(&st.panes[pane].dir) && !ui::searching();
-                            let thumbs = st.thumbs;
+                            let thumbs = st.thumbs || st.panes[pane].grouped; // the grouped list asks for its icons too
                             let Some(i) = usize::try_from(it.iItem).ok() else { return };
                             let crate::Pane { dir, rows, era, .. } = &mut st.panes[pane];
                             let era = *era;
@@ -4737,13 +4878,13 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     }
                     // a double click on empty space (a single one in single-click mode) goes up one folder, like QTTabBar
                     // (#139); not on the desktop
-                    NM_CLICK | NM_DBLCLK if nm.hwndFrom == list && !desk() && (*(lp as *const NMITEMACTIVATE)).iItem < 0 && (nm.code == NM_CLICK) == single_click() => {
+                    NM_CLICK | NM_DBLCLK if nm.hwndFrom == al && !desk() && (*(lp as *const NMITEMACTIVATE)).iItem < 0 && (nm.code == NM_CLICK) == single_click() => {
                         PostMessageW(h, WM_NAV, 4, 0);
                     }
                     NM_DBLCLK if nm.hwndFrom == list && desk() && (*(lp as *const NMITEMACTIVATE)).iItem < 0 => {
                         if !on_calendar_card(h) { set_icons_hidden(!icons_hidden()); } // double-click on empty wallpaper hides the icons
                     }
-                    NM_RCLICK if nm.hwndFrom == list && !desk() => {
+                    NM_RCLICK if nm.hwndFrom == al && !desk() => {
                         if showing_drives() {
                             let i = (*(lp as *const NMITEMACTIVATE)).iItem as isize;
                             if let Some(drive) = drive_at(i) {
@@ -4826,7 +4967,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                                     let pv = winrust_common::program_files().join(r"photoview\photoview.exe");
                                     let beside = std::env::current_exe().ok().map(|e| e.with_file_name("photoview.exe"));
                                     if let Some(exe) = if pv.is_file() { Some(pv) } else { beside.filter(|x| x.is_file()) } {
-                                        let _ = std::process::Command::new(exe).arg(&p).spawn();
+                                        let _ = std::process::Command::new(exe).arg(p).spawn();
                                         return 0;
                                     }
                                 }
@@ -4907,6 +5048,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                             0x52 if ctrl => {} // Ctrl+R: reload below (F5's job when a second pane is up)
                             0x74 => if showing_drives() { ui::nav_refresh(); }, // F5: reload below
                             0x4D if ctrl => { toggle_view(h); return 0; } // Ctrl+M: details <-> thumbnails
+                            0x47 if ctrl && shift => { toggle_grouped(h); return 0; } // Ctrl+Shift+G: the grouped icon view (the system folds the date groups)
                             0x54 if ctrl && shift => { tab_reopen(h); return 0; } // Ctrl+Shift+T: reopen closed tab
                             0x54 if ctrl => tab_new(),
                             0x09 if ctrl => {

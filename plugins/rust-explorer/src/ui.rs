@@ -1159,9 +1159,11 @@ pub fn nav_dirty() {
 /// In dual-pane mode the rest is split by `split`, each pane at least `PANE_MIN` wide; a window too
 /// narrow for two falls back to one (the mode comes back when it widens, like the nav pane's 760).
 pub unsafe fn layout_children(cw: i32, ch: i32) {
-    let (chrome, list, list2, dual, split) = ST.with(|c| c.try_borrow().map_or((ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), false, 0), |s| {
+    let (chrome, list, list2, dual, split, g0, g1) = ST.with(|c| c.try_borrow().map_or((ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), false, 0, ptr::null_mut(), ptr::null_mut()), |s| {
         let l2 = s.panes.get(1).map(|p| p.list).unwrap_or(ptr::null_mut());
-        (s.tab, s.p().list, l2, s.dual, s.split)
+        let g0 = s.panes.first().map(|p| p.glist).unwrap_or(ptr::null_mut());
+        let g1 = s.panes.get(1).map(|p| p.glist).unwrap_or(ptr::null_mut());
+        (s.tab, s.p().list, l2, s.dual, s.split, g0, g1)
     }));
     let nav = NAVWND.get() as HWND;
     let (top, status) = (sc(CHROME_H), sc(STATUS_H));
@@ -1173,11 +1175,15 @@ pub unsafe fn layout_children(cw: i32, ch: i32) {
     match widths {
         Some((lw, rw)) => {
             MoveWindow(list, nw, top, lw, h, 1);
+            if !g0.is_null() { MoveWindow(g0, nw, top, lw, h, 1); } // the grouped icon view rides the same rect
             if !list2.is_null() { MoveWindow(list2, nw + lw + DIV_W, top, rw - DIV_W, h, 1); }
+            if !g1.is_null() { MoveWindow(g1, nw + lw + DIV_W, top, rw - DIV_W, h, 1); }
         }
         None => {
             MoveWindow(list, nw, top, cw - nw, h, 1);
+            if !g0.is_null() { MoveWindow(g0, nw, top, cw - nw, h, 1); }
             if !list2.is_null() { MoveWindow(list2, 0, 0, 0, 0, 1); }
+            if !g1.is_null() { MoveWindow(g1, 0, 0, 0, 0, 1); }
         }
     }
     fit_columns(list);

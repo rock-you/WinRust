@@ -127,3 +127,12 @@ opt-level = 3 # the macOS style writes its glass and its fills into pixels itsel
 
 [profile.release.package.rust-glass]
 opt-level = 3 # Liquid Glass: per-frame work for the macOS style
+
+# The `windows` crate as wgpu (the glass's GPU backend) asks for it is one giant unit: rustc dies compiling it
+# unoptimized (debug profile). Its own optimization level is irrelevant to the tests; only the build surviving is.
+[profile.dev.package."windows"]
+opt-level = 2
+debug = false
+[profile.test.package."windows"]
+opt-level = 2
+debug = false

@@ -4,8 +4,9 @@ The file manager, Recycle Bin and desktop. `main.rs` holds types, shared state, 
 
 | File under `src/` | What |
 |---|---|
-| `main.rs` | types, shared state, the window procedure and its big arms, the async listing/sorting/navigation (the read runs on a worker and returns over `WM_DIR`; folder sizes walk with four workers and a write-time cache), tabs (each remembers its selection and scroll), archives browsed like folders and written through rewrites (paste / delete / rename / drops), the desktop mode (`wall`, `sh`, `desk` inline), the parallel Shift+Delete executor, the command line. |
+| `main.rs` | types, shared state, the window procedure and its big arms, the async listing/sorting/navigation (the read runs on a worker and returns over `WM_DIR`; folder sizes walk with four workers and a write-time cache; the Details view carries a Dimensions column fed by a background header reader), tabs (each remembers its selection and scroll), archives browsed like folders and written through rewrites (paste / delete / rename / drops), the desktop mode (`wall`, `sh`, `desk` inline), the parallel Shift+Delete executor, the command line. |
 | `desk_alpha.rs` | the desktop's 32-bit per-pixel-alpha compositor (replaces the old colour-key window). |
+| `dims.rs` | picture dimensions from the file header (PNG / JPEG / GIF / BMP / WebP / TIFF, at most 64 KB read, no decoder): the Details view's Dimensions column, read for visible rows by a background worker over a write-time cache. |
 | `desk_icons.rs` | High-DPI desktop icon extraction (SHIL_LARGE / EXTRALARGE / JUMBO with GDI+ scaling) and translucent labels. |
 | `enum_dir.rs` | one-pass directory enumeration through FindFirstFileExW large fetch (name, size, write time, flags on the find handle — no stat per file), names cut at the first NUL. |
 | `erase_plan.rs` | the parallel permanent-delete plan: disjoint units (an item inside another selection is covered by the outer one), children before parents, at most eight workers that never share an ancestor chain. |

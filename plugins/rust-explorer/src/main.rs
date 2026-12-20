@@ -31,6 +31,7 @@ mod thumbs_cache; // list thumbnails on disk, keyed by path + size + write time
 mod erase_plan; // the parallel Shift+Delete plan: disjoint units, children before parents
 mod enum_dir; // one-pass directory enumeration (FindFirstFileExW large fetch): name, size, time, flags
 mod folderview; // per-folder sort memory with ancestor inheritance (Arke's folder memory)
+mod dims; // picture dimensions from the file header (PNG/JPEG/GIF/BMP/WebP/TIFF), no decoder
 mod filters; // the quick-filter / search syntax: ext:, size:, dm:, globs, !negation, file:/folder:
 mod jobs; // our own copier, ZIP packer, ZIP/7z unpacker (background, progress in the status line)
 mod shellwin; // registers the window as a shell window: "Show in folder" from other apps selects the file
@@ -428,6 +429,46 @@ const WM_HASH: u32 = WM_APP + 11; // extras::sha256_file worker -> UI: wp = Box<
 const WM_ICON: u32 = WM_APP + 12; // icon worker -> UI: wp = Box<(era, file ID, image-list index)>
 const WM_DIR: u32 = WM_APP + 13; // listing worker -> UI: wp = Box<DirResult> (+4 is ui::WM_UI, +6 shellwin::WM_SHELL_SELECT)
 const WM_SEARCH: u32 = WM_APP + 14; // search worker -> UI: wp = Box<SearchResult>
+const WM_DIMS: u32 = WM_APP + 15; // dims worker -> UI: wp = Box<(pane, era, file ID, String)>
+
+/// The Dimensions column's cache: path → (write time, text). A pending ask is (0, ""), the answer carries
+/// the picture's write time (so a changed file is read again); capped by a wholesale clear at 4096.
+static DIMS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (u64, String)>>> = std::sync::OnceLock::new();
+static DIM_TX: std::sync::OnceLock<std::sync::mpsc::Sender<(usize, u32, u32, PathBuf)>> = std::sync::OnceLock::new(); // (pane, era, file ID, path)
+
+/// The Dimensions cell of one row: the cached dimensions, or nothing while the worker reads the picture's
+/// header (asked once — the pending marker stays until the answer lands over `WM_DIMS`).
+fn dims_for(pane: usize, era: u32, id: u32, dir: &Path, name: &str) -> String {
+    let p = dir.join(name);
+    if !is_pic(&p) { return String::new(); }
+    let mut map = DIMS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    match map.get(&p) {
+        Some((t, s)) if *t > 0 => return s.clone(), // answered; the write time says the picture has not changed
+        Some(_) => return String::new(),            // asked already, the answer is on its way
+        None => {}
+    }
+    map.insert(p.clone(), (0, String::new()));
+    if map.len() > 4096 { map.clear(); }
+    if let Some(tx) = DIM_TX.get() { let _ = tx.send((pane, era, id, p)); }
+    String::new()
+}
+
+/// Reads picture headers in the background and posts the "W×H" text back (`WM_DIMS`). A row that scrolled
+/// away has its answer dropped by the era check; the cache keeps it for the next paint.
+fn start_dims(main: isize) -> std::sync::mpsc::Sender<(usize, u32, u32, PathBuf)> {
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, u32, u32, PathBuf)>();
+    spawn_bg(move || {
+        for (pane, era, id, path) in rx {
+            if era != era_of(pane) { continue; }
+            let text = dims::read(&path).map_or_else(String::new, |(w, h)| format!("{w}×{h}"));
+            let t = enum_dir::write_time(&path).unwrap_or(0).max(1); // never 0: that is the pending marker
+            DIMS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert(path, (t, text.clone()));
+            let b = Box::into_raw(Box::new((pane, era, id, text)));
+            unsafe { if PostMessageW(main as HWND, WM_DIMS, b as usize, 0) == 0 { drop(Box::from_raw(b)); } }
+        }
+    });
+    tx
+}
 
 /// What the listing worker brings back (`WM_DIR`): the rows of one pane's folder. `same` decides whether the
 /// install keeps the scroll (a reload) or resets it (a new folder); `seq` is dropped when the pane has asked
@@ -689,6 +730,26 @@ fn paste(h: HWND, dir: &PathBuf) {
     if cut { sh::clip_clear(); }
 }
 
+fn warn_job_busy(h: HWND) {
+    warn(h, &tf!("已有任务在运行，压缩包稍后再写入。", "A job is already running — the archive was not written.", ja: "別のタスクが実行中のため、圧縮包は書き込まれませんでした。", pt: "Uma tarefa já está em execução — o arquivo não foi escrito.", zh: "已有任务在运行，压缩包稍后再写入。", es: "Ya hay una tarea en ejecución: el archivo no se escribió.", de: "Ein Auftrag läuft bereits — das Archiv wurde nicht geschrieben.", fr: "Une tâche est déjà en cours — l’archive n’a pas été écrite.", tr: "Bir görev zaten çalışıyor — arşiv yazılmadı.", tw: "已有任務在執行，壓縮包稍後再寫入。"));
+}
+
+/// What Del / Shift+Del / the toolbar's delete do with the selection: recycle through the shell, our
+/// parallel erase on Shift, or — inside a .zip — a whole-archive rewrite behind our own confirm box
+/// (nothing is recoverable there).
+fn delete_selection(h: HWND, paths: &[PathBuf], dir: &PathBuf, shift: bool) {
+    if in_zip() {
+        if let Some((arc, names)) = zip_names(paths) && unsafe { extras::show_erase_confirm(h, names.len()) } {
+            let edits: Vec<zipx::Edit> = names.into_iter().map(zipx::Edit::Remove).collect();
+            if !jobs::rewrite_zip(h as isize, arc, edits) { warn_job_busy(h); }
+        }
+    } else if shift {
+        erase_forever(h, paths);
+    } else {
+        let _ = sh::fileop(h, sh::Op::Delete, paths, dir);
+    }
+}
+
 /// Adds real files and folders into `arc` under the folder `inner` shown ('/' separated, "" = the top): one
 /// rewrite, progress in the status line, Esc to stop. A name already in the archive refuses — delete it
 /// there first. Nothing starts while another job is running.
@@ -701,7 +762,7 @@ fn zip_add(h: HWND, arc: &Path, inner: &str, paths: &[PathBuf]) {
     }
     if edits.is_empty() { return; }
     if !jobs::rewrite_zip(h as isize, arc.to_path_buf(), edits) {
-        warn(h, &tf!("已有任务在运行，压缩包稍后再写入。", "A job is already running — the archive was not written.", ja: "別のタスクが実行中のため、圧縮包は書き込まれませんでした。", pt: "Uma tarefa já está em execução — o arquivo não foi escrito.", zh: "已有任务在运行，压缩包稍后再写入。", es: "Ya hay una tarea en ejecución: el archivo no se escribió.", de: "Ein Auftrag läuft bereits — das Archiv wurde nicht geschrieben.", fr: "Une tâche est déjà en cours — l’archive n’a pas été écrite.", tr: "Bir görev zaten çalışıyor — arşiv yazılmadı.", tw: "已有任務在執行，壓縮包稍後再寫入。"));
+        warn_job_busy(h);
     }
 }
 
@@ -1871,6 +1932,7 @@ fn make_list(h: HWND, edit: HWND) -> (HWND, isize) {
     col(list, 1, t!("Дата изменения", "Date modified", ja: "更新日時", pt: "Data de modificação", zh: "修改日期", es: "Fecha de modificación", de: "Änderungsdatum", fr: "Date de modification", tr: "Değiştirilme tarihi", tw: "修改日期"), ui::sc(160), false);
     col(list, 2, t!("Тип", "Type", ja: "種類", pt: "Tipo", zh: "类型", es: "Tipo", de: "Typ", tr: "Tür", tw: "類型", ko: "유형"), ui::sc(140), false);
     col(list, 3, t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小", es: "Tamaño", de: "Größe", fr: "Taille", tr: "Boyut", tw: "大小", ko: "크기"), ui::sc(96), true);
+    col(list, 4, t!("Размеры", "Dimensions", ja: "画像サイズ", pt: "Dimensões", zh: "尺寸", es: "Dimensiones", de: "Abmessungen", fr: "Dimensions", tr: "Boyutlar", tw: "尺寸", ko: "크기"), ui::sc(110), true);
     unsafe {
         ui::style_browser_list(list, edit);
         if single_click() { put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_ONECLICKACTIVATE as usize, LVS_EX_ONECLICKACTIVATE as isize); }
@@ -4087,6 +4149,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 } else {
                     SetTimer(h, 11, 1500, None); // refresh_if_changed
                     MAIN_HW.store(h as isize, Relaxed);
+                    let _ = DIM_TX.set(start_dims(h as isize));
                     spawn_bg(thumbs_worker);
                     spawn_bg(thumbs_worker); // two decoders: one hung picture cannot stall the other's queue
                     spawn_bg(thumbs_cache::prune);
@@ -4246,6 +4309,14 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 }
                 0
             }
+            WM_DIMS => {
+                let (pane, era, id, _text) = *Box::from_raw(wp as *mut (usize, u32, u32, String)); // the text sits in the cache
+                if era == era_of(pane) {
+                    let (list, row) = ST.with_borrow(|st| (st.panes[pane].list, st.panes[pane].position(id)));
+                    put(list, LVM_REDRAWITEMS, row, row as isize);
+                }
+                0
+            }
             ui::WM_UI => {
                 match wp {
                     1 => { let n = ST.with_borrow(|st| st.p().tabs.len()); if (lp as usize) < n { tab_select(h, lp as usize); } }
@@ -4266,7 +4337,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                                 let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
                                 if i >= 0 { SetFocus(list); put(list, LVM_EDITLABELW, i as usize, 0); }
                             }
-                            14 if !paths.is_empty() && !in_zip() => { let _ = sh::fileop(h, sh::Op::Delete, &paths, &dir); reload(h); }
+                            14 if !paths.is_empty() => { delete_selection(h, &paths, &dir, false); reload(h); } // works inside a .zip now too
                             _ => {}
                         }
                     }
@@ -4341,9 +4412,9 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                             let era = *era;
                             let Some(r) = rows.get_mut(i) else { return };
                             if it.mask & LVIF_TEXT != 0 && it.cchTextMax > 0 {
-                                let s = if drives { ui::drive_text(&r.name, it.iSubItem) }
+                                let s = if drives { if it.iSubItem > 3 { String::new() } else { ui::drive_text(&r.name, it.iSubItem) } } // a drive has no Dimensions cell
                                     else if r.hdr { if it.iSubItem == 0 { r.name[1..].to_string() } else { String::new() } }
-                                    else { match it.iSubItem { 0 => shown_name(&r.name, desk()), 1 => date_text(r.time), 2 => type_text(&r.name, r.dir), _ if r.dir && r.size == 0 => String::new(), _ => size_text(r.size) } };
+                                    else { match it.iSubItem { 0 => shown_name(&r.name, desk()), 1 => date_text(r.time), 2 => type_text(&r.name, r.dir), 4 => dims_for(pane, era, r.id, dir, &r.name), _ if r.dir && r.size == 0 => String::new(), _ => size_text(r.size) } };
                                 let u: Vec<u16> = s.encode_utf16().take(it.cchTextMax as usize - 1).collect();
                                 ptr::copy_nonoverlapping(u.as_ptr(), it.pszText, u.len());
                                 *it.pszText.add(u.len()) = 0;
@@ -4419,7 +4490,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                         return 1; // else WM_CONTEXTMENU opens a second menu (#262)
                     }
                     LVN_COLUMNCLICK => {
-                        if showing_drives() { return 0; } // volumes stay in drive-letter order
+                        if showing_drives() || (*(lp as *const NMLISTVIEW)).iSubItem == 4 { return 0; } // volumes stay in drive-letter order; dimensions do not sort
                         let c = (*(lp as *const NMLISTVIEW)).iSubItem as usize;
                         let asc = if SORT_COL.load(Relaxed) == c { !SORT_ASC.load(Relaxed) } else { true };
                         SORT_COL.store(c, Relaxed);
@@ -4472,19 +4543,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                             0x1B if ERASE_TOTAL.load(Relaxed) > ERASE_DONE.load(Relaxed) => { ERASE_CANCEL.store(true, Relaxed); return 0; } // and a parallel erase
                             0x1B if ui::searching() => { SEARCH_SEQ.fetch_add(1, Relaxed); } // Esc cancels a hanging search
                             0x1B if !desk() && ST.with_borrow(|st| !st.p().filter.is_empty()) => { clear_local_filter(h); return 0; }
-                            0x2E if !paths.is_empty() && !in_zip() => {
-                                if shift { erase_forever(h, &paths); } // parallel on local paths, the shell elsewhere
-                                else { let _ = sh::fileop(h, sh::Op::Delete, &paths, &dir); }
-                            }
-                            0x2E if !paths.is_empty() => {
-                                // inside a .zip: the entries go through a rewrite, nothing is recoverable — our own box asks
-                                if let Some((arc, names)) = zip_names(&paths) && extras::show_erase_confirm(h, names.len()) {
-                                    let edits: Vec<zipx::Edit> = names.into_iter().map(zipx::Edit::Remove).collect();
-                                    if !jobs::rewrite_zip(h as isize, arc, edits) {
-                                        warn(h, &tf!("已有任务在运行，压缩包稍后再写入。", "A job is already running — the archive was not written.", ja: "別のタスクが実行中のため、圧縮包は書き込まれました。", pt: "Uma tarefa já está em execução — o arquivo não foi escrito.", zh: "已有任务在运行，压缩包稍后再写入。", es: "Ya hay una tarea en ejecución: el archivo no se escribió.", de: "Ein Auftrag läuft bereits — das Archiv wurde nicht geschrieben.", fr: "Une tâche est déjà en cours — l’archive n’a pas été écrite.", tr: "Bir görev zaten çalışıyor — arşiv yazılmadı.", tw: "已有任務在執行，壓縮包稍後再寫入。"));
-                                    }
-                                }
-                            }
+                            0x2E if !paths.is_empty() => delete_selection(h, &paths, &dir, shift),
                             // Space: QuickLook preview (when enabled), falling back to default open
                             0x20 if !desk() => if let Some(p) = paths.first().filter(|p| p.is_file() || p.is_dir()) {
                                 if winrust_common::config::load().quicklook.enabled {
@@ -4605,7 +4664,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                                         if let Some(old) = names.into_iter().next() {
                                             let to = match old.rsplit_once('/') { Some((d, _)) => format!("{d}/{new}"), None => new.clone() };
                                             if !jobs::rewrite_zip(h as isize, arc, vec![zipx::Edit::Rename { from: old, to }]) {
-                                                warn(h, &tf!("已有任务在运行，压缩包稍后再写入。", "A job is already running — the archive was not written.", ja: "別のタスクが実行中のため、圧縮包は書き込まれませんでした。", pt: "Uma tarefa já está em execução — o arquivo não foi escrito.", zh: "已有任务在运行，压缩包稍后再写入。", es: "Ya hay una tarea en ejecución: el archivo no se escribió.", de: "Ein Auftrag läuft bereits — das Archiv wurde nicht geschrieben.", fr: "Une tâche est déjà en cours — l’archive n’a pas été écrite.", tr: "Bir görev zaten çalışıyor — arşiv yazılmadı.", tw: "已有任務在執行，壓縮包稍後再寫入。"));
+                                                warn_job_busy(h);
                                             }
                                         }
                                     }

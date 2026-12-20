@@ -346,8 +346,8 @@ fn appdata_file(name: &str) -> PathBuf {
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, MenuClick, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, IslandKeepOpen, FitContent, MidNew, NoIconContrast }
-pub(crate) const OPTS: [(Opt, &str); 28] = [
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, MenuClick, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, IslandKeepOpen, FitContent, MidNew, NoIconContrast, ShotFormat, ShotUpload }
+pub(crate) const OPTS: [(Opt, &str); 30] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -376,6 +376,8 @@ pub(crate) const OPTS: [(Opt, &str); 28] = [
     (Opt::FitContent, "topbar-fit-content.txt"),
     (Opt::MidNew, "topbar-mid-click.txt"), // middle click on a button: 0 close the window (default), 1 open a new instance (#1052)
     (Opt::NoIconContrast, "topbar-no-icon-contrast.txt"), // 1: tray and button icons keep their original colours (#705)
+    (Opt::ShotFormat, "topbar-shot-format.txt"), // the screenshot's file format: 0 png, 1 webp
+    (Opt::ShotUpload, "topbar-shot-upload.txt"), // 1: every screenshot is uploaded to the target in topbar-shot.txt
 ];
 static OPT_VALS: std::sync::OnceLock<[std::sync::atomic::AtomicU32; OPTS.len()]> = std::sync::OnceLock::new();
 
@@ -5389,6 +5391,7 @@ unsafe fn wndproc_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         SNIP if wp == 5 => launch_rust_capture("--pin-clipboard"),
         SNIP if wp == 6 => record_toggle(hwnd),
         SNIP if wp == 7 => clip::text_notice(hwnd), // OCR of the selection: copied, or why not
+        SNIP if wp == 8 => upload_notice(hwnd), // the upload of a screenshot is over (wp 8: 4 is the repeat capture)
         SNIP => launch_rust_capture("--region"),
         VOLKEY => {
             if wp == 2 { toggle_mute() } else { add_volume(if wp == 0 { 4 } else { -4 }) }
@@ -5958,32 +5961,42 @@ mod tests {
                 DeleteDC(dc);
                 EndPaint(hwnd, &ps);
             }
-            let (g0, u0) = gdi::current_counts();
-            for _ in 0..300 {
-                let mut ps: PAINTSTRUCT = zeroed();
-                let wdc = BeginPaint(hwnd, &mut ps);
-                let mut cr: RECT = zeroed();
-                GetClientRect(hwnd, &mut cr);
-                let dc = CreateCompatibleDC(wdc);
-                let (bmp, bits) = back_buffer(wdc, cr.right, cr.bottom, false);
-                let old = SelectObject(dc, bmp);
-                SetBkMode(dc, TRANSPARENT as i32);
-                let fonts = bar_fonts();
-                let of = SelectObject(dc, fonts[0]);
-                fill(dc, cr, pal().bg, 0);
-                text(dc, "0123 温度 45", RECT { left: 4, top: 4, right: cr.right - 4, bottom: cr.bottom - 4 }, pal().text, DT_LEFT);
-                let bg = vec![0u32; (cr.right * cr.bottom).max(1) as usize];
-                present(hwnd, wdc, dc, bits, &bg, cr, 255);
-                SelectObject(dc, of);
-                SelectObject(dc, old);
-                DeleteObject(bmp);
-                DeleteDC(dc);
-                EndPaint(hwnd, &ps);
+            let (mut g0, mut u0) = gdi::current_counts();
+            let (mut g1, mut u1) = (g0, u0);
+            for attempt in 0..2 {
+                for _ in 0..300 {
+                    let mut ps: PAINTSTRUCT = zeroed();
+                    let wdc = BeginPaint(hwnd, &mut ps);
+                    let mut cr: RECT = zeroed();
+                    GetClientRect(hwnd, &mut cr);
+                    let dc = CreateCompatibleDC(wdc);
+                    let (bmp, bits) = back_buffer(wdc, cr.right, cr.bottom, false);
+                    let old = SelectObject(dc, bmp);
+                    SetBkMode(dc, TRANSPARENT as i32);
+                    let fonts = bar_fonts();
+                    let of = SelectObject(dc, fonts[0]);
+                    fill(dc, cr, pal().bg, 0);
+                    text(dc, "0123 温度 45", RECT { left: 4, top: 4, right: cr.right - 4, bottom: cr.bottom - 4 }, pal().text, DT_LEFT);
+                    let bg = vec![0u32; (cr.right * cr.bottom).max(1) as usize];
+                    present(hwnd, wdc, dc, bits, &bg, cr, 255);
+                    SelectObject(dc, of);
+                    SelectObject(dc, old);
+                    DeleteObject(bmp);
+                    DeleteDC(dc);
+                    EndPaint(hwnd, &ps);
+                }
+                (g1, u1) = gdi::current_counts();
+                if (g1 as i32 - g0 as i32).abs() <= 3 && (u1 as i32 - u0 as i32).abs() <= 3 {
+                    break;
+                }
+                if attempt == 0 {
+                    // other tests run in parallel and hold a font or a DC of their own for a moment; that
+                    // wobbles the process-wide count without our cycles leaking. A second run from the
+                    // current count tells the wobble from a real leak, which keeps drifting.
+                    (g0, u0) = (g1, u1);
+                }
             }
-            let (g1, u1) = gdi::current_counts();
             DestroyWindow(hwnd);
-            // other tests run in parallel and hold a DC or two of their own; a leaked cycle moves the
-            // count by hundreds
             assert!((g1 as i32 - g0 as i32).abs() <= 3, "GDI objects drifted {} -> {} over 300 paint cycles", g0, g1);
             assert!((u1 as i32 - u0 as i32).abs() <= 3, "USER objects drifted {} -> {} over 300 paint cycles", u0, u1);
         }

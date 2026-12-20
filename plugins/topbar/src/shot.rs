@@ -79,30 +79,39 @@ pub(crate) unsafe fn screenshot_window() -> Option<String> {
     res
 }
 
-/// Saves a screen bitmap as a PNG in the screenshot folder (`topbar-shot.txt` can move it), named by the template
-/// (`%Y %m %d %H %M %S`, `%window` — the program in front), and puts it on the clipboard (which then owns it).
+/// `%APPDATA%\topbar-shot.txt` parsed (the screenshot settings that are text; see `shotcfg`).
+pub(crate) fn cfg() -> shotcfg::Cfg {
+    shotcfg::parse(&std::fs::read_to_string(cfg_file()).unwrap_or_default())
+}
+
+/// The folder screenshots go to.
+pub(crate) fn folder(c: &shotcfg::Cfg) -> PathBuf {
+    if c.folder.is_empty() { PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(r"Pictures\Screenshots") } else { PathBuf::from(&c.folder) }
+}
+
+/// Saves a screen bitmap as png or webp (`Opt::ShotFormat`, in `topbar-shot.txt` the folder can be moved and the name
+/// is set by the template: `%Y %m %d %H %M %S`, `%window` — the program in front), puts it on the clipboard (which
+/// then owns it) and, with `Opt::ShotUpload`, sends it to the target of `topbar-shot.txt` (`shotcfg::upload`).
 /// Returns the file's path ("" when only the clipboard took it) when either worked. `app`: what `%window` stands for.
 pub(crate) unsafe fn save_bitmap(bmp: HBITMAP, app: &str) -> Option<String> {
-    use windows_sys::Win32::{
-        Graphics::GdiPlus::{GdipCreateBitmapFromHBITMAP, GdipDisposeImage, GdipSaveImageToFile, GpBitmap, GpImage},
-        System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
-    };
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
     let mut t: SYSTEMTIME = zeroed();
     GetLocalTime(&mut t);
-    let c = shotcfg::parse(&std::fs::read_to_string(cfg_file()).unwrap_or_default());
+    let c = cfg();
+    let (ext, mime) = [("png", "image/png"), ("webp", "image/webp")][opt(Opt::ShotFormat).min(1) as usize];
     let stem = shotcfg::file_name(&c.name, [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond], app);
-    let dir = if c.folder.is_empty() { PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(r"Pictures\Screenshots") } else { PathBuf::from(&c.folder) };
+    let dir = folder(&c);
     let _ = std::fs::create_dir_all(&dir);
     // a series within one second must not overwrite itself
-    let path = (1..).map(|n| dir.join(if n == 1 { format!("{stem}.png") } else { format!("{stem} ({n}).png") })).find(|p| !p.exists()).unwrap_or_default();
-    let mut gb: *mut GpBitmap = null_mut();
+    let path = (1..).map(|n| dir.join(if n == 1 { format!("{stem}.{ext}") } else { format!("{stem} ({n}).{ext}") })).find(|p| !p.exists()).unwrap_or_default();
     let mut saved = String::new();
-    if GdipCreateBitmapFromHBITMAP(bmp, null_mut(), &mut gb) == 0 && !gb.is_null() {
-        let png = windows_sys::core::GUID { data1: 0x557c_f406, data2: 0x1a04, data3: 0x11d3, data4: [0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e] }; // PNG encoder
-        if GdipSaveImageToFile(gb as *mut GpImage, wide(&path.to_string_lossy()).as_ptr(), &png, null()) == 0 {
-            saved = path.to_string_lossy().into_owned();
+    let mut sent = false;
+    if encode(bmp, &path, ext) {
+        saved = path.to_string_lossy().into_owned();
+        if opt(Opt::ShotUpload) != 0 && let Ok(bytes) = std::fs::read(&path) {
+            send(c, format!("{stem}.{ext}"), mime, bytes);
+            sent = true;
         }
-        GdipDisposeImage(gb as *mut GpImage);
     }
     let mut clip = false;
     for attempt in 0..4 {
@@ -119,7 +128,108 @@ pub(crate) unsafe fn save_bitmap(bmp: HBITMAP, app: &str) -> Option<String> {
     if !clip {
         DeleteObject(bmp);
     }
-    (!saved.is_empty() || clip).then_some(saved)
+    (!saved.is_empty() || clip || sent).then_some(saved)
+}
+
+/// png by GDI+; webp by image-webp (GDI+ has no encoder for it, and its own is lossless).
+unsafe fn encode(bmp: HBITMAP, path: &std::path::Path, ext: &str) -> bool {
+    use windows_sys::Win32::Graphics::GdiPlus::{GdipCreateBitmapFromHBITMAP, GdipDisposeImage, GdipSaveImageToFile, GpBitmap, GpImage};
+    if ext == "webp" {
+        return unsafe { webp(bmp, path) };
+    }
+    let mut gb: *mut GpBitmap = null_mut();
+    if GdipCreateBitmapFromHBITMAP(bmp, null_mut(), &mut gb) != 0 || gb.is_null() {
+        return false;
+    }
+    let png = windows_sys::core::GUID { data1: 0x557c_f406, data2: 0x1a04, data3: 0x11d3, data4: [0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e] }; // PNG encoder
+    let ok = GdipSaveImageToFile(gb as *mut GpImage, wide(&path.to_string_lossy()).as_ptr(), &png, null()) == 0;
+    GdipDisposeImage(gb as *mut GpImage);
+    ok
+}
+
+/// Lossless WebP (GDI+ has no encoder for it): the BGRA bits of the bitmap go out as RGB.
+unsafe fn webp(bmp: HBITMAP, path: &std::path::Path) -> bool {
+    let mut b: BITMAP = zeroed();
+    if GetObjectW(bmp as _, size_of::<BITMAP>() as i32, &mut b as *mut _ as *mut _) == 0 {
+        return false;
+    }
+    let (w, h) = (b.bmWidth, b.bmHeight);
+    let mut bi: BITMAPINFO = zeroed();
+    bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..zeroed() };
+    let mut px = vec![0u8; w as usize * h as usize * 4];
+    let dc = GetDC(null_mut());
+    let lines = GetDIBits(dc, bmp, 0, h as u32, px.as_mut_ptr().cast(), &mut bi, DIB_RGB_COLORS);
+    ReleaseDC(null_mut(), dc);
+    let rgb: Vec<u8> = px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
+    let Ok(file) = std::fs::File::create(path) else { return false };
+    lines == h && image_webp::WebPEncoder::new(std::io::BufWriter::new(file)).encode(&rgb, w as u32, h as u32, image_webp::ColorType::Rgb8).is_ok()
+}
+
+/// What the last upload gave: the picture's address, or what went wrong.
+static UPLOADED: std::sync::Mutex<Option<Result<String, String>>> = std::sync::Mutex::new(None);
+
+/// Uploads with Windows' own curl.exe on its own thread; `upload_notice` says how it went.
+fn send(c: shotcfg::Cfg, name: String, mime: &'static str, bytes: Vec<u8>) {
+    let run = move || {
+        let result = curl(&c, &name, mime, &bytes);
+        if let Ok(mut u) = UPLOADED.lock() {
+            *u = Some(result);
+        }
+        // wp 8: the fork's 4 belongs to the repeat capture (upstream posts 4 there)
+        unsafe { PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 8, 0) };
+    };
+    if BAR.load(Relaxed) == 0 {
+        run(); // `--shot`: the process ends right after
+    } else {
+        std::thread::spawn(run);
+    }
+}
+
+/// curl to the target of `topbar-shot.txt` (`shotcfg::upload` builds the command line): the picture's address, or why not.
+fn curl(c: &shotcfg::Cfg, name: &str, mime: &str, bytes: &[u8]) -> Result<String, String> {
+    use std::{io::Write, os::windows::process::CommandExt, process::{Command, Stdio}};
+    let (args, input) = shotcfg::upload(c, name, mime, bytes).map_err(|what| format!("topbar-shot.txt: {what}"))?;
+    let mut dir = [0u16; 260];
+    let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(dir.as_mut_ptr(), 260) } as usize;
+    let exe = PathBuf::from(String::from_utf16_lossy(&dir[..n.min(260)])).join("curl.exe"); // not by PATH: the bar runs elevated
+    let mut child = Command::new(exe).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(0x0800_0000).spawn().map_err(|e| e.to_string())?;
+    let mut pipe = child.stdin.take();
+    let writer = std::thread::spawn(move || pipe.take().map(|mut p| p.write_all(&input)));
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let _ = writer.join();
+    let body = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("{} {}", err.trim(), body).chars().take(200).collect());
+    }
+    let link = if c.link.is_empty() { Some(body.clone()) } else { json_at(&body, &c.link) };
+    link.filter(|l| l.starts_with("http") && !l.contains(char::is_whitespace)).ok_or_else(|| body.chars().take(200).collect())
+}
+
+/// The string at `path` ("attachments.0.url") of a JSON answer.
+fn json_at(body: &str, path: &str) -> Option<String> {
+    use windows::{Data::Json::JsonValue, core::HSTRING};
+    let mut v = JsonValue::Parse(&HSTRING::from(body)).ok()?;
+    for key in path.split('.') {
+        v = match key.parse::<u32>() {
+            Ok(i) => windows::core::Interface::cast(&v.GetArray().ok()?.GetAt(i).ok()?).ok()?,
+            Err(_) => windows::core::Interface::cast(&v.GetObject().ok()?.GetNamedValue(&HSTRING::from(key)).ok()?).ok()?,
+        };
+    }
+    Some(v.GetString().ok()?.to_string())
+}
+
+/// The upload is over (SNIP 8): the address goes to the clipboard, and either way the bar says so.
+pub(crate) unsafe fn upload_notice(bar: HWND) {
+    let Some(result) = UPLOADED.lock().ok().and_then(|mut u| u.take()) else { return };
+    let msg = match result {
+        Ok(link) => {
+            hist::set_text_clipboard(bar, &link);
+            tf!("Загружено, ссылка в буфере обмена:\n{link}", "Uploaded, the link is on the clipboard:\n{link}")
+        }
+        Err(e) => tf!("Не удалось загрузить скриншот:\n{e}", "Could not upload the screenshot:\n{e}"),
+    };
+    say(bar, msg);
 }
 
 /// `%APPDATA%\topbar-shot.txt`: the screenshot settings that are text (see `shotcfg`).

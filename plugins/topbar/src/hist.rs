@@ -1137,6 +1137,23 @@ unsafe fn show_item_context_menu(hw: HWND, idx: usize, x: i32, y: i32) {
     }
 }
 
+/// One text of the frame: the string, its rect, the px of its font (12 = `font_sm`, 15 = `font_ui`) and its color.
+type TDraw = (String, RECT, i32, u32);
+
+/// The texts sit centered in their row (tabs, badges, the close '×') or leading with an ellipsis (titles, sublines,
+/// the footer hint; the hint lets '&' through as itself, the rows do not).
+const CENTER_TEXT: u32 = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+const LEADING_TEXT: u32 = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
+const HINT_TEXT: u32 = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+
+/// A group of the frame's texts as one DirectWrite batch (upstream draws its emoji grid this way): a single
+/// BindDC/BeginDraw/EndDraw instead of a GDI DrawTextW per row, and one font face for them all (`draws` carry each
+/// row's own size and color). False = DirectWrite is not there: the caller falls back to the old GDI loop.
+unsafe fn draw_batch(dc: HDC, bounds: RECT, face: &str, flags: u32, draws: &[TDraw]) -> bool {
+    let b: Vec<(&str, RECT, i32, u32)> = draws.iter().map(|(s, r, px, c)| (s.as_str(), *r, *px, *c)).collect();
+    winrust_common::dwrite::draw_text_batch(dc, bounds, face, 400, flags, &b)
+}
+
 unsafe fn paint(hw: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let wdc = BeginPaint(hw, &mut ps);
@@ -1164,9 +1181,11 @@ unsafe fn paint(hw: HWND) {
         let Some(ui) = slot.as_mut() else { return };
         ui.tab_rects.clear();
         ui.row_rects.clear();
+        let (mut top, mut body_c, mut body_l): (Vec<TDraw>, Vec<TDraw>, Vec<TDraw>) = (Vec::new(), Vec::new(), Vec::new());
+        let mut foot: Vec<TDraw> = Vec::new();
 
-        // Title + tabs
-        SelectObject(dc, ui.font_sm as _);
+        // Title + tabs — every text of the frame is collected into the vectors below and drawn by a few DirectWrite
+        // batches at the end (upstream draws its emoji grid this way); the per-row GDI DrawTextW is their fallback
         let tabs = [
             (ClipTab::All, t!("Все", "All", zh: "全部")),
             (ClipTab::Text, t!("Текст", "Text", zh: "文本")),
@@ -1180,10 +1199,7 @@ unsafe fn paint(hw: HWND) {
             let r = RECT { left: tx, top: 46, right: tx + tw - 4, bottom: 74 };
             let active = ui.tab == tab;
             fill(&r, if active { pal.active } else { pal.hover });
-            SetTextColor(dc, if active { pal.accent } else { pal.dim });
-            let mut tr = r;
-            let mut wt = wide(label);
-            DrawTextW(dc, wt.as_mut_ptr(), -1, &mut tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            top.push((label.to_string(), r, 12, if active { pal.accent } else { pal.dim }));
             ui.tab_rects.push((tab, r));
             tx += tw;
         }
@@ -1195,11 +1211,8 @@ unsafe fn paint(hw: HWND) {
         SelectClipRgn(dc, clip_rgn);
 
         if ui.filtered.is_empty() {
-            SelectObject(dc, ui.font_ui as _);
-            SetTextColor(dc, pal.dim);
-            let mut er = RECT { left: 20, top: body_top + 40, right: w - 20, bottom: body_top + 90 };
-            let mut msg = wide(t!("История буфера обмена пуста", "Clipboard history is empty", zh: "剪贴板历史为空"));
-            DrawTextW(dc, msg.as_mut_ptr(), -1, &mut er, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            let er = RECT { left: 20, top: body_top + 40, right: w - 20, bottom: body_top + 90 };
+            top.push((t!("История буфера обмена пуста", "Clipboard history is empty", zh: "剪贴板历史为空").to_string(), er, 15, pal.dim));
         } else {
             let mut uia_rows: Vec<(usize, String, RECT)> = Vec::new();
             for (pos, &si) in ui.filtered.iter().enumerate() {
@@ -1230,18 +1243,10 @@ unsafe fn paint(hw: HWND) {
                 // Left visual badge: order badge, Alt+N shortcut, color swatch, or image thumb
                 let mut text_left = r.left + 12;
                 if let Some(ord) = sel_ord {
-                    SelectObject(dc, ui.font_sm as _);
-                    SetTextColor(dc, pal.accent);
-                    let mut br = RECT { left: r.left + 8, top: r.top + 8, right: r.left + 28, bottom: r.bottom - 8 };
-                    let mut ob = wide(&format!("[{}]", ord + 1));
-                    DrawTextW(dc, ob.as_mut_ptr(), -1, &mut br, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    body_c.push((format!("[{}]", ord + 1), RECT { left: r.left + 8, top: r.top + 8, right: r.left + 28, bottom: r.bottom - 8 }, 12, pal.accent));
                     text_left = r.left + 32;
                 } else if pos < 9 {
-                    SelectObject(dc, ui.font_sm as _);
-                    SetTextColor(dc, pal.dim);
-                    let mut nr = RECT { left: r.left + 6, top: r.top + 4, right: r.left + 22, bottom: r.bottom - 4 };
-                    let mut nb = wide(&format!("{}", pos + 1));
-                    DrawTextW(dc, nb.as_mut_ptr(), -1, &mut nr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    body_c.push((format!("{}", pos + 1), RECT { left: r.left + 6, top: r.top + 4, right: r.left + 22, bottom: r.bottom - 4 }, 12, pal.dim));
                     text_left = r.left + 24;
                 }
 
@@ -1265,31 +1270,21 @@ unsafe fn paint(hw: HWND) {
                 }
 
                 // Main text + metadata subline
-                SelectObject(dc, ui.font_ui as _);
-                SetTextColor(dc, pal.text);
-                let mut tr = RECT { left: text_left, top: r.top + 6, right: r.right - 34, bottom: r.top + 28 };
+                let tr = RECT { left: text_left, top: r.top + 6, right: r.right - 34, bottom: r.top + 28 };
                 let title = if e.pinned { format!("📌 {}", e.preview) } else { e.preview.clone() };
-                let mut wt = wide(&title);
-                DrawTextW(dc, wt.as_mut_ptr(), -1, &mut tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-
-                SelectObject(dc, ui.font_sm as _);
-                SetTextColor(dc, pal.dim);
+                body_l.push((title, tr, 15, pal.text));
                 let sub = if e.source_exe.is_empty() {
                     format!("{} B", e.byte_size)
                 } else {
                     format!("{} · {} B", e.source_exe, e.byte_size)
                 };
-                let mut sr = RECT { left: text_left, top: r.top + 28, right: r.right - 34, bottom: r.bottom - 4 };
-                let mut ws = wide(&sub);
-                DrawTextW(dc, ws.as_mut_ptr(), -1, &mut sr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                let sr = RECT { left: text_left, top: r.top + 28, right: r.right - 34, bottom: r.bottom - 4 };
+                body_l.push((sub, sr, 12, pal.dim));
 
                 // Hover delete '×' button
                 let cr_btn = RECT { left: r.right - 28, top: r.top + 11, right: r.right - 6, bottom: r.bottom - 11 };
                 if is_hot || ui.hot_close == Some(pos) {
-                    SetTextColor(dc, if ui.hot_close == Some(pos) { pal.accent } else { pal.dim });
-                    let mut xbtn = wide("×");
-                    let mut xr = cr_btn;
-                    DrawTextW(dc, xbtn.as_mut_ptr(), -1, &mut xr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    body_c.push(("×".to_string(), cr_btn, 12, if ui.hot_close == Some(pos) { pal.accent } else { pal.dim }));
                 }
                 ui.row_rects.push((si, r, cr_btn));
                 uia_rows.push((si, e.preview.clone(), r));
@@ -1313,16 +1308,36 @@ unsafe fn paint(hw: HWND) {
         DeleteObject(clip_rgn);
 
         // Footer hints
-        SelectObject(dc, ui.font_sm as _);
-        SetTextColor(dc, pal.dim);
-        let mut fr = RECT { left: 12, top: h - FTR_H, right: w - 12, bottom: h - 2 };
-        let hint = t!(
+        let fr = RECT { left: 12, top: h - FTR_H, right: w - 12, bottom: h - 2 };
+        foot.push((t!(
             "Enter вставка · Shift+Enter текст · Alt+1..9 · Ctrl+клик объединить · F2 правка",
             "Enter paste · Shift+Enter plain · Alt+1..9 · Ctrl+click merge · F2 edit",
             zh: "Enter 粘贴 · Shift+Enter 纯文本 · Alt+1..9 瞬贴 · Ctrl 多选合并 · F2 编辑"
-        );
-        let mut wh = wide(hint);
-        DrawTextW(dc, wh.as_mut_ptr(), -1, &mut fr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        ).to_string(), fr, 12, pal.dim));
+
+        // The collected texts, one DirectWrite batch per flag group and clip area (upstream draws its emoji grid this
+        // way): a single BindDC/BeginDraw/EndDraw each instead of a GDI DrawTextW per row. The body batches keep the
+        // list's clip (a half-visible row must not paint over the footer); the old GDI loop is the fallback.
+        let face = if style::style().mono() { "Consolas" } else { "Segoe UI" };
+        let body = RECT { left: 4, top: body_top, right: w - 4, bottom: body_bot };
+        let groups: [(RECT, u32, &Vec<TDraw>); 4] = [
+            (cr, CENTER_TEXT, &top),
+            (body, CENTER_TEXT, &body_c),
+            (body, LEADING_TEXT, &body_l),
+            (RECT { left: 12, top: h - FTR_H, right: w - 12, bottom: h - 2 }, HINT_TEXT, &foot),
+        ];
+        for (bounds, flags, draws) in groups {
+            if draw_batch(dc, bounds, face, flags, draws) {
+                continue;
+            }
+            for (s, r, px, c) in draws {
+                SelectObject(dc, if *px == 15 { ui.font_ui } else { ui.font_sm } as _);
+                SetTextColor(dc, *c);
+                let mut rr = *r;
+                let mut wt = wide(s);
+                DrawTextW(dc, wt.as_mut_ptr(), -1, &mut rr, flags);
+            }
+        }
     });
 
     BitBlt(wdc, 0, 0, w, h, dc, 0, 0, SRCCOPY);

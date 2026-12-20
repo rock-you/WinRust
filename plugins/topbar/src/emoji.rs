@@ -250,6 +250,17 @@ unsafe fn refresh_items(hw: HWND) {
     InvalidateRect(hw, null(), 0);
 }
 
+/// The flags every picker text is drawn with (the tabs and the grid cells are all centered in their cell).
+const BATCH_FLAGS: u32 = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
+
+/// A row of the picker's texts as one DirectWrite batch (upstream draws its emoji grid this way): a single
+/// BindDC/BeginDraw/EndDraw instead of a GDI DrawTextW per cell, which also gives color emoji their colors.
+/// False = DirectWrite is not there: the caller falls back to the old per-cell GDI loop.
+unsafe fn draw_batch(dc: HDC, bounds: RECT, face: &str, px: i32, draws: &[(&str, RECT, u32)]) -> bool {
+    let batch: Vec<(&str, RECT, i32, u32)> = draws.iter().map(|&(s, r, col)| (s, r, px, col)).collect();
+    winrust_common::dwrite::draw_text_batch(dc, bounds, face, 400, BATCH_FLAGS, &batch)
+}
+
 unsafe fn paint(hw: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let wdc = BeginPaint(hw, &mut ps);
@@ -276,7 +287,7 @@ unsafe fn paint(hw: HWND) {
         p.tab_rects.clear();
         p.cell_rects.clear();
 
-        // Category tabs row (y: 44..72)
+        // Category tabs row (y: 44..72) — the labels are collected for one DirectWrite batch below
         let cats = [
             (Cat::All, t!("Все", "All", ja: "すべて", pt: "Todos", zh: "全部")),
             (Cat::Faces, t!("Лица", "Faces", ja: "顔", pt: "Rostos", zh: "表情")),
@@ -284,31 +295,29 @@ unsafe fn paint(hw: HWND) {
             (Cat::Objects, t!("Вещи", "Objects", ja: "物", pt: "Objetos", zh: "物品")),
             (Cat::Symbols, t!("Знаки", "Symbols", ja: "記号", pt: "Símbolos", zh: "符号")),
         ];
-        SelectObject(dc, p.font_ui as _);
+        let mut tabs: Vec<(&str, RECT, u32)> = Vec::new();
         let tw = (w - 20) / cats.len() as i32;
         for (idx, (cat, label)) in cats.iter().enumerate() {
-            let mut r = RECT { left: 10 + idx as i32 * tw, top: 44, right: 10 + (idx as i32 + 1) * tw - 4, bottom: 70 };
+            let r = RECT { left: 10 + idx as i32 * tw, top: 44, right: 10 + (idx as i32 + 1) * tw - 4, bottom: 70 };
             let active = p.query.trim().is_empty() && p.cat == *cat;
             if active {
                 fill(&r, pal.accent);
             }
-            SetTextColor(dc, if active { 0x00FF_FFFF } else { pal.text });
-            let wlbl = super::wide(label);
-            DrawTextW(dc, wlbl.as_ptr(), -1, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            tabs.push((*label, r, if active { 0x00FF_FFFF } else { pal.text }));
             p.tab_rects.push((r, *cat));
         }
 
-        // Emoji grid (y: 78..h-10)
+        // Emoji grid (y: 78..h-10) — the cells are collected for one DirectWrite batch below
         let grid_top = 78;
         let cell = (w - 20) / COLS as i32;
         let vis_rows = ((h - grid_top - 10) / cell).max(1) as usize;
-        SelectObject(dc, p.font_emoji as _);
         let start = p.scroll * COLS;
+        let mut cells: Vec<(&'static str, RECT, u32)> = Vec::new();
         for row in 0..vis_rows {
             for col in 0..COLS {
                 let idx = start + row * COLS + col;
                 let Some(&ch) = p.items.get(idx) else { break };
-                let mut r = RECT {
+                let r = RECT {
                     left: 10 + col as i32 * cell,
                     top: grid_top + row as i32 * cell,
                     right: 10 + (col as i32 + 1) * cell - 2,
@@ -322,10 +331,29 @@ unsafe fn paint(hw: HWND) {
                 } else if p.hot == Some(idx) {
                     fill(&r, pal.hover);
                 }
-                SetTextColor(dc, pal.text);
-                let wch = super::wide(ch);
-                DrawTextW(dc, wch.as_ptr(), -1, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                cells.push((ch, r, pal.text));
                 p.cell_rects.push((r, idx));
+            }
+        }
+
+        // the frame's texts in two DirectWrite batches (one per font; upstream draws its emoji grid this way), the old
+        // per-cell GDI DrawTextW when DirectWrite is not there
+        if !draw_batch(dc, cr, "Segoe UI", 14, &tabs) {
+            SelectObject(dc, p.font_ui as _);
+            for (label, r, col) in &tabs {
+                SetTextColor(dc, *col);
+                let mut rr = *r;
+                let wlbl = super::wide(label);
+                DrawTextW(dc, wlbl.as_ptr(), -1, &mut rr, BATCH_FLAGS);
+            }
+        }
+        if !draw_batch(dc, cr, "Segoe UI Emoji", 22, &cells) {
+            SelectObject(dc, p.font_emoji as _);
+            for (ch, r, col) in &cells {
+                SetTextColor(dc, *col);
+                let mut rr = *r;
+                let wch = super::wide(ch);
+                DrawTextW(dc, wch.as_ptr(), -1, &mut rr, BATCH_FLAGS);
             }
         }
     });

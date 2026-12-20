@@ -16,6 +16,7 @@ jobs:
             .
             plugins/rust-search
             plugins/chrome-rs
+            vendor/rust-glass
       - name: Build all (plugins, payload, installer)
         run: powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
       - name: Clippy and tests

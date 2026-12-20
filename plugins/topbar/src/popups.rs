@@ -23,33 +23,41 @@ pub(super) fn fly_cols(count: usize) -> usize {
     count.clamp(1, 6)
 }
 
-/// (columns, window width, window height) for `count` hidden icons and a measured footer hint width `hint_w`.
-/// Wide enough to show the footer hint without clipping it to "Mid..." / "No ...", and omits the empty icon row when
-/// no icons are hidden (#615).
-pub(super) fn fly_dimensions(count: usize, hint_w: i32, cell: i32, pad: i32, footer_h: i32, text_pad: i32) -> (usize, i32, i32) {
+/// The flyout width for `cols` icon columns: the grid's own width, but at least three cells so a one-icon flyout is
+/// not a sliver (#677). The footer hint wraps inside whatever width this gives instead of dictating it.
+pub(super) fn fly_width(cols: usize, cell: i32, pad: i32) -> i32 {
+    cell * cols.max(3) as i32 + 2 * pad
+}
+
+/// (columns, window width, window height) for `count` hidden icons and a footer hint band `hint_h` tall (already
+/// measured wrapped at the width `fly_width` gives, so the hint stays fully readable on more lines (#677)).
+/// Omits the empty icon row when no icons are hidden (#615).
+pub(super) fn fly_dimensions(count: usize, hint_h: i32, cell: i32, pad: i32) -> (usize, i32, i32) {
     let cols = fly_cols(count);
-    let min_w = hint_w + 2 * text_pad;
+    let w = fly_width(cols, cell, pad);
     if count == 0 {
-        return (cols, min_w.max(cell + 2 * pad), footer_h + pad);
+        return (cols, w, hint_h + pad);
     }
     let rows = count.div_ceil(cols) as i32;
-    let w = (cell * cols as i32 + 2 * pad).max(min_w);
-    let h = cell * rows + 2 * pad + footer_h;
-    (cols, w, h)
+    (cols, w, cell * rows + 2 * pad + hint_h)
 }
 
 /// (columns, window width, window height) for the current number of icons.
 pub(super) fn fly_size() -> (usize, i32, i32) {
     let count = over_idx().len();
-    let hint_w = unsafe {
+    let (cell, pad) = (sc(FCELL), sc(8));
+    let w = fly_width(fly_cols(count), cell, pad);
+    let hint_h = unsafe {
         let dc = CreateCompatibleDC(null_mut());
         let f = tip_font();
-        let w = text_size(dc, f, fly_hint(count == 0)).0;
+        let of = SelectObject(dc, f);
+        let (_, bh) = winrust_common::dwrite::measure_text(dc, fly_hint(count == 0), w - 2 * sc(10), DT_LEFT | DT_NOPREFIX | DT_WORDBREAK);
+        SelectObject(dc, of);
         DeleteObject(f);
         DeleteDC(dc);
-        w
+        bh + sc(4) // the wrapped hint plus the gap under the icon grid the painter leaves
     };
-    fly_dimensions(count, hint_w, sc(FCELL), sc(8), sc(26), sc(10))
+    fly_dimensions(count, hint_h, cell, pad)
 }
 
 /// Screen position of the tray overflow for its current size.
@@ -201,7 +209,6 @@ pub(super) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
             let f = tip_font();
             let of = SelectObject(dc, f);
             SetBkMode(dc, TRANSPARENT as i32);
-            SetTextColor(dc, pal().dim);
             let mut tip = String::new();
             TAPPS.with_borrow(|t| {
                 for (n, ti) in over.iter().map(|&i| &t[i]).enumerate() {
@@ -221,12 +228,13 @@ pub(super) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
             if tip.is_empty() {
                 tip = fly_hint(over.is_empty()).into();
             }
-            let mut tr = if over.is_empty() {
+            // the same footer band fly_size measured the hint wrapped into: below the icon grid (plus its pad gap), above the bottom pad (#677)
+            let tr = if over.is_empty() {
                 RECT { left: sc(10), top: sc(4), right: r.right - sc(10), bottom: r.bottom - sc(4) }
             } else {
-                RECT { left: sc(10), top: r.bottom - sc(26), right: r.right - sc(10), bottom: r.bottom - sc(4) }
+                RECT { left: sc(10), top: sc(8) + over.len().div_ceil(cols) as i32 * sc(FCELL) + sc(8), right: r.right - sc(10), bottom: r.bottom - sc(4) }
             };
-            DrawTextW(dc, wide(&tip).as_ptr(), -1, &mut tr, DT_LEFT | DT_NOPREFIX | DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
+            winrust_common::dwrite::draw_text(dc, &tip, tr, pal().dim, DT_LEFT | DT_NOPREFIX | DT_WORDBREAK);
             SelectObject(dc, of);
             DeleteObject(f);
             BitBlt(wdc, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY);
@@ -289,25 +297,62 @@ pub(super) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
 }
 
 pub(super) unsafe fn tip_font() -> HFONT {
-    CreateFontW(-sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr())
+    CreateFontW(-sc(12), 0, 0, 0, if mac() { 500 } else { 400 }, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr())
 }
 
 pub(super) unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if shot::notice_on() {
+        // the notice of a screenshot: a click opens the picture for editing
+        match msg {
+            WM_MOUSEACTIVATE => return MA_NOACTIVATE as isize,
+            WM_SETCURSOR => {
+                SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+                return 1;
+            }
+            WM_LBUTTONUP => {
+                shot::notice_click(BAR.load(Relaxed) as HWND);
+                return 0;
+            }
+            _ => {}
+        }
+    }
     if msg != WM_PAINT {
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
     let mut ps: PAINTSTRUCT = zeroed();
-    let dc = BeginPaint(hwnd, &mut ps);
+    let wdc = BeginPaint(hwnd, &mut ps);
     let mut r: RECT = zeroed();
     GetClientRect(hwnd, &mut r);
-    fill(dc, r, pal().line, sc(8));
-    fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, sc(8));
+    if mac() {
+        // a label of glass over the dock (liquid.rs)
+        let (bmp, bits) = mac::dib(wdc, r.right, r.bottom);
+        let dc = CreateCompatibleDC(wdc);
+        let old = SelectObject(dc, bmp);
+        liquid::base(hwnd, bits, r.right, r.bottom, sc(9), liquid::Mat::Label, false);
+        let f = tip_font();
+        let of = SelectObject(dc, f);
+        SetBkMode(dc, TRANSPARENT as i32);
+        let tr = RECT { left: sc(8), top: sc(5), right: r.right - sc(8), bottom: r.bottom - sc(5) };
+        TIP.with_borrow(|s| winrust_common::dwrite::draw_text(dc, s, tr, pal().text, DT_CENTER | DT_NOPREFIX | DT_WORDBREAK));
+        SelectObject(dc, of);
+        DeleteObject(f);
+        liquid::present(hwnd, dc, bits, r.right, r.bottom);
+        SelectObject(dc, old);
+        DeleteObject(bmp);
+        DeleteDC(dc);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    let dc = wdc;
+    {
+        fill(dc, r, pal().line, sc(8));
+        fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, sc(8));
+    }
     let f = tip_font();
     let of = SelectObject(dc, f);
     SetBkMode(dc, TRANSPARENT as i32);
-    SetTextColor(dc, pal().text);
-    let mut tr = RECT { left: sc(8), top: sc(5), right: r.right - sc(8), bottom: r.bottom - sc(5) };
-    TIP.with_borrow(|s| DrawTextW(dc, wide(s).as_ptr(), -1, &mut tr, DT_LEFT | DT_NOPREFIX | DT_WORDBREAK));
+    let tr = RECT { left: sc(8), top: sc(5), right: r.right - sc(8), bottom: r.bottom - sc(5) };
+    TIP.with_borrow(|s| winrust_common::dwrite::draw_text(dc, s, tr, pal().text, DT_LEFT | DT_NOPREFIX | DT_WORDBREAK));
     SelectObject(dc, of);
     DeleteObject(f);
     EndPaint(hwnd, &ps);
@@ -318,12 +363,14 @@ pub(super) unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
 pub(super) unsafe fn tip_text(h: i32) -> String {
     match h {
         SEARCH => "Search".into(),
+        TRASH => t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통").into(),
         TASKVIEW => t!("Представление задач", "Task View", ja: "タスク ビュー", pt: "Visão de Tarefas", es: "Vista de tareas", de: "Aufgabenansicht", fr: "Affichage des tâches", tr: "Görev Görünümü", tw: "工作檢視", ko: "작업 보기").into(),
-        POW_R => t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启", es: "Reiniciar", de: "Neu starten", fr: "Redémarrer", tr: "Yeniden başlat", tw: "重新啟動").into(),
-        POW_S => t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机", es: "Apagar", de: "Herunterfahren", fr: "Arrêter", tr: "Bilgisayarı kapat", tw: "關機").into(),
+        BELL => t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知").into(),
+        POW_R | POW_S | POW_H => crate::power_name(h).into(),
         KEYB => t!("Сенсорная клавиатура", "Touch keyboard", ja: "タッチ キーボード", pt: "Teclado virtual", zh: "触摸键盘", es: "Teclado táctil", de: "Touchtastatur", fr: "Clavier tactile", tr: "Dokunmatik klavye", tw: "觸控式鍵盤", ko: "터치 키보드").into(),
         0 => "Start".into(),
         TAPP => "Hidden icons".into(),
+        GEAR if crate::winrust_settings().is_some() => t!("Настройки WinRust", "WinRust Settings", ja: "WinRust の設定", pt: "Configurações do WinRust", zh: "WinRust 设置", es: "Configuración de WinRust", de: "WinRust-Einstellungen", fr: "Paramètres de WinRust", tr: "WinRust ayarları", tw: "WinRust 設定", ko: "WinRust 설정").into(),
         GEAR => t!("Настройки панели", "Bar settings", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置", es: "Configuración de la barra", de: "Leisteneinstellungen", fr: "Paramètres de la barre", tr: "Çubuk ayarları", tw: "工作列設定", ko: "작업 표시줄 설정").into(),
         SHOWDESK => t!("Показать рабочий стол", "Show desktop", ja: "デスクトップを表示", pt: "Mostrar a área de trabalho", zh: "显示桌面", es: "Mostrar escritorio", de: "Desktop anzeigen", fr: "Afficher le bureau", tr: "Masaüstünü göster", tw: "顯示桌面").into(),
         CLOCK => {
@@ -333,7 +380,7 @@ pub(super) unsafe fn tip_text(h: i32) -> String {
             let n = GetDateFormatW(0x0400, 2, &t, null(), b.as_mut_ptr(), 80).max(1) as usize - 1; // DATE_LONGDATE
             String::from_utf16_lossy(&b[..n])
         }
-        LANG => tf!("Язык ввода: {}", "Input language: {}", ja: "入力言語: {}", pt: "Idioma de entrada: {}", zh: "输入语言：{}", es: "Idioma de entrada: {}", de: "Eingabesprache: {}", fr: "Langue de saisie : {}", tr: "Giriş dili: {}", tw: "輸入語言：{}", layout_names(layouts().1).0),
+        LANG => tf!("Язык ввода: {}", "Input language: {}", ja: "入力言語: {}", pt: "Idioma de entrada: {}", zh: "输入语言：{}", es: "Idioma de entrada: {}", de: "Eingabesprache: {}", fr: "Langue de saisie : {}", tr: "Giriş dili: {}", tw: "輸入語言：{}", current_name()),
         WIFI_I => match net() {
             Link::Wifi(q) => tf!("Wi‑Fi · сигнал {q}%", "Wi‑Fi · signal {q}%", ja: "Wi‑Fi · 信号 {q}%", pt: "Wi‑Fi · sinal {q}%", zh: "Wi‑Fi · 信号 {q}%", es: "Wi‑Fi · señal {q}%", de: "Wi‑Fi · Signal {q} %", fr: "Wi‑Fi · signal {q} %", tr: "Wi-Fi · sinyal %{q}", tw: "Wi‑Fi · 訊號 {q}%"),
             Link::NoInternet(_) => t!("Wi‑Fi подключён, но интернета нет", "Wi‑Fi connected, no internet", ja: "Wi‑Fi 接続済み、インターネットなし", pt: "Wi‑Fi conectado, sem internet", zh: "Wi‑Fi 已连接，无 Internet", es: "Wi‑Fi conectado, sin internet", de: "Wi‑Fi verbunden, kein Internet", fr: "Wi‑Fi connecté, sans accès à Internet", tr: "Wi-Fi bağlı, internet yok", tw: "Wi‑Fi 已連線，沒有網際網路").into(),
@@ -371,31 +418,61 @@ pub(super) fn vol_tip() -> String {
     }
 }
 
-/// Shows `s` in a small rounded popup above the bar, centered on screen x `cx`.
-pub(super) unsafe fn show_tip(s: String, cx: i32) {
-    let tw = TIPWND.get();
-    if s.is_empty() || tw.is_null() {
-        return;
+/// Where a readout's top goes while the dock is down: right above the notch, or above the screen's bottom edge when
+/// there is no notch either. None while the dock is up: the readout stands over its own symbol.
+pub(crate) fn tip_resting_y(dock_up: bool, notch_top: Option<i32>, screen_h: i32, h: i32, gap: i32) -> Option<i32> {
+    (!dock_up).then(|| notch_top.unwrap_or(screen_h) - h - gap)
+}
+
+/// Fullscreen / presentation states where raising a desktop-band TOPMOST tooltip would knock an exclusive-fullscreen game out (#723).
+unsafe fn tip_suppressed() -> bool {
+    if FULLSCREEN.load(Relaxed) {
+        return true;
     }
+    let bar = BAR.load(Relaxed) as HWND;
+    (!bar.is_null() && fullscreen_now(bar)) || quns_fullscreen()
+}
+
+/// Shows `s` in a small rounded popup above the bar, centered on screen x `cx`. Returns false when suppressed or empty.
+pub(super) unsafe fn show_tip(s: String, cx: i32) -> bool {
+    let tw = TIPWND.get();
+    if s.is_empty() || tw.is_null() || tip_suppressed() {
+        return false;
+    }
+    shot::forget_notice(); // whatever is said now takes a screenshot's notice's place
     let (dc, f) = (GetDC(tw), tip_font());
     let of = SelectObject(dc, f);
-    let mut r = RECT { left: 0, top: 0, right: sc(280), bottom: 0 };
-    DrawTextW(dc, wide(&s).as_ptr(), -1, &mut r, DT_CALCRECT | DT_NOPREFIX | DT_WORDBREAK);
+    let (tw_px, th_px) = winrust_common::dwrite::measure_text(dc, &s, sc(280), DT_NOPREFIX | DT_WORDBREAK);
     SelectObject(dc, of);
     DeleteObject(f);
     ReleaseDC(tw, dc);
-    let (w, h) = (r.right + sc(16), r.bottom + sc(10));
+    let (w, h) = (tw_px + sc(16), th_px + sc(10));
     TIP.set(s);
-    SetWindowRgn(tw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(8), rr(8)), 1);
+    if mac() {
+        SetWindowRgn(tw, null_mut(), 1);
+    } else {
+        SetWindowRgn(tw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(8), rr(8)), 1);
+    }
+    mac_glass(tw);
     if vert() {
         let y = (cx - h / 2).min(GetSystemMetrics(SM_CYSCREEN) - h - sc(4)).max(sc(4));
         SetWindowPos(tw, HWND_TOPMOST, side_x(w), y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         InvalidateRect(tw, null(), 1);
-        return;
+        return true;
+    }
+    // The dock is down (over an app that fills the screen, or a film): a readout over where its symbol would be hangs
+    // in mid-air. It keeps to what is on screen then: the notch, or the screen's edge.
+    let bar = BAR.load(Relaxed) as HWND;
+    let up = !mac_dock() || (IsWindowVisible(bar) != 0 && BAR_P.get() > 0.0);
+    if let Some(y) = tip_resting_y(up, shelf::top(), GetSystemMetrics(SM_CYSCREEN), h, sc(6)) {
+        SetWindowPos(tw, HWND_TOPMOST, (GetSystemMetrics(SM_CXSCREEN) - w) / 2, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        InvalidateRect(tw, null(), 1);
+        return true;
     }
     let x = (cx - w / 2).min(GetSystemMetrics(SM_CXSCREEN) - w - sc(4)).max(sc(4));
     SetWindowPos(tw, HWND_TOPMOST, x, if at_top() { bar_h() - bar_off() + sc(6) } else { bar_top() + bar_off() - h - sc(6) }, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(tw, null(), 1);
+    true
 }
 
 /// The pointer is still about where the switcher found it: a hand resting on the mouse while typing Alt+Tab nudges it a
@@ -420,5 +497,12 @@ pub(super) unsafe fn clipped(c: &RECT) -> bool {
 
 pub(super) unsafe fn hide_tip(bar: HWND) {
     KillTimer(bar, 2);
-    ShowWindow(TIPWND.get(), SW_HIDE);
+    if shot::notice_on() {
+        return; // a screenshot's notice stays its time: the pointer may cross the dock on its way to it
+    }
+    KillTimer(bar, 6);
+    let tw = TIPWND.get();
+    if !tw.is_null() && IsWindowVisible(tw) != 0 {
+        ShowWindow(tw, SW_HIDE);
+    }
 }

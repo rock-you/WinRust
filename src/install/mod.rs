@@ -73,19 +73,6 @@ fn harden_log_dir(d: &Path) {
     });
 }
 
-/// Copies over an exe that was just killed: taskkill returns before Windows (or an antivirus scan) releases the file, so retry ~6 s.
-pub(crate) fn put(src: &Path, dst: &Path) -> Result<(), String> {
-    let mut r = fs::copy(src, dst).map(|_| ());
-    for _ in 0..30 {
-        if !matches!(&r, Err(e) if e.raw_os_error() == Some(32) || e.raw_os_error() == Some(5)) {
-            break;
-        }
-        thread::sleep(std::time::Duration::from_millis(200));
-        r = fs::copy(src, dst).map(|_| ());
-    }
-    r.map_err(|e| format!("{}: {e}", dst.display()))
-}
-
 pub(crate) fn reg_dword(key: &str, name: &str) -> Option<u32> {
     i18n::reg::get_dword(&i18n::reg::user_path(key), name)
 }

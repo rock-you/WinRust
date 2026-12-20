@@ -118,7 +118,7 @@ pub fn cli(args: &[String]) -> i32 {
         }
         Err(_) => {
             let _ = std::fs::write(std::env::temp_dir().join("winrust-record-error.txt"), "panic");
-            error_box(&t!("Запись экрана не удалась", "Screen recording failed", zh: "屏幕录制失败"));
+            error_box(t!("Запись экрана не удалась", "Screen recording failed", zh: "屏幕录制失败"));
             4
         }
     }
@@ -287,7 +287,7 @@ pub fn selftest_cli(args: &[String]) -> i32 {
     match std::panic::catch_unwind(|| unsafe { record(&out, frames, Source::Screen) }) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
-            let _ = std::fs::write(out.with_extension("err.txt"), format!("{e}"));
+            let _ = std::fs::write(out.with_extension("err.txt"), &e);
             return 4;
         }
         Err(_) => return 4,
@@ -313,7 +313,7 @@ fn monitor_selftest() -> i32 {
     match std::panic::catch_unwind(|| unsafe { record(&out, 20, Source::Monitor(src)) }) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
-            let _ = std::fs::write(out.with_extension("err.txt"), format!("{e}"));
+            let _ = std::fs::write(out.with_extension("err.txt"), &e);
             return 4;
         }
         Err(_) => return 4,
@@ -373,7 +373,7 @@ unsafe fn window_selftest() -> i32 {
     match r {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
-            let _ = std::fs::write(out.with_extension("err.txt"), format!("{e}"));
+            let _ = std::fs::write(out.with_extension("err.txt"), &e);
             return 4;
         }
         Err(_) => return 4,
@@ -406,7 +406,7 @@ fn gif_selftest() -> i32 {
     match std::panic::catch_unwind(|| unsafe { gif_record(&out, 20, Source::Screen) }) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
-            let _ = std::fs::write(out.with_extension("err.txt"), format!("{e}"));
+            let _ = std::fs::write(out.with_extension("err.txt"), &e);
             return 4;
         }
         Err(_) => return 4,
@@ -441,7 +441,7 @@ fn stop_selftest() -> i32 {
     match std::panic::catch_unwind(|| unsafe { record(&out, 10 * FPS, Source::Screen) }) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
-            let _ = std::fs::write(out.with_extension("err.txt"), format!("{e}"));
+            let _ = std::fs::write(out.with_extension("err.txt"), &e);
             return 4;
         }
         Err(_) => return 4,
@@ -728,7 +728,7 @@ unsafe fn record_inner(out: &Path, frames: u32, src: Source) -> Result<(), Strin
         // a followed window that closed ends the recording: the frames so far finalize into a finished MP4.
         // Not before the first frame either way: a request (or a close) that arrives while the encoder is
         // still starting must not leave the sink zero samples (Finalize fails on that, 0xC00D4A44).
-        if i > 0 && (winrust_common::recstate::stop_pending() || win.map_or(false, |h| unsafe { IsWindow(h) } == 0)) {
+        if i > 0 && (winrust_common::recstate::stop_pending() || win.is_some_and(|h| unsafe { IsWindow(h) } == 0)) {
             break;
         }
         // pace to FPS: drift-free because each tick is an absolute offset from the start — except after a

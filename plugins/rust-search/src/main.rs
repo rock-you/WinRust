@@ -1,5 +1,6 @@
 // rs [-d X] <term>...   search file names on an NTFS volume (reads the MFT; needs an admin shell).
 // rs [-d X] --serve     keep the index in memory, follow the USN journal, answer queries over a named pipe.
+// `rs text:<phrase> [*.ext] [C:\folder]` searches inside files (needs the server).
 // With a server running, `rs <term>` answers in milliseconds; without one it scans the volume itself.
 // rs --install / --uninstall   (admin) run the server at every boot as a SYSTEM scheduled task.
 use std::{
@@ -20,6 +21,10 @@ mod content;
 mod mcp;
 use common::*;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+// up_content: the upstream service-free content search (common/src/content.rs); the plugin's own
+// paths-based one is the local `mod content` below, and both are used.
+use winrust_common::content::{self as up_content, LIST};
+use winrust_common::search::{Exclude, REQUEST_MAX, ask_excluding, excludes, parse_excludes};
 use windows_sys::Win32::{
     Foundation::*,
     Security::{Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES},
@@ -109,6 +114,27 @@ impl Index {
     /// (parent record, name) of a live record.
     fn get(&self, rec: u32) -> Option<(u32, &str)> {
         self.ents.get(rec as usize).filter(|e| e.len > 0).map(|e| (e.parent, self.name(e)))
+    }
+
+    /// `f(record number, name)` over every live entry, split across all cores; results keep record order.
+    fn par_filter_map<T: Send>(&self, f: impl Fn(u32, &str) -> Option<T> + Sync) -> Vec<T> {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+        let chunk = self.ents.len().div_ceil(threads).max(1);
+        std::thread::scope(|s| {
+            let f = &f;
+            let jobs: Vec<_> = self
+                .ents
+                .chunks(chunk)
+                .enumerate()
+                .map(|(ci, c)| {
+                    s.spawn(move || {
+                        let live = c.iter().enumerate().filter(|(_, e)| e.len > 0);
+                        live.filter_map(|(i, e)| f((ci * chunk + i) as u32, self.name(e))).collect::<Vec<T>>()
+                    })
+                })
+                .collect();
+            jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+        })
     }
 
     /// A hit outside its chunk's best CAND cannot be in the global best CAND either.
@@ -480,13 +506,13 @@ type Hit = (bool, u8, usize, u32);
 fn name_hit(name: &str, rec: u32, terms: &[String], ascii_terms: bool, pinyin_on: bool) -> Option<Hit> {
     let lower;
     let n = if name.is_ascii() {
-        if !ascii_terms || !terms.iter().all(|t| contains_ascii_ci(name, t)) {
+        if !ascii_terms || !terms.iter().all(|t| term_matches(name, t)) {
             return None;
         }
         name
     } else {
         lower = name.to_lowercase();
-        let sub_ok = terms.iter().all(|t| lower.contains(t));
+        let sub_ok = terms.iter().all(|t| term_matches(&lower, t));
         if !sub_ok {
             if !(pinyin_on && ascii_terms && terms.len() == 1 && winrust_common::pinyin::matches_pinyin(name, &terms[0])) {
                 return None;
@@ -513,6 +539,15 @@ fn excluded(idx: &Index, drive: char, mut rec: u32, rules: &[Exclude]) -> bool {
     }
     names.reverse();
     rules.iter().any(|r| r.hides(drive, &names))
+}
+
+/// `*.mp3` means the name ends with `.mp3` (#967); any other term is looked for anywhere in the name.
+/// Byte-level, so it also serves the lowercased unicode names in `name_hit`.
+fn term_matches(name: &str, t: &str) -> bool {
+    match t.strip_prefix('*').filter(|e| e.starts_with('.')) {
+        Some(e) => name.len() >= e.len() && name.as_bytes()[name.len() - e.len()..].eq_ignore_ascii_case(e.as_bytes()),
+        None => contains_ascii_ci(name, t),
+    }
 }
 
 fn query(idx: &Index, drive: char, terms: &[String], rules: &[Exclude]) -> (Vec<String>, usize) {
@@ -652,6 +687,23 @@ fn scan_dir_tree(drive: char, terms: &[String], rules: &[Exclude]) -> Result<Str
     Ok(render(&walk_index(drive)?, drive, terms, rules))
 }
 
+/// The reply to a content search's request `\u{2}folder\u{2}ext,ext`: every file under the folder with one of those
+/// extensions. Names only: the client reads them with its own rights.
+fn list_files(idx: &Index, drive: char, request: &str, rules: &[Exclude]) -> String {
+    let (folder, exts) = request.split_once(LIST).unwrap_or((request, ""));
+    let folder = format!("{}\\", folder.trim_end_matches('\\').to_lowercase());
+    let exts: Vec<&str> = exts.split(',').collect();
+    let paths = idx.par_filter_map(|rec, n| {
+        let (_, ext) = n.rsplit_once('.')?;
+        if !exts.iter().any(|e| ext.eq_ignore_ascii_case(e)) || excluded(idx, drive, rec, rules) {
+            return None;
+        }
+        let p = full_path(idx, drive, rec);
+        p.to_lowercase().starts_with(&folder).then_some(p)
+    });
+    format!("{LIST}ok\n{}", paths.join("\n"))
+}
+
 /// Pipe security: only SYSTEM, Administrators and `allow` (a user SID) get access. None = Windows' default for a pipe
 /// (full control for SYSTEM, Administrators and the owner; others may read but cannot send a query).
 fn pipe_security(allow: Option<&str>) -> Result<Option<SECURITY_ATTRIBUTES>, String> {
@@ -778,11 +830,18 @@ fn serve_walk(drive: char, allow: Option<String>) -> Result<(), String> {
                     // on this volume either way
                     handle_content_query(drive, &idx, cq_raw)
                 } else {
-                    let terms = split_terms(req_trim);
-                    if terms.is_empty() {
-                        String::new()
+                    // the typed text, then the client's exclusions, one per line (common/src/search.rs, request)
+                    let (q, rest) = req_trim.split_once('\n').unwrap_or((req_trim, ""));
+                    let rules: Vec<Exclude> = parse_excludes(rest).into_iter().filter(|r| r.drive.is_none_or(|d| d == drive)).collect();
+                    if let Some(l) = q.strip_prefix(LIST) {
+                        list_files(&idx.lock().unwrap().idx, drive, l, &rules)
                     } else {
-                        render(&idx.lock().unwrap().idx, drive, &terms, &excludes())
+                        let terms = split_terms(q);
+                        if terms.is_empty() {
+                            String::new()
+                        } else {
+                            render(&idx.lock().unwrap().idx, drive, &terms, &rules)
+                        }
                     }
                 };
                 let _ = f.write_all(out.as_bytes());
@@ -837,16 +896,21 @@ fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
         if ok != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED {
             // ManuallyDrop: the pipe handle is reused for the next client, so File must not close it
             let mut f = ManuallyDrop::new(unsafe { File::from_raw_handle(pipe as _) });
-            let mut buf = [0u8; 4096];
+            let mut buf = [0u8; REQUEST_MAX];
             if let Ok(n) = f.read(&mut buf) {
                 LAST_QUERY_SECS.store(now_secs(), Relaxed);
                 let raw_req = String::from_utf8_lossy(&buf[..n]).to_string();
                 let req_trim = raw_req.trim();
-                if req_trim == "WAKE" {
+                // the typed text, then the client's exclusions, one per line (common/src/search.rs, request)
+                let (q, rest) = req_trim.split_once('\n').unwrap_or((req_trim, ""));
+                let list = q.strip_prefix(LIST);
+                let terms = if list.is_some() { vec![] } else { split_terms(q) };
+                let rules: Vec<Exclude> = parse_excludes(rest).into_iter().filter(|r| r.drive.is_none_or(|d| d == drive)).collect();
+                if q == "WAKE" {
                     wake_if_needed(drive, &idx);
                     let _ = f.write_all(b"OK\n");
                     let _ = f.sync_all();
-                } else if let Some(dir_q) = req_trim.strip_prefix("DIR_ONLY ") {
+                } else if let Some(dir_q) = q.strip_prefix("DIR_ONLY ") {
                     wake_if_needed(drive, &idx);
                     let terms = split_terms(dir_q);
                     let out = if terms.is_empty() {
@@ -864,19 +928,21 @@ fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
                     };
                     let _ = f.write_all(out.as_bytes());
                     let _ = f.sync_all();
-                } else if let Some(cq_raw) = req_trim.strip_prefix("CONTENT ") {
+                } else if let Some(cq_raw) = q.strip_prefix("CONTENT ") {
                     wake_if_needed(drive, &idx);
                     let out = handle_content_query(drive, &idx, cq_raw);
                     let _ = f.write_all(out.as_bytes());
                     let _ = f.sync_all();
-                } else {
-                    let terms = split_terms(req_trim);
-                    if !terms.is_empty() {
-                        wake_if_needed(drive, &idx);
-                        let out = render(&idx.lock().unwrap().idx, drive, &terms, &excludes());
-                        let _ = f.write_all(out.as_bytes());
-                        let _ = f.sync_all(); // FlushFileBuffers: wait until the client has read the reply
-                    }
+                } else if let Some(l) = list {
+                    // the content search's file list (common/src/content.rs): names only, the client reads them
+                    let out = list_files(&idx.lock().unwrap().idx, drive, l, &rules);
+                    let _ = f.write_all(out.as_bytes());
+                    let _ = f.sync_all(); // FlushFileBuffers: wait until the client has read the reply
+                } else if !terms.is_empty() {
+                    wake_if_needed(drive, &idx);
+                    let out = render(&idx.lock().unwrap().idx, drive, &terms, &rules);
+                    let _ = f.write_all(out.as_bytes());
+                    let _ = f.sync_all(); // FlushFileBuffers: wait until the client has read the reply
                 }
             }
         }
@@ -1125,6 +1191,9 @@ fn serve_log(drive: char) {
 
 fn main() {
     winrust_common::crash::install("rs");
+    if winrust_common::extract::serve_filter() {
+        return;
+    }
     let mut args: Vec<String> = env::args().skip(1).collect();
     let (mut drive, mut explicit) = ('C', None);
     if args.first().map(|a| a == "-d").unwrap_or(false) && args.len() >= 2 {
@@ -1155,6 +1224,17 @@ fn main() {
         return;
     }
     let q = args.join(" ");
+    // content: queries are answered in this process (common/src/content.rs); the service is only asked for names
+    if let Some(query) = up_content::parse(&q) {
+        match up_content::search(&query, || true, |_| ()) {
+            Some(paths) => paths.iter().for_each(|p| println!("{p}")),
+            None => {
+                eprintln!("searching inside files needs the running rust-search service (update it if it is old)");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let terms = split_terms(&q);
     if terms.is_empty() {
         eprintln!("usage: rs [-d X] <term>...   |   rs [-d X] --serve");
@@ -1403,6 +1483,14 @@ mod tests {
         assert_eq!(query(&idx, 'D', &split_terms("kelvin"), &[]).1, 1);
     }
 
+    #[test]
+    fn star_dot_term_is_an_extension() {
+        assert!(term_matches("Song.MP3", "*.mp3"));
+        assert!(!term_matches("song.mp3.txt", "*.mp3"));
+        assert!(!term_matches("a", "*.mp3"));
+        assert!(term_matches("my.mp3.bak", ".mp3"));
+    }
+
     // cargo test --release -- --ignored --nocapture
     #[test]
     #[ignore]
@@ -1490,6 +1578,13 @@ mod tests {
         idx.insert(21, 0, "tooling.exe"); // longer name and path than tool.txt, must still be first
         let (p, _) = query(&idx, 'C', &["tool".into()], &[]);
         assert_eq!(p[0], "C:\\tooling.exe");
+    }
+
+    #[test]
+    fn content_search_lists_files_under_the_folder_by_extension() {
+        let out = list_files(&sample(), 'C', "c:\\users\u{2}txt", &[]);
+        assert_eq!(out, "\u{2}ok\nC:\\Users\\Docs\\Report Final.TXT");
+        assert_eq!(list_files(&sample(), 'C', "C:\\WinSxS\u{2}txt", &[]), "\u{2}ok\n");
     }
 
     #[test]

@@ -11,38 +11,12 @@ pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
     let (vol, muted) = VOL.get();
         let rs = rects(k);
-        let q = WIFI.get();
-        let ssid = NETS.with_borrow(|n| n.iter().find(|n| n.connected).map(|n| n.ssid.clone()));
-        let wsub = match (q >= 0, ssid) {
-            (true, Some(s)) => s,
-            (true, None) => t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線").into(),
-            _ if NETS.with_borrow(|n| n.is_empty()) => t!("Выключен", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉").into(),
-            _ => t!("Не подключено", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接", es: "No conectado", de: "Nicht verbunden", fr: "Non connecté", tr: "Bağlı değil", tw: "未連線").into(),
-        };
-        let QuickState { access: acc, saver: eco, night_light: night } = QUICK_CACHE.get();
-        let (bt, air) = (crate::quick::bluetooth(), crate::quick::airplane());
-        let onoff = |b: Option<bool>| match b {
-            Some(true) => t!("Вкл.", "On", ja: "オン", pt: "Ligado", zh: "开", es: "Activado", de: "Ein", fr: "Activé", tr: "Açık", tw: "開啟").to_string(),
-            Some(false) => t!("Выкл.", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉").to_string(),
-            None => t!("Нет", "None", ja: "なし", pt: "Nenhum", zh: "无", es: "Ninguno", de: "Keine", fr: "Aucun", tr: "Yok", tw: "無").to_string(),
-        };
-        let hot = crate::quick::hotspot();
-        let states = [q >= 0, bt == Some(true), air == Some(true), acc, eco, false, hot == Some(true), night == Some(true), false];
-        let tiles = [
-            ("\u{E701}", "Wi‑Fi".to_string(), wsub),
-            ("\u{E702}", t!("Bluetooth", "Bluetooth", ja: "Bluetooth", pt: "Bluetooth", zh: "蓝牙", tw: "藍牙").to_string(), onoff(bt)),
-            ("\u{E709}", t!("Авиарежим", "Airplane mode", ja: "機内モード", pt: "Modo avião", zh: "飞行模式", es: "Modo avión", de: "Flugzeugmodus", fr: "Mode avion", tr: "Uçak modu", tw: "飛航模式").to_string(), onoff(air)),
-            ("\u{E776}", t!("Спец. возможности", "Accessibility", ja: "アクセシビリティ", pt: "Acessibilidade", zh: "辅助功能", es: "Accesibilidad", de: "Barrierefreiheit", fr: "Accessibilité", tr: "Erişilebilirlik", tw: "協助工具").to_string(), onoff(Some(acc))),
-            ("\u{E945}", t!("Экономия энергии", "Energy saver", ja: "省エネ", pt: "Economia de energia", zh: "节能模式", es: "Modo ahorro", de: "Energiesparmodus", fr: "Économiseur d’énergie", tr: "Enerji tasarrufu", tw: "省電模式").to_string(), onoff(Some(eco))),
-            ("\u{E7F0}", t!("Субтитры", "Live captions", ja: "ライブ キャプション", pt: "Legendas ao vivo", zh: "实时字幕", es: "Subtítulos", de: "Live-Untertitel", fr: "Sous-titres en direct", tr: "Canlı altyazılar", tw: "即時字幕").to_string(), String::new()),
-            ("\u{E704}", t!("Точка доступа", "Mobile hotspot", ja: "モバイル ホットスポット", pt: "Hotspot móvel", zh: "移动热点", es: "Zona Wi-Fi", de: "Mobiler Hotspot", fr: "Point d’accès mobile", tr: "Mobil erişim noktası", tw: "行動熱點").to_string(), onoff(hot)),
-            ("\u{E708}", t!("Ночной свет", "Night light", ja: "夜間モード", pt: "Luz noturna", zh: "夜间模式", es: "Luz nocturna", de: "Nachtlicht", fr: "Éclairage nocturne", tr: "Gece ışığı", tw: "夜間光線", ko: "야간 모드").to_string(), onoff(night)),
-            ("\u{E7F4}", t!("Проецировать", "Project", ja: "表示", pt: "Projetar", zh: "投影", es: "Proyectar", de: "Projizieren", fr: "Projeter", tr: "Yansıt", tw: "投影").to_string(), String::new()),
-        ];
+        let (q, states, tiles) = tile_faces();
+        let vis = visible_tiles();
         let drawn = tiles_drawn();
-        let lifted = TILE_GRAB.get().filter(|&g| dragging(g)).map(|g| g.0 as usize);
+        let lifted = TILE_GRAB.get().filter(|&g| dragging(g) && vis.contains(&g.0)).map(|g| g.0 as usize);
         // the dragged tile last, so it passes over the others
-        let mut ids: Vec<usize> = (0..tiles.len()).filter(|&i| Some(i) != lifted).collect();
+        let mut ids: Vec<usize> = vis.into_iter().map(|i| i as usize).filter(|&i| Some(i) != lifted).collect();
         ids.extend(lifted);
         for i in ids {
             let (glyph, label, sub) = &tiles[i];
@@ -77,6 +51,13 @@ pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 SelectObject(dc, f_gs);
                 text(dc, "\u{E76C}", mr, if over == Some(m) { pal().text } else { mix(pal().text, base, 0.45) }, DT_CENTER);
             }
+            if let Some((qr, qa)) = vpn_quit_rect(i as u8).filter(|_| lifted != Some(i)) {
+                if over == Some(qa) {
+                    g(qa, qr, base, mix(base, pal().text, 0.12), sc(22));
+                }
+                SelectObject(dc, f_gs);
+                text(dc, "\u{E711}", qr, if over == Some(qa) { pal().text } else { mix(pal().text, base, 0.45) }, DT_CENTER);
+            }
             SelectObject(dc, f_semi);
             text(dc, label.as_str(), r(tl + 12, tt + 47, tl + 100, tt + 63), pal().text, DT_LEFT);
             if !sub.is_empty() {
@@ -86,8 +67,9 @@ pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         }
         // sliders sit together on one card
         let n = sliders();
-        panel(dc, r(16, SL_TOP - 4, w - 16, SL_TOP + 4 + 44 * n + OUTPUT_H), card, edge(card), sc(24));
-        let mut y = SL_TOP;
+        let sl = sl_top();
+        panel(dc, r(16, sl - 4, w - 16, sl + 4 + 44 * n + OUTPUT_H), card, edge(card), sc(24));
+        let mut y = sl;
         let b = BRIGHT.get();
         if b >= 0 {
             SelectObject(dc, f_glyph);
@@ -106,6 +88,13 @@ pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         track(dc, vrc, vpct as f32 / 100.0);
         SelectObject(dc, f_semi);
         text(dc, &format!("{}%", vpct.clamp(0, 100)), RECT { left: vrc.right - sc(SL_PCT_W), right: vrc.right - sc(4), ..vrc }, pal().dim, DT_RIGHT);
+        if let Some(&(mr, _)) = rs.iter().find(|(_, a)| *a == Act::Mixer) {
+            g(Act::Mixer, RECT { top: mr.top + sc(2), bottom: mr.bottom - sc(2), ..mr }, card, mix(card, pal().text, 0.08), sc(36));
+            SelectObject(dc, f_glyph);
+            // Windows 11's own Volume mixer icon (sliders and a speaker); Segoe MDL2 Assets has only the sliders
+            let mixer = if winrust_common::style::icon_face() == "Segoe Fluent Icons" { "\u{F4C3}" } else { "\u{E9E9}" };
+            text(dc, mixer, mr, mix(pal().dim, pal().text, 0.5), DT_CENTER);
+        }
         let row = rs.iter().find(|(_, a)| *a == Act::Outputs).unwrap().0;
         g(Act::Outputs, row, card, mix(card, pal().text, 0.08), sc(12));
         SelectObject(dc, f_txt);
@@ -177,13 +166,14 @@ pub(super) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_small: HFONT, f_
     let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
         let (y, m) = CAL.get();
         SelectObject(dc, f_title);
-        text(dc, &month_title(y, m), r(16, 10, w - 100, 42), pal().text, DT_LEFT);
+        // the month is laid out for CAL_W and zoomed by rm()/mz(): larger in the island's month alone
+        text(dc, &month_title(y, m), rm(16, 10, CAL_W - 100, 42), pal().text, DT_LEFT);
         SelectObject(dc, f_glyph);
-        text(dc, "\u{E70E}", r(w - 84, 10, w - 52, 42), pal().text, DT_CENTER);
-        text(dc, "\u{E70D}", r(w - 48, 10, w - 16, 42), pal().text, DT_CENTER);
+        text(dc, "\u{E70E}", rm(CAL_W - 84, 10, CAL_W - 52, 42), pal().text, DT_CENTER);
+        text(dc, "\u{E70D}", rm(CAL_W - 48, 10, CAL_W - 16, 42), pal().text, DT_CENTER);
         SelectObject(dc, f_small);
         for (i, d) in weekday_initials().iter().enumerate() {
-            text(dc, d, r(18 + 42 * i as i32, 54, 60 + 42 * i as i32, 78), pal().dim, DT_CENTER);
+            text(dc, d, rm(18 + 42 * i as i32, 54, 60 + 42 * i as i32, 78), pal().dim, DT_CENTER);
         }
         let (first, dim) = cal_grid(y, m);
         let n = crate::rem::now();
@@ -191,20 +181,25 @@ pub(super) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_small: HFONT, f_
         SelectObject(dc, f_txt);
         for d in 1..=dim {
             let (col, row) = ((first + d - 1) % 7, (first + d - 1) / 7);
-            let cell = r(18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row);
+            let cell = rm(18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row);
             let today = (n.0, n.1, n.2) == (y, m, d);
+            let round = sc(mz(18));
             if today {
-                fill(dc, cell, pal().accent, sc(18));
+                fill(dc, cell, pal().accent, round);
             } else if picked == (y, m, d) {
-                fill(dc, cell, mix(pal().bg, pal().text, 0.14), sc(18)); // the day the reminders below are for
+                fill(dc, cell, mix(pal().bg, pal().text, 0.14), round); // the day the reminders below are for
             } else {
-                g(Act::CalDay(d), cell, pal().bg, mix(pal().bg, pal().text, 0.07), sc(18));
+                g(Act::CalDay(d), cell, pal().bg, mix(pal().bg, pal().text, 0.07), round);
             }
             text(dc, &d.to_string(), cell, if today { pal().bg } else { pal().text }, DT_CENTER);
             if !crate::rem::on_day((y, m, d)).is_empty() {
-                let (cx, by) = ((cell.left + cell.right) / 2, cell.bottom - sc(7)); // a dot: something is set for this day
-                fill(dc, RECT { left: cx - sc(2), top: by, right: cx + sc(2), bottom: by + sc(4) }, if today { pal().bg } else { pal().accent }, sc(4));
+                let (cx, by) = ((cell.left + cell.right) / 2, cell.bottom - sc(mz(7))); // a dot: something is set for this day
+                let dot = sc(mz(2));
+                fill(dc, RECT { left: cx - dot, top: by, right: cx + dot, bottom: by + 2 * dot }, if today { pal().bg } else { pal().accent }, 2 * dot);
             }
+        }
+        if CAL_MINI.get() {
+            return; // the month alone, from the island's date
         }
         // reminders for the picked day
         fill(dc, r(16, CAL_H - 2, w - 16, CAL_H - 1), pal().line, 0);
@@ -271,6 +266,150 @@ pub(super) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_small: HFONT, f_
                 text(dc, msg, r(16, NOTE_Y + 72, w - 16, NOTE_Y + 100), pal().dim, DT_CENTER);
             }
         }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn paint_bt(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_title: HFONT, f_semi: HFONT, f_gs: HFONT) {
+    let card = card();
+    let over = OVER.get();
+    let hot = |a: Act| over == Some(a);
+    let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
+    let on = BT_ON.get() == Some(true);
+    let ready = BT_READY.get();
+    let note = NOTE.with_borrow(|n| n.clone());
+    let sub = if !note.is_empty() {
+        Some((note, pal().dim))
+    } else if !ready {
+        None
+    } else if !on {
+        Some((t!("Выключен", "Turned off", ja: "オフ", pt: "Desligado", zh: "已关闭", es: "Apagado", de: "Ausgeschaltet", fr: "Désactivé", tr: "Kapatıldı", tw: "已關閉").into(), pal().dim))
+    } else {
+        None
+    };
+    SelectObject(dc, f_title);
+    match &sub {
+        Some((s, c)) => {
+            text(dc, "Bluetooth", r(18, 13, w - 100, 33), pal().text, DT_LEFT);
+            SelectObject(dc, f_small);
+            text(dc, s, r(18, 33, w - 100, 51), *c, DT_LEFT);
+        }
+        None => text(dc, "Bluetooth", r(18, 18, w - 100, 42), pal().text, DT_LEFT),
+    }
+    if on {
+        let b = r(w - 96, 14, w - 64, 46);
+        g(Act::BtScan, b, card, mix(card, pal().text, 0.1), sc(32));
+        let since = now_ms().saturating_sub(BT_SCAN_SPIN.get());
+        if since < 1500 {
+            spinner(dc, b, pal().accent, (since % 900) as f32 * 0.4);
+            BUSY.set(true);
+        } else {
+            SelectObject(dc, f_glyph);
+            text(dc, "\u{E72C}", b, pal().text, DT_CENTER);
+        }
+    }
+    let sw = r(w - 58, 18, w - 16, 42);
+    let ts = ease(hv(1_500_001, on));
+    let swh = sw.bottom - sw.top;
+    fill(dc, sw, mix(mix(card, pal().text, 0.18), pal().accent, ts), swh);
+    let kr = swh / 2 - sc(2);
+    let kx = sw.left + swh / 2 + ((sw.right - sw.left - swh) as f32 * ts) as i32;
+    let ky = (sw.top + sw.bottom) / 2;
+    fill(dc, RECT { left: kx - kr, top: ky - kr, right: kx + kr, bottom: ky + kr }, rgb(255, 255, 255), 2 * kr);
+
+    let rs = rects(k);
+    let (rows, label, _) = bt_rows();
+    let busy_state = BT_BUSY.with_borrow(|b| b.clone());
+    let age = now_ms().saturating_sub(T0.get()) as f32;
+    let now = now_ms();
+    BT_DEVS.with_borrow(|devs| {
+        if devs.is_empty() {
+            SelectObject(dc, f_txt);
+            let msg = if !ready {
+                t!("Поиск устройств…", "Looking for devices…", ja: "デバイスを検索中…", pt: "Procurando dispositivos…", zh: "正在查找设备…", es: "Buscando dispositivos…", de: "Suche nach Geräten…", fr: "Recherche d’appareils…", tr: "Cihazlar aranıyor…", tw: "正在尋找裝置…")
+            } else if on {
+                t!("Нет сопряжённых устройств", "No paired devices", ja: "ペアリング済みデバイスはありません", pt: "Nenhum dispositivo pareado", zh: "没有已配对的设备", es: "No hay dispositivos emparejados", de: "Keine gekoppelten Geräte", fr: "Aucun appareil associé", tr: "Eşleştirilmiş cihaz yok", tw: "沒有已配對的裝置")
+            } else {
+                t!("Включите Bluetooth, чтобы увидеть устройства", "Turn Bluetooth on to see devices", ja: "デバイスを表示するには Bluetooth をオンにしてください", pt: "Ative o Bluetooth para ver os dispositivos", zh: "开启 Bluetooth 以查看设备", es: "Activa el Bluetooth para ver los dispositivos", de: "Bluetooth einschalten, um Geräte zu sehen", fr: "Activez le Bluetooth pour voir les appareils", tr: "Cihazları görmek için Bluetooth'u aç", tw: "開啟藍牙以檢視裝置")
+            };
+            text(dc, msg, r(18, 70, w - 18, 110), pal().dim, DT_LEFT);
+        }
+        if let Some(ly) = label {
+            SelectObject(dc, f_small);
+            text(dc, t!("Сопряжённые устройства", "Paired devices", ja: "ペアリング済みデバイス", pt: "Dispositivos pareados", zh: "已配对设备", es: "Dispositivos emparejados", de: "Gekoppelte Geräte", fr: "Appareils associés", tr: "Eşleştirilmiş cihazlar", tw: "已配對裝置"), r(20, ly + 2, w - 16, ly + 22), pal().dim, DT_LEFT);
+        }
+        let others: Vec<usize> = (0..devs.len()).filter(|&i| !devs[i].connected).collect();
+        if let (Some(&a), Some(&b)) = (others.first(), others.last()) {
+            surface(dc, r(12, rows[a].0, w - 12, rows[b].1), card, sc(14));
+        }
+        for (i, d) in devs.iter().enumerate() {
+            let Some(&(rc, _)) = rs.iter().find(|(_, a)| *a == Act::BtDev(i)) else { continue };
+            let t = ease(((age - 40.0 * i as f32) / 220.0).clamp(0.0, 1.0));
+            if t < 1.0 {
+                BUSY.set(true);
+            }
+            let ink = |c: u32| mix(card, c, t);
+            let dev_busy = busy_state.as_ref().filter(|(id, _, _)| *id == d.id).map(|(_, want, _)| *want);
+            if d.connected {
+                surface(dc, rc, card, sc(14));
+            } else if others.last() != Some(&i) {
+                fill(dc, RECT { left: rc.left + sc(48), top: rc.bottom - 1, right: rc.right - sc(14), bottom: rc.bottom }, mix(card, pal().text, 0.08), 0);
+            }
+            let open = hot(Act::BtDev(i)) || (d.connected && hot(Act::BtOff(i)));
+            g(Act::BtDev(i), RECT { left: rc.left + sc(4), top: rc.top + sc(4), right: rc.right - sc(4), bottom: rc.bottom - sc(4) }, card, mix(card, pal().text, 0.045), sc(10));
+            let cy = (rc.top + rc.bottom) / 2;
+            SelectObject(dc, f_glyph);
+            let gc = if d.connected || dev_busy.is_some() { pal().accent } else { pal().text };
+            text(dc, "\u{E702}", RECT { left: rc.left + sc(12), right: rc.left + sc(42), ..rc }, ink(gc), DT_CENTER);
+            let (st_text, st_col) = match dev_busy {
+                Some(true) => {
+                    BUSY.set(true);
+                    (format!("{}{}", t!("Подключение", "Connecting", ja: "接続中", pt: "Conectando", zh: "正在连接", es: "Conectando", de: "Verbindung wird hergestellt", fr: "Connexion en cours", tr: "Bağlanıyor", tw: "正在連線"), &"...."[..(now / 400 % 4) as usize]), pal().accent)
+                }
+                Some(false) => {
+                    BUSY.set(true);
+                    (format!("{}{}", t!("Отключение", "Disconnecting", ja: "切断中", pt: "Desconectando", zh: "正在断开", es: "Desconectando", de: "Wird getrennt", fr: "Déconnexion en cours", tr: "Bağlantı kesiliyor", tw: "正在中斷連線"), &"...."[..(now / 400 % 4) as usize]), pal().dim)
+                }
+                None if d.connected => (t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線").into(), pal().dim),
+                None => (t!("Сопряжено", "Paired", ja: "ペアリング済み", pt: "Pareado", zh: "已配对", es: "Emparejado", de: "Gekoppelt", fr: "Associé", tr: "Eşleştirildi", tw: "已配對").into(), pal().dim),
+            };
+            let right = rc.right - sc(118);
+            SelectObject(dc, if d.connected { f_semi } else { f_txt });
+            text(dc, &d.name, RECT { left: rc.left + sc(48), top: cy - sc(19), right, bottom: cy + sc(1) }, ink(pal().text), DT_LEFT);
+            SelectObject(dc, f_small);
+            text(dc, &st_text, RECT { left: rc.left + sc(48), top: cy, right, bottom: cy + sc(18) }, ink(st_col), DT_LEFT);
+            if dev_busy.is_some() {
+                let (l, rr) = (rc.left + sc(48), rc.right - sc(16));
+                let span = rr - l;
+                let p = (now % 1300) as f32 / 1300.0;
+                let a = l + ((span as f32) * (ease(p) * 1.3 - 0.3)) as i32;
+                let b = a + span * 3 / 10;
+                fill(dc, RECT { left: l, top: rc.bottom - sc(5), right: rr, bottom: rc.bottom - sc(3) }, mix(card, pal().accent, 0.18), sc(2));
+                fill(dc, RECT { left: a.max(l), top: rc.bottom - sc(5), right: b.min(rr), bottom: rc.bottom - sc(3) }, pal().accent, sc(2));
+            }
+            if d.connected {
+                if open && dev_busy.is_none() {
+                    if let Some(&(ob, _)) = rs.iter().find(|(_, a)| *a == Act::BtOff(i)) {
+                        g(Act::BtOff(i), ob, card, mix(card, BAD, 0.14), ob.bottom - ob.top);
+                        SelectObject(dc, f_semi);
+                        text(dc, t!("Отключиться", "Disconnect", ja: "切断", pt: "Desconectar", zh: "断开连接", es: "Desconectar", de: "Trennen", fr: "Déconnecter", tr: "Bağlantıyı kes", tw: "中斷連線"), ob, if hot(Act::BtOff(i)) { BAD } else { pal().dim }, DT_CENTER);
+                    }
+                } else if dev_busy.is_none() {
+                    SelectObject(dc, f_glyph);
+                    text(dc, "\u{E73E}", RECT { left: rc.right - sc(44), right: rc.right - sc(14), ..rc }, ink(pal().accent), DT_CENTER);
+                }
+            } else if open && dev_busy.is_none() {
+                SelectObject(dc, f_semi);
+                text(dc, t!("Подключить", "Connect", ja: "接続", pt: "Conectar", zh: "连接", es: "Conectar", de: "Verbinden", fr: "Connecter", tr: "Bağlan", tw: "連線"), RECT { left: rc.right - sc(130), right: rc.right - sc(16), ..rc }, pal().accent, DT_RIGHT);
+            }
+        }
+    });
+    if let Some(&(lr, la)) = rs.iter().find(|(_, a)| matches!(a, Act::Settings(_))) {
+        g(la, lr, pal().bg, mix(pal().bg, pal().text, 0.05), sc(10));
+        SelectObject(dc, f_txt);
+        text(dc, t!("Параметры Bluetooth", "Bluetooth settings", ja: "Bluetooth 設定", pt: "Configurações de Bluetooth", zh: "蓝牙设置", es: "Configuración de Bluetooth", de: "Bluetooth-Einstellungen", fr: "Paramètres Bluetooth", tr: "Bluetooth ayarları", tw: "藍牙設定"), RECT { left: lr.left + sc(8), ..lr }, pal().accent, DT_LEFT);
+        SelectObject(dc, f_gs);
+        text(dc, "\u{E76C}", RECT { left: lr.right - sc(34), ..lr }, pal().dim, DT_CENTER);
+    }
 }
 
 pub(super) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_title: HFONT, f_semi: HFONT, f_gs: HFONT) {
@@ -492,13 +631,32 @@ pub(super) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
         }
 }
 
-pub(super) unsafe fn paint_menu(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_title: HFONT, f_gs: HFONT) {
+pub(super) unsafe fn paint_menu(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_title: HFONT, f_semi: HFONT, f_gs: HFONT) {
     let over = OVER.get();
     let hot = |a: Act| over == Some(a);
     let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
         // header: the app's icon on an accent-tinted tile, its name, and what is open
         MHEAD.with_borrow(|hd| {
-            if let Some((ic, glyph, title, sub)) = hd {
+            if let Some((ic, glyph, title, sub)) = hd.as_ref().filter(|_| crate::mac()) {
+                if MHEAD_ACT.with_borrow(|a| a.is_some()) {
+                    g(Act::MenuHead, menu_head_rect(w), pal().bg, pal().hover, sc(8));
+                }
+                // the app's icon on the glass, its name and what is open; a hairline under them
+                if !ic.is_null() {
+                    crate::mac::draw_icon(dc, *ic, sc(14) as f32, sc(9) as f32, sc(32) as f32, 0.0);
+                } else {
+                    SelectObject(dc, f_glyph);
+                    text(dc, glyph, r(14, 9, 46, 41), pal().accent, DT_CENTER);
+                }
+                SelectObject(dc, f_semi);
+                text(dc, title, r(56, 8, w - 14, 27), pal().text, DT_LEFT);
+                SelectObject(dc, f_small);
+                text(dc, sub, r(56, 26, w - 14, 43), pal().dim, DT_LEFT);
+                fill(dc, r(12, mhead_h() + 4, w - 12, mhead_h() + 5), crate::mac::hair(), 0);
+            } else if let Some((ic, glyph, title, sub)) = hd {
+                if MHEAD_ACT.with_borrow(|a| a.is_some()) {
+                    g(Act::MenuHead, menu_head_rect(w), pal().bg, pal().hover, sc(8));
+                }
                 let tile = r(14, 12, 48, 46);
                 fill(dc, tile, mix(pal().bg, pal().accent, 0.16), sc(10));
                 if !ic.is_null() {
@@ -511,12 +669,17 @@ pub(super) unsafe fn paint_menu(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
                 text(dc, title, r(60, 10, w - 14, 32), pal().text, DT_LEFT);
                 SelectObject(dc, f_small);
                 text(dc, sub, r(60, 30, w - 14, 48), pal().dim, DT_LEFT);
-                fill(dc, r(12, MHEAD_H + 4, w - 12, MHEAD_H + 5), pal().line, 0);
+                fill(dc, r(12, mhead_h() + 4, w - 12, mhead_h() + 5), pal().line, 0);
             }
         });
         let rs = rects(k);
+        if crate::mac() {
+            mac_menu_rows(dc, &rs, &hot, [f_txt, f_small, f_gs]);
+        } else {
+            menu_heads(dc, f_small, pal().line);
+        }
         MITEMS.with_borrow(|items| {
-            for (rc, a) in rs.iter() {
+            for (rc, a) in rs.iter().filter(|_| !crate::mac()) {
                 let Act::Menu(i) = *a else { continue };
                 let it = &items[i as usize];
                 if it.sep {
@@ -556,142 +719,444 @@ pub(super) unsafe fn paint_menu(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
         });
 }
 
-pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT) {
+unsafe fn cached_icon(wpath: &[u16], px: i32) -> HICON {
+    ICONS.with_borrow_mut(|m| {
+        if let Some(&ic) = m.get(wpath) {
+            if ic.is_null() && ICON_RETRY.with_borrow_mut(|r| r.insert(wpath.to_vec())) {
+                enqueue_icon(wpath.to_vec(), px);
+            }
+            ic
+        } else {
+            m.insert(wpath.to_vec(), null_mut());
+            enqueue_icon(wpath.to_vec(), px);
+            null_mut()
+        }
+    })
+}
+
+fn lerp_rect(a: RECT, b: RECT, t: f32) -> RECT {
+    let lerp = |u: i32, v: i32| u + ((v - u) as f32 * t).round() as i32;
+    RECT { left: lerp(a.left, b.left), top: lerp(a.top, b.top), right: lerp(a.right, b.right), bottom: lerp(a.bottom, b.bottom) }
+}
+
+fn tile_inset(rc: RECT) -> RECT {
+    RECT { left: rc.left + sc(4), top: rc.top + sc(3), right: rc.right - sc(4), bottom: rc.bottom - sc(3) }
+}
+
+fn subtle_hover() -> u32 {
+    if style().light() { mix(pal().bg, pal().dim, 0.09) } else { mix(pal().bg, pal().text, 0.06) }
+}
+
+fn accent_argb(alpha: u32) -> u32 {
+    let ac = pal().accent;
+    let rgb = (ac & 255) << 16 | (ac & 0xFF00) | (ac >> 16 & 255);
+    (alpha << 24) | rgb
+}
+
+unsafe fn draw_stack_on_outline(dc: HDC, target_rc: RECT) {
+    fill_outline_alpha(dc, inset(target_rc, sc(4)), accent_argb(0x26), accent_argb(0xCC), sc(2).max(1) as f32, sc(8));
+}
+
+unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::StartItem, apps: &[AppEntry], card: u32, f_small: HFONT, f_txt: HFONT, px: i32) {
+    match item {
+        crate::start_pins::StartItem::App(path) => {
+            let wpath = wide(path);
+            let ic = cached_icon(&wpath, px);
+            if !ic.is_null() {
+                crate::mac::draw_icon(dc, ic, ((rc.left + rc.right - px) / 2) as f32, (rc.top + sc(12)) as f32, px as f32, 0.0);
+            }
+            SelectObject(dc, f_small);
+            text(dc, &app_name_for_path(apps, path), RECT { left: rc.left + sc(6), top: rc.top + sc(16) + px, right: rc.right - sc(6), bottom: rc.bottom - sc(6) }, pal().text, DT_CENTER);
+            SelectObject(dc, f_txt);
+        }
+        crate::start_pins::StartItem::Group { name, apps: members } => {
+            let box_sz = (px + sc(8)).clamp(sc(36), sc(46));
+            let bx = (rc.left + rc.right - box_sz) / 2;
+            let by = rc.top + sc(8);
+            let box_rc = RECT { left: bx, top: by, right: bx + box_sz, bottom: by + box_sz };
+            surface(dc, box_rc, mix(card, pal().text, 0.04), sc(10));
+            let pad = sc(4);
+            let gap = sc(2).max(1);
+            let mini = ((box_sz - pad * 2 - gap) / 2).max(sc(10));
+            for (m, mpath) in members.iter().take(4).enumerate() {
+                let wpath = wide(mpath);
+                let ic = cached_icon(&wpath, px);
+                if !ic.is_null() {
+                    let (mc, mr) = ((m % 2) as i32, (m / 2) as i32);
+                    let mx = box_rc.left + pad + mc * (mini + gap);
+                    let my = box_rc.top + pad + mr * (mini + gap);
+                    crate::mac::draw_icon(dc, ic, mx as f32, my as f32, mini as f32, 0.0);
+                }
+            }
+            SelectObject(dc, f_small);
+            text(dc, name, RECT { left: rc.left + sc(6), top: box_rc.bottom + sc(4), right: rc.right - sc(6), bottom: rc.bottom - sc(6) }, pal().text, DT_CENTER);
+            SelectObject(dc, f_txt);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_drag_ghost(dc: HDC, d: PinDrag, pin_items: &[crate::start_pins::StartItem], apps: &[AppEntry], card: u32, f_small: HFONT, f_txt: HFONT, px: i32) {
+    let dragged_item = match d.src {
+        PinDragSrc::Top(idx) => pin_items.get(idx).cloned(),
+        PinDragSrc::Member { group, member } => pin_items.get(group).and_then(|it| match it {
+            crate::start_pins::StartItem::Group { apps, .. } => apps.get(member).map(|p| crate::start_pins::StartItem::App(p.clone())),
+            _ => None,
+        }),
+    };
+    let Some(item) = dragged_item else { return };
+    // Read live cursor position at paint time so the held icon tracks the pointer without queue lag.
+    let mut cur = POINT { x: d.cur.0, y: d.cur.1 };
+    if GetCursorPos(&mut cur) == 0 || ScreenToClient(FH.get(), &mut cur) == 0 {
+        cur = POINT { x: d.cur.0, y: d.cur.1 };
+    }
+    let (gw, gh) = (sc(86), sc(PIN_H));
+    let ghost = RECT { left: cur.x - gw / 2, top: cur.y - gh / 2, right: cur.x + gw / 2, bottom: cur.y + gh / 2 };
+    fill_alpha(dc, RECT { left: ghost.left - sc(2), top: ghost.top + sc(4), right: ghost.right + sc(2), bottom: ghost.bottom + sc(8) }, 0x5500_0000, sc(12));
+    surface(dc, ghost, mix(card, pal().accent, 0.14), sc(10));
+    draw_pin_tile(dc, ghost, &item, apps, card, f_small, f_txt, px);
+}
+
+/// What the question's red button does.
+fn power_verb(p: u8) -> &'static str {
+    match p {
+        0 => t!("Заблокировать", "Lock", ja: "ロック", pt: "Bloquear", zh: "锁屏", es: "Bloquear", de: "Sperren", fr: "Verrouiller", tr: "Kilitle", tw: "鎖定"),
+        1 => t!("Сон", "Sleep", ja: "スリープ", pt: "Suspender", zh: "睡眠", es: "Suspender", de: "Energie sparen", fr: "Veille", tr: "Uyku", tw: "睡眠"),
+        2 => t!("Перезагрузить", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启", es: "Reiniciar", de: "Neu starten", fr: "Redémarrer", tr: "Yeniden başlat", tw: "重新啟動"),
+        3 => t!("Выключить", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机", es: "Apagar", de: "Herunterfahren", fr: "Arrêter", tr: "Kapat", tw: "關機"),
+        _ => t!("Гибернация", "Hibernate", ja: "休止状態", pt: "Hibernar", zh: "休眠", es: "Hibernar", de: "Ruhezustand", fr: "Veille prolongée", tr: "Hazırda beklet", tw: "休眠"),
+    }
+}
+
+unsafe fn draw_start_footer(dc: HDC, w: i32, h: i32, f_glyph: HFONT, f_small: HFONT, over: Option<Act>) {
+    let n = power_order().len() as i32;
+    for (rc, a) in power_rects(w, h) {
+        let key = rc.top * 4096 + rc.left + 1_000_000;
+        match a {
+            Act::Power(p) => {
+                glow(dc, key, over == Some(a), rc, pal().bg, pal().hover, sc(8));
+                SelectObject(dc, f_glyph);
+                text(dc, power_face(p).0, rc, pal().text, DT_CENTER);
+            }
+            // the question after a power button: the red button does it (red even at rest), the other leaves it
+            Act::PowerGo(p) => {
+                let rest = mix(pal().bg, BAD, 0.45);
+                fill(dc, rc, rest, sc(8));
+                glow(dc, key, over == Some(a), rc, rest, BAD, sc(8));
+                SelectObject(dc, f_small);
+                text(dc, power_verb(p), rc, pal().text, DT_CENTER);
+            }
+            Act::PowerNo => {
+                let rest = mix(pal().bg, pal().hover, 0.6);
+                fill(dc, rc, rest, sc(8));
+                glow(dc, key, over == Some(a), rc, rest, pal().hover, sc(8));
+                SelectObject(dc, f_small);
+                text(dc, t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消", es: "Cancelar", de: "Abbrechen", fr: "Annuler", tr: "İptal", tw: "取消"), rc, pal().text, DT_CENTER);
+            }
+            _ => {}
+        }
+    }
+    SelectObject(dc, f_small);
+    let note = NOTE.with_borrow(|n| n.clone());
+    let hint = if let Some(Act::Power(p)) = over {
+        match p {
+            0 => t!("Блокировка", "Lock", ja: "ロック", pt: "Bloquear", zh: "锁屏", es: "Bloquear", de: "Sperren", fr: "Verrouiller", tr: "Kilitle", tw: "鎖定"),
+            1 => t!("Сон", "Sleep", ja: "スリープ", pt: "Suspender", zh: "睡眠", es: "Suspender", de: "Energie sparen", fr: "Veille", tr: "Uyku", tw: "睡眠"),
+            2 => t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启", es: "Reiniciar", de: "Neu starten", fr: "Redémarrer", tr: "Yeniden başlat", tw: "重新啟動"),
+            3 => t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机", es: "Apagar", de: "Herunterfahren", fr: "Arrêter", tr: "Kapat", tw: "關機"),
+            _ => t!("Гибернация", "Hibernate", ja: "休止状態", pt: "Hibernar", zh: "休眠", es: "Hibernar", de: "Ruhezustand", fr: "Mettre en veille prolongée", tr: "Hazırda beklet", tw: "休眠"),
+        }.to_string()
+    } else {
+        match CONFIRM.get() {
+            p @ 0..=4 => crate::power_question(p as u8).to_string(),
+            _ if !note.is_empty() => note,
+            _ => std::env::var("USERNAME").unwrap_or_default(),
+        }
+    };
+    let (room, ink) = if asks_power() { (274, pal().text) } else { (16 + 44 * n + 8, pal().dim) }; // what the buttons take
+    text(dc, &hint, r(24, h - 52, w - room, h - 12), ink, DT_LEFT);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_semi: HFONT, f_title: HFONT, f_label: HFONT) {
     let card = card();
+    let px = icon_px();
     let over = OVER.get();
     let hot = |a: Act| over == Some(a);
     let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
-        surface(dc, r(20, 20, w - 20, 56), card, sc(36));
+    let q = QUERY.with_borrow(|q| q.clone());
+
+    // Search bar
+    surface(dc, r(20, 20, w - 20, 56), card, sc(36));
+    SelectObject(dc, f_glyph);
+    text(dc, "\u{E721}", r(28, 20, 56, 56), pal().dim, DT_CENTER);
+    SelectObject(dc, f_txt);
+    let field = r(64, 20, w - 64, 56);
+    if !ime::paint(dc, &q, field) {
+        text(dc, t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用", es: "Escribe para buscar aplicaciones", de: "Zum Suchen nach Apps tippen", fr: "Saisissez du texte pour rechercher des applications", tr: "Uygulama aramak için yaz", tw: "輸入以搜尋應用程式"), field, pal().dim, DT_LEFT);
+    }
+    let (kr, ka) = (r(w - 58, 24, w - 26, 52), Act::Keyboard);
+    g(ka, kr, card, mix(card, pal().text, 0.1), sc(14));
+    SelectObject(dc, f_glyph);
+    text(dc, "\u{E765}", kr, if hot(ka) { pal().text } else { pal().dim }, DT_CENTER);
+    SelectObject(dc, f_txt);
+
+    // Optional mod store banner
+    if store_on() {
+        let (sr, sa) = (r(20, 66, w - 20, 118), Act::Store);
+        let tint = mix(card, pal().accent, 0.16);
+        g(sa, sr, tint, mix(tint, pal().accent, 0.12), sc(12));
+        fill(dc, RECT { left: sr.left, top: sr.top + sc(12), right: sr.left + sc(3), bottom: sr.bottom - sc(12) }, pal().accent, sc(3));
         SelectObject(dc, f_glyph);
-        text(dc, "\u{E721}", r(28, 20, 56, 56), pal().dim, DT_CENTER);
+        text(dc, "\u{E719}", RECT { left: sr.left + sc(14), right: sr.left + sc(46), ..sr }, pal().accent, DT_CENTER);
         SelectObject(dc, f_txt);
-        let q = QUERY.with_borrow(|q| q.clone());
+        text(dc, t!("Магазин модов", "Mod store", ja: "MOD ストア", pt: "Loja de mods", zh: "模组商店", es: "Tienda de mods", de: "Mod-Store", fr: "Boutique de mods", tr: "Mod mağazası", tw: "模組商店"), RECT { left: sr.left + sc(56), top: sr.top + sc(6), right: sr.right - sc(40), bottom: sr.top + sc(28) }, pal().text, DT_LEFT);
+        SelectObject(dc, f_small);
+        text(dc, t!("Фишки от сообщества, проверенные модератором", "Features from the community, checked by a moderator", ja: "コミュニティ製の機能、モデレーター確認済み", pt: "Recursos da comunidade, verificados por um moderador", zh: "社区制作的功能，经审核员审核", es: "Funciones de la comunidad, revisadas por un moderador", de: "Funktionen aus der Community, von einem Moderator geprüft", fr: "Fonctionnalités proposées par la communauté et vérifiées par un modérateur", tr: "Topluluk özellikleri, moderatör kontrolünden geçmiş", tw: "社群製作的功能，經審核員審查"), RECT { left: sr.left + sc(56), top: sr.top + sc(27), right: sr.right - sc(40), bottom: sr.bottom - sc(6) }, pal().dim, DT_LEFT);
+        SelectObject(dc, f_txt);
+        text(dc, "›", RECT { left: sr.right - sc(36), right: sr.right - sc(12), ..sr }, pal().dim, DT_CENTER);
+    }
+
+    let active_drag = PIN_DRAG.get().filter(|d| d.active);
+    let drag_on = active_drag.is_some();
+    let sy = SCROLL_Y.get();
+    let layout = start_layout(w);
+    let vp_top = list_y();
+    let vp_bot = start_vp_bottom();
+    let hov = subtle_hover();
+    let f = &layout.filtered;
+    let pin_items = lock_pins().items.clone();
+    let drop_preview = active_drag.and_then(|d| pin_drop_preview(w, d));
+    let apps = lock_apps();
+
+    let saved = SaveDC(dc);
+    IntersectClipRect(dc, 0, sc(vp_top), sc(w), sc(vp_bot));
+
+    if layout.pin_count == 0 && layout.app_count == 0 {
         if q.is_empty() {
-            text(dc, t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用", es: "Escribe para buscar aplicaciones", de: "Zum Suchen nach Apps tippen", fr: "Saisissez du texte pour rechercher des applications", tr: "Uygulama aramak için yaz", tw: "輸入以搜尋應用程式"), r(64, 20, w - 64, 56), pal().dim, DT_LEFT);
+            text(dc, t!("Здесь пока пусто", "Nothing here yet", ja: "まだ何もありません", pt: "Nada aqui ainda", zh: "这里还什么都没有", es: "Todavía no hay nada aquí", de: "Hier ist noch nichts", fr: "Rien pour le moment", tr: "Şimdilik burada bir şey yok", tw: "這裡還沒有任何項目"), r(24, vp_top + START_HEADER_H, w - 24, vp_top + START_HEADER_H + 30), pal().text, DT_LEFT);
+            text(dc, t!("Перетащите приложение или файл на кнопку «Пуск», чтобы добавить", "Drag an app or file onto the Start button to add it", ja: "スタート ボタンにアプリやファイルをドラッグして追加します", pt: "Arraste um app ou arquivo para o botão Iniciar para adicionar", zh: "把应用或文件拖到“开始”按钮即可添加", es: "Arrastra una aplicación o un archivo al botón Inicio para agregarlo", de: "Ziehen Sie eine App oder Datei auf die Start-Schaltfläche, um sie hinzuzufügen", fr: "Faites glisser une application ou un fichier sur le bouton Démarrer pour l’ajouter", tr: "Eklemek için bir uygulamayı veya dosyayı Başlat düğmesine sürükle", tw: "將應用程式或檔案拖曳到「開始」按鈕即可新增"), r(24, vp_top + START_HEADER_H + 30, w - 24, vp_top + START_HEADER_H + 58), pal().dim, DT_LEFT);
+            text(dc, t!("Или найдите приложение и добавьте его из меню по правой кнопке", "Or search an app and right-click it → Add to Start", ja: "またはアプリを検索し、右クリックして「スタートに追加」を選びます", pt: "Ou pesquise um app e use o menu do botão direito → Adicionar ao Iniciar", zh: "或者搜索应用，右键点击 → 添加到开始菜单", es: "O busca una aplicación y haz clic derecho → Agregar a Inicio", de: "Oder suchen Sie eine App und klicken Sie mit der rechten Maustaste darauf → Zu Start hinzufügen", fr: "Ou recherchez une application et faites un clic droit dessus → Ajouter à Démarrer", tr: "Ya da uygulamayı ara ve sağ tıkla → Başlat'a ekle", tw: "或搜尋應用程式並按一下右鍵 → 新增至「開始」"), r(24, vp_top + START_HEADER_H + 58, w - 24, vp_top + START_HEADER_H + 86), pal().dim, DT_LEFT);
         } else {
-            text(dc, &q, r(64, 20, w - 64, 56), if SELALL.get() { pal().accent } else { pal().text }, DT_LEFT);
+            text(dc, t!("Приложения не найдены", "No apps found", ja: "アプリが見つかりません", pt: "Nenhum app encontrado", zh: "未找到应用", es: "No se encontraron aplicaciones", de: "Keine Apps gefunden", fr: "Aucune application trouvée", tr: "Uygulama bulunamadı", tw: "找不到應用程式"), r(24, vp_top, w - 24, vp_top + 40), pal().dim, DT_LEFT);
         }
-        // a still caret: shows where the typing goes (#235)
-        let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        if !q.is_empty() {
-            DrawTextW(dc, wide(&q).as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
-        }
-        let cx = (sc(64) + tr.right).min(sc(w - 64)) + sc(1);
-        fill(dc, RECT { left: cx, top: sc(28), right: cx + sc(1).max(1), bottom: sc(48) }, pal().accent, 0);
-        if let Some((kr, ka)) = rects(k).into_iter().find(|(_, a)| *a == Act::Keyboard) {
-            g(ka, kr, card, mix(card, pal().text, 0.1), sc(14));
-            SelectObject(dc, f_glyph);
-            text(dc, "\u{E765}", kr, if hot(ka) { pal().text } else { pal().dim }, DT_CENTER); // keyboard
-            SelectObject(dc, f_txt);
-        }
-        if let Some((sr, sa)) = rects(k).into_iter().find(|(_, a)| *a == Act::Store) {
-            let tint = mix(card, pal().accent, 0.16);
-            g(sa, sr, tint, mix(tint, pal().accent, 0.12), sc(12));
-            fill(dc, RECT { left: sr.left, top: sr.top + sc(12), right: sr.left + sc(3), bottom: sr.bottom - sc(12) }, pal().accent, sc(3));
-            SelectObject(dc, f_glyph);
-            text(dc, "\u{E719}", RECT { left: sr.left + sc(14), right: sr.left + sc(46), ..sr }, pal().accent, DT_CENTER); // shopping bag
-            SelectObject(dc, f_txt);
-            text(dc, t!("Магазин модов", "Mod store", ja: "MOD ストア", pt: "Loja de mods", zh: "模组商店", es: "Tienda de mods", de: "Mod-Store", fr: "Boutique de mods", tr: "Mod mağazası", tw: "模組商店"), RECT { left: sr.left + sc(56), top: sr.top + sc(6), right: sr.right - sc(40), bottom: sr.top + sc(28) }, pal().text, DT_LEFT);
-            SelectObject(dc, f_small);
-            text(dc, t!("Фишки от сообщества, проверенные модератором", "Features from the community, checked by a moderator", ja: "コミュニティ製の機能、モデレーター確認済み", pt: "Recursos da comunidade, verificados por um moderador", zh: "社区制作的功能，经审核员审核", es: "Funciones de la comunidad, revisadas por un moderador", de: "Funktionen aus der Community, von einem Moderator geprüft", fr: "Fonctionnalités proposées par la communauté et vérifiées par un modérateur", tr: "Topluluk özellikleri, moderatör kontrolünden geçmiş", tw: "社群製作的功能，經審核員審查"), RECT { left: sr.left + sc(56), top: sr.top + sc(27), right: sr.right - sc(40), bottom: sr.bottom - sc(6) }, pal().dim, DT_LEFT);
-            SelectObject(dc, f_txt);
-            text(dc, "›", RECT { left: sr.right - sc(36), right: sr.right - sc(12), ..sr }, pal().dim, DT_CENTER);
-        }
-        let f = filtered();
-        if f.is_empty() {
-            if q.is_empty() {
-                text(dc, t!("Здесь пока пусто", "Nothing here yet", ja: "まだ何もありません", pt: "Nada aqui ainda", zh: "这里还什么都没有", es: "Todavía no hay nada aquí", de: "Hier ist noch nichts", fr: "Rien pour le moment", tr: "Şimdilik burada bir şey yok", tw: "這裡還沒有任何項目"), r(24, list_y(), w - 24, list_y() + 30), pal().text, DT_LEFT);
-                text(dc, t!("Перетащите приложение или файл на кнопку «Пуск», чтобы добавить", "Drag an app or file onto the Start button to add it", ja: "スタート ボタンにアプリやファイルをドラッグして追加します", pt: "Arraste um app ou arquivo para o botão Iniciar para adicionar", zh: "把应用或文件拖到“开始”按钮即可添加", es: "Arrastra una aplicación o un archivo al botón Inicio para agregarlo", de: "Ziehen Sie eine App oder Datei auf die Start-Schaltfläche, um sie hinzuzufügen", fr: "Faites glisser une application ou un fichier sur le bouton Démarrer pour l’ajouter", tr: "Eklemek için bir uygulamayı veya dosyayı Başlat düğmesine sürükle", tw: "將應用程式或檔案拖曳到「開始」按鈕即可新增"), r(24, list_y() + 30, w - 24, list_y() + 58), pal().dim, DT_LEFT);
-                text(dc, t!("Или найдите приложение и добавьте его из меню по правой кнопке", "Or search an app and right-click it → Add to Start", ja: "またはアプリを検索し、右クリックして「スタートに追加」を選びます", pt: "Ou pesquise um app e use o menu do botão direito → Adicionar ao Iniciar", zh: "或者搜索应用，右键点击 → 添加到开始菜单", es: "O busca una aplicación y haz clic derecho → Agregar a Inicio", de: "Oder suchen Sie eine App und klicken Sie mit der rechten Maustaste darauf → Zu Start hinzufügen", fr: "Ou recherchez une application et faites un clic droit dessus → Ajouter à Démarrer", tr: "Ya da uygulamayı ara ve sağ tıkla → Başlat'a ekle", tw: "或搜尋應用程式並按一下右鍵 → 新增至「開始」"), r(24, list_y() + 58, w - 24, list_y() + 86), pal().dim, DT_LEFT);
-            } else {
-                text(dc, t!("Приложения не найдены", "No apps found", ja: "アプリが見つかりません", pt: "Nenhum app encontrado", zh: "未找到应用", es: "No se encontraron aplicaciones", de: "Keine Apps gefunden", fr: "Aucune application trouvée", tr: "Uygulama bulunamadı", tw: "找不到應用程式"), r(24, list_y(), w - 24, list_y() + 40), pal().dim, DT_LEFT);
-            }
-        }
-        let rs = rects(k);
-        let apps = APPS.lock().unwrap();
-        for (rc, a) in &rs {
-            match *a {
-                Act::App(i) => {
-                    // the list is reloaded on a background thread: an index from a moment ago may be gone
-                    let Some(app) = f.get(i).and_then(|&ai| apps.get(ai)) else { continue };
-                    // the row that was just pinned pulses in the accent colour for a moment
-                    let pulse = JUST.with_borrow(|j| {
-                        let age = now_ms().saturating_sub(j.1) as f32 / 1200.0;
-                        if age < 1.0 && !j.0.is_empty() && app.path == wide(&j.0) { (1.0 - age) * (1.0 - age) } else { 0.0 }
-                    });
-                    let sel = i == SEL.get(); // what Enter opens
-                    if pulse > 0.0 || sel {
-                        BUSY.set(BUSY.get() || pulse > 0.0);
-                        fill(dc, *rc, mix(if sel { mix(pal().bg, pal().accent, 0.14) } else { pal().bg }, pal().accent, 0.45 * pulse), sc(8));
-                    }
-                    g(*a, *rc, if sel { mix(pal().bg, pal().accent, 0.14) } else { pal().bg }, if sel { mix(pal().hover, pal().accent, 0.18) } else { pal().hover }, sc(8));
-                    let tile = grid(); // icon on top, the name under it
-                    if sel && !tile {
-                        fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
-                    }
-                    let px = icon_px();
-                    let folder = app.path_str.strip_prefix(GROUP);
-                    if folder.is_some() {
-                        SelectObject(dc, f_glyph);
-                        let at = if tile { RECT { top: rc.top + sc(8), bottom: rc.top + sc(16) + px, ..*rc } } else { RECT { left: rc.left + sc(8), right: rc.left + sc(44), ..*rc } };
-                        text(dc, if folder == Some(OPEN_GROUP.lock().unwrap().as_str()) { "\u{E70D}" } else { "\u{E8B7}" }, at, pal().accent, DT_CENTER);
-                        SelectObject(dc, f_txt);
-                    } else {
-                        // Never extract icons synchronously in WM_PAINT: queue missing ones to the background worker.
-                        let ic = ICONS.with_borrow_mut(|m| {
-                            if let Some(&ic) = m.get(&app.path) {
-                                // a load that came back empty is retried once (a transient shell failure must not
-                                // leave the row blank for the rest of the session)
-                                if ic.is_null() && ICON_RETRY.with_borrow_mut(|r| r.insert(app.path.clone())) {
-                                    enqueue_icon(app.path.clone(), px);
-                                }
-                                ic
-                            } else {
-                                m.insert(app.path.clone(), null_mut());
-                                enqueue_icon(app.path.clone(), px);
-                                null_mut()
-                            }
-                        });
-                        if !ic.is_null() {
-                            let (ix, iy) = if tile { ((rc.left + rc.right - px) / 2, rc.top + sc(12)) } else { (rc.left + sc(13), (rc.top + rc.bottom - px) / 2) };
-                            DrawIconEx(dc, ix, iy, ic, px, px, 0, null_mut(), DI_NORMAL); // at its loaded size: no stretching
-                        }
-                    }
-                    if tile {
-                        SelectObject(dc, f_small);
-                        text(dc, &app.name, RECT { left: rc.left + sc(4), top: rc.top + sc(16) + px, right: rc.right - sc(4), bottom: rc.bottom - sc(4) }, pal().text, DT_CENTER);
-                        SelectObject(dc, f_txt);
-                        continue;
-                    }
-                    text(dc, &app.name, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, DT_LEFT);
-                    SelectObject(dc, f_small);
-                    let kind = if sel && !q.is_empty() { "Enter ↵" } else if app.is_store { t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用", es: "Aplicación", fr: "Application", tr: "Uygulama", tw: "應用程式") } else { "" };
-                    text(dc, kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
+    }
+
+    let now = std::time::Instant::now();
+    for node in &layout.nodes {
+        match node {
+            StartNode::SectionHeader { text: heading, top, bottom } => {
+                let rc = start_node_rect(24, *top + 2, w - 24, *bottom - 6, sy);
+                if rc.bottom > sc(vp_top) && rc.top < sc(vp_bot) {
+                    SelectObject(dc, f_semi);
+                    text(dc, heading, rc, pal().text, DT_LEFT);
                     SelectObject(dc, f_txt);
                 }
-                Act::Power(p) => {
-                    let armed = CONFIRM.get() == p as i32;
-                    glow(dc, rc.top * 4096 + rc.left + 1_000_000, armed || hot(*a), *rc, pal().bg, if armed { BAD } else { pal().hover }, sc(8));
-                    SelectObject(dc, f_glyph);
-                    text(dc, ["\u{E72E}", "\u{E708}", "\u{E777}", "\u{E7E8}"][p as usize], *rc, pal().text, DT_CENTER);
+            }
+            StartNode::LetterHeader { label, top, bottom } => {
+                let rc = start_node_rect(24, *top, w - 24, *bottom, sy);
+                if rc.bottom > sc(vp_top) && rc.top < sc(vp_bot) {
+                    SelectObject(dc, f_label);
+                    text(dc, label, rc, pal().text, DT_LEFT);
+                    SelectObject(dc, f_txt);
                 }
-                _ => {}
+            }
+            StartNode::PinTile { idx, left, top, right, bottom } => {
+                if active_drag.is_some_and(|d| d.src == PinDragSrc::Top(*idx)) {
+                    continue;
+                }
+                let Some(item) = pin_items.get(*idx) else { continue };
+                let (gx, gy) = tile_glide_offset(&pin_item_glide_key(item), now);
+                let rc = start_node_rect(*left, *top, *right, *bottom, sy);
+                let rc = RECT { left: rc.left + gx, top: rc.top + gy, right: rc.right + gx, bottom: rc.bottom + gy };
+                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
+                    continue;
+                }
+                let box_rc = tile_inset(rc);
+                let pulse = match item {
+                    crate::start_pins::StartItem::App(path) => JUST.with_borrow(|j| {
+                        let age = now_ms().saturating_sub(j.1) as f32 / 1200.0;
+                        if age < 1.0 && !j.0.is_empty() && path.eq_ignore_ascii_case(&j.0) { (1.0 - age) * (1.0 - age) } else { 0.0 }
+                    }),
+                    _ => 0.0,
+                };
+                let sel = *idx == SEL.get() && OPEN_PIN_GROUP.get().is_none();
+                let base = if sel { mix(pal().bg, pal().accent, 0.12) } else { pal().bg };
+                if pulse > 0.0 || sel {
+                    BUSY.set(BUSY.get() || pulse > 0.0);
+                    fill(dc, box_rc, mix(base, pal().accent, 0.45 * pulse), sc(8));
+                }
+                let is_hot = !drag_on && over == Some(Act::PinItem(*idx));
+                glow(dc, 2_000_000 + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
+                draw_pin_tile(dc, rc, item, &apps, card, f_small, f_txt, px);
+            }
+            StartNode::AppRow { idx, left, top, right, bottom, tile } => {
+                let rc = start_node_rect(*left, *top, *right, *bottom, sy);
+                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
+                    continue;
+                }
+                let Some(app) = f.get(*idx).and_then(|&ai| apps.get(ai)) else { continue };
+                let box_rc = if *tile { tile_inset(rc) } else { rc };
+                let pulse = JUST.with_borrow(|j| {
+                    let age = now_ms().saturating_sub(j.1) as f32 / 1200.0;
+                    if age < 1.0 && !j.0.is_empty() && app.path == wide(&j.0) { (1.0 - age) * (1.0 - age) } else { 0.0 }
+                });
+                let sel = (layout.pin_count + *idx) == SEL.get() && OPEN_PIN_GROUP.get().is_none();
+                let base = if sel { mix(pal().bg, pal().accent, 0.12) } else { pal().bg };
+                if pulse > 0.0 || sel {
+                    BUSY.set(BUSY.get() || pulse > 0.0);
+                    fill(dc, box_rc, mix(base, pal().accent, 0.45 * pulse), sc(8));
+                }
+                let is_hot = !drag_on && over == Some(Act::App(*idx));
+                glow(dc, 3_000_000 + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
+                if sel && !*tile {
+                    fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
+                }
+                let folder = app.path_str.strip_prefix(GROUP);
+                if folder.is_some() {
+                    SelectObject(dc, f_glyph);
+                    let at = if *tile { RECT { top: rc.top + sc(8), bottom: rc.top + sc(16) + px, ..rc } } else { RECT { left: rc.left + sc(8), right: rc.left + sc(44), ..rc } };
+                    text(dc, if folder == Some(lock_open_group().as_str()) { "\u{E70D}" } else { "\u{E8B7}" }, at, pal().accent, DT_CENTER);
+                    SelectObject(dc, f_txt);
+                } else {
+                    let ic = cached_icon(&app.path, px);
+                    if !ic.is_null() {
+                        let (ix, iy) = if *tile { ((rc.left + rc.right - px) / 2, rc.top + sc(12)) } else { (rc.left + sc(13), (rc.top + rc.bottom - px) / 2) };
+                        crate::mac::draw_icon(dc, ic, ix as f32, iy as f32, px as f32, 0.0);
+                    }
+                }
+                if *tile {
+                    SelectObject(dc, f_small);
+                    text(dc, &app.name, RECT { left: rc.left + sc(6), top: rc.top + sc(16) + px, right: rc.right - sc(6), bottom: rc.bottom - sc(6) }, pal().text, DT_CENTER);
+                    SelectObject(dc, f_txt);
+                    continue;
+                }
+                text(dc, &app.name, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, DT_LEFT);
+                SelectObject(dc, f_small);
+                let kind = if sel && !q.is_empty() { "Enter ↵" } else if app.is_store { t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用", es: "Aplicación", fr: "Application", tr: "Uygulama", tw: "應用程式") } else { "" };
+                text(dc, kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
+                SelectObject(dc, f_txt);
             }
         }
-        SelectObject(dc, f_small);
-        let note = NOTE.with_borrow(|n| n.clone());
-        let hint = if let Some(Act::Power(p)) = over {
-            match p {
-                0 => t!("Блокировка", "Lock", ja: "ロック", pt: "Bloquear", zh: "锁屏", es: "Bloquear", de: "Sperren", fr: "Verrouiller", tr: "Kilitle", tw: "鎖定"),
-                1 => t!("Сон", "Sleep", ja: "スリープ", pt: "Suspender", zh: "睡眠", es: "Suspender", de: "Energie sparen", fr: "Veille", tr: "Uyku", tw: "睡眠"),
-                2 => t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启", es: "Reiniciar", de: "Neu starten", fr: "Redémarrer", tr: "Yeniden başlat", tw: "重新啟動"),
-                _ => t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机", es: "Apagar", de: "Herunterfahren", fr: "Arrêter", tr: "Kapat", tw: "關機"),
-            }.to_string()
-        } else { match CONFIRM.get() {
-            2 => t!("Нажмите ещё раз для перезагрузки", "Click again to restart", ja: "もう一度クリックで再起動", pt: "Clique de novo para reiniciar", zh: "再次点击以重启", es: "Haz clic de nuevo para reiniciar", de: "Zum Neustart erneut klicken", fr: "Cliquez à nouveau pour redémarrer", tr: "Yeniden başlatmak için tekrar tıkla", tw: "再按一下以重新啟動").to_string(),
-            3 => t!("Нажмите ещё раз для выключения", "Click again to shut down", ja: "もう一度クリックでシャットダウン", pt: "Clique de novo para desligar", zh: "再次点击以关机", es: "Haz clic de nuevo para apagar", de: "Zum Herunterfahren erneut klicken", fr: "Cliquez à nouveau pour arrêter l’ordinateur", tr: "Kapatmak için tekrar tıkla", tw: "再按一下以關機").to_string(),
-            _ if !note.is_empty() => note,
-            _ => std::env::var("USERNAME").unwrap_or_default(),
-        } };
-        text(dc, &hint, r(24, h - 52, w - 200, h - 12), pal().dim, DT_LEFT);
+    }
+
+    if let Some((target, crate::start_pins::DropAction::StackOn(_), target_rc)) = drop_preview {
+        if active_drag.is_some_and(|d| d.src != PinDragSrc::Top(target)) {
+            draw_stack_on_outline(dc, target_rc);
+        }
+    }
+
+    RestoreDC(dc, saved);
+    draw_start_footer(dc, w, h, f_glyph, f_small, over);
+
+    if q.is_empty() {
+        paint_open_group(dc, w, h, &apps, card, f_small, f_txt, f_title, px, active_drag);
+        if let Some(d) = active_drag {
+            draw_drag_ghost(dc, d, &pin_items, &apps, card, f_small, f_txt, px);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn paint_open_group(dc: HDC, w: i32, h: i32, apps: &[AppEntry], card: u32, f_small: HFONT, f_txt: HFONT, f_title: HFONT, px: i32, active_drag: Option<PinDrag>) {
+    let Some((og, gname, members)) = open_group_snapshot() else { return };
+    let over = OVER.get();
+    let drag_on = active_drag.is_some();
+    let now = std::time::Instant::now();
+    let raw_t = (now.saturating_duration_since(og.t0).as_secs_f32() * 1000.0 / GROUP_ANIM_MS).clamp(0.0, 1.0);
+    let p = ease_out_cubic(raw_t);
+    if raw_t < 1.0 {
+        BUSY.set(true);
+    }
+    let dim_a = (p * if style().light() { 70.0 } else { 145.0 }) as u32;
+    fill_alpha(dc, r(1, 1, w - 1, h - 1), dim_a << 24, sc(16));
+    let target = group_card_rect(w, h, members.len());
+    let cur = lerp_rect(og.from, target, p);
+    surface(dc, cur, card, sc(16));
+    if raw_t < 0.25 {
+        return;
+    }
+    let saved = SaveDC(dc);
+    let clip = inset(cur, sc(2));
+    IntersectClipRect(dc, clip.left, clip.top, clip.right, clip.bottom);
+    let title_rc = group_title_rect(target);
+    let rename = GROUP_RENAME.with_borrow(|r| r.clone());
+    let renaming = rename.is_some();
+    if let Some(ren) = rename {
+        fill(dc, title_rc, mix(card, pal().text, 0.06), sc(8));
+        let line_h = sc(2).max(2);
+        let us = SaveDC(dc);
+        IntersectClipRect(dc, title_rc.left, title_rc.bottom - line_h, title_rc.right, title_rc.bottom);
+        fill(dc, title_rc, pal().accent, sc(8));
+        RestoreDC(dc, us);
+        SelectObject(dc, f_title);
+        let inner = RECT { left: title_rc.left + sc(10), right: title_rc.right - sc(10), ..title_rc };
+        let mut full_rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if !ren.buf.is_empty() {
+            DrawTextW(dc, wide(&ren.buf).as_ptr(), -1, &mut full_rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        }
+        let tx = ((inner.left + inner.right - full_rc.right) / 2).max(inner.left);
+        let (lo, hi) = ren.sel_range();
+        if lo < hi {
+            let measure = |ci: usize| -> i32 {
+                if ci == 0 {
+                    return 0;
+                }
+                let b = char_byte_idx(&ren.buf, ci);
+                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                DrawTextW(dc, wide(&ren.buf[..b]).as_ptr(), -1, &mut rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+                rc.right
+            };
+            let (x0, x1) = ((tx + measure(lo)).max(inner.left), (tx + measure(hi)).min(inner.right));
+            fill_alpha(dc, RECT { left: x0 - sc(1), top: title_rc.top + sc(4), right: x1 + sc(1), bottom: title_rc.bottom - sc(5) }, accent_argb(0x48), sc(4));
+        }
+        text(dc, &ren.buf, RECT { left: tx, right: inner.right, ..title_rc }, pal().text, DT_LEFT);
+        if lo == hi && CARET_ON.get() {
+            let b = char_byte_idx(&ren.buf, ren.cursor.min(ren.buf.chars().count()));
+            let mut pre_rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            if b > 0 {
+                DrawTextW(dc, wide(&ren.buf[..b]).as_ptr(), -1, &mut pre_rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+            }
+            let caret_x = (tx + pre_rc.right).min(inner.right - sc(2));
+            fill(dc, RECT { left: caret_x, top: title_rc.top + sc(6), right: caret_x + sc(2).max(1), bottom: title_rc.bottom - sc(6) }, pal().accent, 0);
+        }
+    } else {
+        glow(dc, title_rc.top * 4096 + title_rc.left + 1_000_000, !drag_on && over == Some(Act::PinGroupTitle), title_rc, card, mix(card, pal().text, 0.06), sc(8));
+        SelectObject(dc, f_title);
+        text(dc, &gname, title_rc, pal().text, DT_CENTER);
+    }
+    fill(dc, RECT { left: target.left + sc(16), top: target.top + sc(45), right: target.right - sc(16), bottom: target.top + sc(46) }, mix(card, pal().text, 0.08), 0);
+
+    let vis_rows = group_visible_rows(h, members.len());
+    let total_rows = members.len().div_ceil(GROUP_COLS).max(1);
+    for (j, mpath) in members.iter().enumerate() {
+        let Some(mrc) = group_member_rect(target, j, og.scroll_row, vis_rows) else { continue };
+        if active_drag.is_some_and(|d| d.src == PinDragSrc::Member { group: og.idx, member: j }) {
+            continue;
+        }
+        let (gx, gy) = tile_glide_offset(&group_member_glide_key(mpath), now);
+        let mrc = RECT { left: mrc.left + gx, top: mrc.top + gy, right: mrc.right + gx, bottom: mrc.bottom + gy };
+        let box_rc = tile_inset(mrc);
+        let sel = !renaming && !drag_on && j == og.sel;
+        let base = if sel { mix(card, pal().accent, 0.14) } else { card };
+        if sel {
+            fill(dc, box_rc, base, sc(8));
+        }
+        glow(dc, 4_000_000 + j as i32, !drag_on && over == Some(Act::PinGroupMember(j)), box_rc, base, if sel { mix(card, pal().accent, 0.22) } else { mix(card, pal().text, 0.06) }, sc(8));
+        let item = crate::start_pins::StartItem::App(mpath.clone());
+        draw_pin_tile(dc, mrc, &item, apps, card, f_small, f_txt, px);
+    }
+
+    // Compact scroll thumb when the group has more rows than fit in the card.
+    if total_rows > vis_rows {
+        let track_top = target.top + sc(GROUP_TITLE_H + 4);
+        let track_bot = target.bottom - sc(12);
+        let track_h = (track_bot - track_top).max(sc(16));
+        let thumb_h = ((track_h as usize * vis_rows) / total_rows).max(sc(18) as usize) as i32;
+        let max_sr = total_rows - vis_rows;
+        let thumb_y = track_top + if max_sr > 0 { ((track_h - thumb_h) * og.scroll_row as i32) / max_sr as i32 } else { 0 };
+        fill(dc, RECT { left: target.right - sc(8), top: thumb_y, right: target.right - sc(4), bottom: thumb_y + thumb_h }, mix(card, pal().dim, 0.45), sc(4));
+    }
+
+    RestoreDC(dc, saved);
 }

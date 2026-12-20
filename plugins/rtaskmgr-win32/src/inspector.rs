@@ -166,9 +166,9 @@ fn query_security(pid: u32, exe: Option<&str>) -> ProcSecurity {
                             let rid = unsafe { *GetSidSubAuthority(lbl.Label.Sid, cnt as u32 - 1) };
                             sec.integrity = match rid {
                                 ..0x1000 => "Untrusted",
-                                ..0x2000 => "Low",
-                                ..0x3000 => "Medium",
-                                ..0x4000 => "High",
+                                0x1000..0x2000 => "Low",
+                                0x2000..0x3000 => "Medium",
+                                0x3000..0x4000 => "High",
                                 _ => "System",
                             };
                         }
@@ -447,7 +447,7 @@ pub fn start_module_sigs(deep: &ProcDeep) {
         .modules
         .iter()
         .enumerate()
-        .filter(|(i, m)| MODULE_SIGS.lock().unwrap().get(&(key.0, key.1, *i)).copied().unwrap_or(Sig::Unknown) == Sig::Unknown)
+        .filter(|(i, _)| MODULE_SIGS.lock().unwrap().get(&(key.0, key.1, *i)).copied().unwrap_or(Sig::Unknown) == Sig::Unknown)
         .map(|(i, m)| (i, m.path.clone()))
         .filter(|(_, p)| !p.is_empty())
         .collect();

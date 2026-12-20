@@ -3,6 +3,7 @@
 //! Explorer's taskbar is hidden or gone and it stops answering them although it still holds the hotkeys.
 //! No undocumented COM: the current desktop comes from the registry, switching sends Ctrl+Win+Left/Right
 //! (Win is already held by the user). shortcut: relies on the system shortcuts being enabled.
+#![allow(dead_code)] // fork WIP: no caller routes this subsystem from main() yet (fork HEAD state, kept for the upcoming wiring)
 use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use windows_sys::Win32::{Foundation::*, System::{LibraryLoader::GetModuleHandleW, Registry::*}, UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*}};
 

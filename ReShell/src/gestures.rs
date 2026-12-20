@@ -1,6 +1,7 @@
 //! Opt-in Mouse Gestures & Screen-Edge Wheel (#ProductivitySuite).
 //! Zero hooks are installed when `Config.input.mouse_gestures_enabled` is false.
 #![allow(unsafe_op_in_unsafe_fn)]
+#![allow(dead_code)] // fork WIP: no caller routes this subsystem from main() yet (fork HEAD state, kept for the upcoming wiring)
 use std::{
     cell::RefCell,
     ptr::null_mut,
@@ -41,7 +42,7 @@ pub fn quantize_stroke(pts: &[(i32, i32)], min_step_px: i32) -> String {
         } else {
             'U'
         };
-        if seq.chars().last() != Some(dir) {
+        if !seq.ends_with(dir) {
             seq.push(dir);
         }
         anchor = (x, y);

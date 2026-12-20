@@ -1,5 +1,6 @@
 //! `#32770` Common File Open/Save Dialog Jump Assistant & Ctrl+G DIR_ONLY Quick Jump (#ProductivitySuite).
 #![allow(unsafe_op_in_unsafe_fn)]
+#![allow(dead_code)] // fork WIP: no caller routes this subsystem from main() yet (fork HEAD state, kept for the upcoming wiring)
 use serde::Deserialize;
 use std::{
     cell::RefCell,

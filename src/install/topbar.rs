@@ -29,8 +29,12 @@ pub(crate) fn ps_strip() -> String {
 pub(crate) const PS_BLOCK: &str = include_str!("profile.ps1");
 pub(crate) const SHELLS: [&str; 2] = ["powershell", "pwsh"];
 
+// Where scripts are not allowed (the Windows default is Restricted) a profile only prints an error in every new window, so
+// there the block is not written and an earlier one is taken out. Process scope is ours, not the user's: skipped.
 pub(crate) fn profile_install() -> Result<(), String> {
-    shells_run(&format!("{}$b=@'\n{PS_BLOCK}'@; New-Item -Force -ItemType Directory (Split-Path $p) | Out-Null; Set-Content $p ($t.TrimEnd() + [Environment]::NewLine + $b) -Encoding utf8", ps_strip()))
+    let add = "New-Item -Force -ItemType Directory (Split-Path $p) | Out-Null; Set-Content $p ($t.TrimEnd() + [Environment]::NewLine + $b) -Encoding utf8";
+    let remove = "if($t.Trim()){Set-Content $p $t -Encoding utf8}else{Remove-Item $p}";
+    shells_run(&format!("{}$b=@'\n{PS_BLOCK}'@; $e=Get-ExecutionPolicy -List | Where-Object {{$_.Scope -ne 'Process' -and $_.ExecutionPolicy -ne 'Undefined'}} | Select-Object -First 1; if([string]$e.ExecutionPolicy -match '^(RemoteSigned|Unrestricted|Bypass)$'){{{add}}}elseif((Test-Path $p) -and ([string](Get-Content $p -Raw)).Contains('# >>> topbar >>>')){{{remove}}}", ps_strip()))
 }
 
 pub(crate) fn profile_uninstall() -> Result<(), String> {
@@ -46,11 +50,13 @@ pub(crate) fn shells_run(script: &str) -> Result<(), String> {
 }
 
 pub(crate) fn bar_install() -> Result<(), String> {
-    with_payload(&["topbar.exe", "rust-capture.exe", "rs-du.exe", "reshell.exe"], |d| {
+    with_payload(&["topbar.exe", "rust-capture.exe", "rs-du.exe", "reshell.exe", "oxid-settings.exe"], |d| {
+        fs::create_dir_all(bar_dir()).map_err(|e| e.to_string())?;
+        let _ = run("taskkill", &["/f", "/im", "oxid-settings.exe"]);
+        put(&d.join("oxid-settings.exe"), &bar_dir().join("oxid-settings.exe"))?;
         let dst = bar_dir().join("topbar.exe");
         let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);
         let _ = run("taskkill", &["/f", "/im", "rust-capture.exe"]);
-        fs::create_dir_all(bar_dir()).map_err(|e| e.to_string())?;
         put(&d.join("topbar.exe"), &dst)?;
         put(&d.join("rust-capture.exe"), &bar_dir().join("rust-capture.exe"))?;
         fs::create_dir_all(tm_dir()).map_err(|e| e.to_string())?;
@@ -90,6 +96,7 @@ pub(crate) fn bar_uninstall() -> Result<(), String> {
     let _ = run("taskkill", &["/f", "/im", "reshell.exe"]);
     let _ = run("taskkill", &["/f", "/im", "rust-capture.exe"]);
     let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);
+    let _ = run("taskkill", &["/f", "/im", "oxid-settings.exe"]);
     let _ = profile_uninstall();
     let r = run(bar_dir().join("topbar.exe").to_str().unwrap(), &["--restore"]); // a killed bar cannot restore the taskbar itself
     if !rx_dir().join("rust-explorer.exe").is_file() {

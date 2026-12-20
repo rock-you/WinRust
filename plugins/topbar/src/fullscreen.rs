@@ -7,12 +7,49 @@ thread_local! {
     pub(super) static DESK_T: Cell<u64> = const { Cell::new(0) }; // last moment the bar had a reason to stay on the desktop
     pub(super) static FS_OFF: Cell<u64> = const { Cell::new(0) }; // when a fullscreen window was last missing, ms (0 = it is there)
     pub(super) static FS_POLL: Cell<bool> = const { Cell::new(true) }; // timer 3 runs (set in main)
+    static FS_FRONT: Cell<(isize, u64)> = const { Cell::new((0, 0)) }; // the window that holds the front and since when, ms
+}
+
+/// How long another program's window must have held the front before a minimized full screen window counts as left.
+const FRONT_STABLE_MS: u64 = 200;
+
+/// A full screen window that is minimized or hidden while another program's window holds the front has been left (Win key,
+/// Win+D, the game stepped aside): no game mode switch looks like that, so the bar need not wait out the settling time.
+/// `stable_ms` is how long that other window has held the front.
+pub(super) fn left_for_real(minimized: bool, other_program_in_front: bool, stable_ms: u64) -> bool {
+    minimized && other_program_in_front && stable_ms >= FRONT_STABLE_MS
+}
+
+/// How long `fg` has held the front, when it is an ordinary shown window of another program than `w`.
+unsafe fn front_of_another_program(w: HWND, fg: HWND) -> Option<u64> {
+    let now = now_ms();
+    let (was, since) = FS_FRONT.get();
+    let since = if was == fg as isize {
+        since
+    } else {
+        FS_FRONT.set((fg as isize, now));
+        now
+    };
+    let (mut mine, mut theirs) = (0u32, 0u32);
+    GetWindowThreadProcessId(w, &mut mine);
+    GetWindowThreadProcessId(fg, &mut theirs);
+    (!fg.is_null() && IsWindowVisible(fg) != 0 && IsIconic(fg) == 0 && theirs != mine).then(|| now.saturating_sub(since))
 }
 
 /// True when the foreground window covers the whole primary monitor (game, F11 video, presentation).
 /// A maximized window does not: the bar's reserved strip keeps it below the bar.
 pub(super) unsafe fn fullscreen_now(bar: HWND) -> bool {
     fullscreen_monitors(bar).iter().any(|m| (m[0], m[1]) == (0, 0))
+}
+
+fn quns_is_fullscreen(state: i32) -> bool {
+    matches!(state, 2..=4) // QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE
+}
+
+/// True when Windows reports a fullscreen game, video, or presentation via `SHQueryUserNotificationState`.
+pub(crate) unsafe fn quns_fullscreen() -> bool {
+    let mut q = 0;
+    windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut q) >= 0 && quns_is_fullscreen(q)
 }
 
 /// Does a fullscreen window keep its monitor while `fg` has the focus? Yes unless something else was brought up on that
@@ -88,7 +125,10 @@ pub(super) unsafe fn fg_covers(bar: HWND) -> Option<RECT> {
     let mut r: RECT = zeroed();
     GetWindowRect(fg, &mut r);
     let caption = GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
-    let fs = covers_monitor(r, m, caption, IsZoomed(fg) != 0);
+    // a maximized window that fills the screen under the macOS dock is an app, not a game: the dock decides for itself.
+    // Not one that dropped its whole frame, though: that is a browser's video or a player gone full screen
+    let style = GetWindowLongW(fg, GWL_STYLE) as u32;
+    let fs = covers_monitor(r, m, caption, IsZoomed(fg) != 0) && !(IsZoomed(fg) != 0 && mac_dock() && mac::floats() && !bare(style));
     // Screen-capture tools keep their own full-screen overlay (topmost, borderless, usually a tool window) up while
     // the selection is made: the bar sliding away under it flickered (#224) and, for overlays held for the whole
     // capture, the bar sat the capture out and only came back ~1.5 s after it. Keep the bar in place for them.
@@ -136,6 +176,13 @@ pub(super) unsafe fn fs_settled(now_fs: bool) -> bool {
         FS_OFF.set(0);
         return false;
     }
+    // minimized or hidden, and another program's window has held the front for a moment: the user left it, no waiting (a
+    // game that only switches modes keeps its window shown)
+    let front = front_of_another_program(w, GetForegroundWindow());
+    if !w.is_null() && left_for_real(IsIconic(w) != 0 || IsWindowVisible(w) == 0, front.is_some(), front.unwrap_or(0)) {
+        FS_OFF.set(0);
+        return false;
+    }
     let now = now_ms();
     if FS_OFF.get() == 0 {
         FS_OFF.set(now);
@@ -145,6 +192,13 @@ pub(super) unsafe fn fs_settled(now_fs: bool) -> bool {
     }
     FS_OFF.set(0);
     false
+}
+
+/// A window with no frame left at all, neither a title nor a sizing border. Maximized and as big as the monitor it is
+/// an app in full screen: Chromium browsers and some players stay "maximized" when their video takes the screen,
+/// and they take off both. An app that is frameless by design keeps the sizing border while it is merely maximized.
+pub(crate) fn bare(style: u32) -> bool {
+    style & WS_CAPTION != WS_CAPTION && style & WS_THICKFRAME == 0
 }
 
 /// A framed maximized window overhangs the monitor by its border and is not fullscreen (#88); but a game in "borderless
@@ -205,6 +259,7 @@ pub(super) fn hide_for_fullscreen(fullscreen: bool, start_open: bool) -> bool {
 }
 
 pub(super) unsafe fn fs_update(hwnd: HWND) {
+    update_remote_fg(GetForegroundWindow());
     second::update(hwnd);
     let fs = hide_for_fullscreen(fs_settled(fullscreen_now(hwnd)), fly::is_open(fly::Kind::Start));
     // a fullscreen game keeps the screen: the pointer at the bottom edge does not bring the bar (games park it at the
@@ -215,10 +270,15 @@ pub(super) unsafe fn fs_update(hwnd: HWND) {
     let now = now_ms();
     let sh = GetSystemMetrics(SM_CYSCREEN);
     let sw = GetSystemMetrics(SM_CXSCREEN);
-    let over = if vert() {
+    let on_primary = pt.x >= 0 && pt.x < sw && pt.y >= 0 && pt.y < sh;
+    let over = (on_primary && if vert() {
         if i18n::style::side() == i18n::style::Side::Left { pt.x <= 0 || (pt.x < bar_h() && BAR_P.get() > 0.0) } else { pt.x >= sw - 1 || (pt.x >= sw - bar_h() && BAR_P.get() > 0.0) }
-    } else if at_top() { pt.y <= 0 || (pt.y < bar_h() && BAR_P.get() > 0.0) } else { pt.y >= sh - 1 || (pt.y >= sh - bar_h() - dock_gap() && BAR_P.get() > 0.0) };
-    let hides = match i18n::style::autohide_mode() {
+    } else if at_top() { pt.y <= 0 || (pt.y < bar_h() && BAR_P.get() > 0.0) } else { pt.y >= sh - 1 || (pt.y >= sh - bar_h() - dock_gap() && BAR_P.get() > 0.0) }) || shelf::under(pt);
+    if mac_dock() {
+        mac::fit_app(GetForegroundWindow()); // a window just maximized gets its app's height without waiting for the 1 s tick
+    }
+    let mac_cov = mac_dock() && mac::covered(hwnd);
+    let hides = mac_cov || match i18n::style::autohide_mode() {
         i18n::style::AutoHide::Always => true,
         i18n::style::AutoHide::Smart => !fly::any_open() && front_covers(hwnd, bar_area()),
         i18n::style::AutoHide::Off => dock_covered(),
@@ -226,13 +286,23 @@ pub(super) unsafe fn fs_update(hwnd: HWND) {
     if fs || !hides || fly::any_open() || over || tray_in_use() {
         DESK_T.set(now);
     }
-    let desk = !fs && hides && now.saturating_sub(DESK_T.get()) >= match opt(Opt::HideDelay) { 0 => 2000, ms => ms as u64 }; // #321
+    // out of a full-screen app's way at once; auto-hide waits for the pointer to be gone a while
+    let delay = if mac_cov { 250 } else { match opt(Opt::HideDelay) { 0 if mac_dock() => 500, 0 => 2000, ms => ms as u64 } }; // #321
+    if mac_dock() && !vert() && !at_top() {
+        let watch = !fs && hides;
+        if watch && !EDGE.get().0 {
+            SetTimer(hwnd, 44, 20, None);
+        }
+        EDGE.set((watch, delay));
+    }
+    let desk = !fs && hides && now.saturating_sub(DESK_T.get()) >= delay;
     if DESK_HIDE.swap(desk, Relaxed) != desk {
         bar_anim(hwnd);
     }
     if FULLSCREEN.swap(fs, Relaxed) != fs {
         island::wake(); // hides over a fullscreen app, comes back after it
         if fs {
+            mac::corner_hide(); // at once: the screen's corner is the film's (its "leave full screen" is often there)
             fly::close_now();
             hide_tip(hwnd);
             thumbs::hide_preview();
@@ -254,7 +324,7 @@ pub(super) unsafe fn fs_update(hwnd: HWND) {
 /// The dock is in the way of the window in front (one dragged down under it): it hides like over the
 /// desktop and comes back when the pointer touches the bottom edge.
 pub(super) unsafe fn dock_covered() -> bool {
-    if !dock() {
+    if !dock() || mac_dock() {
         return false;
     }
     let fg = GetForegroundWindow();
@@ -292,5 +362,21 @@ pub(super) unsafe fn keep_in_place(hwnd: HWND) {
     if IsWindowVisible(hwnd) == 0 || (r.left, r.top) != bar_pos() {
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         place(hwnd);
+    }
+}
+
+#[cfg(test)]
+mod quns_tests {
+    use super::quns_is_fullscreen;
+
+    #[test]
+    fn matches_fullscreen_and_presentation_states() {
+        assert!(!quns_is_fullscreen(1)); // QUNS_NOT_PRESENT
+        assert!(quns_is_fullscreen(2));  // QUNS_BUSY
+        assert!(quns_is_fullscreen(3));  // QUNS_RUNNING_D3D_FULL_SCREEN
+        assert!(quns_is_fullscreen(4));  // QUNS_PRESENTATION_MODE
+        assert!(!quns_is_fullscreen(5)); // QUNS_ACCEPTS_NOTIFICATIONS
+        assert!(!quns_is_fullscreen(6)); // QUNS_QUIET_TIME
+        assert!(!quns_is_fullscreen(7)); // QUNS_APP
     }
 }

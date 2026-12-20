@@ -111,7 +111,7 @@ pub fn columns(p: Page) -> Vec<Col> {
             mcol(t!("ЦП", "CPU", ja: "CPU", pt: "CPU", zh: "CPU", fr: "Processeur"), Cpu),
             mcol(t!("Память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存", es: "Memoria", de: "Arbeitsspeicher", fr: "Mémoire", tr: "Bellek", tw: "記憶體"), Mem),
             mcol(t!("Диск", "Disk", ja: "ディスク", pt: "Disco", zh: "磁盘", es: "Disco", de: "Datenträger", fr: "Disque", tw: "磁碟"), Disk),
-            mcol(t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络", es: "Red", de: "Netzwerk", fr: "Réseau", tr: "Ağ", tw: "網路", ko: "네트워크"), Net),
+            Col { w: 120.0, ..mcol(t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络", es: "Red", de: "Netzwerk", fr: "Réseau", tr: "Ağ", tw: "網路", ko: "네트워크"), Net) }, // the header holds a speed, not a percent
             mcol("GPU", Gpu),
             col(t!("Подозрительное", "Suspicious", ja: "不審", pt: "Suspeito", zh: "可疑", es: "Sospechoso", de: "Verdächtig", fr: "Suspect", tr: "Şüpheli", tw: "可疑"), 140.0, Left),
         ],
@@ -121,7 +121,7 @@ pub fn columns(p: Page) -> Vec<Col> {
             mcol(t!("ЦП", "CPU", ja: "CPU", pt: "CPU", zh: "CPU", fr: "Processeur"), Cpu),
             mcol(t!("Память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存", es: "Memoria", de: "Arbeitsspeicher", fr: "Mémoire", tr: "Bellek", tw: "記憶體"), Mem),
             mcol(t!("Диск", "Disk", ja: "ディスク", pt: "Disco", zh: "磁盘", es: "Disco", de: "Datenträger", fr: "Disque", tw: "磁碟"), Disk),
-            mcol(t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络", es: "Red", de: "Netzwerk", fr: "Réseau", tr: "Ağ", tw: "網路", ko: "네트워크"), Net),
+            Col { w: 120.0, ..mcol(t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络", es: "Red", de: "Netzwerk", fr: "Réseau", tr: "Ağ", tw: "網路", ko: "네트워크"), Net) }, // the header holds a speed, not a percent
             mcol("GPU", Gpu),
         ],
         Page::Details => vec![col(t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称", es: "Nombre", fr: "Nom", tr: "Ad", tw: "名稱", ko: "이름"), 220.0, Left), col("PID", 70.0, Right), col(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态", es: "Estado", fr: "État", tr: "Durum", tw: "狀態"), 100.0, Left), col(t!("ЦП", "CPU", ja: "CPU", pt: "CPU", zh: "CPU", fr: "Processeur"), 70.0, Right), col(t!("Память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存", es: "Memoria", de: "Arbeitsspeicher", fr: "Mémoire", tr: "Bellek", tw: "記憶體"), 110.0, Right), col(t!("Выделено", "Commit size", ja: "コミット サイズ", pt: "Tamanho da confirmação", zh: "提交大小", es: "Tamaño de confirmación", fr: "Taille de validation"), 110.0, Right), col(t!("Диск", "Disk", ja: "ディスク", pt: "Disco", zh: "磁盘", es: "Disco", de: "Datenträger", fr: "Disque", tw: "磁碟"), 100.0, Right), col(t!("Командная строка", "Command line", ja: "コマンド ライン", pt: "Linha de comando", zh: "命令行", es: "Línea de comandos", de: "Befehlszeile", fr: "Ligne de commande", tr: "Komut satırı", tw: "命令列"), 0.0, Left)],
@@ -166,6 +166,7 @@ pub struct Row {
     pub sev: u8,
     pub tip: String,
     pub pids: Vec<u32>,
+    pub header: bool, // a heading of a section ("Current windows" / "Background processes", #680): not selectable, only cells[0] is shown
     pub aux: String, // служебное: имя службы, ключ автозагрузки и т.п.
 }
 
@@ -299,6 +300,7 @@ fn proc_row(d: &Data, key: String, depth: u8, name: String, members: &[&Proc], e
         sev,
         tip: tip_for(d, members, members.len() > 1),
         pids: members.iter().map(|p| p.pid).collect(),
+        header: false,
         aux: String::new(),
     }
 }
@@ -482,6 +484,23 @@ fn push_tree_node(
     }
 }
 
+fn is_webview(p: &Proc) -> bool {
+    p.name.eq_ignore_ascii_case("msedgewebview2.exe")
+}
+
+/// WebView2 processes are counted with the app that embeds them, not in one "msedgewebview2" pile: the parent chain
+/// up to the first other program. Without a living parent the process stays on its own.
+fn host_of<'a>(by_pid: &HashMap<u32, &'a Proc>, mut p: &'a Proc) -> &'a Proc {
+    // shortcut: a reused parent PID is believed; compare start times if a wrong group is ever seen
+    for _ in 0..8 {
+        match by_pid.get(&p.ppid) {
+            Some(&parent) if is_webview(p) => p = parent,
+            _ => break,
+        }
+    }
+    p
+}
+
 pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
     let q = c.search.trim().to_lowercase();
     let mut rows: Vec<Row> = match c.page {
@@ -570,18 +589,19 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
         }
         Page::Processes => {
             let mut groups: HashMap<String, Vec<&Proc>> = HashMap::new();
+            let by_pid: HashMap<u32, &Proc> = d.procs.iter().map(|p| (p.pid, p)).collect();
             for p in &d.procs {
                 if c.hide_system && is_system_proc(p) {
                     continue;
                 }
-                groups.entry(group_key(&p.name)).or_default().push(p);
+                groups.entry(group_key(&host_of(&by_pid, p).name)).or_default().push(p);
             }
             let mut out: Vec<(Row, Vec<Row>)> = vec![];
             for (key, mut members) in groups {
                 if !q.is_empty() && !members.iter().any(|p| matches(d, p, &q)) {
                     continue;
                 }
-                members.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
+                members.sort_by(|a, b| is_webview(a).cmp(&is_webview(b)).then(b.cpu.total_cmp(&a.cpu))); // the app names the group
                 let multi = members.len() > 1;
                 let base = if members[0].name.eq_ignore_ascii_case("svchost.exe") { t!("Узел службы", "Service host", ja: "サービス ホスト", pt: "Host de serviço", zh: "服务主机", es: "Host de servicio", de: "Dienst-Host", fr: "Hôte de service", tr: "Hizmet ana bilgisayarı", tw: "服務主機").to_string() } else { friendly(d, members[0]) };
                 let name = if multi { format!("{base} ({})", members.len()) } else if members[0].name.eq_ignore_ascii_case("svchost.exe") { child_name(d, members[0]) } else { members[0].title.clone().filter(|_| false).unwrap_or(base) };
@@ -594,8 +614,14 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
                 };
                 out.push((head, kids));
             }
-            sort_pairs(&mut out, c.sort);
-            out.into_iter().flat_map(|(h, k)| std::iter::once(h).chain(k)).collect()
+            // processes with a visible top-level window (what the search already reads the title of) go first, like Apps in Windows 11
+            let titled: HashSet<u32> = d.procs.iter().filter(|p| p.title.is_some()).map(|p| p.pid).collect();
+            let (mut windows, mut background): (Vec<_>, Vec<_>) = out.into_iter().partition(|(h, _)| h.pids.iter().any(|pid| titled.contains(pid)));
+            sort_pairs(&mut windows, c.sort);
+            sort_pairs(&mut background, c.sort);
+            let flat = |v: Vec<(Row, Vec<Row>)>| -> Vec<Row> { v.into_iter().flat_map(|(h, k)| std::iter::once(h).chain(k)).collect() };
+            let (windows, background) = (section(t!("Текущие окна", "Current windows", ja: "現在のウィンドウ", pt: "Janelas atuais", zh: "当前窗口", es: "Ventanas actuales", de: "Aktuelle Fenster", fr: "Fenêtres actuelles", tr: "Geçerli pencereler", tw: "目前視窗"), "section:windows", windows.len(), flat(windows)), section(t!("Фоновые процессы", "Background processes", ja: "バックグラウンド プロセス", pt: "Processos em segundo plano", zh: "后台进程", es: "Procesos en segundo plano", de: "Hintergrundprozesse", fr: "Processus en arrière-plan", tr: "Arka plan işlemleri", tw: "背景處理程序"), "section:background", background.len(), flat(background)));
+            windows.into_iter().chain(background).collect()
         }
         Page::Users => {
             let mut groups: HashMap<String, Vec<&Proc>> = HashMap::new();
@@ -683,6 +709,7 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
                 let st = crate::boost::state(id, d.is_admin);
                 let text = match &st {
                     State::On => t!("Включено", "On", ja: "オン", pt: "Ligado", zh: "开", es: "Activado", de: "Ein", fr: "Activé", tr: "Açık", tw: "開啟").to_string(),
+                    State::AlreadySet => t!("Включено (уже было)", "On (already set)", ja: "オン (設定済み)", pt: "Ligado (já definido)", zh: "开（已设置）", es: "Activado (ya establecido)", de: "Ein (bereits gesetzt)", fr: "Activé (déjà configuré)", tr: "Açık (zaten ayarlı)", tw: "開啟（已設定）").to_string(),
                     State::Off => t!("Выключено", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉").to_string(),
                     State::Busy => t!("Выполняется…", "Running…", ja: "実行中…", pt: "Executando…", zh: "正在运行…", es: "En ejecución…", de: "Wird ausgeführt …", fr: "En cours d’exécution…", tr: "Çalışıyor…", tw: "執行中…").to_string(),
                     State::Info(s) => s.clone(),
@@ -801,6 +828,22 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
     rows
 }
 
+/// A section of the Processes page: its heading (with the number of processes) and then its rows; nothing when the section is empty.
+fn section(title: &str, key: &str, n: usize, rows: Vec<Row>) -> Vec<Row> {
+    if rows.is_empty() {
+        return vec![];
+    }
+    let head = Row { key: key.into(), header: true, cells: vec![format!("{title} ({n})")], ..Default::default() };
+    std::iter::once(head).chain(rows).collect()
+}
+
+/// The row to land on when the keys point at `t`: `t` itself, or the nearest one that is not a heading (in the direction
+/// of travel, else the other way). `t` stays when every row is a heading.
+pub fn skip_header(rows: &[Row], t: usize, down: bool) -> usize {
+    let ahead = if down { (t..rows.len()).find(|&i| !rows[i].header) } else { (0..=t.min(rows.len().saturating_sub(1))).rev().find(|&i| !rows[i].header) };
+    ahead.or_else(|| if down { (0..t).rev().find(|&i| !rows[i].header) } else { (t + 1..rows.len()).find(|&i| !rows[i].header) }).unwrap_or(t)
+}
+
 fn cmp_cells(a: &Row, b: &Row, ci: usize) -> std::cmp::Ordering {
     let (x, y) = (a.sortv.get(ci).copied().unwrap_or(f64::NAN), b.sortv.get(ci).copied().unwrap_or(f64::NAN));
     if x.is_nan() || y.is_nan() {
@@ -822,6 +865,32 @@ fn sort_pairs(v: &mut [(Row, Vec<Row>)], sort: (usize, bool)) {
     }
 }
 
+/// Keeps the rows in the order the user is looking at (and pointing at / selecting) while the numbers keep
+/// refreshing, so the list does not jump under the cursor every tick. Rows that appeared meanwhile go right
+/// after their group head (keys are `group#pid`) or, for brand-new groups, at the end.
+pub fn keep_order(rows: Vec<Row>, order: &[String]) -> Vec<Row> {
+    let pos: HashMap<&str, usize> = order.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
+    let tail = (order.len() * 2) as f64 + 2.0;
+    let mut ranked: Vec<(f64, usize, Row)> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let rank = if let Some(&p) = pos.get(r.key.as_str()) {
+                p as f64 * 2.0
+            } else if let Some((parent, _)) = r.key.split_once('#')
+                && let Some(&p) = pos.get(parent)
+            {
+                p as f64 * 2.0 + 1.0
+            } else {
+                tail
+            };
+            (rank, i, r)
+        })
+        .collect();
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    ranked.into_iter().map(|(_, _, r)| r).collect()
+}
+
 /// Путь к исполняемому файлу из команды автозагрузки (в кавычках или до первого пробела после «.exe»).
 pub fn exe_from_command(cmd: &str) -> Option<String> {
     let c = cmd.trim();
@@ -838,7 +907,77 @@ pub fn exe_from_command(cmd: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn webview_processes_belong_to_their_app() {
+        let proc = |pid, ppid, name: &str| super::Proc {
+            pid, ppid, birth_ticks: 0, name: name.into(), exe: None, cpu: 0.0, avg: 0.0,
+            mem: 0, commit: 0, disk: 0.0, net: 0.0, gpu: 0.0, handles: 0, threads: 0,
+            reasons: vec![], title: None, user: String::new(),
+        };
+        let wv = "msedgewebview2.exe";
+        let procs = [proc(1, 0, "app.exe"), proc(2, 1, wv), proc(3, 2, wv), proc(4, 99, wv), proc(5, 1, "child.exe")];
+        let by_pid = procs.iter().map(|p| (p.pid, p)).collect();
+        let host = |i: usize| super::host_of(&by_pid, &procs[i]).pid;
+        assert_eq!((host(2), host(3), host(4)), (1, 4, 5));
+    }
+
     use super::*;
+
+    #[test]
+    fn sections_have_a_heading_only_when_they_have_rows() {
+        assert!(section("S", "s", 0, vec![]).is_empty());
+        let rows = section("Current windows", "section:windows", 2, vec![plain("a"), plain("b")]);
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].header && !rows[1].header && !rows[2].header);
+        assert_eq!(rows[0].cells[0], "Current windows (2)");
+    }
+
+    fn plain(key: &str) -> Row {
+        Row { key: key.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn keys_skip_the_section_headings() {
+        let head = |k: &str| Row { key: k.into(), header: true, ..Default::default() };
+        // 0 heading, 1 a, 2 b, 3 heading, 4 c
+        let rows = vec![head("h1"), plain("a"), plain("b"), head("h2"), plain("c")];
+        assert_eq!(skip_header(&rows, 0, true), 1, "Home lands on the first process");
+        assert_eq!(skip_header(&rows, 0, false), 1, "Up from the first process stays on it");
+        assert_eq!(skip_header(&rows, 3, true), 4, "Down over the second heading");
+        assert_eq!(skip_header(&rows, 3, false), 2, "Up over the second heading");
+        assert_eq!(skip_header(&rows, 2, true), 2);
+        assert_eq!(skip_header(&rows, 4, true), 4);
+        assert_eq!(skip_header(&[head("h")], 0, true), 0);
+    }
+
+    #[test]
+    fn processes_page_puts_windows_first_and_sorts_each_section() {
+        let mut d = Data::new(crate::store::Settings::default());
+        d.refresh();
+        // a fake window on the first two processes, so both sections exist whatever the machine runs
+        for p in d.procs.iter_mut().take(2) {
+            p.title = Some("w".into());
+        }
+        let exp = HashSet::new();
+        let rows = build_rows(&d, &BuildCtx { page: Page::Processes, search: "", expanded: &exp, sort: default_sort(Page::Processes), hide_system: false, tree_view: false, conn_filter: ConnFilter::All });
+        let heads: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| r.header).map(|(i, _)| i).collect();
+        assert_eq!(heads.len(), 2);
+        assert_eq!(rows[heads[0]].key, "section:windows");
+        assert_eq!(rows[heads[1]].key, "section:background");
+        for sec in [&rows[heads[0] + 1..heads[1]], &rows[heads[1] + 1..]] {
+            assert!(sec.iter().all(|r| !r.header));
+            let cpu: Vec<f64> = sec.iter().filter(|r| r.depth == 0).map(|r| r.sortv[2]).collect();
+            assert!(cpu.windows(2).all(|w| w[0] >= w[1]), "each section is sorted by CPU");
+        }
+        // the processes with a window are in the first section
+        let first: HashSet<u32> = rows[heads[0] + 1..heads[1]].iter().flat_map(|r| r.pids.iter().copied()).collect();
+        assert!(d.procs.iter().take(2).all(|p| first.contains(&p.pid)));
+        // a search that only matches a background process leaves just that section
+        let pid = d.procs.iter().find(|p| !first.contains(&p.pid)).map(|p| p.pid.to_string()).expect("a process without a window");
+        let found = build_rows(&d, &BuildCtx { page: Page::Processes, search: &pid, expanded: &exp, sort: default_sort(Page::Processes), hide_system: false, tree_view: false, conn_filter: ConnFilter::All });
+        let at = found.iter().position(|r| !r.header && r.pids.iter().any(|p| p.to_string() == pid)).expect("the searched process is listed");
+        assert_eq!(found[..at].iter().rev().find(|r| r.header).map(|r| r.key.as_str()), Some("section:background"));
+    }
 
     #[test]
     fn exe_extraction() {
@@ -892,6 +1031,22 @@ mod tests {
         exp.insert(mine.key.clone());
         let rows2 = build_rows(&d, &BuildCtx { page: Page::Users, search: "", expanded: &exp, sort: default_sort(Page::Users), hide_system: false, tree_view: false, conn_filter: ConnFilter::All });
         assert!(rows2.iter().filter(|r| r.depth == 1).count() == mine.pids.len());
+    }
+
+    fn r(key: &str, depth: u8) -> Row {
+        Row { key: key.into(), depth, ..Default::default() }
+    }
+
+    #[test]
+    fn keep_order_stabilises_rows_while_the_list_refreshes() {
+        let old: Vec<String> = ["b", "a", "c"].iter().map(|s| s.to_string()).collect();
+        let rows = vec![r("a", 0), r("c", 0), r("b", 0)];
+        let keys = |v: Vec<Row>| v.into_iter().map(|r| r.key).collect::<Vec<_>>();
+        assert_eq!(keys(keep_order(rows, &old)), ["b", "a", "c"]);
+        // an expanded group inserts its new child right under the head, not at the bottom
+        let old: Vec<String> = ["b", "a", "c"].iter().map(|s| s.to_string()).collect();
+        let rows = vec![r("a", 0), r("a#2", 1), r("c", 0), r("b", 0), r("new", 0), r("new2", 0)];
+        assert_eq!(keys(keep_order(rows, &old)), ["b", "a", "a#2", "c", "new", "new2"]);
     }
 
     #[test]

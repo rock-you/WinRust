@@ -120,6 +120,7 @@ struct AppEntry {
     name: String,
     lower: String,
     initials: String,
+    pinyin: Vec<(String, String)>, // (full pinyin, initials) per reading of a name with Han characters: 音乐 -> yinle/yl, yinyue/yy
     path: Vec<u16>,
     path_str: String,
     is_store: bool,
@@ -127,14 +128,55 @@ struct AppEntry {
     loose: bool,
 }
 
+/// Pinyin search keys of a name with Han characters: (full pinyin, initials) per reading of every polyphonic character.
+/// Empty when the name has no Han characters at all, so other names keep matching by their own letters only (#969).
+fn pinyin_keys(name: &str) -> Vec<(String, String)> {
+    use pinyin::ToPinyinMulti;
+    const MAX: usize = 32; // readings multiply: a sane ceiling for names with many polyphonic characters
+    let mut han = false;
+    let mut keys: Vec<(String, String)> = vec![(String::new(), String::new())];
+    for c in name.chars() {
+        let parts: Vec<(String, String)> = if let Some(multi) = c.to_pinyin_multi() {
+            han = true;
+            let mut v: Vec<(String, String)> = Vec::new();
+            for p in multi {
+                let plain = p.plain();
+                let full = plain.to_string();
+                let first = plain.chars().next().map(String::from).unwrap_or_default();
+                if !v.iter().any(|x| x.0 == full) {
+                    v.push((full, first));
+                }
+            }
+            v
+        } else if c.is_ascii_alphanumeric() {
+            let lower = c.to_ascii_lowercase().to_string();
+            vec![(lower.clone(), lower)]
+        } else {
+            continue;
+        };
+        let mut next = Vec::with_capacity((keys.len() * parts.len()).min(MAX));
+        'outer: for (full, ini) in &keys {
+            for (f, i) in &parts {
+                if next.len() >= MAX {
+                    break 'outer;
+                }
+                next.push((format!("{full}{f}"), format!("{ini}{i}")));
+            }
+        }
+        keys = next;
+    }
+    if han { keys } else { Vec::new() }
+}
+
 impl AppEntry {
     fn new(name: String, path: Vec<u16>, loose: bool) -> Self {
         let lower = name.to_lowercase();
         let initials: String = lower.split(|c: char| !c.is_alphanumeric()).filter_map(|w| w.chars().next()).collect();
+        let pinyin = pinyin_keys(&name);
         let path_str = wstr(&path);
         let is_store = path_str.starts_with("shell:");
         let is_group = path_str.starts_with(GROUP);
-        Self { name, lower, initials, path, path_str, is_store, is_group, loose }
+        Self { name, lower, initials, pinyin, path, path_str, is_store, is_group, loose }
     }
 }
 
@@ -846,7 +888,9 @@ fn filtered() -> Vec<usize> {
             .enumerate()
             .filter(|(_, a)| !a.is_group)
             .filter_map(|(i, a)| {
+                // a Chinese name's pinyin (full and initials) matches after its own letters (#969)
                 let s = score_pre(&a.lower, &a.initials, &q, q_chars)
+                    .or_else(|| a.pinyin.iter().filter_map(|(full, ini)| score_pre(full, ini, &q, q_chars)).min().map(|s| s + 4))
                     .or_else(|| if same_layout { None } else { score_pre(&a.lower, &a.initials, &fq, fq_chars).map(|s| s + 4) })?;
                 let u = usage_map.get(&a.lower).copied().unwrap_or(0);
                 Some((s, u32::MAX - u, i))
@@ -962,7 +1006,7 @@ unsafe fn read_one(h: HANDLE, g: &windows_sys::core::GUID) -> (Vec<Net>, Option<
             let at = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
             let a = &at.wlanAssociationAttributes;
             let ssid = String::from_utf8_lossy(&a.dot11Ssid.ucSSID[..a.dot11Ssid.uSSIDLength as usize]).to_string();
-            let c = Conn { ssid, auth: at.wlanSecurityAttributes.dot11AuthAlgorithm as i32, q: a.wlanSignalQuality as i32, rx: a.ulRxRate / 1000, tx: a.ulTxRate / 1000, phy: phy_name(a.dot11PhyType as i32) };
+            let c = Conn { ssid, auth: at.wlanSecurityAttributes.dot11AuthAlgorithm, q: a.wlanSignalQuality as i32, rx: a.ulRxRate / 1000, tx: a.ulTxRate / 1000, phy: phy_name(a.dot11PhyType) };
             WlanFreeMemory(data);
             c
         });
@@ -2520,7 +2564,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 let _ = Command::new(winrust_common::sys_exe("rundll32.exe")).args(["user32.dll,LockWorkStation"]).creation_flags(NO_WINDOW).spawn();
             } else {
                 // on its own thread: the call returns only after wake-up
-                std::thread::spawn(|| sleep_now());
+                std::thread::spawn(sleep_now);
             }
         }
     }
@@ -3012,7 +3056,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 let dots = "•".repeat(p.chars().count());
                 text(dc, &dots, r(30, 90, w - 30, 128), pal().text, DT_LEFT);
                 // a blinking caret after the dots
-                if now_ms() / 530 % 2 == 0 {
+                if (now_ms() / 530).is_multiple_of(2) {
                     let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                     let wd = wide(&dots);
                     DrawTextW(dc, wd.as_ptr(), -1, &mut tr, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
@@ -3875,5 +3919,32 @@ mod tile_tests {
         assert_eq!(moved(o, 0, 2), [1, 2, 0, 3, 4, 5, 6, 7, 8]);
         assert_eq!(moved(o, 8, 0), [8, 0, 1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(moved(o, 4, 4), o);
+    }
+}
+
+#[cfg(test)]
+mod pinyin_tests {
+    use super::*;
+
+    fn has(name: &str, full: &str, ini: &str) -> bool {
+        pinyin_keys(name).iter().any(|(f, i)| f == full && i == ini)
+    }
+
+    #[test]
+    fn han_names_get_full_pinyin_and_initials() {
+        let keys = pinyin_keys("微信");
+        assert_eq!(keys[0], ("weixin".to_string(), "wx".to_string())); // the common reading comes first
+        assert!(has("音乐", "yinyue", "yy"));
+        assert!(has("音乐", "yinle", "yl"));
+        assert!(has("重庆", "chongqing", "cq"));
+        assert!(has("银行", "yinhang", "yh"));
+        assert!(has("QQ音乐", "qqyinyue", "qqyy"));
+        assert!(has("WPS 文字", "wpswenzi", "wpswz"));
+    }
+
+    #[test]
+    fn names_without_han_get_no_pinyin_keys() {
+        assert!(pinyin_keys("Visual Studio Code").is_empty());
+        assert!(pinyin_keys("7-Zip").is_empty());
     }
 }

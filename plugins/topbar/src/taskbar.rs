@@ -19,12 +19,11 @@ pub(super) unsafe fn hide_taskbar() {
     }
 }
 
-/// Explorer's taskbars the bar replaces: the other monitors' ones only while it has a bar of its own there.
+/// Explorer's taskbars the bar replaces: the other monitors' ones while it has bars there (a display without a taskbar
+/// counts as one), and on a display without a taskbar always.
 pub(super) unsafe fn ours_to_hide() -> Vec<HWND> {
-    let mut t = tray();
-    t.truncate(if second::enabled() { usize::MAX } else { 1 });
-    t.retain(|t| !t.is_null());
-    t
+    let all = second::enabled();
+    tray().into_iter().enumerate().filter(|&(i, t)| !t.is_null() && (i == 0 || all || second::hidden_at(t))).map(|(_, t)| t).collect()
 }
 
 pub(super) fn taskbar_state_file() -> PathBuf {
@@ -74,6 +73,9 @@ pub(super) unsafe fn show_taskbar(state: usize) {
 
 // explorer re-shows its taskbar on hover / restart; hide it again
 pub(super) unsafe fn hide_taskbar_if_shown() {
+    if CLOSING.load(Relaxed) {
+        return;
+    }
     if ours_to_hide().into_iter().any(|t| IsWindowVisible(t) != 0) {
         hide_taskbar();
     }

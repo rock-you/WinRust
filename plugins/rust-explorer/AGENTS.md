@@ -13,13 +13,19 @@ The file manager, Recycle Bin and desktop. `main.rs` holds types, shared state, 
 | `extras.rs` | file extras: streaming SHA-256, multi-select batch rename, the "delete permanently?" confirm box of our own. |
 | `filters.rs` | the quick-filter / search syntax: `ext:`, `size:` (units, ranges, Everything's buckets), `dm:` (today, Nd, months, ranges, bounds), `file:`/`folder:`, whole-name globs, `!term` negation; the same query filters the folder, the subfolder walk and the service hits. |
 | `folderview.rs` | per-folder sort memory with nearest-ancestor inheritance (Arke's folder memory), capped, in `folder-views.txt`. |
-| `jobs.rs` | background copy/move/pack/unpack jobs, faster than the shell's: parallel files on separate disks, unbuffered I/O for big files, own progress and Esc-cancel; the archive rewrite job. |
+| `jobs.rs` | background copy/move/pack/unpack jobs, faster than the shell's: parallel files on separate disks, unbuffered I/O for big files, own progress and Esc-cancel, one job at a time with a paste queue (#985); the archive rewrite job; the upstream move pipeline (cancel at item boundaries, folder links keep their source, partial-move undo records). |
 | `menu.rs` | WinRust menu drawing on top of native, keyboard-accessible popup menus; the desktop item menus reuse it. |
 | `pins.rs` | the ordered Quick access list, independent of the Windows shell's pins; path comparison helpers. |
 | `power.rs` | the shut-down box behind Alt+F4 on the desktop (#189). |
 | `preview.rs` | a bigger picture next to the pointer over pictures and videos (#139). |
-| `recycle.rs` | `rust-explorer --bin`: the Recycle Bin window (restore, delete, empty, search, sortable columns). |
+| `recycle.rs` | `rust-explorer --bin`: the Recycle Bin window (restore, delete, empty, search, sortable columns); restores validate the `$I` original path, move without replacing, and carry items across drives. |
 | `shellwin.rs` | makes the file manager findable as a shell window, so "Show in folder" in browsers lands here. |
 | `thumbs_cache.rs` | list thumbnails on disk (raw BGRA tiles, no encoder), keyed by path + size + write time, capped. |
-| `ui.rs` | the look: chrome (tabs, toolbar, address pill, command buttons), nav pane, status line, pane layout, the themed file list and its header. |
+| `ui.rs` | the look: chrome (tabs, toolbar, address pill, command buttons), nav pane, status line, pane layout, the themed file list and its header, the column-line cleanup below details rows (#1031). |
 | `zipx.rs` | our own ZIP: CRC-32, inflate, deflate (LZ77 + dynamic Huffman) and the container with ZIP64; no crates. |
+
+Wired into the fork in this merge: `undo.rs` (Ctrl+Z / Ctrl+Y over the jobs engine's paste/move trail; the recycle arm needs `undo::delete_to_bin` in `delete_selection` to record), `progress.rs` (the file-job dialog, opened from `jobs::spawn`), `clipcue.rs` (cut / copy cues on the desktop and in windows). Their `sh` dependencies (`Outcome`, `delete_recycle`, `move_as`, `copy_as`) were ported into `main.rs`'s inline `sh`.
+
+Upstream module files not wired into this fork yet (they sit in `src/`, are not declared in `main.rs`, and do not compile in):
+`openwith.rs` + `appchooser.rs` + `picker/` ("Open with…" #667), `classic.rs` (#342), `layouts.rs` + `desk_metrics.rs` (desktop icon layouts), `drop_effect.rs`.
+They expect upstream's single-window state model (`State.list`/`glist`, grouped icon view) and need porting to the fork's dual-pane virtual list before use. Also not ported: fitted columns and list margins (#997), the New button menu (#987), toolbar tooltips (#975), Ctrl+wheel / Ctrl+Shift+N view sizes (#780, #1028), date groups (#790).

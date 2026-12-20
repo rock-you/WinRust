@@ -823,7 +823,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("winrust-handles-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let _held = fs::OpenOptions::new().create(true).write(true).read(true).open(dir.join("held.dat")).unwrap();
+        let _held = fs::OpenOptions::new().create(true).truncate(false).write(true).read(true).open(dir.join("held.dat")).unwrap();
         let types = handle_types_of(std::process::id());
         assert!(!types.is_empty(), "our own handle table must be readable");
         for t in &types {
@@ -841,10 +841,10 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("held.dat");
         // Open with exclusive write handle via std::fs::File
-        let _held = fs::OpenOptions::new().create(true).write(true).read(true).open(&file).unwrap();
+        let _held = fs::OpenOptions::new().create(true).truncate(true).write(true).read(true).open(&file).unwrap();
         // Restart Manager detects open executable/DLLs or locked files on Windows when held exclusively;
         // verify call succeeds without error and returns valid LockingProc entries if any.
-        let lockers = find_lockers(&[file.clone()]).unwrap();
+        let lockers = find_lockers(std::slice::from_ref(&file)).unwrap();
         // Verify we never crash and all returned PIDs are non-zero.
         assert!(lockers.iter().all(|l| l.pid > 0));
         drop(_held);
@@ -879,7 +879,7 @@ mod tests {
         let _ = rm_query_with_bisect(&rm, &[file.clone(), missing], &mut rm_out);
 
         // Verify handle scan + find_lockers detects the child PID holding the file
-        let lockers = find_lockers(&[file.clone()]).unwrap();
+        let lockers = find_lockers(std::slice::from_ref(&file)).unwrap();
         let child_pid = child.id();
         let _ = child.kill();
         let _ = child.wait();
@@ -896,7 +896,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("probe_open_handle.tmp");
-        let _held = fs::OpenOptions::new().create(true).write(true).read(true).open(&file).unwrap();
+        let _held = fs::OpenOptions::new().create(true).truncate(true).write(true).read(true).open(&file).unwrap();
 
         let files = list_process_files(std::process::id(), 128);
         drop(_held);

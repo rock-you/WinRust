@@ -1,6 +1,7 @@
 //! Opt-in global / per-app Keyboard Remapper & CapsLock+IJKL navigation layer (#ProductivitySuite).
 //! Zero key interference when `Config.input.keyboard_remapper_enabled` is false.
 #![allow(unsafe_op_in_unsafe_fn)]
+#![allow(dead_code)] // fork WIP: no caller routes this subsystem from main() yet (fork HEAD state, kept for the upcoming wiring)
 use std::process::{Command, Stdio};
 use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::GetForegroundWindow};
 

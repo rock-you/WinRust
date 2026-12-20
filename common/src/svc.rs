@@ -22,6 +22,11 @@ fn with<T>(name: &str, access: u32, f: impl FnOnce(SC_HANDLE) -> T) -> Option<T>
     }
 }
 
+/// True when a service named `name` exists in the Service Control Manager.
+pub fn exists(name: &str) -> bool {
+    with(name, SERVICE_QUERY_STATUS, |_| true).unwrap_or(false)
+}
+
 /// "auto", "delayed-auto", "demand" or "disabled". None = no such service, or a boot/system driver (never touched).
 pub fn start_mode(name: &str) -> Option<&'static str> {
     with(name, SERVICE_QUERY_CONFIG, |s| unsafe {
@@ -64,11 +69,6 @@ pub fn set_start(name: &str, mode: &str) -> bool {
         })
     })
     .unwrap_or(false)
-}
-
-/// True when a service named `name` exists in the Service Control Manager.
-pub fn exists(name: &str) -> bool {
-    with(name, SERVICE_QUERY_STATUS, |_| true).unwrap_or(false)
 }
 
 /// Asks a running service to stop and does not wait. true when the request was accepted.

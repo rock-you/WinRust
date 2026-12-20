@@ -11,7 +11,6 @@ mod scroll;
 mod translate;
 
 use std::{
-    ffi::c_void,
     io::{Read, Write},
     os::windows::io::FromRawHandle,
     ptr::{null, null_mut},
@@ -48,7 +47,7 @@ fn try_send_existing(cmd: &str) -> bool {
         if h == INVALID_HANDLE_VALUE || h.is_null() {
             return false;
         }
-        let mut f = std::fs::File::from_raw_handle(h as *mut c_void);
+        let mut f = std::fs::File::from_raw_handle(h);
         let ok = f.write_all(cmd.as_bytes()).is_ok();
         let _ = f.flush();
         ok
@@ -76,7 +75,7 @@ fn spawn_pipe_server() {
                     break;
                 }
                 if ConnectNamedPipe(p, null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED {
-                    let mut f = std::fs::File::from_raw_handle(p as *mut c_void);
+                    let mut f = std::fs::File::from_raw_handle(p);
                     let mut buf = String::new();
                     let _ = f.read_to_string(&mut buf);
                     let tid = MAIN_TID.load(Relaxed);

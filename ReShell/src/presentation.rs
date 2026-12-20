@@ -1,6 +1,7 @@
 //! Opt-in Presentation Spotlight (double-tap Left Ctrl) & Native Keycast Pill (#WinRust).
 //! Zero hooks, zero worker threads, and zero overlay windows are created when both features are disabled.
 #![allow(unsafe_op_in_unsafe_fn)]
+#![allow(dead_code)] // fork WIP: no caller routes this subsystem from main() yet (fork HEAD state, kept for the upcoming wiring)
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering::Relaxed},

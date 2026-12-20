@@ -68,6 +68,10 @@ pub(crate) fn st_dir() -> PathBuf {
     program_files().join("rust-settings")
 }
 
+pub(crate) fn ks_dir() -> PathBuf {
+    program_files().join("rust-shortcuts")
+}
+
 pub(crate) fn pu_dir() -> PathBuf {
     program_files().join("purge")
 }
@@ -236,10 +240,24 @@ pub(crate) fn wt_uninstall() -> Result<(), String> {
 }
 
 pub(crate) fn st_install() -> Result<(), String> {
-    tool_install("rust-settings.exe", &st_dir(), Some("WinRust Settings"))
+    let r = tool_install("rust-settings.exe", &st_dir(), Some("WinRust Settings")).and_then(|_| tool_install("rs-wallpaper.exe", &st_dir(), None));
+    // the update ended a playing video wallpaper: start it again (it exits at once when none is chosen)
+    let player = st_dir().join("rs-wallpaper.exe");
+    if player.is_file() {
+        let _ = winrust_common::launch::executable_args(&player, &[]);
+    }
+    // replacing the exe ended the night-light helper (same exe), and the filter then went away for good at the next game or
+    // sleep. Only while it is on: a helper started with the filter off puts neutral colours over a calibrated screen.
+    let exe = st_dir().join("rust-settings.exe");
+    if exe.is_file() && reg_dword(r"HKCU\Software\WinRust\NightLight", "Kelvin").is_some_and(|k| k > 0) {
+        let _ = winrust_common::launch::executable_args(&exe, &["--nightlight"]);
+    }
+    r
 }
 
 pub(crate) fn st_uninstall() -> Result<(), String> {
+    i18n::proc::kill_exe(&st_dir().join("rs-wallpaper.exe"));
+    let _ = run("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "WinRustWallpaper", "/f"]);
     tool_remove("rust-settings.exe", &st_dir(), Some("WinRust Settings")); // also ends the night-light helper (same exe)
     // what the night-light switch left for the user: its autostart value and its setting
     let _ = reg_del_val(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "WinRustNightLight");
@@ -251,6 +269,15 @@ pub(crate) fn st_uninstall() -> Result<(), String> {
             let _ = reg_del_val(blocked, &id);
         }
     }
+    Ok(())
+}
+
+pub(crate) fn ks_install() -> Result<(), String> {
+    tool_install("rust-shortcuts.exe", &ks_dir(), Some("WinRust Shortcuts"))
+}
+
+pub(crate) fn ks_uninstall() -> Result<(), String> {
+    tool_remove("rust-shortcuts.exe", &ks_dir(), Some("WinRust Shortcuts"));
     Ok(())
 }
 

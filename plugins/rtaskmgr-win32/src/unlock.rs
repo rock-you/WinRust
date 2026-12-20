@@ -171,7 +171,7 @@ unsafe fn paint(hw: HWND) {
     SelectObject(dc, old);
     DeleteObject(bmp as _);
     DeleteDC(dc);
-    EndPaint(hw, &mut ps);
+    EndPaint(hw, &ps);
 }
 
 unsafe extern "system" fn proc_wnd(hw: HWND, msg: u32, wp: usize, lp: isize) -> isize {

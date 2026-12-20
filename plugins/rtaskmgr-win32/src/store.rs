@@ -40,11 +40,17 @@ pub struct Settings {
     pub to_tray: bool,
     pub tray_asked: bool, // the first close asked "tray or quit?"; until then closing quits, like the stock one
     pub theme: u8, // 0 светлая, 1 тёмная, 2 как в системе
-    pub etw: bool, // сеть по процессам (нужен администратор), по умолчанию выключено
+    pub etw: bool, // сеть по процессам (нужен администратор), по умолчанию включено
     pub gpu_temp_always: bool, // читать температуру GPU и вне страницы GPU (может будить видеокарту ноутбука)
     pub hide_system: bool,
     pub details_panel: bool,
     pub tree_view: bool,
+    /// Страница «Производительность», ЦП: 0 — общая загрузка, 1 — логические процессоры, 2 — узлы NUMA.
+    pub cpu_graph: u8,
+    pub kernel_times: bool, // показывать время ядра тёмным слоем под графиком
+    pub summary: bool,      // сводка графиков: только графики, без списка слева и чисел
+    /// Частота обновления: 0 — высокая (0,5 с), 1 — обычная (1 с), 2 — низкая (4 с), 3 — приостановлено.
+    pub speed: u8,
     /// Ширины колонок, заданные перетаскиванием: номер страницы → ширины по колонкам (логические px).
     /// Нет записи или 0 — ширина по умолчанию из `columns()`.
     pub colw: HashMap<usize, Vec<f64>>,
@@ -53,7 +59,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { view: 0, sort: 2, desc: true, pos: (150, 60), size: (1000, 740), to_tray: false, tray_asked: false, theme: 2, etw: false, gpu_temp_always: false, hide_system: false, details_panel: true, tree_view: false, colw: HashMap::new(), rules: vec![] }
+        Self { view: 0, sort: 2, desc: true, pos: (150, 60), size: (1000, 740), to_tray: false, tray_asked: false, theme: 2, etw: false, gpu_temp_always: false, hide_system: false, details_panel: true, tree_view: false, cpu_graph: 0, kernel_times: false, summary: false, speed: 1, colw: HashMap::new(), rules: vec![] }
     }
 }
 
@@ -64,8 +70,8 @@ pub fn dir() -> PathBuf {
 
 pub fn render(s: &Settings) -> String {
     let mut t = format!(
-        "nav={}\nview={}\npsort={}\ndesc={}\nx={}\ny={}\nw={}\nh={}\nto_tray={}\ntray_asked={}\ntheme={}\netw={}\ngputemp={}\nhidesys={}\npanel={}\ntree={}\n",
-        NAV_VER, s.view, s.sort, s.desc as u8, s.pos.0, s.pos.1, s.size.0, s.size.1, s.to_tray as u8, s.tray_asked as u8, s.theme, s.etw as u8, s.gpu_temp_always as u8, s.hide_system as u8, s.details_panel as u8, s.tree_view as u8
+        "nav={}\nview={}\npsort={}\ndesc={}\nx={}\ny={}\nw={}\nh={}\nto_tray={}\ntray_asked={}\ntheme={}\nnetproc={}\ngputemp={}\nhidesys={}\npanel={}\ntree={}\ncpugraph={}\nkerneltimes={}\nsummary={}\nspeed={}\n",
+        NAV_VER, s.view, s.sort, s.desc as u8, s.pos.0, s.pos.1, s.size.0, s.size.1, s.to_tray as u8, s.tray_asked as u8, s.theme, s.etw as u8, s.gpu_temp_always as u8, s.hide_system as u8, s.details_panel as u8, s.tree_view as u8, s.cpu_graph, s.kernel_times as u8, s.summary as u8, s.speed
     );
     for r in &s.rules {
         let act = match r.act {
@@ -103,11 +109,15 @@ pub fn parse(text: &str) -> Settings {
             "to_tray" => s.to_tray = v == "1",
             "tray_asked" => s.tray_asked = v == "1",
             "theme" => s.theme = v.parse().unwrap_or(2).min(2),
-            "etw" => s.etw = v == "1",
+            "netproc" => s.etw = v == "1",
             "gputemp" => s.gpu_temp_always = v == "1",
             "hidesys" => s.hide_system = v == "1",
             "panel" => s.details_panel = v == "1",
             "tree" => s.tree_view = v == "1",
+            "cpugraph" => s.cpu_graph = v.parse().unwrap_or(0).min(2),
+            "kerneltimes" => s.kernel_times = v == "1",
+            "summary" => s.summary = v == "1",
+            "speed" => s.speed = v.parse().unwrap_or(1).min(3),
             "colw" => {
                 // «страница:ширина,ширина,...»
                 if let Some((p, ws)) = v.split_once(':')
@@ -208,7 +218,7 @@ mod tests {
         s.view = 3;
         s.sort = 5;
         s.theme = 1;
-        s.etw = true;
+        s.etw = false;
         s.gpu_temp_always = true;
         s.hide_system = true;
         s.details_panel = false;

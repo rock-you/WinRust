@@ -320,8 +320,8 @@ fn appdata_file(name: &str) -> PathBuf {
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, IslandKeepOpen, FitContent }
-pub(crate) const OPTS: [(Opt, &str); 26] = [
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, MenuClick, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, IslandKeepOpen, FitContent, MidNew, NoIconContrast }
+pub(crate) const OPTS: [(Opt, &str); 28] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -336,7 +336,7 @@ pub(crate) const OPTS: [(Opt, &str); 26] = [
     (Opt::MemWidget, "topbar-widget-memory.txt"),
     (Opt::NoStore, "topbar-no-store.txt"),
     (Opt::NoAltHover, "topbar-no-alttab-hover.txt"),
-    (Opt::ClickPreview, "topbar-click-preview.txt"),
+    (Opt::MenuClick, "topbar-menu-click.txt"),
     (Opt::OwnMonitor, "topbar-own-monitor.txt"),
     (Opt::PrtScRegion, "topbar-prtsc-region.txt"),
     (Opt::NoKill, "topbar-no-kill.txt"),
@@ -348,6 +348,8 @@ pub(crate) const OPTS: [(Opt, &str); 26] = [
     (Opt::IslandSlim, "topbar-island-slim.txt"), // 1: folds into a thin line when nothing is going on
     (Opt::IslandKeepOpen, "topbar-island-keep-open.txt"),
     (Opt::FitContent, "topbar-fit-content.txt"),
+    (Opt::MidNew, "topbar-mid-click.txt"), // middle click on a button: 0 close the window (default), 1 open a new instance (#1052)
+    (Opt::NoIconContrast, "topbar-no-icon-contrast.txt"), // 1: tray and button icons keep their original colours (#705)
 ];
 static OPT_VALS: std::sync::OnceLock<[std::sync::atomic::AtomicU32; OPTS.len()]> = std::sync::OnceLock::new();
 
@@ -1814,8 +1816,8 @@ unsafe fn item_icon(path: &str, px: i32) -> HICON {
     let Ok(bmp) = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY) else { return null_mut() };
     let color = bmp.0 as HBITMAP;
     let mask = CreateBitmap(px, px, 1, 1, null()); // ignored: the 32-bit colour bitmap carries the alpha
-    let mut ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
-    let ic = CreateIconIndirect(&mut ii);
+    let ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+    let ic = CreateIconIndirect(&ii);
     DeleteObject(mask);
     DeleteObject(color);
     ic
@@ -2413,7 +2415,7 @@ fn refresh_status() {
         if ask && TAPPS.with_borrow(|t| t.is_empty()) {
             announce();
         }
-        if n % 3 == 0 {
+        if n.is_multiple_of(3) {
             read_wifi();
         }
     }
@@ -3304,7 +3306,6 @@ pub(crate) unsafe fn bring(w: HWND) {
         // before the window is actually in front, and following it at once with a foreground call is what left Edge hung
         // (the call itself used to inject an Alt keystroke into whichever window was in front then).
         force_fg_restore(w);
-        return;
     } else if GetForegroundWindow() != w {
         force_fg(w); // the click that called us owns the foreground, so showing it may not have taken it
     }
@@ -4146,6 +4147,20 @@ unsafe fn activate_app(aumid: &str) -> bool {
         .is_ok()
 }
 
+/// Opens Windows Terminal when its app execution alias exists, falling back to PowerShell (#1034).
+pub(crate) unsafe fn open_terminal() {
+    let wt = std::env::var_os("LOCALAPPDATA")
+        .map(|b| std::path::PathBuf::from(b).join(r"Microsoft\WindowsApps\wt.exe"))
+        .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir())); // an app alias: is_file() cannot follow it
+    let target = match wt {
+        Some(p) => p.to_string_lossy().into_owned(),
+        None => std::env::var_os("SystemRoot")
+            .map(|r| std::path::PathBuf::from(r).join(r"System32\WindowsPowerShell\v1.0\powershell.exe").to_string_lossy().into_owned())
+            .unwrap_or_else(|| "powershell.exe".into()),
+    };
+    open(&wide(&target));
+}
+
 /// Opens a file, shortcut, URI or program with the desktop user's normal token: the bar itself may run elevated (see the
 /// launcher), and everything started from it must not inherit that.
 unsafe fn open(path: &[u16]) {
@@ -4980,11 +4995,22 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
                         }
                     }
                 }
-                (Some(&w), false) => close_window(w), // right / middle click
-                // several windows of one app: pick which one (the same list the right-click menu opens with)
+                (Some(&w), false) => {
+                    // middle click opens the pinned app again when the option says so (default: close the window) (#1052)
+                    if mid && opt(Opt::MidNew) != 0 {
+                        let lnk = BTNS.with_borrow(|b| b.get(h as usize).and_then(|b| b.pin)).and_then(|i| PINS.with_borrow(|pins| pins.get(i).map(|p| p.lnk.clone())));
+                        match lnk {
+                            Some(lnk) => open(&lnk),
+                            None => close_window(w), // not a pinned app: nothing new to launch
+                        }
+                    } else {
+                        close_window(w);
+                    }
+                }
+                // several windows of one app: the previews show by default, the menu is the option (#1051)
                 (Some(_), true) if wins.len() > 1 => {
                     let bar = BAR.load(Relaxed) as HWND;
-                    if opt(Opt::ClickPreview) == 0 || !thumbs::show_preview(h, tip_cx(&bar_layout(bar), h)) {
+                    if opt(Opt::MenuClick) != 0 || !thumbs::show_preview(h, tip_cx(&bar_layout(bar), h)) {
                         app_menu(bar, h); // (#358)
                     }
                 }
@@ -5261,7 +5287,7 @@ unsafe fn wndproc_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                     InvalidateRect(bar, &strip, 0);
                 }
             }
-            if TICK.get() % 5 == 0 {
+            if TICK.get().is_multiple_of(5) {
                 refresh_windows(); // safety net for a window event the hook did not report
             }
             fs_update(hwnd); // style switches (auto-hide, dock) take effect without a window event
@@ -5525,7 +5551,7 @@ fn main() {
         let mut mm: MINIMIZEDMETRICS = zeroed();
         mm.cbSize = size_of::<MINIMIZEDMETRICS>() as u32;
         if SystemParametersInfoW(SPI_GETMINIMIZEDMETRICS, mm.cbSize, &mut mm as *mut _ as *mut _, 0) != 0 {
-            mm.iArrange |= ARW_HIDE as i32;
+            mm.iArrange |= ARW_HIDE;
             SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, mm.cbSize, &mut mm as *mut _ as *mut _, 0);
         }
         let (mut gtok, mut gin): (usize, GdiplusStartupInput) = (0, zeroed());

@@ -55,44 +55,8 @@ fn line(l: &str) -> Option<Mod> {
 
 /// "Win+Shift+T" → (MOD_WIN | MOD_SHIFT, 'T'). At least one modifier: a bare key would be taken from every app.
 pub fn combo(s: &str) -> Option<(u32, u32)> {
-    let (mut mods, mut vk) = (0, None);
-    for p in s.split('+').map(str::trim) {
-        match p.to_ascii_lowercase().as_str() {
-            "win" => mods |= 8,
-            "ctrl" | "control" => mods |= 2,
-            "alt" => mods |= 1,
-            "shift" => mods |= 4,
-            k if vk.is_none() => vk = Some(key(k)?),
-            _ => return None,
-        }
-    }
-    (mods != 0).then_some(())?;
-    Some((mods, vk?))
-}
-
-fn key(k: &str) -> Option<u32> {
-    let b = k.as_bytes();
-    if b.len() == 1 && b[0].is_ascii_alphanumeric() {
-        return Some(b[0].to_ascii_uppercase() as u32);
-    }
-    if let Some(n) = k.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()).filter(|n| (1..=24).contains(n)) {
-        return Some(0x6F + n);
-    }
-    Some(match k {
-        "space" => 0x20,
-        "enter" => 0x0D,
-        "tab" => 0x09,
-        "esc" | "escape" => 0x1B,
-        "home" => 0x24,
-        "end" => 0x23,
-        "up" => 0x26,
-        "down" => 0x28,
-        "left" => 0x25,
-        "right" => 0x27,
-        "delete" | "del" => 0x2E,
-        "insert" | "ins" => 0x2D,
-        _ => return None,
-    })
+    let sc = crate::shortcuts::Shortcut::parse(s, true)?;
+    (sc.mods != 0 && !sc.is_none()).then_some((sc.mods, sc.vk))
 }
 
 // ---------- the store ----------
@@ -163,6 +127,21 @@ fn same_host(a: &str, b: &str) -> bool {
 
 pub fn catalog() -> Option<Vec<Entry>> {
     fetch(&format!("{STORE}index.txt")).map(|t| parse_index(&t))
+}
+
+/// The mod files in `folder` the catalog `known` does not list (added by hand, #808), as store rows named after the file.
+pub fn local_in(folder: &std::path::Path, known: &[Entry]) -> Vec<Entry> {
+    let mut v: Vec<Entry> = std::fs::read_dir(folder).into_iter().flatten().flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|f| safe_file(f) && !known.iter().any(|k| k.file == *f))
+        .map(|f| Entry { name: f.rsplit_once('.').map_or(f.clone(), |(n, _)| n.to_string()), desc: crate::t!("Локальный мод", "Local mod").to_string(), author: String::new(), file: f })
+        .collect();
+    v.sort_by(|a, b| a.file.cmp(&b.file));
+    v
+}
+
+pub fn local(known: &[Entry]) -> Vec<Entry> {
+    dir().map(|d| local_in(&d, known)).unwrap_or_default()
 }
 
 pub fn installed(file: &str) -> bool {
@@ -239,6 +218,19 @@ mod tests {
         for f in files.iter().filter(|f| f.ends_with(".txt")) {
             assert!(!parse(&std::fs::read_to_string(d.join(f)).unwrap()).is_empty(), "{f} has no hotkey / command / startup line");
         }
+    }
+
+    #[test]
+    fn a_mod_added_by_hand_gets_a_row() {
+        let d = std::env::temp_dir().join(format!("winrust-local-mods-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for f in ["mine.txt", "listed.rhai", "notes.md", "bad name.txt"] {
+            std::fs::write(d.join(f), "x").unwrap();
+        }
+        let known = [Entry { file: "listed.rhai".into(), ..Default::default() }];
+        let rows = local_in(&d, &known);
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(rows.iter().map(|e| (e.file.as_str(), e.name.as_str())).collect::<Vec<_>>(), [("mine.txt", "mine")]);
     }
 
     #[test]

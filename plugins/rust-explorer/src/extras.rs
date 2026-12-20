@@ -501,14 +501,14 @@ pub unsafe fn show_batch_rename(parent: HWND, paths: &[PathBuf]) -> usize {
     EnableWindow(parent, 1);
     SetForegroundWindow(parent);
 
-    let renamed = RENDLG.with_borrow_mut(|s| {
+    
+    RENDLG.with_borrow_mut(|s| {
         let d = s.take()?;
         if !d.font.is_null() {
             DeleteObject(d.font as _);
         }
         Some(d.renamed)
-    }).unwrap_or(0);
-    renamed
+    }).unwrap_or(0)
 }
 
 // ---------- the "delete permanently?" box of our own, for the parallel erase (the shell's box belongs to its single thread) ----------

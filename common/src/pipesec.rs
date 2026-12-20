@@ -75,10 +75,10 @@ mod tests {
         let name: Vec<u16> = format!(r"\\.\pipe\winrust-pipesec-test-{}\0", std::process::id()).encode_utf16().collect();
         unsafe {
             let server = CreateNamedPipeW(name.as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 1024, 1024, 0, &sa);
-            assert!(server != std::ptr::null_mut() && server != INVALID_HANDLE_VALUE, "pipe creation with the DACL failed (error {})", GetLastError());
+            assert!(!server.is_null() && server != INVALID_HANDLE_VALUE, "pipe creation with the DACL failed (error {})", GetLastError());
 
             let client_h = CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE, 0, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
-            assert!(client_h != std::ptr::null_mut() && client_h != INVALID_HANDLE_VALUE, "a same-user client must connect through the DACL");
+            assert!(!client_h.is_null() && client_h != INVALID_HANDLE_VALUE, "a same-user client must connect through the DACL");
 
             // the DACL must not break the pipe's ordinary use: a byte travels server → client
             ConnectNamedPipe(server, std::ptr::null_mut()); // ERROR_PIPE_CONNECTED is fine, the byte still goes

@@ -1,7 +1,8 @@
 //! The UI style shared by the WinRust programs: %ProgramData%\WinRust\style.txt holds its name (the topbar settings window writes it).
 //! Programs re-read it at most once a second and repaint at once on the broadcast `set_style` sends (`msg()`).
 use std::{
-    path::PathBuf,
+    io,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed},
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, RegisterWindowMessageW};
@@ -21,9 +22,60 @@ pub enum Style {
     Win7,     // BETA: Aero-like glass blue
     Win11Light,
     Win11Dark,
+    Mac,      // Oxid: a Liquid Glass dock hugging its icons, glass menus, Inter type
 }
 
-pub const ALL: [Style; 10] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Win98, Style::Win7, Style::Win11Light, Style::Win11Dark];
+pub const ALL: [Style; 11] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Win98, Style::Win7, Style::Win11Light, Style::Win11Dark, Style::Mac];
+pub const OPACITIES: [u8; 5] = [100, 85, 70, 55, 40];
+pub const ICON_SIZES: [u8; 6] = [50, 60, 70, 80, 90, 100];
+pub const SIDES: [Side; 4] = [Side::Bottom, Side::Top, Side::Left, Side::Right];
+pub const AUTOHIDES: [AutoHide; 3] = [AutoHide::Off, AutoHide::Smart, AutoHide::Always];
+
+/// Every shared file under %ProgramData%\WinRust that non-elevated settings apps may update.
+pub const SHARED_FILES: &[&str] = &[
+    "style.txt", "colors.txt", "side.txt", "autohide.txt", "bar-size.txt", "icon-size.txt",
+    "bar-opacity.txt", "align-left.txt", "start-left.txt", "floating.txt", "themes.txt",
+    "lang.txt", "glass.txt", "dock-apps.txt", "oxid-welcome.txt", "icons.txt",
+    "windows-looks.txt", "tray-all.txt", "alttab-monitor.txt",
+];
+
+/// %ProgramData%\WinRust, where shared look and bar settings live.
+pub fn data_dir() -> Option<PathBuf> {
+    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust"))
+}
+
+/// %ProgramData%\WinRust\`name`.
+pub fn data_file(name: &str) -> Option<PathBuf> {
+    data_dir().map(|d| d.join(name))
+}
+
+fn read_file_in(dir: Option<&Path>, name: &str) -> Option<String> {
+    std::fs::read_to_string(dir?.join(name)).ok()
+}
+
+pub(crate) fn read_file(name: &str) -> Option<String> {
+    read_file_in(data_dir().as_deref(), name)
+}
+
+fn write_file_in(dir: Option<&Path>, name: &str, text: &str) -> io::Result<()> {
+    let dir = dir.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "ProgramData"))?;
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join(name), text)
+}
+
+pub(crate) fn write_file(name: &str, text: &str) -> io::Result<()> {
+    write_file_in(data_dir().as_deref(), name, text)
+}
+
+fn is_writable_in(dir: Option<&Path>, name: &str) -> bool {
+    let Some(path) = dir.map(|d| d.join(name)) else { return false };
+    !path.exists() || std::fs::OpenOptions::new().append(true).open(&path).is_ok()
+}
+
+/// True when `name` under %ProgramData%\WinRust does not exist yet or can be opened for writing.
+pub fn is_writable(name: &str) -> bool {
+    is_writable_in(data_dir().as_deref(), name)
+}
 
 impl Style {
     pub fn name(self) -> &'static str {
@@ -38,10 +90,30 @@ impl Style {
             Style::Win7 => "win7",
             Style::Win11Light => "win11-light",
             Style::Win11Dark => "win11-dark",
+            Style::Mac => "oxid",
+        }
+    }
+    /// The name the user sees.
+    pub fn title(self) -> &'static str {
+        match self {
+            Style::Normal => crate::t!("Обычный", "Normal", ja: "通常", pt: "Normal", zh: "正常", tw: "標準", ko: "기본"),
+            Style::Terminal => crate::t!("Терминал", "Terminal", ja: "ターミナル", pt: "Terminal", zh: "终端", tw: "終端機", ko: "터미널"),
+            Style::Dock => crate::t!("Плавающий док", "Floating dock", ja: "フローティング ドック", pt: "Dock flutuante", zh: "悬浮停靠", es: "Dock flotante", de: "Schwebendes Dock", fr: "Dock flottant", tr: "Yüzen dock", tw: "懸浮停靠列", ko: "플로팅 도크"),
+            Style::Tiling => crate::t!("Тайлинг", "Tiling", ja: "タイル表示", pt: "Lado a lado", zh: "平铺", es: "Mosaico", de: "Kacheln", fr: "Mosaïque", tr: "Döşeme", tw: "並排", ko: "창 타일링"),
+            Style::Road => crate::t!("Белая дорога", "White road", ja: "白い道", pt: "Estrada branca", zh: "白色道路", es: "Camino blanco", de: "Weiße Straße", fr: "Route blanche", tr: "Beyaz yol", tw: "白色道路", ko: "화이트 로드"),
+            Style::Ruby => crate::t!("Рубин", "Ruby", ja: "ルビー", pt: "Rubi", zh: "红宝石", es: "Rubí", de: "Rubin", fr: "Rubis", tr: "Yakut", tw: "紅寶石", ko: "루비"),
+            Style::Win98 => "Windows 98",
+            Style::Win7 => "Windows 7",
+            Style::Win11Light => crate::t!("Windows 11 (светлая)", "Windows 11 Light", ja: "Windows 11 ライト", pt: "Windows 11 claro", zh: "Windows 11 浅色"),
+            Style::Win11Dark => crate::t!("Windows 11 (тёмная)", "Windows 11 Dark", ja: "Windows 11 ダーク", pt: "Windows 11 escuro", zh: "Windows 11 深色"),
+            Style::Mac => "Oxid",
         }
     }
     /// Unknown or empty text (no file yet, a hand edit) is the normal style.
     pub fn parse(s: &str) -> Style {
+        if s.trim().eq_ignore_ascii_case("macos") {
+            return Style::Mac; // what Oxid was called before it had a name
+        }
         ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(s.trim())).unwrap_or(Style::Normal)
     }
     /// Square corners everywhere.
@@ -51,23 +123,23 @@ impl Style {
     }
     /// Still unfinished: the menu marks it with a red BETA.
     pub fn beta(self) -> bool {
-        matches!(self, Style::Win98 | Style::Win7)
+        matches!(self, Style::Win98 | Style::Win7 | Style::Mac)
+    }
+    /// Frosted glass: the bar and its panels blur what is behind them (DWM acrylic), drawn on black that DWM keys out.
+    pub fn glass(self) -> bool {
+        self == Style::Mac
     }
     pub fn mono(self) -> bool {
         self == Style::Terminal
     }
     /// Dark text on a light background.
     pub fn light(self) -> bool {
-        matches!(self, Style::Road | Style::Win98 | Style::Win11Light)
+        matches!(self, Style::Road | Style::Win98 | Style::Win11Light) || (self == Style::Mac && mac_light())
     }
 }
 
 static CUR: AtomicU8 = AtomicU8::new(u8::MAX); // index into ALL; MAX = not read yet
 static READ_AT: AtomicU64 = AtomicU64::new(0); // when the file was last read, ms since the epoch
-
-fn file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("style.txt"))
-}
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
@@ -75,142 +147,7 @@ fn now_ms() -> u64 {
 
 fn store(s: Style) {
     CUR.store(ALL.iter().position(|&v| v == s).unwrap_or(0) as u8, Relaxed);
-    READ_AT.store(now_ms(), Relaxed);
-}
-
-/// Reads the file again now (on the "style changed" broadcast).
-pub fn reload() {
-    reload_manual_style();
-    if windows_looks::reload() {
-        COLORS_AT.store(0, Relaxed);
-        OPACITY_AT.store(0, Relaxed);
-    }
-}
-
-fn reload_manual_style() {
-    crate::reload_lang(); // the same broadcast also announces a language switch
-    COLORS_AT.store(0, Relaxed); // apply RGB overrides before repainting for this broadcast
-    // WINRUST_STYLE overrides the file for this process only (to look at a style without switching every window)
-    let name = std::env::var("WINRUST_STYLE").ok().or_else(|| file().and_then(|f| std::fs::read_to_string(f).ok()));
-    store(Style::parse(&name.unwrap_or_default()));
-}
-
-/// The current style. The file is read again at most once a second, so a program that missed the broadcast still follows.
-pub fn style() -> Style {
-    if let Some(look) = windows_looks::active() { return look.style; }
-    if CUR.load(Relaxed) == u8::MAX || now_ms().saturating_sub(READ_AT.load(Relaxed)) > 1000 {
-        reload_manual_style();
-    }
-    ALL[CUR.load(Relaxed) as usize % ALL.len()]
-}
-
-/// Switches this process, writes the choice and tells the other WinRust windows to repaint in it.
-pub fn set_style(s: Style) {
-    windows_looks::clear();
-    store(s);
-    if let Some(f) = file() {
-        let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = std::fs::write(f, s.name());
-    }
-    broadcast();
-}
-
-/// Notify windows after the effective look changes.
-pub fn broadcast() {
-    unsafe { PostMessageW(HWND_BROADCAST, msg(), 0, 0) };
-}
-fn autohide_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("autohide.txt"))
-}
-
-/// The bar hides when the pointer is away and comes back at the screen edge: never, only while the window in front
-/// is in its way, or always (#458). autohide.txt holds 0, 2 or 1.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum AutoHide {
-    Off,
-    Always,
-    Smart,
-}
-
-/// Re-read once a second.
-pub fn autohide_mode() -> AutoHide {
-    if now_ms().saturating_sub(HIDE_AT.load(Relaxed)) > 1000 {
-        HIDE.store(autohide_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| s.trim().parse().ok()).unwrap_or(0), Relaxed);
-        HIDE_AT.store(now_ms(), Relaxed);
-    }
-    match HIDE.load(Relaxed) {
-        1 => AutoHide::Always,
-        2 => AutoHide::Smart,
-        _ => AutoHide::Off,
-    }
-}
-
-/// The bar may hide, so it reserves no strip of the screen.
-pub fn autohide() -> bool {
-    autohide_mode() != AutoHide::Off
-}
-
-static HIDE: AtomicU8 = AtomicU8::new(0);
-static HIDE_AT: AtomicU64 = AtomicU64::new(0);
-
-pub fn set_autohide_mode(m: AutoHide) {
-    HIDE.store(m as u8, Relaxed);
-    HIDE_AT.store(now_ms(), Relaxed);
-    if let Some(f) = autohide_file() {
-        let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = std::fs::write(f, (m as u8).to_string());
-    }
-}
-
-fn floating_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("floating.txt"))
-}
-
-static FLOATING: AtomicU8 = AtomicU8::new(0);
-static FLOATING_AT: AtomicU64 = AtomicU64::new(0);
-
-/// Whether non-Dock bars use the floating appearance. Re-read once a second.
-pub fn floating() -> bool {
-    if now_ms().saturating_sub(FLOATING_AT.load(Relaxed)) > 1000 {
-        FLOATING.store(floating_file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.trim() == "1") as u8, Relaxed);
-        FLOATING_AT.store(now_ms(), Relaxed);
-    }
-    FLOATING.load(Relaxed) == 1
-}
-
-pub fn set_floating(on: bool) {
-    FLOATING.store(on as u8, Relaxed);
-    FLOATING_AT.store(now_ms(), Relaxed);
-    if let Some(f) = floating_file() {
-        let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = std::fs::write(f, if on { "1" } else { "0" });
-    }
-}
-
-fn left_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("align-left.txt"))
-}
-
-static LEFT: AtomicU8 = AtomicU8::new(0);
-static LEFT_AT: AtomicU64 = AtomicU64::new(0);
-
-/// Start and the pinned apps sit at the bar's left end, like Windows 10. The file says 1 or 0; without it the bar looks like the
-/// Windows it runs on: left on 10, centered on 11. Re-read once a second.
-pub fn align_left() -> bool {
-    if now_ms().saturating_sub(LEFT_AT.load(Relaxed)) > 1000 {
-        LEFT.store(left_file().and_then(|f| std::fs::read_to_string(f).ok()).map_or(!crate::win11(), |s| s.trim() == "1") as u8, Relaxed);
-        LEFT_AT.store(now_ms(), Relaxed);
-    }
-    LEFT.load(Relaxed) == 1
-}
-
-pub fn set_align_left(on: bool) {
-    LEFT.store(on as u8, Relaxed);
-    LEFT_AT.store(now_ms(), Relaxed);
-    if let Some(f) = left_file() {
-        let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = std::fs::write(f, if on { "1" } else { "0" });
-    }
+    READ_AT.store(now_ms().max(1), Relaxed);
 }
 
 /// A 0/1 switch in %ProgramData%\WinRust\<file>, read again at most once a second. No file = the caller's default.
@@ -224,32 +161,185 @@ impl Flag {
     const fn new(file: &'static str) -> Flag {
         Flag { file, val: AtomicU8::new(u8::MAX), at: AtomicU64::new(0) }
     }
-    fn path(&self) -> Option<PathBuf> {
-        std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join(self.file))
-    }
-    fn get(&self, default: impl FnOnce() -> bool) -> bool {
+    fn get_in(&self, dir: Option<&Path>, default: impl FnOnce() -> bool) -> bool {
         if self.val.load(Relaxed) == u8::MAX || now_ms().saturating_sub(self.at.load(Relaxed)) > 1000 {
-            let on = self.path().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(default, |s| s.trim() == "1");
+            let on = read_file_in(dir, self.file).map_or_else(default, |s| s.trim() == "1");
             self.val.store(on as u8, Relaxed);
-            self.at.store(now_ms(), Relaxed);
+            self.at.store(now_ms().max(1), Relaxed);
         }
         self.val.load(Relaxed) == 1
     }
-    fn set(&self, on: bool) {
+    fn get(&self, default: impl FnOnce() -> bool) -> bool {
+        self.get_in(data_dir().as_deref(), default)
+    }
+    fn set_in(&self, dir: Option<&Path>, on: bool) -> io::Result<()> {
+        write_file_in(dir, self.file, if on { "1" } else { "0" })?;
         self.val.store(on as u8, Relaxed);
-        self.at.store(now_ms(), Relaxed);
-        if let Some(f) = self.path() {
-            let _ = std::fs::create_dir_all(f.parent().unwrap());
-            let _ = std::fs::write(f, if on { "1" } else { "0" });
-        }
+        self.at.store(now_ms().max(1), Relaxed);
+        Ok(())
+    }
+    fn set(&self, on: bool) -> io::Result<()> {
+        self.set_in(data_dir().as_deref(), on)
+    }
+    fn invalidate(&self) {
+        self.val.store(u8::MAX, Relaxed);
+        self.at.store(0, Relaxed);
     }
     /// Back to the default: the file goes, the next `get` asks the default again.
     fn clear(&self) {
-        self.val.store(u8::MAX, Relaxed);
-        if let Some(f) = self.path() {
+        self.invalidate();
+        if let Some(f) = data_file(self.file) {
             let _ = std::fs::remove_file(f);
         }
     }
+}
+
+/// A small integer setting in %ProgramData%\WinRust\<file>, read again at most once a second.
+struct CachedU8 {
+    file: &'static str,
+    val: AtomicU8,
+    at: AtomicU64,
+}
+
+impl CachedU8 {
+    const fn new(file: &'static str, init: u8) -> CachedU8 {
+        CachedU8 { file, val: AtomicU8::new(init), at: AtomicU64::new(0) }
+    }
+    fn get_in(&self, dir: Option<&Path>, parse: impl FnOnce(Option<String>) -> u8) -> u8 {
+        if self.at.load(Relaxed) == 0 || now_ms().saturating_sub(self.at.load(Relaxed)) > 1000 {
+            self.val.store(parse(read_file_in(dir, self.file)), Relaxed);
+            self.at.store(now_ms().max(1), Relaxed);
+        }
+        self.val.load(Relaxed)
+    }
+    fn get(&self, parse: impl FnOnce(Option<String>) -> u8) -> u8 {
+        self.get_in(data_dir().as_deref(), parse)
+    }
+    fn set_in(&self, dir: Option<&Path>, val: u8, text: &str) -> io::Result<()> {
+        write_file_in(dir, self.file, text)?;
+        self.val.store(val, Relaxed);
+        self.at.store(now_ms().max(1), Relaxed);
+        Ok(())
+    }
+    fn set(&self, val: u8, text: &str) -> io::Result<()> {
+        self.set_in(data_dir().as_deref(), val, text)
+    }
+    fn invalidate(&self) {
+        self.at.store(0, Relaxed);
+    }
+}
+
+/// Reads the file again now (on the "style changed" broadcast).
+pub fn reload() {
+    // another program changed something: every cached value is read again, not after its second
+    for f in [&FLOATING, &ALIGN_LEFT, &TRAY_ALL, &START_LEFT, &ALTTAB_MON] {
+        f.invalidate();
+    }
+    for c in [&HIDE, &SIDE, &SIZE, &ICON_SIZE, &OPACITY] {
+        c.invalidate();
+    }
+    GLASS_AT.store(0, Relaxed);
+    DOCK_APPS_AT.store(0, Relaxed);
+    COLORS_AT.store(0, Relaxed);
+    reload_manual_style();
+    if windows_looks::reload() {
+        COLORS_AT.store(0, Relaxed);
+        OPACITY.invalidate();
+    }
+}
+
+fn reload_manual_style() {
+    crate::reload_lang(); // the same broadcast also announces a language switch
+    // WINRUST_STYLE overrides the file for this process only (to look at a style without switching every window)
+    let name = std::env::var("WINRUST_STYLE").ok().or_else(|| read_file("style.txt"));
+    store(Style::parse(&name.unwrap_or_default()));
+}
+
+/// The current style. The file is read again at most once a second, so a program that missed the broadcast still follows.
+pub fn style() -> Style {
+    if let Some(look) = windows_looks::active() { return look.style; }
+    if CUR.load(Relaxed) == u8::MAX || now_ms().saturating_sub(READ_AT.load(Relaxed)) > 1000 {
+        reload_manual_style();
+    }
+    ALL[CUR.load(Relaxed) as usize % ALL.len()]
+}
+
+/// Switches this process, writes the choice and tells the other WinRust windows to repaint in it.
+pub fn try_set_style(s: Style) -> io::Result<()> {
+    write_file("style.txt", s.name())?;
+    windows_looks::clear();
+    store(s);
+    broadcast();
+    Ok(())
+}
+
+pub fn set_style(s: Style) {
+    let _ = try_set_style(s);
+}
+
+/// Notify windows after the effective look changes.
+pub fn broadcast() {
+    unsafe { PostMessageW(HWND_BROADCAST, msg(), 0, 0) };
+}
+
+/// The bar hides when the pointer is away and comes back at the screen edge: never, only while the window in front
+/// is in its way, or always (#458). autohide.txt holds 0, 2 or 1.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AutoHide {
+    Off,
+    Always,
+    Smart,
+}
+
+static HIDE: CachedU8 = CachedU8::new("autohide.txt", 0);
+
+/// Re-read once a second.
+pub fn autohide_mode() -> AutoHide {
+    match HIDE.get(|s| s.and_then(|s| s.trim().parse().ok()).unwrap_or(0)) {
+        1 => AutoHide::Always,
+        2 => AutoHide::Smart,
+        _ => AutoHide::Off,
+    }
+}
+
+/// The bar may hide, so it reserves no strip of the screen.
+pub fn autohide() -> bool {
+    autohide_mode() != AutoHide::Off
+}
+
+pub fn try_set_autohide_mode(m: AutoHide) -> io::Result<()> {
+    HIDE.set(m as u8, &(m as u8).to_string())
+}
+
+pub fn set_autohide_mode(m: AutoHide) {
+    let _ = try_set_autohide_mode(m);
+}
+
+static FLOATING: Flag = Flag::new("floating.txt");
+
+/// Whether non-Dock bars use the floating appearance. Re-read once a second.
+pub fn floating() -> bool {
+    FLOATING.get(|| false)
+}
+
+pub fn set_floating(on: bool) {
+    let _ = FLOATING.set(on);
+}
+
+static ALIGN_LEFT: Flag = Flag::new("align-left.txt");
+
+/// Start and the pinned apps sit at the bar's left end, like Windows 10. The file says 1 or 0; without it the bar looks like the
+/// Windows it runs on: left on 10, centered on 11. Re-read once a second.
+pub fn align_left() -> bool {
+    ALIGN_LEFT.get(|| !crate::win11())
+}
+
+pub fn try_set_align_left(on: bool) -> io::Result<()> {
+    ALIGN_LEFT.set(on)
+}
+
+pub fn set_align_left(on: bool) {
+    let _ = try_set_align_left(on);
 }
 
 static TRAY_ALL: Flag = Flag::new("tray-all.txt");
@@ -261,32 +351,22 @@ pub fn tray_all() -> bool {
 }
 
 pub fn set_tray_all(on: bool) {
-    TRAY_ALL.set(on);
+    let _ = TRAY_ALL.set(on);
 }
 
-fn start_left_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("start-left.txt"))
-}
-
-static START_LEFT: AtomicU8 = AtomicU8::new(0);
-static START_LEFT_AT: AtomicU64 = AtomicU64::new(0);
+static START_LEFT: Flag = Flag::new("start-left.txt");
 
 /// Start (Windows) button sits at the bar's far left end next to the gear, even when app buttons stay centered. Re-read once a second.
 pub fn start_left() -> bool {
-    if now_ms().saturating_sub(START_LEFT_AT.load(Relaxed)) > 1000 {
-        START_LEFT.store(start_left_file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.trim() == "1") as u8, Relaxed);
-        START_LEFT_AT.store(now_ms(), Relaxed);
-    }
-    START_LEFT.load(Relaxed) == 1
+    START_LEFT.get(|| false)
+}
+
+pub fn try_set_start_left(on: bool) -> io::Result<()> {
+    START_LEFT.set(on)
 }
 
 pub fn set_start_left(on: bool) {
-    START_LEFT.store(on as u8, Relaxed);
-    START_LEFT_AT.store(now_ms(), Relaxed);
-    if let Some(f) = start_left_file() {
-        let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = std::fs::write(f, if on { "1" } else { "0" });
-    }
+    let _ = try_set_start_left(on);
 }
 
 /// Which screen edge the topbar sits on.
@@ -317,12 +397,7 @@ impl Side {
     }
 }
 
-fn side_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("side.txt"))
-}
-
-static SIDE: AtomicU8 = AtomicU8::new(0);
-static SIDE_AT: AtomicU64 = AtomicU64::new(0);
+static SIDE: CachedU8 = CachedU8::new("side.txt", 0);
 
 fn side_code(s: Side) -> u8 {
     match s {
@@ -335,12 +410,7 @@ fn side_code(s: Side) -> u8 {
 
 /// The bar's edge (bottom unless %ProgramData%\WinRust\side.txt names another edge). Re-read once a second.
 pub fn side() -> Side {
-    if now_ms().saturating_sub(SIDE_AT.load(Relaxed)) > 1000 {
-        let s = side_file().and_then(|f| std::fs::read_to_string(f).ok()).map_or(Side::Bottom, |s| Side::parse(&s));
-        SIDE.store(side_code(s), Relaxed);
-        SIDE_AT.store(now_ms(), Relaxed);
-    }
-    match SIDE.load(Relaxed) {
+    match SIDE.get(|s| s.map_or(0, |s| side_code(Side::parse(&s)))) {
         1 => Side::Left,
         2 => Side::Right,
         3 => Side::Top,
@@ -348,13 +418,12 @@ pub fn side() -> Side {
     }
 }
 
+pub fn try_set_side(s: Side) -> io::Result<()> {
+    SIDE.set(side_code(s), s.name())
+}
+
 pub fn set_side(s: Side) {
-    SIDE.store(side_code(s), Relaxed);
-    SIDE_AT.store(now_ms(), Relaxed);
-    if let Some(f) = side_file() {
-        let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = std::fs::write(f, s.name());
-    }
+    let _ = try_set_side(s);
 }
 
 /// The broadcast message a window gets when the style changed: call `reload()` and repaint.
@@ -388,7 +457,7 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 }
 
 /// In the order of `ALL`. Neutral, low-contrast surfaces and one restrained accent (the look of macOS / modern fintech apps).
-pub const PALS: [Pal; 10] = [
+pub const PALS: [Pal; 11] = [
     // normal: graphite with the Apple system blue
     Pal { bg: rgb(22, 22, 24), line: rgb(46, 46, 50), hover: rgb(36, 36, 40), active: rgb(44, 44, 49), accent: rgb(10, 132, 255), text: rgb(245, 245, 247), dim: rgb(142, 142, 147) },
     // terminal: green on black
@@ -409,6 +478,8 @@ pub const PALS: [Pal; 10] = [
     Pal { bg: rgb(243, 243, 243), line: rgb(229, 229, 229), hover: rgb(234, 234, 234), active: rgb(214, 214, 214), accent: rgb(0, 103, 192), text: rgb(26, 26, 26), dim: rgb(97, 97, 97) },
     // Windows 11 dark: charcoal surfaces and the brighter dark-mode system accent
     Pal { bg: rgb(32, 32, 32), line: rgb(59, 59, 59), hover: rgb(42, 42, 42), active: rgb(51, 51, 51), accent: rgb(96, 205, 255), text: rgb(255, 255, 255), dim: rgb(157, 157, 157) },
+    // macos: dark vibrancy. Window graphite, separator grey, the system blue, label white and secondary label grey
+    Pal { bg: rgb(30, 30, 32), line: rgb(62, 62, 66), hover: rgb(50, 50, 54), active: rgb(64, 64, 68), accent: rgb(10, 132, 255), text: rgb(242, 242, 247), dim: rgb(152, 152, 158) },
 ];
 
 /// Status colours shared by every style (Apple's dark-mode system green, yellow, red).
@@ -417,7 +488,7 @@ pub const WARN: u32 = rgb(255, 214, 10);
 pub const BAD: u32 = rgb(255, 69, 58);
 
 pub fn pal() -> &'static Pal {
-    let base = &PALS[ALL.iter().position(|&s| s == style()).unwrap_or(0)];
+    let base = if style() == Style::Mac && mac_light() { &MAC_LIGHT } else { &PALS[ALL.iter().position(|&s| s == style()).unwrap_or(0)] };
     let Some(o) = custom_colors() else { return base };
     // one leaked copy per (style, overrides): a handful at most, and pal() has to hand out a reference
     static CACHE: std::sync::Mutex<Vec<(usize, [u32; 7], &'static Pal)>> = std::sync::Mutex::new(Vec::new());
@@ -450,28 +521,280 @@ fn custom_pal(base: &Pal, o: [u32; 7]) -> Pal {
 }
 
 /// Names of the colours the user can set, in the order of `Pal`'s fields (bg, line, hover, active, accent, text, dim).
-pub const COLOR_NAMES: [&str; 7] = ["bg", "line", "hover", "active", "accent", "text", "dim"];
-
-fn colors_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("colors.txt"))
+/// The macOS style's own settings, from %ProgramData%\WinRust\glass.txt (`name=value` lines, written by the Glass
+/// settings app). Re-read once a second, like colors.txt.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct GlassCfg {
+    /// Liquid Glass drawn by rust-glass (off: a plain dark surface).
+    pub liquid: bool,
+    /// 0 = clear glass .. 100 = fully tinted.
+    pub tint: u8,
+    /// 0 = frosted .. 100 = clear (less blur, more bend).
+    pub clarity: u8,
+    /// 0 = light glass with dark text, 1 = dark glass with light text, 2 = as Windows' app theme.
+    pub appearance: u8,
+    /// Search on the dock: 0 = none, 1 = a pill, 2 = just an icon.
+    pub search: u8,
+    /// A button for the window switcher and the virtual desktops (Task View).
+    pub taskview: bool,
+    /// A bell with the number of notifications that wait; it opens them.
+    pub bell: bool,
+    /// Maximized apps fill the whole screen and the dock floats over them (off: they stop above the dock). The apps
+    /// in dock-apps.txt do the opposite.
+    pub fill: bool,
+    /// The dock stays on top of an app that fills the screen (off: it slides away there and comes back when the
+    /// pointer reaches the bottom edge).
+    pub float: bool,
+    /// A dock that slides away leaves a notch at the screen's bottom edge: the running apps' icons and the time
+    /// (off: nothing is left of it).
+    pub shelf: bool,
+    /// The dock's app icons, logical px (0: as the icon size setting has them, 30 to 38).
+    pub icon: u8,
+    /// The dock's height, logical px (0: the icon and 9 more, as before the two were set apart).
+    pub dock: u8,
+    /// Start shows the pinned apps as a grid of favourites over the list.
+    pub favorites: bool,
+    /// Rows of six in that grid, 1 to 4: the pinned apps first, the most opened ones fill up the rest.
+    pub rows: u8,
+    /// Dots under running apps.
+    pub dots: bool,
+    /// The clock shows seconds.
+    pub seconds: bool,
+    /// 0 = Inter, 1 = Segoe UI Variable, 2 = the system's.
+    pub font: u8,
+    /// Dock corner roundness, 0 = square .. 100 = capsule.
+    pub round: u8,
+    /// Start's list begins with this many recent apps: the newly installed, then the last used (0: A to Z only).
+    pub recent: u8,
+    /// The places and tools listed at the right of Start: one bit per entry of `START_LINKS` (0: no such list).
+    pub links: u32,
+    /// The mod store's row at the top of Start.
+    pub store: bool,
+    /// How often the glass looks at what is behind it while a window lies under the dock, seconds (1 to 10);
+    /// 0: only when a window comes, goes or moves there. Each new look is blended in (see topbar's fade.rs).
+    pub look: u8,
+    /// The apps opened most fill the places the pinned ones leave in Start's grid (off: only what is pinned).
+    pub mostused: bool,
 }
+
+/// What Start can list at its right, in the order shown: (symbol of the icon font, English, Russian, target).
+/// "folder:" targets are the user's own folders, "!" ones are the bar's own actions, the rest is opened as it is.
+/// A link's bit in `GlassCfg::links` is its place here: add new ones at the end.
+pub const START_LINKS: [(&str, &str, &str, &str); 22] = [
+    ("\u{EC50}", "File Explorer", "Проводник", "shell:MyComputerFolder"),
+    ("\u{E896}", "Downloads", "Загрузки", "folder:Downloads"),
+    ("\u{E8A5}", "Documents", "Документы", "folder:Documents"),
+    ("\u{EB9F}", "Pictures", "Изображения", "folder:Pictures"),
+    ("\u{EC4F}", "Music", "Музыка", "folder:Music"),
+    ("\u{E714}", "Videos", "Видео", "folder:Videos"),
+    ("\u{E713}", "Settings", "Параметры", "ms-settings:"),
+    ("\u{E719}", "Microsoft Store", "Microsoft Store", "ms-windows-store:"),
+    ("\u{E71D}", "Installed apps", "Установленные приложения", "ms-settings:appsfeatures"),
+    ("\u{E756}", "Terminal", "Терминал", "!term"),
+    ("\u{E9D9}", "Task Manager", "Диспетчер задач", "taskmgr.exe"),
+    ("\u{E9E9}", "Control Panel", "Панель управления", "control.exe"),
+    ("\u{E772}", "Device Manager", "Диспетчер устройств", "devmgmt.msc"),
+    ("\u{E774}", "Network", "Сеть", "ms-settings:network"),
+    ("\u{E945}", "Power options", "Электропитание", "powercfg.cpl"),
+    ("\u{EDA2}", "Disk Management", "Управление дисками", "diskmgmt.msc"),
+    ("\u{E977}", "Computer Management", "Управление компьютером", "compmgmt.msc"),
+    ("\u{E9F9}", "Event Viewer", "Просмотр событий", "eventvwr.msc"),
+    ("\u{E7F8}", "About this PC", "О системе", "ms-settings:about"),
+    ("\u{E706}", "Mobility Center", "Центр мобильности", "mblctr.exe"),
+    ("\u{E768}", "Run", "Выполнить", "!run"),
+    ("\u{E74D}", "Recycle Bin", "Корзина", "shell:RecycleBinFolder"),
+];
+/// The links a new install starts with: File Explorer, Downloads, Documents, Settings, Microsoft Store, Installed
+/// apps, Terminal and Task Manager.
+pub const START_LINKS_DEFAULT: u32 = 0b111_1100_0111;
+
+/// The links that are switched on, as places in `START_LINKS`.
+pub fn start_links(mask: u32) -> Vec<usize> {
+    (0..START_LINKS.len()).filter(|i| mask & (1 << i) != 0).collect()
+}
+
+pub const GLASS_DEFAULT: GlassCfg = GlassCfg { liquid: true, tint: 35, clarity: 35, appearance: 2, search: 1, taskview: true, bell: true, fill: false, float: false, shelf: true, icon: 0, dock: 0, favorites: true, rows: 2, dots: true, seconds: false, font: 0, round: 60, recent: 6, links: START_LINKS_DEFAULT, store: false, look: 2, mostused: true };
+
+/// The sizes the settings offer for the dock's app icons and for its height, logical px: XS to XL.
+pub const DOCK_ICONS: [u8; 5] = [24, 28, 32, 35, 38];
+pub const DOCK_HEIGHTS: [u8; 5] = [34, 38, 42, 44, 47];
+
+/// The dock's app icon and its height, logical px, from the two settings. 0 is "as it was": the icon as the icon size
+/// setting gives it (`old_icon`), the height 9 more than the icon. The icon leaves 7 px of the height free: air above
+/// and below, and the line under a running app.
+pub fn dock_sizes(icon: u8, dock: u8, old_icon: f32) -> (f32, f32) {
+    let i = if icon > 0 { icon as f32 } else { old_icon };
+    let d = if dock > 0 { dock as f32 } else { i + 9.0 };
+    (i.min(d - 7.0), d)
+}
+
+/// How big the dock's side pieces are for a dock `dock` logical px high: the text (the clock, the language, the
+/// percentage) against its 13 px, and the symbols (network, volume, battery, tray icons) against their 16 px. Both
+/// follow the dock's height, not the app icons' size: the text is a third of it, a symbol's box 0.37 of it.
+pub fn dock_side(dock: f32) -> (f32, f32) {
+    (dock / 3.0 / 13.0, dock * 0.37 / 16.0)
+}
+
+/// Which of `sizes` is nearest to `v`.
+pub fn nearest_size(sizes: &[u8], v: f32) -> usize {
+    (0..sizes.len()).min_by(|&a, &b| (sizes[a] as f32 - v).abs().total_cmp(&(sizes[b] as f32 - v).abs())).unwrap_or(0)
+}
+
+pub fn glass_file() -> Option<PathBuf> {
+    data_file("glass.txt")
+}
+
+/// %ProgramData%\WinRust\oxid-welcome.txt: the welcome page of Oxid's settings has been shown.
+pub fn welcome_file() -> Option<PathBuf> {
+    data_file("oxid-welcome.txt")
+}
+
+/// A first install: the welcome page was never shown and nothing has been chosen yet. Settings from before the page
+/// existed count as chosen, so an update does not greet somebody who has been here for a while.
+pub fn welcome_due() -> bool {
+    welcome_due_of(welcome_file().is_some_and(|p| p.exists()), glass_file().is_some_and(|p| p.exists()))
+}
+pub fn welcome_due_of(shown: bool, chosen: bool) -> bool {
+    !shown && !chosen
+}
+
+/// Remembers that the welcome page was shown.
+pub fn welcome_seen() {
+    if let Some(p) = welcome_file().filter(|p| !p.exists()) {
+        let _ = std::fs::create_dir_all(p.parent().unwrap());
+        let _ = std::fs::write(p, "1");
+    }
+}
+
+pub fn parse_glass(text: &str) -> GlassCfg {
+    let mut c = GLASS_DEFAULT;
+    for l in text.lines() {
+        let Some((k, v)) = l.split_once('=') else { continue };
+        let Ok(n) = v.trim().parse::<u32>() else { continue };
+        let pct = n.min(100) as u8;
+        match k.trim() {
+            "liquid" => c.liquid = n != 0,
+            "tint" => c.tint = pct,
+            "clarity" => c.clarity = pct,
+            "appearance" => c.appearance = n.min(2) as u8,
+            "search" => c.search = n.min(2) as u8,
+            "taskview" => c.taskview = n != 0,
+            "bell" => c.bell = n != 0,
+            "fill" => c.fill = n != 0,
+            "float" => c.float = n != 0,
+            "shelf" => c.shelf = n != 0,
+            "icon" => c.icon = if n == 0 { 0 } else { n.clamp(20, 44) as u8 },
+            "dock" => c.dock = if n == 0 { 0 } else { n.clamp(30, 56) as u8 },
+            "favorites" => c.favorites = n != 0,
+            "rows" => c.rows = n.clamp(1, 4) as u8,
+            "dots" => c.dots = n != 0,
+            "seconds" => c.seconds = n != 0,
+            "font" => c.font = n.min(2) as u8,
+            "round" => c.round = pct,
+            "recent" => c.recent = n.min(12) as u8,
+            "links" => c.links = n & ((1 << START_LINKS.len()) - 1),
+            "store" => c.store = n != 0,
+            "look" => c.look = n.min(10) as u8,
+            "mostused" => c.mostused = n != 0,
+            _ => {}
+        }
+    }
+    c
+}
+
+pub fn glass_text(c: &GlassCfg) -> String {
+    format!(
+        "liquid={}\ntint={}\nclarity={}\nappearance={}\nsearch={}\ntaskview={}\nbell={}\nfill={}\nfloat={}\nshelf={}\nicon={}\ndock={}\nfavorites={}\nrows={}\ndots={}\nseconds={}\nfont={}\nround={}\nrecent={}\nlinks={}\nstore={}\nlook={}\nmostused={}\n",
+        c.liquid as u8, c.tint, c.clarity, c.appearance, c.search, c.taskview as u8, c.bell as u8, c.fill as u8, c.float as u8, c.shelf as u8, c.icon, c.dock, c.favorites as u8, c.rows, c.dots as u8, c.seconds as u8, c.font, c.round, c.recent, c.links, c.store as u8, c.look, c.mostused as u8
+    )
+}
+
+static DOCK_APPS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static DOCK_APPS_AT: AtomicU64 = AtomicU64::new(0);
+
+/// The apps (exe file names, lower case) that do the opposite of `GlassCfg::fill`: %ProgramData%\WinRust\dock-apps.txt,
+/// one a line. Re-read once a second.
+pub fn dock_apps() -> Vec<String> {
+    let mut l = DOCK_APPS.lock().unwrap();
+    if DOCK_APPS_AT.load(Relaxed) == 0 || now_ms().saturating_sub(DOCK_APPS_AT.load(Relaxed)) > 1000 {
+        *l = read_file("dock-apps.txt").map(|t| t.lines().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+        DOCK_APPS_AT.store(now_ms().max(1), Relaxed);
+    }
+    l.clone()
+}
+
+pub fn set_dock_apps(apps: &[String]) {
+    if write_file("dock-apps.txt", &apps.join("\n")).is_ok() {
+        *DOCK_APPS.lock().unwrap() = apps.iter().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
+        DOCK_APPS_AT.store(now_ms().max(1), Relaxed);
+    }
+}
+
+/// The apps on the dock as the bar last saw them ("exe file name<TAB>name" lines, written by the bar for the Glass
+/// settings app, which offers them for `dock_apps`).
+pub fn dock_seen() -> Vec<(String, String)> {
+    read_file("dock-seen.txt").map(|t| t.lines().filter_map(|l| l.split_once('\t')).map(|(e, n)| (e.to_string(), n.to_string())).collect()).unwrap_or_default()
+}
+
+pub fn set_dock_seen(apps: &[(String, String)]) {
+    let _ = write_file("dock-seen.txt", &apps.iter().map(|(e, n)| format!("{e}\t{n}")).collect::<Vec<_>>().join("\n"));
+}
+
+static GLASS: std::sync::Mutex<GlassCfg> = std::sync::Mutex::new(GLASS_DEFAULT);
+static GLASS_AT: AtomicU64 = AtomicU64::new(0);
+
+/// The macOS style's glass is light (dark text on it): the appearance setting, or Windows' app theme when it follows it.
+pub fn mac_light() -> bool {
+    match glass_cfg().appearance {
+        0 => true,
+        1 => false,
+        _ => {
+            static V: AtomicU8 = AtomicU8::new(0);
+            static AT: AtomicU64 = AtomicU64::new(0);
+            if now_ms().saturating_sub(AT.load(Relaxed)) > 2000 {
+                use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+                let w = |t: &str| t.encode_utf16().chain([0]).collect::<Vec<u16>>();
+                let (mut v, mut n) = (0u32, 4u32);
+                let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, w(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize").as_ptr(), w("AppsUseLightTheme").as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut v as *mut u32 as _, &mut n) } == 0;
+                let light = ok && v != 0;
+                V.store(light as u8, Relaxed);
+                AT.store(now_ms(), Relaxed);
+            }
+            V.load(Relaxed) != 0
+        }
+    }
+}
+
+/// The macOS style's light colours (light glass, dark text).
+pub const MAC_LIGHT: Pal = Pal { bg: rgb(236, 238, 242), line: rgb(204, 206, 212), hover: rgb(224, 226, 231), active: rgb(212, 215, 221), accent: rgb(0, 122, 255), text: rgb(28, 28, 30), dim: rgb(98, 100, 108) };
+
+/// The macOS style's settings, re-read once a second.
+pub fn glass_cfg() -> GlassCfg {
+    let mut c = GLASS.lock().unwrap();
+    if GLASS_AT.load(Relaxed) == 0 || now_ms().saturating_sub(GLASS_AT.load(Relaxed)) > 1000 {
+        *c = parse_glass(&read_file("glass.txt").unwrap_or_default());
+        GLASS_AT.store(now_ms().max(1), Relaxed);
+    }
+    *c
+}
+
+pub const COLOR_NAMES: [&str; 7] = ["bg", "line", "hover", "active", "accent", "text", "dim"];
 
 static COLORS: std::sync::Mutex<[u32; 7]> = std::sync::Mutex::new([u32::MAX; 7]); // COLORREF, u32::MAX = the style's own
 static COLORS_AT: AtomicU64 = AtomicU64::new(0);
 
 fn read_colors() -> [u32; 7] {
-    parse_colors(&colors_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default())
+    parse_colors(&read_file("colors.txt").unwrap_or_default())
 }
 
 /// `bg=RRGGBB` pairs, one per line or separated by `;` (colors.txt and the templates); unknown names and junk are skipped.
 fn parse_colors(text: &str) -> [u32; 7] {
     let mut o = [u32::MAX; 7];
     for l in text.split(['\n', ';']) {
-        if let Some((k, v)) = l.split_once('=')
-            && let (Some(i), Ok(v)) = (COLOR_NAMES.iter().position(|n| *n == k.trim()), u32::from_str_radix(v.trim(), 16))
-            && v <= 0xFFFFFF
-        {
-            o[i] = rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+        if let Some((k, v)) = l.split_once('=') {
+            if let (Some(i), Ok(v)) = (COLOR_NAMES.iter().position(|n| *n == k.trim()), u32::from_str_radix(v.trim(), 16)) {
+                if v <= 0xFFFFFF { o[i] = rgb((v >> 16) as u8, (v >> 8) as u8, v as u8); }
+            }
         }
     }
     o
@@ -487,65 +810,64 @@ pub fn custom_colors() -> Option<[u32; 7]> {
         return look.colors.iter().any(|&v| v != u32::MAX).then_some(look.colors);
     }
     let mut c = COLORS.lock().unwrap();
-    if now_ms().saturating_sub(COLORS_AT.load(Relaxed)) > 1000 {
+    if COLORS_AT.load(Relaxed) == 0 || now_ms().saturating_sub(COLORS_AT.load(Relaxed)) > 1000 {
         *c = read_colors();
-        COLORS_AT.store(now_ms(), Relaxed);
+        COLORS_AT.store(now_ms().max(1), Relaxed);
     }
     c.iter().any(|v| *v != u32::MAX).then_some(*c)
 }
 
 /// Sets colour `i` (COLORREF; None = back to the style's own) and tells the other WinRust windows to repaint.
-pub fn set_custom_color(i: usize, c: Option<u32>) {
+pub fn try_set_custom_color(i: usize, c: Option<u32>) -> io::Result<()> {
     let mut cur = read_colors();
     cur[i] = c.unwrap_or(u32::MAX);
-    save_colors(cur);
+    save_colors(cur)
+}
+
+pub fn set_custom_color(i: usize, c: Option<u32>) {
+    let _ = try_set_custom_color(i, c);
 }
 
 /// Back to the style's own colours and opacity.
+pub fn try_reset_custom() -> io::Result<()> {
+    save_colors([u32::MAX; 7])?;
+    try_set_bar_opacity(100)
+}
+
 pub fn reset_custom() {
-    save_colors([u32::MAX; 7]);
-    set_bar_opacity(100);
+    let _ = try_reset_custom();
 }
 
-fn save_colors(c: [u32; 7]) {
-    windows_looks::clear();
+fn save_colors(c: [u32; 7]) -> io::Result<()> {
     let text = colors_text(&c, "\n");
-    if let Some(f) = colors_file() {
-        let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = if text.is_empty() { std::fs::remove_file(f) } else { std::fs::write(f, text) };
+    let f = data_file("colors.txt").ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "ProgramData"))?;
+    if !text.is_empty() || f.exists() {
+        write_file("colors.txt", &text)?;
     }
+    windows_looks::clear();
     *COLORS.lock().unwrap() = c;
-    COLORS_AT.store(now_ms(), Relaxed);
-    unsafe { PostMessageW(HWND_BROADCAST, msg(), 0, 0) };
+    COLORS_AT.store(now_ms().max(1), Relaxed);
+    broadcast();
+    Ok(())
 }
 
-fn opacity_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("bar-opacity.txt"))
-}
-
-static OPACITY: AtomicU8 = AtomicU8::new(100);
-static OPACITY_AT: AtomicU64 = AtomicU64::new(0);
+static OPACITY: CachedU8 = CachedU8::new("bar-opacity.txt", 100);
 
 /// How opaque the topbar is, percent (30..=100). Re-read once a second.
 pub fn bar_opacity() -> u8 {
     if let Some(look) = windows_looks::active() { return look.opacity; }
-    if now_ms().saturating_sub(OPACITY_AT.load(Relaxed)) > 1000 {
-        let v = opacity_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| s.trim().parse::<u8>().ok()).map_or(100, |v| v.clamp(30, 100));
-        OPACITY.store(v, Relaxed);
-        OPACITY_AT.store(now_ms(), Relaxed);
-    }
-    OPACITY.load(Relaxed)
+    OPACITY.get(|s| s.and_then(|s| s.trim().parse::<u8>().ok()).map_or(100, |v| v.clamp(30, 100)))
+}
+
+pub fn try_set_bar_opacity(v: u8) -> io::Result<()> {
+    let v = v.clamp(30, 100);
+    OPACITY.set(v, &v.to_string())?;
+    windows_looks::clear(); // a manual change ends "Follow Windows"
+    Ok(())
 }
 
 pub fn set_bar_opacity(v: u8) {
-    windows_looks::clear(); // a manual change ends "Follow Windows"
-    let v = v.clamp(30, 100);
-    OPACITY.store(v, Relaxed);
-    OPACITY_AT.store(now_ms(), Relaxed);
-    if let Some(f) = opacity_file() {
-        let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = std::fs::write(f, v.to_string());
-    }
+    let _ = try_set_bar_opacity(v);
 }
 
 /// A saved look (a "template"): the style, the user's colours and the bar's opacity. One per line of
@@ -577,26 +899,20 @@ impl Theme {
     /// Switches every WinRust window to this look.
     pub fn apply(&self) {
         set_bar_opacity(self.opacity);
-        save_colors(self.colors);
+        let _ = save_colors(self.colors);
         set_style(self.style);
     }
 }
 
-fn themes_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("themes.txt"))
-}
-
 /// The saved templates, oldest first.
 pub fn themes() -> Vec<Theme> {
-    themes_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default().lines().filter_map(Theme::parse).collect()
+    // (a byte order mark, left by an editor or a script, is not a part of the first name)
+    read_file("themes.txt").unwrap_or_default().trim_start_matches('\u{FEFF}').lines().filter_map(Theme::parse).collect()
 }
 
 pub fn save_themes(t: &[Theme]) {
-    if let Some(f) = themes_file() {
-        let _ = std::fs::create_dir_all(f.parent().unwrap());
-        if std::fs::write(f, t.iter().map(|t| t.line() + "\n").collect::<String>()).is_ok() && windows_looks::reload() {
-            broadcast();
-        }
+    if write_file("themes.txt", &t.iter().map(|t| t.line() + "\n").collect::<String>()).is_ok() && windows_looks::reload() {
+        broadcast();
     }
 }
 
@@ -621,7 +937,7 @@ pub fn card() -> u32 {
 
 /// Text and glyphs drawn on an accent fill.
 pub fn on_accent() -> u32 {
-    if style().light() || style() == Style::Ruby { rgb(255, 255, 255) } else { pal().bg }
+    if style().light() || matches!(style(), Style::Ruby | Style::Mac) { rgb(255, 255, 255) } else { pal().bg }
 }
 
 /// `a` moved toward `b` by `t` (0..1), per channel.
@@ -725,13 +1041,72 @@ pub fn sans_face() -> &'static str {
     F.get_or_init(|| if font_file("SegUIVar.ttf") { "Segoe UI Variable Text" } else { "Segoe UI" })
 }
 
+/// The macOS style's font: Inter (the open-source face closest to Apple's San Francisco) when it is installed, either
+/// for every program (Windows\Fonts) or for this process only (`load_private_fonts`), else the Windows sans.
+pub fn mac_face() -> &'static str {
+    match glass_cfg().font {
+        1 if font_file("SegUIVar.ttf") => return "Segoe UI Variable Text",
+        1 => return sans_face(),
+        2 => return "Segoe UI",
+        _ => {}
+    }
+    static F: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+    F.get_or_init(|| {
+        let user = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Fonts\InterVariable.ttf"));
+        if font_file("InterVariable.ttf") || PRIVATE_INTER.load(Relaxed) || user.is_some_and(|p| p.is_file()) { "Inter Variable Text" } else { sans_face() }
+    })
+}
+
+static PRIVATE_INTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Loads the fonts that sit next to the program (InterVariable.ttf) for this process only; call before the first paint.
+pub fn load_private_fonts() {
+    use windows_sys::Win32::Graphics::Gdi::{AddFontResourceExW, FR_PRIVATE};
+    let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) else { return };
+    let f = dir.join("InterVariable.ttf");
+    if f.is_file() {
+        let w: Vec<u16> = f.to_string_lossy().encode_utf16().chain([0]).collect();
+        if unsafe { AddFontResourceExW(w.as_ptr(), FR_PRIVATE, std::ptr::null()) } > 0 {
+            PRIVATE_INTER.store(true, Relaxed);
+        }
+    }
+}
+
 /// The UI font of the current style.
 pub fn ui_face() -> &'static str {
     match style() {
         s if s.mono() => "Consolas",
         Style::Win98 => "Tahoma",
+        Style::Mac => mac_face(),
         _ => sans_face(),
     }
+}
+
+/// Puts DWM's frosted glass behind `hwnd` (`tint` a COLORREF laid over the blur with `alpha` 0..255), or takes it off
+/// (`alpha` None). GDI paints alpha 0, so DWM adds the painted colours onto the blur: black stays clear glass, white
+/// text stays white. Undocumented (user32!SetWindowCompositionAttribute) but stable since Windows 10 1803; does nothing
+/// where it is missing.
+///
+/// # Safety
+/// `hwnd` must be a valid, live window handle for the duration of this call.
+pub unsafe fn set_glass(hwnd: windows_sys::Win32::Foundation::HWND, tint: u32, alpha: Option<u8>) {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    #[repr(C)]
+    struct Accent { state: u32, flags: u32, color: u32, anim: u32 }
+    #[repr(C)]
+    struct Data { attr: u32, data: *mut Accent, size: usize }
+    type Swca = unsafe extern "system" fn(windows_sys::Win32::Foundation::HWND, *mut Data) -> i32;
+    let u: Vec<u16> = "user32.dll\0".encode_utf16().collect();
+    let Some(f) = (unsafe { GetProcAddress(GetModuleHandleW(u.as_ptr()), c"SetWindowCompositionAttribute".as_ptr() as *const u8) }) else { return };
+    let f: Swca = unsafe { std::mem::transmute(f) };
+    // ACCENT_ENABLE_ACRYLICBLURBEHIND (4) takes an ABGR tint; ACCENT_DISABLED (0) takes the glass away
+    let (r, g, b) = (tint & 255, (tint >> 8) & 255, (tint >> 16) & 255);
+    let mut a = match alpha {
+        Some(al) => Accent { state: 4, flags: 2, color: (al as u32) << 24 | b << 16 | g << 8 | r, anim: 0 },
+        None => Accent { state: 0, flags: 0, color: 0, anim: 0 },
+    };
+    let mut d = Data { attr: 19 /* WCA_ACCENT_POLICY */, data: &mut a, size: std::mem::size_of::<Accent>() };
+    unsafe { f(hwnd, &mut d) };
 }
 
 /// The icon font: Segoe Fluent Icons (Windows 11, same code points) or Segoe MDL2 Assets.
@@ -740,38 +1115,23 @@ pub fn icon_face() -> &'static str {
     F.get_or_init(|| if font_file("SegoeIcons.ttf") { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" })
 }
 
-fn size_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("bar-size.txt"))
-}
-
-static SIZE: AtomicU8 = AtomicU8::new(1);
-static SIZE_AT: AtomicU64 = AtomicU64::new(0);
+static SIZE: CachedU8 = CachedU8::new("bar-size.txt", 1);
 
 /// Height class of the topbar: 0 small, 1 normal (default), 2 large. Re-read once a second.
 pub fn bar_size() -> u8 {
-    if now_ms().saturating_sub(SIZE_AT.load(Relaxed)) > 1000 {
-        let v = size_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| s.trim().parse::<u8>().ok()).filter(|v| *v <= 2).unwrap_or(1);
-        SIZE.store(v, Relaxed);
-        SIZE_AT.store(now_ms(), Relaxed);
-    }
-    SIZE.load(Relaxed)
+    SIZE.get(|s| s.and_then(|s| s.trim().parse::<u8>().ok()).filter(|v| *v <= 2).unwrap_or(1))
+}
+
+pub fn try_set_bar_size(v: u8) -> io::Result<()> {
+    let v = v.min(2);
+    SIZE.set(v, &v.to_string())
 }
 
 pub fn set_bar_size(v: u8) {
-    SIZE.store(v.min(2), Relaxed);
-    SIZE_AT.store(now_ms(), Relaxed);
-    if let Some(f) = size_file() {
-        let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = std::fs::write(f, v.min(2).to_string());
-    }
+    let _ = try_set_bar_size(v);
 }
 
-fn icon_size_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("icon-size.txt"))
-}
-
-static ICON_SIZE: AtomicU8 = AtomicU8::new(60);
-static ICON_SIZE_AT: AtomicU64 = AtomicU64::new(0);
+static ICON_SIZE: CachedU8 = CachedU8::new("icon-size.txt", 60);
 
 fn valid_icon_size(v: u8) -> Option<u8> {
     (50..=100).contains(&v).then_some(v).filter(|v| v % 10 == 0)
@@ -779,53 +1139,53 @@ fn valid_icon_size(v: u8) -> Option<u8> {
 
 /// Icon size as a percentage of the original, 60 by default. Re-read once a second.
 pub fn icon_size() -> u8 {
-    if now_ms().saturating_sub(ICON_SIZE_AT.load(Relaxed)) > 1000 {
-        let v = icon_size_file().and_then(|f| std::fs::read_to_string(f).ok())
-            .and_then(|s| s.trim().parse::<u8>().ok()).and_then(valid_icon_size).unwrap_or(60);
-        ICON_SIZE.store(v, Relaxed);
-        ICON_SIZE_AT.store(now_ms(), Relaxed);
-    }
-    ICON_SIZE.load(Relaxed)
+    ICON_SIZE.get(|s| s.and_then(|s| s.trim().parse::<u8>().ok()).and_then(valid_icon_size).unwrap_or(60))
+}
+
+pub fn try_set_icon_size(v: u8) -> io::Result<()> {
+    let v = valid_icon_size(v).unwrap_or(60);
+    ICON_SIZE.set(v, &v.to_string())
 }
 
 pub fn set_icon_size(v: u8) {
-    let v = valid_icon_size(v).unwrap_or(60);
-    ICON_SIZE.store(v, Relaxed);
-    ICON_SIZE_AT.store(now_ms(), Relaxed);
-    if let Some(f) = icon_size_file() {
-        let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = std::fs::write(f, v.to_string());
-    }
+    let _ = try_set_icon_size(v);
 }
 
-fn mon_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("alttab-monitor.txt"))
-}
-
-static MON: AtomicU8 = AtomicU8::new(0);
-static MON_AT: AtomicU64 = AtomicU64::new(0);
+static ALTTAB_MON: Flag = Flag::new("alttab-monitor.txt");
 
 /// Alt+Tab lists only the windows of the monitor the active window is on (off unless the file says 1). Re-read once a second.
 pub fn alttab_per_monitor() -> bool {
-    if now_ms().saturating_sub(MON_AT.load(Relaxed)) > 1000 {
-        MON.store(mon_file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.trim() == "1") as u8, Relaxed);
-        MON_AT.store(now_ms(), Relaxed);
-    }
-    MON.load(Relaxed) == 1
+    ALTTAB_MON.get(|| false)
 }
 
 pub fn set_alttab_per_monitor(on: bool) {
-    MON.store(on as u8, Relaxed);
-    MON_AT.store(now_ms(), Relaxed);
-    if let Some(f) = mon_file() {
-        let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = std::fs::write(f, if on { "1" } else { "0" });
-    }
+    let _ = ALTTAB_MON.set(on);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starts_links_and_recent_apps_are_kept_in_the_settings_file() {
+        let on: Vec<&str> = start_links(GLASS_DEFAULT.links).into_iter().map(|i| START_LINKS[i].1).collect();
+        assert_eq!(on, ["File Explorer", "Downloads", "Documents", "Settings", "Microsoft Store", "Installed apps", "Terminal", "Task Manager"]);
+        // a file from before these settings existed has them as a new install does
+        let old = parse_glass("liquid=0\nappearance=1\n");
+        assert_eq!((old.recent, old.links, old.store), (6, START_LINKS_DEFAULT, false));
+        let mine = GlassCfg { recent: 8, links: 0b101, store: true, ..GLASS_DEFAULT };
+        assert_eq!(parse_glass(&glass_text(&mine)), mine);
+        // a bit past the table is dropped, the list switched off stays off
+        assert_eq!(parse_glass("links=4294967295\n").links, (1 << START_LINKS.len()) - 1);
+        assert_eq!(parse_glass("links=0\nrecent=99\n").links, 0);
+        assert_eq!(parse_glass("recent=99\n").recent, 12);
+        // the glass looks behind itself every other second unless told otherwise; never less often than every ten
+        assert_eq!((old.look, parse_glass("look=0\n").look, parse_glass("look=1\n").look, parse_glass("look=60\n").look), (2, 0, 1, 10));
+        assert_eq!(parse_glass(&glass_text(&GlassCfg { look: 5, ..GLASS_DEFAULT })).look, 5);
+        // the most opened apps fill Start's grid unless switched off
+        assert!(old.mostused && !parse_glass(&glass_text(&GlassCfg { mostused: false, ..GLASS_DEFAULT })).mostused);
+    }
+
 
     #[test]
     fn names_round_trip_and_junk_is_normal() {
@@ -836,6 +1196,16 @@ mod tests {
         assert_eq!(Style::parse(""), Style::Normal);
         assert_eq!(Style::parse("neon"), Style::Normal);
         assert_eq!(PALS.len(), ALL.len());
+    }
+
+    #[test]
+    fn oxid_is_a_beta_style_with_a_legacy_alias() {
+        assert_eq!(Style::parse(" Oxid "), Style::Mac);
+        assert_eq!(Style::parse("MACOS"), Style::Mac);
+        assert_eq!(Style::Mac.name(), "oxid");
+        assert!(Style::Mac.beta());
+        let index = ALL.iter().position(|&s| s == Style::Mac).unwrap();
+        assert_eq!(PALS[index].accent, rgb(10, 132, 255));
     }
 
     #[test]
@@ -893,5 +1263,54 @@ mod tests {
         assert_eq!(valid_icon_size(100), Some(100));
         assert_eq!(valid_icon_size(55), None);
         assert_eq!(valid_icon_size(0), None);
+    }
+
+    #[test]
+    fn shared_files_and_option_tables_are_complete() {
+        let mut seen = std::collections::HashSet::new();
+        for &name in SHARED_FILES {
+            assert!(seen.insert(name), "duplicate shared file {name}");
+        }
+        for required in ["icons.txt", "windows-looks.txt", "tray-all.txt", "alttab-monitor.txt", "style.txt", "colors.txt"] {
+            assert!(seen.contains(required), "missing shared file {required}");
+        }
+        assert!(ICON_SIZES.iter().all(|&v| valid_icon_size(v) == Some(v)));
+        assert!(OPACITIES.iter().all(|&v| (30..=100).contains(&v)));
+        assert_eq!(SIDES.len(), 4);
+        assert_eq!(AUTOHIDES.len(), 3);
+    }
+
+    #[test]
+    fn cached_flag_and_u8_round_trip_invalidate_and_propagate_errors() {
+        let dir = std::env::temp_dir().join(format!("winrust-style-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let flag = Flag::new("test-flag.txt");
+        assert!(!flag.get_in(Some(&dir), || false));
+        flag.set_in(Some(&dir), true).unwrap();
+        assert!(flag.get_in(Some(&dir), || false));
+        // Disk edit is cached until invalidated.
+        std::fs::write(dir.join("test-flag.txt"), "0").unwrap();
+        assert!(flag.get_in(Some(&dir), || false));
+        flag.invalidate();
+        assert!(!flag.get_in(Some(&dir), || false));
+        // Missing root propagates error and leaves cached state untouched.
+        assert!(flag.set_in(None, true).is_err());
+        assert!(!flag.get_in(Some(&dir), || false));
+
+        let num = CachedU8::new("test-num.txt", 60);
+        assert_eq!(num.get_in(Some(&dir), |s| s.and_then(|v| v.trim().parse().ok()).unwrap_or(60)), 60);
+        num.set_in(Some(&dir), 80, "80").unwrap();
+        assert_eq!(num.get_in(Some(&dir), |s| s.and_then(|v| v.trim().parse().ok()).unwrap_or(60)), 80);
+        std::fs::write(dir.join("test-num.txt"), "90").unwrap();
+        assert_eq!(num.get_in(Some(&dir), |s| s.and_then(|v| v.trim().parse().ok()).unwrap_or(60)), 80);
+        num.invalidate();
+        assert_eq!(num.get_in(Some(&dir), |s| s.and_then(|v| v.trim().parse().ok()).unwrap_or(60)), 90);
+        assert!(num.set_in(None, 50, "50").is_err());
+        assert_eq!(num.get_in(Some(&dir), |s| s.and_then(|v| v.trim().parse().ok()).unwrap_or(60)), 90);
+
+        assert!(is_writable_in(Some(&dir), "new-file.txt"));
+        assert!(is_writable_in(Some(&dir), "test-flag.txt"));
+        assert!(!is_writable_in(None, "test-flag.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

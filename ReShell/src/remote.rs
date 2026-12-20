@@ -1,5 +1,6 @@
 //! Remote desktop passthrough guard and stuck-modifier recovery (#ProductivitySuite).
 #![allow(unsafe_op_in_unsafe_fn)]
+#![allow(dead_code)] // fork WIP: no caller routes this subsystem from main() yet (fork HEAD state, kept for the upcoming wiring)
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},

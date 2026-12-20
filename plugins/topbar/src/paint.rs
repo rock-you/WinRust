@@ -17,6 +17,10 @@ pub(super) unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
     if w <= 0.0 || h <= 0.0 {
         return;
     }
+    // on a frame of glass: straight into its pixels (`rad` is the corner's diameter)
+    if liquid::fill(dc, r.left as f32, r.top as f32, w, h, rad.max(0) as f32 / 2.0, c, 1.0) {
+        return;
+    }
     let mut g: *mut GpGraphics = null_mut();
     if rad <= 0 || GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
         let b = CreateSolidBrush(c);
@@ -55,10 +59,12 @@ pub(super) fn charge_bars(ms: u64) -> i32 {
 }
 
 /// The inside of the battery outlined by `b`: the level; while charging bars that fill up one by one, as on an old Nokia;
-/// full and still plugged in, the level with a bolt.
+/// plugged in but not charging (full, or held by a charge limit), the level with a bolt.
+pub(super) static CHARGING: AtomicBool = AtomicBool::new(false); // BatteryFlag 8; plugged in alone is not charging
+
 pub(super) unsafe fn battery_level(dc: HDC, b: RECT, pct: i32, ac: bool, col: u32) {
     let (left, top, bottom, w) = (b.left + sc(2), b.top + sc(2), b.bottom - sc(2), b.right - b.left - sc(4));
-    if ac && pct < 100 {
+    if ac && pct < 100 && CHARGING.load(Relaxed) {
         let gap = sc(1).max(1);
         for k in 0..charge_bars(now_ms()) {
             let (l, r) = (left + (w + gap) * k / CHARGE_BARS, left + (w + gap) * (k + 1) / CHARGE_BARS - gap);
@@ -88,10 +94,8 @@ pub(super) unsafe fn bolt(dc: HDC, r: RECT) {
     g::DeleteObject(brush);
 }
 
-pub(super) unsafe fn text(dc: HDC, s: &str, mut r: RECT, c: u32, flags: u32) {
-    SetTextColor(dc, c);
-    let w = wide(s);
-    DrawTextW(dc, w.as_ptr(), -1, &mut r, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+pub(super) unsafe fn text(dc: HDC, s: &str, r: RECT, c: u32, flags: u32) {
+    winrust_common::dwrite::draw_text(dc, s, r, c, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
 pub(super) unsafe fn icon_of(h: HWND) -> HICON {
@@ -274,14 +278,18 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     });
 
     paint_power(dc, &l, hot, f_glyph, cell);
-    glow(dc, LANG, hot == LANG, cell(l.sys.0, sc(lang_slot())), pal().bg, pal().hover, sc(8));
+    if lang_slot() > 0 {
+        glow(dc, LANG, hot == LANG, cell(l.sys.0, sc(lang_slot())), pal().bg, pal().hover, sc(8));
+    }
     let grp = cell(l.sys.0 + sc(lang_slot() + 2), l.sys.1 - l.sys.0 - sc(lang_slot() + 2));
     let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
     if tg > 0.01 || pg > 0.0 {
         fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
     }
     SelectObject(dc, f_bold);
-    LANG_LABEL.with_borrow(|label| text(dc, label, cell(l.sys.0, sc(lang_slot())), pal().text, DT_CENTER));
+    if lang_slot() > 0 {
+        paint_language(dc, cell(l.sys.0, sc(lang_slot())), pal().text);
+    }
     let y0 = l.sys.0 + sc(lang_slot());
     net_icon(dc, cx, y0 + sc(SYS_WIFI) / 2, icon_sc(17), f_glyph);
     SelectObject(dc, f_glyph);
@@ -303,7 +311,7 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     }
 
     let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
-    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, sc(8));
+    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal) && !fly::month_only(), cb, pal().bg, pal().hover, sc(8));
     let (tm, dt) = clock_texts();
     let mid = (cb.top + cb.bottom) / 2;
     SelectObject(dc, f_bold);
@@ -337,6 +345,11 @@ pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
     bmp = CreateCompatibleBitmap(wdc, cr.right, h);
     SelectObject(dc, bmp); // the DC's first bitmap is the stock 1x1 one: nothing to give back
     BG.set((dc, bmp, key));
+    if style().glass() {
+        // clear glass: DWM shows its blur where the bar is black, and draws the rim
+        fill(dc, cr, 0, 0);
+        return dc;
+    }
     // frosted-glass look: a hairline on top, a faint light catch under it, then the panel colour fading in
     let lit = mix(pal().bg, pal().text, 0.045);
     if vert() {
@@ -370,19 +383,25 @@ pub(super) fn bar_fonts_key(scale: f32, ui: &str, icon: &str, icon_size: u8) -> 
 pub(super) unsafe fn bar_fonts() -> [HFONT; 4] {
     let icon_size = i18n::style::icon_size();
     let pct = match opt(Opt::FontPct) { 0 => 100, p => p as i32 }; // text only (#240)
-    let key = bar_fonts_key(SCALE.get(), ui_face(), winrust_common::style::icon_face(), icon_size) ^ pct as u64;
-    let (fonts, k) = FONTS.get();
-    if k == key {
-        return fonts;
+    // the Oxid dock sizes its text and its symbols from its own height; the other styles: fixed text, symbols by the setting
+    let (kt, kg) = if mac_dock() { mac::side() } else { (1.0, icon_size as f32 / 100.0) };
+    let key = bar_fonts_key(SCALE.get(), ui_face(), winrust_common::style::icon_face(), icon_size) ^ pct as u64 ^ key_of((kt.to_bits(), kg.to_bits()));
+    let [recent, older] = FONTS.get();
+    if recent.1 == key {
+        return recent.0;
     }
-    fonts.iter().filter(|f| !f.is_null()).for_each(|&f| {
+    if older.1 == key {
+        FONTS.set([older, recent]); // the other scale's set (a bar on a monitor with its own DPI): kept, not remade per paint
+        return older.0;
+    }
+    older.0.iter().filter(|f| !f.is_null()).for_each(|&f| {
         DeleteObject(f);
     });
     let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
-    let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
-    let icon_px = (16.0 * icon_size as f32 / 100.0).round() as i32;
-    let fonts = [font(&face, 13 * pct / 100, 400), font(&face, 12 * pct / 100, 400), font(&gface, icon_px, 400), font(&face, 13 * pct / 100, 600)];
-    FONTS.set((fonts, key));
+    let font = |f: &[u16], px: f32, wt: i32| CreateFontW(-((px * SCALE.get()).round() as i32).max(1), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
+    let (txt, small) = ((13 * pct / 100) as f32 * kt, (12 * pct / 100) as f32 * kt);
+    let fonts = [font(&face, txt, 400), font(&face, small, 400), font(&gface, (16.0 * kg).round(), 400), font(&face, txt, 600)];
+    FONTS.set([(fonts, key), recent]);
     fonts
 }
 
@@ -465,6 +484,7 @@ pub(crate) fn bar_alpha() -> u8 {
 }
 
 pub(super) unsafe fn paint(hwnd: HWND) {
+    let _t = liquid::Span::new("bar-frame");
     let mut ps: PAINTSTRUCT = zeroed();
     let wdc = BeginPaint(hwnd, &mut ps);
     let mut cr: RECT = zeroed();
@@ -473,11 +493,23 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     BUSY.set(false);
     let alpha = bar_alpha();
     let dc = CreateCompatibleDC(wdc);
-    let (bmp, bits) = back_buffer(wdc, cr.right, h, alpha < 255);
+    // glass: a DIB whose alpha the mask of solid shapes fills in before it is shown (mac.rs)
+    let (bmp, bits) = if style().glass() { mac::dib(wdc, cr.right, h) } else { back_buffer(wdc, cr.right, h, alpha < 255) };
     let old = SelectObject(dc, bmp);
-    // the background (gradient, facets, hairlines) is the same every frame: drawn once per size / style, then copied
-    BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
-    let bg = background(bits, cr.right, h);
+    let _frame = style().glass().then(|| liquid::frame(dc, bits, cr.right, h));
+    let bg = if style().glass() {
+        let _b = liquid::Span::new("  bar-base");
+        // the glass is made for where the bar stands, also while it slides in or out
+        liquid::home(mac_dock().then(|| (bar_x_w().0, bar_top())));
+        liquid::base(hwnd, bits, cr.right, h, mac::radius(h), liquid::Mat::Bar, true);
+        liquid::home(None);
+        Vec::new()
+    } else {
+        // the background (gradient, facets, hairlines) is the same every frame: drawn once per size / style, then copied
+        BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
+        background(bits, cr.right, h)
+    };
+    let _pm = winrust_common::dwrite::premultiplied_scope(!style().glass() && alpha < 255);
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
     let of = SelectObject(dc, f_txt);
@@ -486,6 +518,15 @@ pub(super) unsafe fn paint(hwnd: HWND) {
 
     if vert() {
         paint_vert(dc, cr, [f_txt, f_small, f_glyph, f_bold]);
+        break 'horiz;
+    }
+    if mac_dock() {
+        {
+            let _c = liquid::Span::new("  bar-content");
+            mac::paint(dc, cr, [f_txt, f_small, f_glyph, f_bold]);
+        }
+        let _w = liquid::Span::new("  bar-follow");
+        mac::follow_width(hwnd);
         break 'horiz;
     }
     let l = layout(cr.right);
@@ -612,7 +653,9 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     // system group: language on its own, then one pill for wifi + volume + battery (like Windows 11: they open one panel)
     paint_power(dc, &l, hot, f_glyph, |s, len| RECT { left: s, top, right: s + len, bottom: bot });
     let tb = RECT { left: l.sys.0, top, right: l.sys.1, bottom: bot };
-    glow(dc, LANG, hot == LANG, cell(tb.left, sc(lang_slot())), pal().bg, pal().hover, sc(8));
+    if lang_slot() > 0 {
+        glow(dc, LANG, hot == LANG, cell(tb.left, sc(lang_slot())), pal().bg, pal().hover, sc(8));
+    }
     let grp = RECT { left: tb.left + sc(lang_slot() + 2), top, right: tb.right, bottom: bot };
     let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
     if tg > 0.01 || pg > 0.0 {
@@ -620,7 +663,9 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     }
     let x = tb.left + sc(lang_slot());
     SelectObject(dc, f_bold);
-    LANG_LABEL.with_borrow(|label| text(dc, label, cell(tb.left, sc(lang_slot())), pal().text, DT_CENTER));
+    if lang_slot() > 0 {
+        paint_language(dc, cell(tb.left, sc(lang_slot())), pal().text);
+    }
     net_icon(dc, x + sc(SYS_WIFI) / 2, mid, icon_sc(17), f_glyph);
     SelectObject(dc, f_glyph);
     let (vol, muted) = VOL.get();
@@ -643,7 +688,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
 
     // time (semibold) over the date (dimmed); the cell is as wide as the wider line, so both get the same air
     let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
-    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, sc(8));
+    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal) && !fly::month_only(), cb, pal().bg, pal().hover, sc(8));
     let (tm, dt) = clock_texts();
     SelectObject(dc, f_bold);
     text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: mid + sc(1) }, pal().text, DT_CENTER);
@@ -651,7 +696,11 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
     }
 
-    present(hwnd, wdc, dc, bits, &bg, cr, alpha);
+    if style().glass() {
+        liquid::present(hwnd, dc, bits, cr.right, h);
+    } else {
+        present(hwnd, wdc, dc, bits, &bg, cr, alpha);
+    }
     SelectObject(dc, of);
     SelectObject(dc, old);
     DeleteObject(bmp);
@@ -663,7 +712,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     }
     // the charging bars move: a repaint per step, only while charging
     let (pct, ac) = BAT.get();
-    if ac && (0..100).contains(&pct) {
+    if ac && CHARGING.load(Relaxed) && (0..100).contains(&pct) {
         SetTimer(hwnd, 9, CHARGE_STEP_MS as u32, None);
     } else {
         KillTimer(hwnd, 9);

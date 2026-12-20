@@ -26,7 +26,7 @@
 
 <p align="center">English | <a href="README.ru.md">Русский</a> | <a href="README.ja.md">日本語</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.zh.md">简体中文</a> | <a href="README.ko.md">한국어</a> | <a href="README.fr.md">Français</a></p>
 
-> **This is rock-you's fork of [Lemxy/WinRust](https://github.com/Lemxy/WinRust)** — the upstream base is credited and linked everywhere below; this README describes what the fork ships now, merged with upstream through v0.8.4. See [ROADMAP.md](ROADMAP.md) for every change and how far it was verified.
+> **This is rock-you's fork of [Lemxy/WinRust](https://github.com/Lemxy/WinRust)** — the upstream base is credited and linked everywhere below; this README describes what the fork ships now, merged with upstream through v0.8.7. See [ROADMAP.md](ROADMAP.md) for every change and how far it was verified.
 
 ![The WinRust bar with its settings menu, Ruby theme](docs/screenshots/taskbar.webp)
 

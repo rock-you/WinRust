@@ -37,6 +37,7 @@ fn main() {
                 t.to_string()
             }
             redirect::To::Windows => return redirect::pass_through(&tool),
+            redirect::To::Exit => return,
         }
     } else {
         tool

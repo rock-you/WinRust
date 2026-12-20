@@ -331,15 +331,15 @@ unsafe fn paint(hw: HWND) {
     });
 
     // the visible emoji cells as UIA regions (screen px): Narrator reads each emoji and Invoke inserts it
-    let _ = STATE.with_borrow(|s| {
+    STATE.with_borrow(|s| {
         let Some(p) = s.as_ref() else { return };
         let mut org = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
         unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(hw, &mut org) };
         let regions = p
             .cell_rects
             .iter()
-            .enumerate()
-            .map(|(_, (r, idx))| winrust_common::uia::Region {
+            
+            .map(|(r, idx)| winrust_common::uia::Region {
                 id: *idx as i32,
                 name: p.items.get(*idx).map(|ch| ch.to_string()).unwrap_or_default(),
                 rect: ((org.x + r.left) as f64, (org.y + r.top) as f64, (r.right - r.left) as f64, (r.bottom - r.top) as f64),
@@ -415,7 +415,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
 unsafe fn emoji_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == winrust_common::uia::invoke_msg() {
         // a UIA Invoke on an emoji cell: select it and run the same insert path a mouse click would
-        let idx = wp as usize;
+        let idx = wp;
         STATE.with_borrow_mut(|s| {
             if let Some(p) = s.as_mut() {
                 if idx < p.items.len() {

@@ -2,9 +2,9 @@
 //! and restores / deletes by moving or removing the $R files, so it works without Explorer. It looks like the file
 //! manager: a painted header (bin icon, title, summary, search box, pill buttons) over a list whose rows are drawn by hand.
 #![allow(unsafe_op_in_unsafe_fn)] // Win32 calls throughout, as in main.rs
-use super::{icon_of, menu, put, size_text, ui, w, warn, SORT_ASC, SORT_COL};
+use super::{icon_of, menu, name_key, put, size_text, sort_by, ui, w, warn, SORT_ASC, SORT_COL};
 use std::{cell::{Cell, RefCell}, fs, io, path::{Path, PathBuf}, ptr, sync::atomic::Ordering::Relaxed};
-use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL}, Shell::*, WindowsAndMessaging::*}};
+use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, Input::KeyboardAndMouse::{GetFocus, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT}, Shell::*, WindowsAndMessaging::*}};
 use winrust_common::{style::mix, t, tf};
 
 #[derive(Clone)]
@@ -72,23 +72,65 @@ fn drives() -> Vec<String> {
     (0..26u8).filter(|i| mask & (1 << i) != 0).map(|i| format!("{}:\\", (b'A' + i) as char)).filter(|d| matches!(unsafe { GetDriveTypeW(w(d).as_ptr()) }, 2 | 3)).collect()
 }
 
+fn item_from_info(info: &Path, data: &Path, only: Option<&[PathBuf]>) -> Option<Item> {
+    let m = fs::symlink_metadata(data).ok()?; // a $I left without its file
+    let (size, deleted, orig) = fs::read(info).ok().as_deref().and_then(parse_info)?;
+    if let Some(only) = only {
+        if !only.iter().any(|p| crate::pins::same_path(p, Path::new(&orig))) { return None; }
+    }
+    Some(Item { info: info.to_path_buf(), data: data.to_path_buf(), orig: orig.into(), size, deleted, dir: m.is_dir(), icon: -1 })
+}
+
+/// Rebuilds a bin item from its `$R...` data path (and the adjacent `$I...` metadata file).
+pub fn item_for_data(data: &Path) -> Option<Item> {
+    let name = data.file_name()?.to_str()?;
+    let rest = name.strip_prefix("$R")?;
+    let info = data.with_file_name(format!("$I{rest}"));
+    item_from_info(&info, data, None)
+}
+
 /// Everything in the user's bin.
 pub fn list() -> Vec<Item> {
     let Some(sid) = user_sid() else { return vec![] };
     let mut v = vec![];
     for root in drives() {
-        let dir = PathBuf::from(format!(r"{root}$Recycle.Bin\{sid}"));
-        let Ok(rd) = fs::read_dir(&dir) else { continue };
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let Some(rest) = name.strip_prefix("$I") else { continue };
-            let data = dir.join(format!("$R{rest}"));
-            let Ok(m) = fs::symlink_metadata(&data) else { continue }; // a $I left without its file
-            let Some((size, deleted, orig)) = fs::read(e.path()).ok().as_deref().and_then(parse_info) else { continue };
-            v.push(Item { info: e.path(), data, orig: orig.into(), size, deleted, dir: m.is_dir(), icon: -1 });
-        }
+        v.extend(list_root(&root, &sid, None));
     }
     v
+}
+
+fn drive_root(p: &Path) -> Option<String> {
+    use std::path::{Component, Prefix};
+    match p.components().next()? {
+        Component::Prefix(pre) => match pre.kind() {
+            Prefix::Disk(b) | Prefix::VerbatimDisk(b) => Some(format!("{}:\\", b as char)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn list_root(root: &str, sid: &str, only: Option<&[PathBuf]>) -> Vec<Item> {
+    let dir = PathBuf::from(format!(r"{root}$Recycle.Bin\{sid}"));
+    let Ok(rd) = fs::read_dir(&dir) else { return vec![] };
+    let mut v = vec![];
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(rest) = name.strip_prefix("$I") else { continue };
+        let data = dir.join(format!("$R{rest}"));
+        if let Some(it) = item_from_info(&e.path(), &data, only) { v.push(it); }
+    }
+    v
+}
+
+/// Bin items whose original paths are in `paths`, scanning only the volumes those paths live on.
+pub fn list_for(paths: &[PathBuf]) -> Vec<Item> {
+    let Some(sid) = user_sid() else { return vec![] };
+    let mut roots: Vec<String> = vec![];
+    for root in paths.iter().filter_map(|p| drive_root(p)) {
+        if !roots.iter().any(|r| crate::pins::same_path(Path::new(r), Path::new(&root))) { roots.push(root); }
+    }
+    roots.iter().flat_map(|root| list_root(root, &sid, Some(paths))).collect()
 }
 
 /// Where a restored item goes: its old place, or "name (2).ext", "name (3).ext"... when something is there now.
@@ -108,16 +150,35 @@ fn restorable(orig: &Path, data: &Path) -> bool {
         && drive(orig) == drive(data)
 }
 
+/// Move without MOVEFILE_REPLACE_EXISTING: a name that appears between free_name and the move must not be overwritten.
+fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    let ok = unsafe { MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), 0) };
+    if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
 /// Puts an item back where it was deleted from (the $R file is on the same drive: a rename).
 pub fn restore(it: &Item) -> io::Result<PathBuf> {
     if !restorable(&it.orig, &it.data) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: bad original path in the $I file", it.orig.display())));
     }
-    let to = free_name(&it.orig, |p| fs::symlink_metadata(p).is_ok());
-    if let Some(d) = to.parent() { fs::create_dir_all(d)?; }
-    fs::rename(&it.data, &to)?;
-    let _ = fs::remove_file(&it.info);
-    Ok(to)
+    let mut to = free_name(&it.orig, |p| fs::symlink_metadata(p).is_ok());
+    for _ in 0..100 {
+        if let Some(d) = to.parent() { fs::create_dir_all(d)?; }
+        match move_no_replace(&it.data, &to) {
+            Ok(()) => {
+                let _ = fs::remove_file(&it.info);
+                return Ok(to);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                to = free_name(&it.orig, |p| fs::symlink_metadata(p).is_ok());
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free restore name"))
 }
 
 /// A `$R...` file dragged out of the bin: its `$I` neighbour and the name it had.
@@ -133,15 +194,26 @@ pub fn bin_item(data: &Path) -> Option<(PathBuf, std::ffi::OsString)> {
 /// out of this drive's bin with its own record.
 pub fn restore_into(data: &Path, dir: &Path) -> io::Result<()> {
     let Some((info, name)) = bin_item(data) else { return Err(io::ErrorKind::InvalidInput.into()) };
-    let to = free_name(&dir.join(name), |p| fs::symlink_metadata(p).is_ok());
-    if crate::jobs::same_volume(data, dir) {
-        fs::rename(data, &to)?;
-    } else {
-        copy_all(data, &to)?;
-        remove_all(data)?;
+    let orig = dir.join(name);
+    let mut to = free_name(&orig, |p| fs::symlink_metadata(p).is_ok());
+    for _ in 0..100 {
+        if crate::jobs::same_volume(data, dir) {
+            match move_no_replace(data, &to) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    to = free_name(&orig, |p| fs::symlink_metadata(p).is_ok());
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+        } else {
+            copy_all(data, &to)?;
+            remove_all(data)?;
+        }
+        let _ = fs::remove_file(info);
+        return Ok(());
     }
-    let _ = fs::remove_file(info);
-    Ok(())
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free restore name"))
 }
 
 /// Copies a bin item (file or tree) to another drive. Write times travel with the files (a directory's own
@@ -176,13 +248,16 @@ fn remove_all(p: &Path) -> io::Result<()> {
     let m = fs::symlink_metadata(p)?;
     if m.permissions().readonly() {
         let mut pm = m.permissions();
+        #[allow(clippy::permissions_set_readonly_false)] // windows only: this clears the readonly attribute; PermissionsExt is unix-only
         pm.set_readonly(false);
         let _ = fs::set_permissions(p, pm);
     }
-    if m.is_dir() && !m.file_type().is_symlink() {
-        for e in fs::read_dir(p)? { remove_all(&e?.path())?; }
-        fs::remove_dir(p)
+    if m.file_type().is_symlink() {
+        // a reparse point: delete the link itself. A directory reparse point (a junction) answers to
+        // RemoveDirectoryW and denies DeleteFileW; a file link is the other way around.
+        fs::remove_dir(p).or_else(|_| fs::remove_file(p))
     } else if m.is_dir() {
+        for e in fs::read_dir(p)? { remove_all(&e?.path())?; }
         fs::remove_dir(p)
     } else {
         fs::remove_file(p)
@@ -191,12 +266,14 @@ fn remove_all(p: &Path) -> io::Result<()> {
 
 /// Orders the items by the sorted column: 0 name, 1 original folder, 2 date deleted, 3 size.
 fn sort(v: &mut [Item], col: usize, asc: bool) {
-    let name = |i: &Item| i.orig.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let dir = |i: &Item| i.orig.parent().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
-    v.sort_by(|a, b| {
-        let o = match col { 1 => dir(a).cmp(&dir(b)), 2 => a.deleted.cmp(&b.deleted), 3 => a.size.cmp(&b.size), _ => name(a).cmp(&name(b)) };
-        if asc { o } else { o.reverse() }
-    });
+    let name = |i: &Item| i.orig.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = |i: &Item| i.orig.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    match col {
+        1 => sort_by(v, asc, |i| name_key(&dir(i))),
+        2 => sort_by(v, asc, |i| i.deleted),
+        3 => sort_by(v, asc, |i| i.size),
+        _ => sort_by(v, asc, |i| name_key(&name(i))),
+    }
 }
 
 /// The search: every word of `q` somewhere in the item's original path, case ignored.
@@ -350,6 +427,7 @@ unsafe fn draw(lp: LPARAM) -> LRESULT {
     match cd.nmcd.dwDrawStage {
         CDDS_PREPAINT => (CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize,
         CDDS_POSTPAINT => {
+            ui::clear_below_rows(list, dc, cr, count() as isize);
             if count() == 0 {
                 let big = ui::font(44, 400, winrust_common::style::icon_face()) as HFONT;
                 SetBkMode(dc, TRANSPARENT as i32);
@@ -366,13 +444,22 @@ unsafe fn draw(lp: LPARAM) -> LRESULT {
         }
         CDDS_ITEMPREPAINT => {
             let i = cd.nmcd.dwItemSpec;
-            let row = ITEMS.with_borrow_mut(|v| {
-                let it = v.get_mut(i)?;
-                if it.icon < 0 { it.icon = icon_of(&it.orig, it.dir); }
+            let row = ITEMS.with(|c| {
+                let v = c.try_borrow().ok()?;
+                let it = v.get(i)?;
+                let fetch = (it.icon < 0).then(|| (it.orig.clone(), it.dir));
                 let name = it.orig.file_name().map_or_else(|| it.orig.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
-                Some((name, it.orig.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(), it.deleted, it.size, it.icon))
+                Some((name, it.orig.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(), it.deleted, it.size, it.icon, fetch))
             });
-            let Some((name, from, deleted, size, icon)) = row else { return CDRF_DODEFAULT as isize };
+            let Some((name, from, deleted, size, mut icon, fetch)) = row else { return CDRF_DODEFAULT as isize };
+            if let Some((orig, dir)) = fetch {
+                icon = icon_of(&orig, dir);
+                ITEMS.with(|c| if let Ok(mut v) = c.try_borrow_mut() {
+                    if let Some(it) = v.get_mut(i).filter(|it| it.orig == orig && it.dir == dir && it.icon < 0) {
+                        it.icon = icon;
+                    }
+                });
+            }
             let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
             put(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize);
             let b = CreateSolidBrush(ui::listbg());
@@ -420,6 +507,7 @@ pub fn run() {
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: cls.as_ptr(), hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW), hIcon: LoadIconW(inst, 1 as _), hbrBackground: CreateSolidBrush(ui::pal().bg), ..std::mem::zeroed() });
         let h = CreateWindowExW(0, cls.as_ptr(), w(title()).as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, ui::sc(1040), ui::sc(640), ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
         ui::dark_title(h);
+        winrust_common::icons::apply(h, 1);
         ShowWindow(h, SW_SHOWNORMAL);
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
@@ -431,7 +519,7 @@ pub fn run() {
 
 unsafe fn create(h: HWND) {
     let inst = GetModuleHandleW(ptr::null());
-    let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT as u32 | LVS_SHOWSELALWAYS as u32 | LVS_SHAREIMAGELISTS as u32 | LVS_OWNERDATA as u32;
+    let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS | LVS_OWNERDATA;
     let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), style, 0, 0, 0, 0, h, ptr::null_mut(), inst, ptr::null());
     put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize);
     let mut fi: SHFILEINFOW = std::mem::zeroed();
@@ -584,6 +672,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         for f in old.into_iter().filter(|&f| f != 0) { DeleteObject(f as _); }
         style_edit(EDIT.get());
         ui::restyle(h);
+        winrust_common::icons::apply(h, 1);
         layout(h);
         return 0;
     }
@@ -657,18 +746,27 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     apply(h);
                     InvalidateRect(put(list, LVM_GETHEADER, 0, 0) as HWND, ptr::null(), 0);
                 }
-                LVN_KEYDOWN => match (*(lp as *const NMLVKEYDOWN)).wVKey {
-                    0x2E => command(h, DELETE),
-                    0x0D => command(h, RESTORE),
-                    0x74 => reload(h), // F5
-                    0x46 if GetKeyState(VK_CONTROL as i32) < 0 => { SetFocus(EDIT.get()); }
-                    0x41 if GetKeyState(VK_CONTROL as i32) < 0 => {
-                        let mut all: LVITEMW = std::mem::zeroed();
-                        (all.stateMask, all.state) = (LVIS_SELECTED, LVIS_SELECTED);
-                        put(list, LVM_SETITEMSTATE, usize::MAX, &all as *const _ as isize);
+                LVN_KEYDOWN => {
+                    use winrust_common::shortcuts::{current_mods, get, Action};
+                    let vk = (*(lp as *const NMLVKEYDOWN)).wVKey as u32;
+                    let mods = current_mods();
+                    if get(Action::ExplorerRefresh).matches(mods, vk) {
+                        reload(h);
+                    } else if get(Action::ExplorerSearch).matches(mods, vk) {
+                        SetFocus(EDIT.get());
+                    } else {
+                        match vk {
+                            0x2E => command(h, DELETE),
+                            0x0D => command(h, RESTORE),
+                            0x41 if mods == winrust_common::shortcuts::MOD_CONTROL => {
+                                let mut all: LVITEMW = std::mem::zeroed();
+                                (all.stateMask, all.state) = (LVIS_SELECTED, LVIS_SELECTED);
+                                put(list, LVM_SETITEMSTATE, usize::MAX, &all as *const _ as isize);
+                            }
+                            _ => {}
+                        }
                     }
-                    _ => {}
-                },
+                }
                 NM_RCLICK if !selected().is_empty() => {
                     let pm = CreatePopupMenu();
                     menu::item(pm, RESTORE, "\u{E7A7}", label(RESTORE), false);
@@ -687,12 +785,29 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::process::CommandExt; // creation_flags: the test exe has no console, so a console child would open a window
+
     fn v2(path: &str) -> Vec<u8> {
         let p: Vec<u16> = path.encode_utf16().chain([0]).collect();
         let mut b = [2u64, 1234, 99].iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
         b.extend((p.len() as u32).to_le_bytes());
         b.extend(p.iter().flat_map(|c| c.to_le_bytes()));
         b
+    }
+
+    #[test]
+    fn a_folder_with_a_junction_is_deleted_and_the_target_stays() {
+        let d = std::env::temp_dir().join(format!("rx-bin-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("item")).unwrap();
+        std::fs::create_dir_all(d.join("target")).unwrap();
+        std::fs::write(d.join("target/keep.txt"), "x").unwrap();
+        let ok = std::process::Command::new("cmd").creation_flags(0x0800_0000).args(["/c", "mklink", "/J"]).arg(d.join("item").join("link")).arg(d.join("target")).output().unwrap().status.success();
+        assert!(ok, "mklink /J");
+        super::remove_all(&d.join("item")).unwrap();
+        assert!(!d.join("item").exists());
+        assert!(d.join("target/keep.txt").is_file(), "the junction's target is not the bin's to delete");
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

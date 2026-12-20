@@ -26,10 +26,9 @@ pub fn looks_like_code(line: &str) -> bool {
 pub fn parse_http_url(url: &str) -> Option<(bool, String, u16, String)> {
     let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
         (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
     } else {
-        return None;
+        let r = url.strip_prefix("http://")?;
+        (false, r)
     };
     let (host_port, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),

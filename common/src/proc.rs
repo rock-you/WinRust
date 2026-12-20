@@ -162,44 +162,25 @@ pub fn kill_shell_explorers() -> usize {
 
 /// Whether this process runs with an elevated (administrator) token.
 pub fn elevated() -> bool {
-    // TRUE = the token has admin write power: Builtin\Administrators present *enabled*. TokenIsElevated alone is not
-    // usable for this: the built-in Administrator logs on with no filtered token at all (every process reports
-    // elevated), and a `runas /trustlevel` restricted token keeps the flag too, though its admin group is
-    // deny-only and harmless — which is exactly the token the mods gate must let through.
-    use windows_sys::Win32::{Security::{GetTokenInformation, TokenGroups, TOKEN_QUERY, TOKEN_GROUPS}, System::Threading::{GetCurrentProcess, OpenProcessToken}};
-    let (mut t, mut n) = (null_mut(), 0u32);
+    use windows_sys::Win32::{Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation}, System::Threading::{GetCurrentProcess, OpenProcessToken}};
+    let (mut t, mut e, mut n) = (null_mut(), TOKEN_ELEVATION { TokenIsElevated: 0 }, 0u32);
     unsafe {
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t) == 0 {
             return false;
         }
-        GetTokenInformation(t, TokenGroups, null_mut(), 0, &mut n);
-        let mut buf = vec![0u8; n.max(1) as usize];
-        let ok = GetTokenInformation(t, TokenGroups, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n);
+        let ok = GetTokenInformation(t, TokenElevation, &mut e as *mut _ as _, size_of::<TOKEN_ELEVATION>() as u32, &mut n);
         CloseHandle(t);
-        if ok == 0 {
-            return false;
-        }
-        let groups = &*(buf.as_ptr() as *const TOKEN_GROUPS);
-        let gs = std::slice::from_raw_parts(groups.Groups.as_ptr(), groups.GroupCount as usize);
-        // SE_GROUP_ENABLED (0x4) set and SE_GROUP_USE_FOR_DENY_ONLY (0x10) clear: the SID grants power.
-        // Builtin\Administrators = S-1-5-32-544 = 16 bytes [1, 2, authority 5, 32, 544].
-        let admins: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0];
-        gs.iter().any(|g| g.Attributes & 0x4 != 0 && g.Attributes & 0x10 == 0 && std::slice::from_raw_parts(g.Sid as *const u8, 16) == admins)
+        ok != 0 && e.TokenIsElevated != 0
     }
 }
 
-/// Starts Explorer as the shell with the user's normal token. Started straight from an unelevated process: under the
-/// `runas /trustlevel` token it is a shell that never shows a Store app (Settings stays a blue splash, its window cloaked).
-/// That token is only for an elevated caller, which must not hand Explorer its admin rights.
+/// Starts Explorer as the shell with the user's normal token. From an elevated caller (the installer's uninstall, the bar)
+/// that is the session's own token (`launch`): under the old `runas /trustlevel` one Explorer was a shell that never showed
+/// a Store app, so after uninstalling WinRust Start and Settings did not open until a restart.
 pub fn start_shell_explorer() -> std::io::Result<()> {
-    use std::{os::windows::process::CommandExt, process::Command};
     // rs-shell's stand-in shell (#242) would keep the shell window and stop Explorer from taking the desktop (#498)
     pids("ShellAppRuntime.exe").into_iter().for_each(kill);
-    if elevated() {
-        Command::new(crate::sys_exe("runas.exe")).args(["/trustlevel:0x20000", r"C:\Windows\explorer.exe"]).creation_flags(0x0800_0000).status().map(|_| ())
-    } else {
-        Command::new(r"C:\Windows\explorer.exe").spawn().map(|_| ())
-    }
+    crate::launch::executable_args(std::path::Path::new(r"C:\Windows\explorer.exe"), &[]).then_some(()).ok_or_else(|| std::io::Error::other("explorer.exe was not started"))
 }
 
 #[cfg(test)]

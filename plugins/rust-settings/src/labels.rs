@@ -1,6 +1,8 @@
 //! rust-settings: the current values shown as text.
 //! (split out of main.rs; shares its items through `super::*`).
 
+#![allow(dead_code)] // the fork's inline copies in `main.rs` shadow this module for now
+
 use super::*;
 
 pub(super) fn lang_text() -> String {
@@ -84,6 +86,27 @@ pub(super) fn hdr_on() -> Option<bool> {
     display::hdr()
 }
 
+thread_local! {
+    // (read at, selected display, the switch): the row is painted on every hover frame, the display list need not be read each time
+    static BAR_HERE: std::cell::Cell<Option<(std::time::Instant, usize, Option<bool>)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The taskbar switch of the selected display: None (drawn disabled) on the main display, which always keeps its bar.
+pub(super) fn bar_here_on() -> Option<bool> {
+    let sel = display::selected_index();
+    if let Some(c) = BAR_HERE.get().filter(|c| c.1 == sel && c.0.elapsed().as_millis() < 500) {
+        return c.2;
+    }
+    let on = display::selected_key().map(|k| !winrust_common::bar_displays::listed(&winrust_common::bar_displays::list(), &k));
+    BAR_HERE.set(Some((std::time::Instant::now(), sel, on)));
+    on
+}
+
+/// The switch was flipped: read it again at the next paint.
+pub(super) fn bar_here_changed() {
+    BAR_HERE.set(None);
+}
+
 pub(super) fn orient_text() -> String {
     display::orientation().and_then(|o| orient_names().get(o as usize).copied()).unwrap_or("?").into()
 }
@@ -94,7 +117,7 @@ pub(super) fn orient_names() -> [&'static str; 4] {
 
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 pub(super) fn listed(op: Op) -> bool {
-    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang)
+    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::Look(_))
         || (matches!(op, Op::Topology) && display::connected() > 1)
 }
 
@@ -102,6 +125,7 @@ pub(super) fn listed(op: Op) -> bool {
 pub(super) fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
     let list = match op {
         Op::UiLang => (LANGS.iter().map(|l| l.name().to_string()).collect(), LANGS.iter().position(|l| *l == lang!())),
+        Op::Look(id) => look::choices(id),
         Op::Res => {
             let (modes, c) = (display::modes(), display::current()?);
             let r = display::resolutions(&modes);
@@ -159,8 +183,13 @@ pub(super) unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
             }
         }
         (Op::Orient, _) if display::orientation() != Some(i as u32) && display::set_orientation(i as u32, false) => confirm(),
-        (Op::Scale, _) => drop(display::set_scale_index(i)),
+        (Op::Scale, _) => {
+            if display::set_scale_index(i) {
+                confirm();
+            }
+        }
         (Op::Monitor, _) => display::select_monitor(i),
+        (Op::Look(id), _) => look::choose(id, i),
         (Op::UiLang, _) => {
             if let Some(&l) = LANGS.get(i) {
                 if l != lang!() {
@@ -244,6 +273,7 @@ pub(super) fn night_labels() -> Vec<String> {
             5500 => tf!("Слабый · {} K", "Low · {} K", ja: "弱 · {} K", pt: "Fraco · {} K", zh: "弱 · {} K", es: "Baja · {} K", de: "Schwach · {} K", fr: "Faible · {} K", tr: "Düşük · {} K", tw: "低 · {} K", k),
             4800 => tf!("Средний · {} K", "Medium · {} K", ja: "中 · {} K", pt: "Médio · {} K", zh: "中 · {} K", es: "Media · {} K", de: "Mittel · {} K", fr: "Moyen · {} K", tr: "Orta · {} K", tw: "中 · {} K", k),
             4200 => tf!("Сильный · {} K", "Strong · {} K", ja: "強 · {} K", pt: "Forte · {} K", zh: "强 · {} K", es: "Fuerte · {} K", de: "Stark · {} K", fr: "Fort · {} K", tr: "Güçlü · {} K", tw: "強 · {} K", k),
+            3600 => tf!("Очень сильный · {} K", "Very strong · {} K", ja: "とても強 · {} K", pt: "Muito forte · {} K", zh: "很强 · {} K", es: "Muy fuerte · {} K", de: "Sehr stark · {} K", fr: "Très fort · {} K", tr: "Çok güçlü · {} K", tw: "很強 · {} K", k),
             _ => tf!("Максимальный · {} K", "Maximum · {} K", ja: "最大 · {} K", pt: "Máximo · {} K", zh: "最高 · {} K", es: "Máxima · {} K", de: "Maximal · {} K", fr: "Maximal · {} K", tr: "En yüksek · {} K", tw: "最高 · {} K", k),
         })
         .collect()

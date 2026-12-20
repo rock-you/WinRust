@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use winrust_common::{reg, t, tf};
+use winrust_common::{reg, t, tf, tweaks::{bg_regs, ntfs_regs, vbs_regs}};
 
 // (service, what it is for). A function, not a `const`: `t!` needs the language at run time.
 fn services() -> Vec<(&'static str, &'static str)> {
@@ -107,29 +107,6 @@ const UPD_TASKS: &[&str] = &[
 
 const WINGET_TASK: &str = r"\WinRust\Update apps";
 
-// (key, value, DWORD data, what it does). A function, not a `const`: `t!` needs the language at run time.
-fn ntfs_regs() -> Vec<(&'static str, &'static str, u32, &'static str)> {
-    vec![
-        (r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem", "NtfsDisableLastAccessUpdate", 0x8000_0001, t!("время последнего доступа не пишется при каждом чтении", "no last-access time written on every read", ja: "読み取りのたびに最終アクセス日時を書き込まない", pt: "o horário do último acesso não é gravado a cada leitura", zh: "每次读取时不写入最后访问时间", es: "no se escribe la hora del último acceso en cada lectura", de: "keine Zeitstempel des letzten Zugriffs bei jedem Lesevorgang", fr: "Aucune date de dernier accès écrite à chaque lecture", tr: "her okumada son erişim tarihi yazılmasın", tw: "每次讀取時不寫入最後存取時間")),
-        (r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem", "NtfsDisable8dot3NameCreation", 1, t!("короткие имена 8.3 не создаются для новых файлов", "no 8.3 short name created with every new file", ja: "新しいファイルごとに 8.3 形式の短い名前を作成しない", pt: "nenhum nome curto 8.3 é criado para cada novo arquivo", zh: "不为每个新文件创建 8.3 短名称", es: "no se crea un nombre corto 8.3 con cada archivo nuevo", de: "kein 8.3-Kurzname für jede neue Datei", fr: "Aucun nom court 8.3 créé pour chaque nouveau fichier", tr: "her yeni dosyada 8.3 kısa ad oluşturulmasın", tw: "新增檔案時不建立 8.3 短檔名")),
-    ]
-}
-
-fn bg_regs() -> Vec<(&'static str, &'static str, u32, &'static str)> {
-    vec![
-        (r"HKLM\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy", "LetAppsRunInBackground", 2, t!("приложения Store не работают в фоне (уведомления закрытых приложений не приходят)", "Store apps do not run in the background (closed apps send no notifications)", ja: "ストア アプリをバックグラウンドで実行しない (閉じたアプリの通知は届きません)", pt: "apps da Store não rodam em segundo plano (apps fechados não enviam notificações)", zh: "商店应用不在后台运行（已关闭的应用不会发送通知）", es: "las apps de la Store no se ejecutan en segundo plano (las apps cerradas no envían notificaciones)", de: "Store-Apps laufen nicht im Hintergrund (geschlossene Apps senden keine Benachrichtigungen)", fr: "Les applications du Store ne s’exécutent pas en arrière-plan (les applications fermées n’envoient aucune notification)", tr: "Store uygulamaları arka planda çalışmasın (kapalı uygulamalar bildirim göndermez)", tw: "Microsoft Store 應用程式不在背景執行（關閉後不傳送通知）")),
-        (r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "DODownloadMode", 0, t!("обновления не раздаются другим компьютерам через ваш интернет", "updates are not shared with other PCs over your connection", ja: "更新プログラムを回線経由で他の PC と共有しない", pt: "atualizações não são compartilhadas com outros PCs pela sua conexão", zh: "不通过你的网络向其他电脑分享更新", es: "las actualizaciones no se comparten con otros PC a través de tu conexión", de: "Updates werden nicht über Ihre Verbindung an andere PCs weitergegeben", fr: "Les mises à jour ne sont pas partagées avec d’autres PC via votre connexion", tr: "güncellemeler bağlantın üzerinden diğer bilgisayarlarla paylaşılmasın", tw: "不透過您的網路向其他電腦分享更新")),
-        (r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize", "StartupDelayInMSec", 0, t!("автозагрузка без задержки ~10 с после входа", "startup apps without the ~10 s delay after sign-in", ja: "サインイン後のスタートアップ アプリの約 10 秒の遅延をなくす", pt: "apps de inicialização sem o atraso de ~10 s após entrar", zh: "登录后启动应用不再延迟约 10 秒", es: "apps de inicio sin la espera de ~10 s tras iniciar sesión", de: "Autostart-Apps ohne die Verzögerung von ca. 10 s nach der Anmeldung", fr: "Applications au démarrage sans le délai d’environ 10 s après la connexion", tr: "oturum açılışındaki yaklaşık 10 sn gecikme olmadan başlangıç uygulamaları", tw: "登入後開機啟動應用程式不再延遲約 10 秒")),
-    ]
-}
-
-fn vbs_regs() -> Vec<(&'static str, &'static str, u32, &'static str)> {
-    vec![
-        (r"HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard", "EnableVirtualizationBasedSecurity", 0, t!("безопасность на основе виртуализации выключена", "virtualization-based security off", ja: "仮想化ベースのセキュリティをオフ", pt: "segurança baseada em virtualização desligada", zh: "关闭基于虚拟化的安全性", es: "seguridad basada en virtualización desactivada", de: "virtualisierungsbasierte Sicherheit aus", fr: "Sécurité basée sur la virtualisation désactivée", tr: "sanallaştırma tabanlı güvenlik kapalı", tw: "關閉虛擬化型安全性")),
-        (r"HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity", "Enabled", 0, t!("целостность памяти (HVCI) выключена", "memory integrity (HVCI) off", ja: "メモリ整合性 (HVCI) をオフ", pt: "integridade de memória (HVCI) desligada", zh: "关闭内存完整性 (HVCI)", es: "integridad de memoria (HVCI) desactivada", de: "Speicherintegrität (HVCI) aus", fr: "Intégrité de la mémoire (HVCI) désactivée", tr: "bellek bütünlüğü (HVCI) kapalı", tw: "關閉記憶體完整性（HVCI）")),
-    ]
-}
-
 const DEF_PROCS: &[&str] = &["cargo.exe", "rustc.exe"];
 
 const HOSTS_BEGIN: &str = "# >>> WinRust DNS block >>>";
@@ -210,7 +187,9 @@ fn run(prog: &str, args: &[&str]) -> (bool, String) {
 }
 
 fn ps(script: &str) -> (bool, String) {
-    run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", script])
+    // -ErrorAction does not cover a missing cmdlet: without this the script goes on and exits 0
+    let script = format!("$ErrorActionPreference='Stop'; {script}");
+    run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &script])
 }
 
 /// A PowerShell single-quoted string.
@@ -551,7 +530,7 @@ fn apply(g: Group) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| tf!("не удалось создать {}: {e} (запустите от администратора)", "cannot create {}: {e} (run as admin)", ja: "{} を作成できません: {e} (管理者として実行してください)", pt: "não foi possível criar {}: {e} (execute como administrador)", zh: "无法创建 {}：{e}（请以管理员身份运行）", es: "no se puede crear {}: {e} (ejecuta como administrador)", de: "{} kann nicht erstellt werden: {e} (als Administrator ausführen)", fr: "impossible de créer {} : {e} (exécutez en tant qu’administrateur)", tr: "{} oluşturulamadı: {e} (yönetici olarak aç)", dir.display()))?;
     let f = OpenOptions::new().create(true).append(true).open(&path).map_err(|e| tf!("{}: {e}", "{}: {e}", ja: "{}: {e}", pt: "{}: {e}", zh: "{}: {e}", fr: "{} : {e}", path.display()))?;
     let mut log = Log(f);
-    let failed = match g {
+    let result = (|| Ok::<u32, String>(match g {
         Group::Base => apply_services(&services(), &mut log)? + apply_regs(&regs(), &mut log)?,
         Group::Updaters => apply_updaters(&mut log)?,
         Group::Defender => apply_defender(&mut log)?,
@@ -559,12 +538,13 @@ fn apply(g: Group) -> Result<(), String> {
         Group::Dns => apply_dns(&mut log)?,
         Group::Background => apply_regs(&bg_regs(), &mut log)?,
         Group::Vbs => apply_regs(&vbs_regs(), &mut log)?,
-    };
+    }))();
     drop(log);
-    // nothing was changed (all skipped): no undo file, so the group does not show as applied
+    // nothing was changed (all skipped, or an error before the first change): no undo file, so the group does not show as applied
     if fs::metadata(&path).is_ok_and(|m| m.len() == 0) {
         let _ = fs::remove_file(&path);
     }
+    let failed = result?;
     println!("{}", tf!("\nИнформация для отмены сохранена в {}. Некоторые изменения вступят в силу после перезагрузки или выхода из учётной записи.", "\nUndo information saved to {}. Some changes need a reboot or sign-out.", ja: "\n元に戻す情報を {} に保存しました。一部の変更は再起動またはサインアウト後に有効になります。", pt: "\nInformações de desfazer salvas em {}. Algumas alterações exigem reiniciar ou sair da conta.", zh: "\n撤销信息已保存到 {}。部分更改需要重启或注销后生效。", es: "\nInformación para deshacer guardada en {}. Algunos cambios necesitan reiniciar o cerrar sesión.", de: "\nRückgängig-Informationen in {} gespeichert. Einige Änderungen erfordern einen Neustart oder eine Abmeldung.", fr: "\nInformations d’annulation enregistrées dans {}. Certaines modifications nécessitent un redémarrage ou une déconnexion.", tr: "\nGeri alma bilgisi {} konumuna kaydedildi. Bazı değişiklikler için yeniden başlatma veya oturumu kapatma gerekir.", path.display()));
     if failed > 0 { Err(tf!("не удалось применить изменения: {failed} (запустите от администратора)", "{failed} change(s) failed (run as administrator)", ja: "{failed} 件の変更に失敗しました (管理者として実行してください)", pt: "falha em {failed} alteração(ões) (execute como administrador)", zh: "{failed} 项更改失败（请以管理员身份运行）", es: "fallaron {failed} cambio(s) (ejecuta como administrador)", de: "{failed} Änderung(en) fehlgeschlagen (als Administrator ausführen)", fr: "{failed} modification(s) échouée(s) (exécutez en tant qu’administrateur)", tr: "{failed} değişiklik başarısız (yönetici olarak aç)")) } else { Ok(()) }
 }
@@ -680,6 +660,11 @@ fn restore_entry(entry: UndoEntry<'_>) -> bool {
         }
         UndoEntry::DeleteTask(name) => {
             run("schtasks.exe", &["/delete", "/tn", name, "/f"]).0 || task_is_missing(name, ps)
+        }
+        // Defender was removed from Windows: its cmdlets are gone too, only the registry can still hold the exclusion
+        UndoEntry::DefenderExclusion { kind, value } if !winrust_common::svc::exists("WinDefend") => {
+            let key = if kind == "Path" { "Paths" } else { "Processes" };
+            reg::delete_value(&format!(r"HKLM\SOFTWARE\Microsoft\Windows Defender\Exclusions\{key}"), value)
         }
         UndoEntry::DefenderExclusion { kind, value } => restore_defender_exclusion(kind, value, ps),
         UndoEntry::HostsBlock => {
@@ -838,6 +823,12 @@ mod tests {
         assert!(restore(0, false));
         assert!(restore(1, false));
         assert_eq!(present, [false, false]);
+    }
+
+    #[test]
+    fn powershell_stops_at_a_missing_cmdlet() {
+        assert!(!ps("$p=Get-NoSuchCmdletWinrust -ErrorAction Stop; $p.ExclusionPath").0);
+        assert!(ps("$p=1; $p").0);
     }
 
     #[test]

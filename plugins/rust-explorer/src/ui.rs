@@ -291,6 +291,30 @@ fn items_text(k: usize) -> String {
     }
 }
 
+/// Top of the empty area below the last details row, or `None` when rows fill the view.
+fn empty_below_top(hdr_h: i32, last_bottom: Option<i32>, client_bottom: i32) -> Option<i32> {
+    let top = last_bottom.unwrap_or(hdr_h).max(hdr_h);
+    (top < client_bottom).then_some(top)
+}
+
+/// Paints over comctl32's themed `LVP_COLUMNDETAIL` divider lines below the last row in Details view (#1031).
+pub(crate) unsafe fn clear_below_rows(list: HWND, dc: HDC, cr: RECT, count: isize) {
+    let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
+    let mut hr: RECT = std::mem::zeroed();
+    let hdr_h = if !hdr.is_null() && GetWindowRect(hdr, &mut hr) != 0 { hr.bottom - hr.top } else { 0 };
+    let last_bottom = if count > 0 {
+        let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
+        if SendMessageW(list, LVM_GETITEMRECT, (count - 1) as usize, &mut r as *mut _ as isize) != 0 { Some(r.bottom) } else { Some(cr.bottom) }
+    } else {
+        None
+    };
+    if let Some(top) = empty_below_top(hdr_h, last_bottom, cr.bottom) {
+        let b = CreateSolidBrush(listbg());
+        FillRect(dc, &rc(0, top, cr.right, cr.bottom), b);
+        DeleteObject(b);
+    }
+}
+
 /// The details rows, painted by hand (NM_CUSTOMDRAW of the list): a rounded accent pill with a marker for the selection,
 /// a soft one under the pointer, the name bright and the rest dimmed. The thumbnail view keeps the list's own drawing.
 pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
@@ -307,7 +331,9 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
     match cd.nmcd.dwDrawStage {
         CDDS_PREPAINT => (CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize,
         CDDS_POSTPAINT => {
-            if SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == 0 {
+            let n = SendMessageW(list, LVM_GETITEMCOUNT, 0, 0);
+            clear_below_rows(list, dc, cr, n);
+            if n == 0 {
                 // an empty folder says so instead of showing a blank list
                 let (f_big, f_txt) = (font(40, 400, winrust_common::style::icon_face()) as HFONT, font(14, 400, ui_face()) as HFONT);
                 SetBkMode(dc, TRANSPARENT as i32);

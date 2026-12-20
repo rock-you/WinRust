@@ -67,8 +67,21 @@ pub(crate) unsafe fn toggle_mute() {
     }
 }
 
+static HAS_WLAN: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1); // -1 unread, 0 no Wi-Fi interface, 1 at least one
+
 thread_local! {
     static WLAN: Cell<usize> = const { Cell::new(0) }; // WLAN client handle, opened once (opening it talks to wlansvc every time)
+}
+
+/// Whether a WLAN interface exists: Some when known (the radio flyout's empty state). The flyout that asks for it
+/// is upstream's, not wired into this fork yet.
+#[allow(dead_code)]
+pub(crate) fn wlan_present() -> Option<bool> {
+    match HAS_WLAN.load(Relaxed) {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
 }
 
 pub(crate) unsafe fn read_wifi() {
@@ -78,6 +91,7 @@ pub(crate) unsafe fn read_wifi() {
         let mut ver = 0u32;
         if !winrust_common::wlan_api() || WlanOpenHandle(2, null(), &mut ver, &mut h) != 0 {
             h = null_mut();
+            HAS_WLAN.store(0, Relaxed);
         }
         WLAN.set(h as usize);
     }
@@ -88,6 +102,7 @@ pub(crate) unsafe fn read_wifi() {
             WLAN.set(0);
         } else {
             let l = &*list;
+            HAS_WLAN.store(if l.dwNumberOfItems > 0 { 1 } else { 0 }, Relaxed);
             for i in 0..l.dwNumberOfItems as usize {
                 let ifc = &*l.InterfaceInfo.as_ptr().add(i);
                 let (mut size, mut data) = (0u32, null_mut());

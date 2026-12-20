@@ -526,7 +526,7 @@ unsafe extern "system" fn pin_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     if let Some(hb) = p.hbmp {
                         let mem = CreateCompatibleDC(wdc);
                         let old = SelectObject(mem, hb as _);
-                        SetStretchBltMode(wdc, HALFTONE as i32);
+                        SetStretchBltMode(wdc, HALFTONE);
                         StretchBlt(wdc, 0, 0, cw, ch, mem, 0, 0, p.buf.w.max(1), p.buf.h.max(1), SRCCOPY);
                         SelectObject(mem, old);
                         DeleteDC(mem);
@@ -557,7 +557,7 @@ unsafe extern "system" fn pin_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     }
                 }
             });
-            EndPaint(hw, &mut ps);
+            EndPaint(hw, &ps);
             0
         }
         WM_TIMER if wp == 1 => {

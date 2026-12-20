@@ -31,7 +31,18 @@ fn shell_pid() -> Option<u32> {
 }
 
 pub fn explorer_shell() -> bool {
-    shell_pid().is_some_and(|p| proc::list().iter().any(|(i, n)| *i == p && n.eq_ignore_ascii_case("explorer.exe")))
+    shell_is("explorer.exe")
+}
+
+fn shell_is(exe: &str) -> bool {
+    shell_pid().is_some_and(|p| proc::list().iter().any(|(i, n)| *i == p && n.eq_ignore_ascii_case(exe)))
+}
+
+/// A shell that can show Settings: Explorer, or ShellAppRuntime (since the Windows update of December 2026 it hosts the
+/// immersive shell without Explorer; rs-shell starts it once Explorer is gone, #242). With it, Settings opens straight away:
+/// lending the shell to Explorer only took our desktop away until Settings was closed.
+fn settings_shell() -> bool {
+    explorer_shell() || shell_is("ShellAppRuntime.exe")
 }
 
 /// The shell's own taskbar comes last (the topbar has a Shell_TrayWnd of its own, so only one that belongs to the shell process counts).
@@ -190,18 +201,43 @@ fn explorer_is_configured_shell() -> bool {
     shell.is_none_or(|s| s.trim().is_empty() || s.to_ascii_lowercase().trim_matches('"').ends_with("explorer.exe"))
 }
 
+/// Explorer is the shell and its own taskbar is up.
+pub fn explorer_ready() -> bool {
+    explorer_shell() && explorer_tray()
+}
+
+/// Windows starts Explorer as the shell: at sign-in, and again at once when it crashes or is killed (Winlogon restarts it),
+/// unless rs-shell replaces it (ReplaceExplorer) or another shell is configured.
+pub fn explorer_comes() -> bool {
+    (crate::reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") != Some(1) || crate::reg::get_dword(r"HKCU\Software\rs-shell", "NativeDesktop") == Some(1))
+        && explorer_is_configured_shell()
+}
+
+/// Pure gate for [`wait_for_explorer`]: matches `rs-shell`'s `DesktopPolicy` where `NativeDesktop = 1`
+/// overrides `ReplaceExplorer = 1` and keeps Windows Explorer alive as the real desktop shell.
+fn should_wait_for_explorer(explorer_up: bool, replace_explorer: bool, native_desktop: bool, explorer_configured: bool) -> bool {
+    !explorer_up && (!replace_explorer || native_desktop) && explorer_configured
+}
+
 /// At sign-in Explorer and WinRust start together, and Explorer becomes the shell only if no other desktop (Progman) or
 /// taskbar (Shell_TrayWnd) is there yet: with the bar or the rust-explorer desktop up first, the session had no shell
-/// Explorer at all, and so no Settings (Win+I did nothing or left the desktop black). While Explorer is meant to stay the
-/// shell (ReplaceExplorer off), our windows wait for it. Returns at once in every other case, gives up when no explorer.exe
-/// has appeared within 10 s (it is not coming) and after `max` in any case. True when Explorer is the shell.
+/// Explorer at all, and so no Settings or Game Bar (COM activation fails with 0x80040900). While Explorer is meant to stay
+/// the shell (`ReplaceExplorer` off, or `NativeDesktop = 1` overriding replacement), our windows wait for it. Returns at
+/// once in every other case, gives up when no explorer.exe has appeared within 10 s (it is not coming) and after `max` in
+/// any case. True when Explorer is the shell.
 pub fn wait_for_explorer(max: Duration) -> bool {
     let up = || explorer_shell() && explorer_tray();
-    if up() || crate::reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") == Some(1) || !explorer_is_configured_shell() {
-        return up();
+    let already_up = up();
+    if already_up {
+        return true;
+    }
+    let replace = crate::reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") == Some(1);
+    let native = crate::reg::get_dword(r"HKCU\Software\rs-shell", "NativeDesktop") == Some(1);
+    if !should_wait_for_explorer(already_up, replace, native, explorer_is_configured_shell()) {
+        return false;
     }
     let t = std::time::Instant::now();
-    while !up() {
+    while !explorer_ready() {
         let e = t.elapsed();
         if e >= max || (e >= Duration::from_secs(10) && proc::pids("explorer.exe").is_empty()) {
             return false;
@@ -234,7 +270,7 @@ fn run(uri: &str) {
     kill_stale();
     let mut started = false;
     let mut lent = std::ptr::null_mut();
-    if !explorer_shell() {
+    if !settings_shell() {
         lent = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, w(LENT).as_ptr()) };
         // our desktop is a window of class Progman too: with it up Explorer thinks a shell exists and starts as a plain folder host
         proc::pids("rust-explorer.exe").into_iter().filter(|&p| has_desktop(p)).for_each(proc::kill);
@@ -251,7 +287,7 @@ fn run(uri: &str) {
     }
     // through explorer.exe: the page opens with the user's normal token even when this process is elevated
     // Explorer that never became the shell would take the address for a folder and show a file window (#328)
-    for _ in 0..if explorer_shell() { 2 } else { 0 } {
+    for _ in 0..if settings_shell() { 2 } else { 0 } {
         let _ = Command::new(r"C:\Windows\explorer.exe").arg(uri).status();
         wait(80, || !proc::pids(SETTINGS).is_empty());
         // a cold start takes several seconds to make its window: raise it once it is there, not at a fixed moment
@@ -286,9 +322,12 @@ fn run(uri: &str) {
         }
         kill_stale();
         proc::kill_shell_explorers();
-        let rx = crate::program_files().join(r"rust-explorer\rust-explorer.exe");
+        let rx = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join(r"rust-explorer\rust-explorer.exe");
         if rx.is_file() && !proc::pids("rust-explorer.exe").into_iter().any(has_desktop) {
-            let _ = Command::new(rx).arg("--desktop").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+            // with the user's normal token: the bar runs elevated and calls this from its own process, and an elevated desktop
+            // shuts out wallpaper apps (Wallpaper Engine, Lively): Windows refuses their 0x052C request for the window behind
+            // the icons, sent from a normal process to an elevated one (UIPI, #840)
+            let _ = crate::launch::executable_args(&rx, &["--desktop"]);
         }
     }
     if !lent.is_null() {
@@ -296,19 +335,27 @@ fn run(uri: &str) {
     }
 }
 
-/// The rust-settings page that stands for an exact `ms-settings:` address (a bare `ms-settings:` is Win+I: the first page).
+#[derive(Debug, PartialEq, Eq)]
+enum Own {
+    Home,
+    Page(&'static str),
+}
+
+/// The rust-settings target for an exact `ms-settings:` address (a bare `ms-settings:` is Win+I: the home grid).
 /// Only these: any other address keeps going to Windows' own Settings.
-fn own_page(uri: &str) -> Option<&'static str> {
+fn own_page(uri: &str) -> Option<Own> {
     match uri.trim().to_ascii_lowercase().as_str() {
-        "ms-settings:" | "ms-settings:display" | "ms-settings:nightlight" => Some("display"),
-        "ms-settings:sound" => Some("sound"),
-        "ms-settings:personalization" | "ms-settings:colors" | "ms-settings:personalization-colors" | "ms-settings:themes" => Some("personalization"),
-        "ms-settings:powersleep" | "ms-settings:storagesense" | "ms-settings:batterysaver" => Some("power"),
-        "ms-settings:network-status" | "ms-settings:network-wifi" | "ms-settings:network-wifisettings" | "ms-settings:network-vpn" | "ms-settings:network-proxy" | "ms-settings:network-mobilehotspot" => Some("network"),
-        "ms-settings:bluetooth" | "ms-settings:network-airplanemode" => Some("bluetooth"),
-        "ms-settings:appsfeatures" => Some("apps"),
-        "ms-settings:windowsupdate" => Some("update"),
-        "ms-settings:about" => Some("about"),
+        "ms-settings:" => Some(Own::Home),
+        "ms-settings:display" | "ms-settings:nightlight" => Some(Own::Page("display")),
+        "ms-settings:sound" => Some(Own::Page("sound")),
+        "ms-settings:personalization" | "ms-settings:colors" | "ms-settings:personalization-colors" | "ms-settings:themes" => Some(Own::Page("personalization")),
+        "ms-settings:powersleep" | "ms-settings:storagesense" | "ms-settings:batterysaver" => Some(Own::Page("power")),
+        "ms-settings:network-status" | "ms-settings:network-wifi" | "ms-settings:network-wifisettings" | "ms-settings:network-vpn" | "ms-settings:network-proxy" | "ms-settings:network-mobilehotspot" => Some(Own::Page("network")),
+        "ms-settings:bluetooth" | "ms-settings:network-airplanemode" => Some(Own::Page("bluetooth")),
+        "ms-settings:appsfeatures" => Some(Own::Page("apps")),
+        "ms-settings:windowsupdate" => Some(Own::Page("update")),
+        "ms-settings:about" => Some(Own::Page("about")),
+        "ms-settings:shortcuts" | "ms-settings:keyboardshortcuts" => Some(Own::Page("shortcuts")),
         _ => None,
     }
 }
@@ -316,23 +363,27 @@ fn own_page(uri: &str) -> Option<&'static str> {
 /// rust-settings.exe where the installer puts it: Program Files is writable by administrators only (a user-writable
 /// folder would let any program swap the exe that Win+I starts).
 fn own_exe() -> Option<std::path::PathBuf> {
-    let exe = crate::program_files().join("rust-settings").join("rust-settings.exe");
+    let exe = std::path::PathBuf::from(std::env::var_os("ProgramFiles")?).join("rust-settings").join("rust-settings.exe");
     exe.is_file().then_some(exe)
 }
 
 /// A second call while the first still waits is harmless.
 pub fn open(uri: &str) {
-    if let (Some(page), Some(exe)) = (own_page(uri), own_exe())
-        && Command::new(exe).arg(page).stdin(Stdio::null()).creation_flags(0x0800_0000).spawn().is_ok()
-    {
-        return;
+    if let (Some(target), Some(exe)) = (own_page(uri), own_exe()) {
+        let mut cmd = Command::new(exe);
+        if let Own::Page(page) = target {
+            cmd.arg(page);
+        }
+        if cmd.stdin(Stdio::null()).creation_flags(0x0800_0000).spawn().is_ok() {
+            return;
+        }
     }
     // run() ends the desktop, so the desktop cannot run it itself: it died half way, with a black screen left (#412)
-    if has_desktop(std::process::id())
-        && let Ok(me) = std::env::current_exe()
-    {
-        let _ = Command::new(me).args(["--settings", uri]).stdin(Stdio::null()).spawn();
-        return;
+    if has_desktop(std::process::id()) {
+        if let Ok(me) = std::env::current_exe() {
+            let _ = Command::new(me).args(["--settings", uri]).stdin(Stdio::null()).spawn();
+            return;
+        }
     }
     let uri = uri.to_string();
     std::thread::spawn(move || run(&uri)); // shortcut: dies with the host process, which is long-lived (reshell, topbar)
@@ -345,7 +396,24 @@ pub fn open_and_wait(uri: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::own_page;
+    use super::{Own, own_page, should_wait_for_explorer};
+
+    #[test]
+    fn wait_for_explorer_honors_native_desktop_override() {
+        // Explorer is already up -> never wait.
+        assert!(!should_wait_for_explorer(true, false, false, true));
+        assert!(!should_wait_for_explorer(true, true, true, true));
+        // Explorer is not the configured Winlogon shell -> never wait.
+        assert!(!should_wait_for_explorer(false, false, false, false));
+        assert!(!should_wait_for_explorer(false, true, true, false));
+        // Explorer stays the shell (ReplaceExplorer off) -> wait.
+        assert!(should_wait_for_explorer(false, false, false, true));
+        assert!(should_wait_for_explorer(false, false, true, true));
+        // Explorer is being replaced (ReplaceExplorer on, NativeDesktop off) -> do not wait.
+        assert!(!should_wait_for_explorer(false, true, false, true));
+        // NativeDesktop = 1 overrides ReplaceExplorer = 1 -> must wait so topbar/rs-shell do not race Explorer.
+        assert!(should_wait_for_explorer(false, true, true, true));
+    }
 
     #[test]
     fn lent_marker_lives_as_long_as_its_handle() {
@@ -359,16 +427,19 @@ mod tests {
 
     #[test]
     fn only_exact_addresses_go_to_rust_settings() {
-        assert_eq!(own_page("ms-settings:"), Some("display"));
-        assert_eq!(own_page("MS-Settings:Sound"), Some("sound"));
-        assert_eq!(own_page("ms-settings:themes"), Some("personalization"));
-        assert_eq!(own_page("ms-settings:powersleep"), Some("power"));
-        assert_eq!(own_page("ms-settings:network-status"), Some("network"));
+        assert_eq!(own_page("ms-settings:"), Some(Own::Home));
+        assert_eq!(own_page("  MS-Settings: "), Some(Own::Home));
+        assert_eq!(own_page("ms-settings:display"), Some(Own::Page("display")));
+        assert_eq!(own_page("MS-Settings:Sound"), Some(Own::Page("sound")));
+        assert_eq!(own_page("ms-settings:themes"), Some(Own::Page("personalization")));
+        assert_eq!(own_page("ms-settings:powersleep"), Some(Own::Page("power")));
+        assert_eq!(own_page("ms-settings:network-status"), Some(Own::Page("network")));
         assert_eq!(own_page("ms-settings:personalization-background"), None);
-        assert_eq!(own_page("ms-settings:network-wifi"), Some("network"));
-        assert_eq!(own_page("ms-settings:bluetooth"), Some("bluetooth"));
-        assert_eq!(own_page("ms-settings:network-mobilehotspot"), Some("network"));
-        assert_eq!(own_page("ms-settings:windowsupdate"), Some("update"));
+        assert_eq!(own_page("ms-settings:network-wifi"), Some(Own::Page("network")));
+        assert_eq!(own_page("ms-settings:bluetooth"), Some(Own::Page("bluetooth")));
+        assert_eq!(own_page("ms-settings:network-mobilehotspot"), Some(Own::Page("network")));
+        assert_eq!(own_page("ms-settings:windowsupdate"), Some(Own::Page("update")));
+        assert_eq!(own_page("ms-settings:shortcuts"), Some(Own::Page("shortcuts")));
         assert_eq!(own_page("ms-settings:easeofaccess"), None);
         assert_eq!(own_page("ms-settings:sound; calc"), None);
     }

@@ -18,17 +18,26 @@ pub(super) fn vert() -> bool {
     matches!(i18n::style::side(), i18n::style::Side::Left | i18n::style::Side::Right)
 }
 
-/// Whether the bottom-edge bar uses the floating layout (always for Dock; otherwise only when autohide and the option are on).
+/// Whether the bottom-edge bar uses the floating layout (always for Dock and the macOS style; otherwise only when autohide and the option are on).
 pub(super) fn floats(s: Style, side: i18n::style::Side, autohide: bool, enabled: bool) -> bool {
-    side == i18n::style::Side::Bottom && (s == Style::Dock || (autohide && enabled))
+    side == i18n::style::Side::Bottom && (matches!(s, Style::Dock | Style::Mac) || (autohide && enabled))
 }
 
 pub(super) fn floating_bar() -> bool {
-    style() != Style::Dock && floats(style(), i18n::style::side(), i18n::style::autohide(), i18n::style::floating())
+    !matches!(style(), Style::Dock | Style::Mac) && floats(style(), i18n::style::side(), i18n::style::autohide(), i18n::style::floating())
 }
 
+/// The floating dock (a pill in the middle of the bottom edge); the macOS style is a dock too.
 pub(super) fn dock() -> bool {
     floats(style(), i18n::style::side(), i18n::style::autohide(), i18n::style::floating())
+}
+/// The macOS style.
+pub(super) fn mac() -> bool {
+    style() == Style::Mac
+}
+/// The macOS dock: a glass shelf as wide as its icons, magnifying under the pointer.
+pub(super) fn mac_dock() -> bool {
+    mac() && dock()
 }
 
 /// Screen x of a side bar's current left edge, slid away by the show/hide animation.
@@ -53,13 +62,16 @@ pub(super) unsafe fn axis_len() -> i32 {
 
 /// Gap under the floating dock.
 pub(super) fn dock_gap() -> i32 {
-    if dock() { sc(8) } else { 0 }
+    if mac_dock() { sc(4) } else if dock() { sc(8) } else { 0 }
 }
 
 /// Screen x and width of the bar: the whole screen, the dock, or a centered bar sized to its contents.
 pub(super) unsafe fn bar_x_w() -> (i32, i32) {
     let cx = GetSystemMetrics(SM_CXSCREEN);
-    if dock() {
+    if mac_dock() {
+        let w = mac::width();
+        ((cx - w) / 2, w)
+    } else if dock() {
         let default_w = (cx * 3 / 5).max(sc(720));
         let w = fit::dock_width(cx, default_w, fit_content_w(), sc(720), sc(240));
         (fit::centered_x(cx, w), w)
@@ -95,7 +107,7 @@ pub(super) unsafe fn fit_content_w() -> Option<i32> {
     // the icon size setting moves that number, and reserving the fixed slot left the row wider than the bar — the
     // last buttons ran under the tray chevron and the widget pills (#540). This applies to compact buttons even when
     // labels are enabled; labeled buttons are accounted for separately by `labeled_n` and `label_max` below.
-    let compact_w = fit::compact_width(icon_px(), sc(8));
+    let compact_w = fit::compact_width(icon_px(), icon_air());
     let left = sc(GEAR_X.0)
         + if start_left { compact_w + gap } else { 0 }
         + if opt(Opt::NoGear) == 0 { sc(GEAR_X.1 + 6) } else { 0 };
@@ -120,46 +132,70 @@ pub(super) unsafe fn pop_room() -> i32 {
     if vert() { sh - sc(16) } else if at_top() { sh - bar_h() - sc(16) } else { bar_top() - sc(16) }
 }
 
+pub(super) fn display_scale() -> f32 {
+    let s = SCALE.get();
+    if (s - 1.0).abs() > 0.001 {
+        s
+    } else {
+        f32::from_bits(SCALE_BITS.load(Relaxed))
+    }
+}
+
 pub(super) fn sc(v: i32) -> i32 {
-    (v as f32 * SCALE.get()) as i32
+    (v as f32 * display_scale()) as i32
 }
 
 /// Taskbar symbols use the chosen size; slots and hit targets stay unchanged.
 pub(super) fn icon_sc(v: i32) -> i32 {
+    if mac_dock() {
+        return ((v as f32 * mac::side().1 * display_scale()).round() as i32).max(1); // the Oxid dock: by its height
+    }
     sc((v as f32 * i18n::style::icon_size() as f32 / 100.0).round() as i32).max(1)
 }
 
 pub(super) fn bar_h() -> i32 {
+    if mac_dock() {
+        return mac::bar_height();
+    }
     let d = [-6, 0, 8][i18n::style::bar_size() as usize % 3]; // small / normal / large
     if vert() { sc(60 + d) } else { sc(BAR_H + d) }
 }
 
 pub(super) fn lang_slot() -> i32 {
+    // topbar-no-lang.txt = 1: no label, and no slot for it either (paint() and the hit test then skip it).
+    if opt(Opt::NoLang) != 0 {
+        return 0;
+    }
     // A single CJK layout indicator needs less room than a three-letter tag.
-    if !vert() && LANG_LABEL.with_borrow(|s| s.chars().count() == 1) { 28 } else { SYS_LANG }
+    if !vert() && !has_icon() && LANG_LABEL.with_borrow(|s| s.chars().count() == 1) { 28 } else { SYS_LANG }
 }
 
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
 /// volume icon and the clock (and a click on empty space opened the battery panel).
 pub(super) fn sys_w() -> i32 {
+    if mac_dock() {
+        return unsafe { mac::status().0.w }; // the Oxid dock lays the group out by its symbols' ink
+    }
     sc(lang_slot() + SYS_WIFI + SYS_VOL + SYS_END + if BAT.get().0 >= 0 { SYS_BAT } else { 0 })
 }
 
 /// Width and height of `s` in the font `f` of `dc`.
 pub(super) unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
     SelectObject(dc, f);
-    let w = wide(s);
-    let mut sz: SIZE = zeroed();
-    GetTextExtentPoint32W(dc, w.as_ptr(), w.len() as i32 - 1, &mut sz);
-    (sz.cx, sz.cy)
+    winrust_common::dwrite::measure_text(dc, s, 0, DT_SINGLELINE | DT_NOPREFIX)
 }
 
 /// The clock cell: the wider of the time and the date in the bar's own fonts (the ones it paints them with), with the
 /// same air on both sides, so a narrow clock ("9:05") and a wide date sit the same in it.
 pub(super) fn clock_w() -> i32 {
     unsafe {
-        let [_, f_small, _, f_bold] = bar_fonts();
+        let [f_txt, f_small, _, f_bold] = bar_fonts();
         let dc = CreateCompatibleDC(null_mut());
+        if mac_dock() {
+            let w = text_size(dc, f_txt, &mac::clock_line()).0 + 2 * sc(10);
+            DeleteDC(dc);
+            return w;
+        }
         let (tm, dt) = clock_texts();
         let w = clock_cell_w(text_size(dc, f_bold, &tm).0, text_size(dc, f_small, &dt).0);
         DeleteDC(dc);

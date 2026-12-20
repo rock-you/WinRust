@@ -1288,8 +1288,9 @@ impl ProductivityApp {
         section_caption(ui, t, t!("Привязка горячих клавиш", "Global Shortcut Bindings", zh: "全局功能快捷键映射"));
         card(ui, t, |ui| {
             let hk = &mut self.cfg.hotkeys;
-            let mut rows: [(&str, &str, &str, &mut String); 10] = [
+            let mut rows: [(&str, &str, &str, &mut String); 11] = [
                 ("clipboard_open", t!("Открыть буфер обмена", "Open Clipboard History", zh: "打开剪贴板历史"), t!("Показывает окно поиска и истории", "Opens searchable clipboard history popup", zh: "唤出支持搜索与色卡的剪贴板历史窗口"), &mut hk.clipboard_open),
+                ("open_terminal", t!("Открыть терминал", "Open Terminal", zh: "打开终端"), t!("Запускает Windows Terminal или консоль в папке", "Launches Windows Terminal or the console", zh: "唤出 Windows Terminal 或控制台终端"), &mut hk.open_terminal),
                 ("capture_region", t!("Снимок области", "Capture Region", zh: "区域截图"), t!("Выбор окна или области на экране", "Interactive screen capture and annotations", zh: "开始框选区域并支持矢量标注"), &mut hk.capture_region),
                 ("capture_repeat", t!("Повторить область снимка", "Repeat Last Capture", zh: "重复上次区域截图"), t!("Сразу снимает последнюю сохранённую область", "Captures previous coordinates immediately", zh: "按上一次截取的屏幕坐标快速截屏"), &mut hk.capture_repeat),
                 ("pin_clipboard", t!("Закрепить буфер (F3)", "Pin Clipboard on Screen", zh: "剪贴板贴图 (F3)"), t!("Превращает текст/картинку из буфера в окно поверх всех", "Floats current clipboard image or text on top", zh: "将当前剪贴板中的图片或文本置顶悬浮显示"), &mut hk.pin_clipboard),

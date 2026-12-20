@@ -124,7 +124,7 @@ mod tests {
     #[test]
     fn an_unknown_filter_answers_with_the_known_names() {
         let mut out = Vec::new();
-        let say = |s: &str| out.push(s.to_string());
+        let mut say = |s: &str| out.push(s.to_string());
         let code = run(&["nope"], &mut say);
         assert_eq!(code, 2, "an unknown name is a usage error, not a pass");
         assert!(out.iter().any(|l| l.contains("known names:")), "the known names are listed: {out:?}");

@@ -23,6 +23,11 @@ pub(super) unsafe fn app_window() -> HWND {
 
 /// Repaints (GDI+, the costly part) only when something shown changed; `tick`: every 10th tick anyway as a safety net.
 pub(super) unsafe fn repaint_if_changed(hwnd: HWND, tick: bool) {
+    if tick && mac_dock() {
+        mac::tick(hwnd);
+    } else if tick {
+        mac::corner_hide();
+    }
     let (last, quiet) = SIG.get();
     let s = view_sig();
     if s != last || (tick && quiet >= 10) {
@@ -34,13 +39,37 @@ pub(super) unsafe fn repaint_if_changed(hwnd: HWND, tick: bool) {
     }
 }
 
+/// Centers Windows' `OpenWith.exe` dialog once when it opens (it can spawn off-screen without Explorer as the shell).
+/// If the user later drags the dialog, it stays where they put it until closed and reopened.
+unsafe fn center_open_with_once(ev: u32, w: HWND) {
+    use std::sync::atomic::AtomicUsize;
+    static LAST_HWND: AtomicUsize = AtomicUsize::new(0);
+    let key = w as usize;
+    if ev == 0x8001 {
+        if LAST_HWND.load(Relaxed) == key {
+            LAST_HWND.store(0, Relaxed);
+        }
+        return;
+    }
+    if !matches!(ev, 0x0003 | 0x8002 | 0x8018) || LAST_HWND.load(Relaxed) == key || GetAncestor(w, GA_PARENT) != GetDesktopWindow() {
+        return;
+    }
+    let mut pid = 0;
+    GetWindowThreadProcessId(w, &mut pid);
+    if pid != 0 && i18n::proc::exe_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("openwith.exe")) && i18n::place::reposition_dialog(w as _, true) {
+        LAST_HWND.store(key, Relaxed);
+    }
+}
+
 /// Window events (WINEVENT_OUTOFCONTEXT: delivered on the bar's thread inside GetMessageW). Instead of enumerating every
 /// window twice a second, the bar looks again ~30 ms after something that can change a button happened.
 pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK, ev: u32, w: HWND, id: i32, child: i32, _: u32, _: u32) {
     if id != 0 || child != 0 || w.is_null() {
         return; // only whole windows (not carets, cursors, parts of controls)
     }
+    center_open_with_once(ev, w);
     if ev == 0x8001 || (ev == 0x8003 && IsWindowVisible(w) == 0) {
+        if ev == 0x8001 { dnd::note_window(w, false); }
         sw_remove_window(w); // EVENT_OBJECT_DESTROY / HIDE (including apps that close to the tray)
     }
     let bar = BAR.load(Relaxed) as HWND;
@@ -53,9 +82,15 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
         0x0003 => {
             let mut pid = 0;
             GetWindowThreadProcessId(w, &mut pid);
-            if w == GetForegroundWindow() { tray_foreground_changed(w, pid); }
+            if w == GetForegroundWindow() {
+                tray_foreground_changed(w, pid);
+                update_remote_fg(w);
+                touchpad::foreground(w); // Explorer's own switcher during a three-finger swipe that opened ours
+            }
             if pid == windows_sys::Win32::System::Threading::GetCurrentProcessId() { return; }
+            dnd::note_window(w, true);
             island::wake(); // back on top of the newly active app at once
+            shelf::update(); // the dot under the app in front
             fs_update(bar); // EVENT_SYSTEM_FOREGROUND: the active button and fullscreen may change
             true
         }
@@ -73,7 +108,7 @@ pub(super) unsafe fn view_sig() -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     BTNS.with_borrow(|b| b.iter().for_each(|b| (b.pin, b.icon as usize, &b.title, b.wins.iter().map(|&w| (w as usize, IsIconic(w))).collect::<Vec<_>>()).hash(&mut h)));
-    (uncombine(), GetForegroundWindow() as usize, BAT.get(), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts()).hash(&mut h);
+    (uncombine(), GetForegroundWindow() as usize, BAT.get(), CHARGING.load(Relaxed), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts(), i18n::style::glass_cfg(), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
     PINS.with_borrow(|pins| pins.iter().for_each(|p| (p.icon as usize, p.file_manager).hash(&mut h)));
     TAPPS.with_borrow(|t| t.iter().for_each(|x| (x.hwnd as usize, x.uid, x.icon as usize, x.hidden, &x.tip).hash(&mut h)));
     h.finish()

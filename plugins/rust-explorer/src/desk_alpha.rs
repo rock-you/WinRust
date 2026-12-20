@@ -52,7 +52,7 @@ struct CachedLabel { gp: *mut GpBitmap, w: i32, h: i32, text_h: i32, pad: i32, _
 impl Drop for CachedLabel { fn drop(&mut self) { if !self.gp.is_null() { unsafe { GdipDisposeImage(self.gp as *mut GpImage); } } } }
 
 #[derive(Clone)]
-struct ItemLayout { idx: usize, name: String, sys_idx: i32, cx: i32, iy: i32, lbl_top: i32, max_lbl_w: i32, tile: RECT, sel: bool, drop_lit: bool }
+struct ItemLayout { idx: usize, name: String, sys_idx: i32, cx: i32, iy: i32, lbl_top: i32, max_lbl_w: i32, tile: RECT, sel: bool, drop_lit: bool, clip: u8 }
 
 #[derive(Default)]
 struct DeskState {
@@ -73,6 +73,8 @@ thread_local! {
     static ATTACHED: Cell<bool> = const { Cell::new(false) };
     static LIVE_MODE: Cell<bool> = const { Cell::new(false) };
     static RENDERING: Cell<bool> = const { Cell::new(false) };
+    static RERENDER: Cell<bool> = const { Cell::new(false) };
+    static SURFACE_DIRTY: Cell<bool> = const { Cell::new(false) };
     static SUPPRESS_POST: Cell<bool> = const { Cell::new(false) };
     static STATE: RefCell<DeskState> = RefCell::new(DeskState { hot: -1, ..Default::default() });
     static SURFACE: RefCell<Surface> = RefCell::new(Surface::default());
@@ -129,17 +131,18 @@ pub fn blur_alpha_5x5(src: &[u8], w: usize, h: usize) -> Vec<u8> {
     cur
 }
 
-/// Composites crisp white glyph alpha over a shifted Gaussian black shadow into premultiplied PARGB.
-pub fn composite_white_over_shadow(text_alpha: &[u8], w: usize, h: usize, shadow_dy: usize) -> Vec<u32> {
+/// Composites crisp white glyph alpha over a soft black drop shadow into premultiplied PARGB: the glyphs blurred and moved
+/// `dx`, `dy` pixels down and right, like Explorer's desktop labels. (Growing the glyphs before blurring gave a thick dark
+/// outline that read as a heavy smudge.)
+pub fn composite_white_over_shadow(text_alpha: &[u8], w: usize, h: usize, dx: usize, dy: usize) -> Vec<u32> {
     let blur = blur_alpha_5x5(text_alpha, w, h);
     let mut out = vec![0u32; w * h];
     for y in 0..h {
         let row = y * w;
-        let srow = if y >= shadow_dy { (y - shadow_dy) * w } else { usize::MAX };
         for x in 0..w {
             let ta = text_alpha[row + x] as u32;
-            let ba = if srow != usize::MAX { blur[srow + x] as u32 } else { 0 };
-            let sa = ((ba * 295) >> 8).min(225);
+            let ba = if y >= dy && x >= dx { blur[(y - dy) * w + x - dx] as u32 } else { 0 };
+            let sa = ((ba * 563) >> 8).min(200); // about 2.2x: a blurred thin stroke would otherwise fade to almost nothing
             let out_a = ta + ((sa * (255 - ta) + 127) / 255);
             out[row + x] = (out_a << 24) | (ta << 16) | (ta << 8) | ta;
         }
@@ -187,7 +190,8 @@ unsafe fn open_gp_font(font_px: f32) -> Option<(*mut GpFontFamily, *mut GpFont)>
 }
 
 unsafe fn build_cached_label(key: &LabelKey) -> Option<CachedLabel> {
-    let (font_px, max_w, pad) = (key.px10 as f32 / 10.0, key.max_w.max(24), 4i32);
+    let font_px = key.px10 as f32 / 10.0;
+    let (max_w, pad) = (key.max_w.max(24), 5i32); // the blur reaches 4 px, the shadow sits 1 px down and right
     let line_h = (font_px * 1.38).ceil() as i32;
     let max_h = (line_h * key.lines as i32).max(line_h);
     let (fam, font) = open_gp_font(font_px)?;
@@ -235,7 +239,7 @@ unsafe fn build_cached_label(key: &LabelKey) -> Option<CachedLabel> {
     GdipDeleteStringFormat(fmt); GdipDeleteFont(font); GdipDeleteFontFamily(fam);
 
     let alpha_mask: Vec<u8> = mask_argb.iter().map(|&p| (p >> 24) as u8).collect();
-    let mut final_px = composite_white_over_shadow(&alpha_mask, bw as usize, bh as usize, 1).into_boxed_slice();
+    let mut final_px = composite_white_over_shadow(&alpha_mask, bw as usize, bh as usize, 1, 1).into_boxed_slice();
     let mut gp: *mut GpBitmap = ptr::null_mut();
     if GdipCreateBitmapFromScan0(bw, bh, bw * 4, PX_PARGB, final_px.as_mut_ptr() as *mut u8, &mut gp) != 0 || gp.is_null() { return None; }
     Some(CachedLabel { gp, w: bw, h: bh, text_h: measured_h, pad, _buf: final_px })
@@ -291,12 +295,21 @@ fn rects_eq(a: &[RECT], b: &[RECT]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.left == y.left && x.top == y.top && x.right == y.right && x.bottom == y.bottom)
 }
 
+fn mark_surface_dirty() {
+    SURFACE_DIRTY.set(true);
+    SURFACE.with(|s| if let Ok(mut s) = s.try_borrow_mut() { s.ready = false; });
+}
+
+fn surface_is_ready() -> bool {
+    !SURFACE_DIRTY.get() && SURFACE.with(|s| s.try_borrow().is_ok_and(|s| s.ready))
+}
+
 pub unsafe fn set_live(h: HWND, list: HWND, active: bool, cutouts: Vec<RECT>) {
     let was = LIVE_MODE.get();
     let changed = STATE.with_borrow_mut(|s| { let ch = was != active || !rects_eq(&s.cutouts, &cutouts); s.cutouts = cutouts; s.pending = false; ch });
     LIVE_MODE.set(active);
     if !changed { return; }
-    SURFACE.with_borrow_mut(|s| s.ready = false);
+    mark_surface_dirty();
     let ex = GetWindowLongPtrW(list, GWL_EXSTYLE);
     if active {
         if !was {
@@ -311,7 +324,7 @@ pub unsafe fn set_live(h: HWND, list: HWND, active: bool, cutouts: Vec<RECT>) {
     }
 }
 
-pub unsafe fn invalidate_wallpaper(list: HWND) { SURFACE.with_borrow_mut(|s| s.ready = false); request_render(list); }
+pub unsafe fn invalidate_wallpaper(list: HWND) { mark_surface_dirty(); request_render(list); }
 
 pub unsafe fn request_render(list: HWND) {
     if list.is_null() || !ATTACHED.get() || SUPPRESS_POST.get() { return; }
@@ -329,7 +342,29 @@ pub unsafe fn set_drag_ghost(list: HWND, ghost: Option<(i32, i32, i32)>) {
     if !rect_empty(dirty) { render_core(list, Some(dirty), None); }
 }
 
-pub unsafe fn attach(list: HWND) { ATTACHED.set(true); SetWindowSubclass(list, Some(desk_list_sub), 2, 0); }
+pub unsafe fn attach(list: HWND) {
+    ATTACHED.set(true);
+    SetWindowSubclass(list, Some(desk_list_sub), 2, 0);
+    let st = GetWindowLongPtrW(list, GWL_STYLE);
+    if (st & (WS_HSCROLL | WS_VSCROLL) as isize) != 0 {
+        SetWindowLongPtrW(list, GWL_STYLE, st & !(WS_HSCROLL | WS_VSCROLL) as isize);
+    }
+}
+
+/// Returns the surface size for `list`. In layered live-wallpaper mode `UpdateLayeredWindow` resizes the window rect
+/// to `psize`, so we must use `GetWindowRect` rather than `GetClientRect` (otherwise any non-client inset such as
+/// scrollbars creates a `UpdateLayeredWindow -> WM_SIZE -> shrink` loop that collapses the desktop to a tiny speck).
+unsafe fn surface_extent(list: HWND, live: bool) -> (i32, i32) {
+    if live {
+        let mut wr: RECT = std::mem::zeroed();
+        if GetWindowRect(list, &mut wr) == 0 { return (0, 0); }
+        (wr.right - wr.left, wr.bottom - wr.top)
+    } else {
+        let mut cr: RECT = std::mem::zeroed();
+        if GetClientRect(list, &mut cr) == 0 { return (0, 0); }
+        (cr.right, cr.bottom)
+    }
+}
 
 // ---------- Dirty-Rect Compositor ----------
 
@@ -337,12 +372,40 @@ struct RenderGuard;
 impl Drop for RenderGuard { fn drop(&mut self) { RENDERING.set(false); } }
 
 unsafe fn refresh_layout(list: HWND, cw: i32, ch: i32) {
-    let rows_snap: Vec<(String, i32)> = ST.with(|c| {
-        let Ok(mut st) = c.try_borrow_mut() else { return vec![] };
+    // Snapshot without holding ST across icon_of: SHGetFileInfoW can pump COM messages on .lnk shortcuts (#722).
+    let Some((dir, mut rows_snap)) = ST.with(|c| {
+        let Ok(mut st) = c.try_borrow_mut() else { return None };
         let pane = st.focus.min(st.panes.len().saturating_sub(1));
         let crate::Pane { dir, rows, .. } = &mut st.panes[pane];
-        rows.iter_mut().map(|r| { if r.icon < 0 && !r.hdr { r.icon = crate::icon_of(&dir.join(&r.name), r.dir); } (shown_name(&r.name, true), r.icon) }).collect()
-    });
+        let snap: Vec<(String, String, bool, bool, i32)> = rows.iter().map(|r| (r.name.clone(), shown_name(&r.name, true), r.dir, r.hdr, r.icon)).collect();
+        Some((dir.clone(), snap))
+    }) else { RERENDER.set(true); return; };
+    let mut resolved = false;
+    for (raw_name, _, is_dir, hdr, icon) in &mut rows_snap {
+        if *icon < 0 && !*hdr {
+            *icon = crate::icon_of(&dir.join(raw_name.as_str()), *is_dir);
+            resolved = true;
+        }
+    }
+    if resolved {
+        let drifted = ST.with(|c| match c.try_borrow_mut() {
+            Ok(mut st) => {
+                let pane = st.focus.min(st.panes.len().saturating_sub(1));
+                let crate::Pane { dir: pdir, rows, .. } = &mut st.panes[pane];
+                if *pdir != dir { return true; }
+                for (i, (raw_name, _, is_dir, _, icon)) in rows_snap.iter().enumerate() {
+                    if *icon >= 0 {
+                        if let Some(r) = rows.get_mut(i).filter(|r| r.name == *raw_name && r.dir == *is_dir && r.icon < 0) {
+                            r.icon = *icon;
+                        }
+                    }
+                }
+                rows.len() != rows_snap.len()
+            }
+            _ => true,
+        });
+        if drifted { RERENDER.set(true); }
+    }
     let (scale, font_px) = (crate::desktop_scale() as i32, label_font_px());
     let icon_px = ui::sc((32 * scale + 50) / 100).max(1);
     let sp = put(list, LVM_GETITEMSPACING, 0, 0) as u32;
@@ -358,16 +421,17 @@ unsafe fn refresh_layout(list: HWND, cw: i32, ch: i32) {
         } else {
             let mut pt = POINT { x: 0, y: 0 };
             if SendMessageW(list, LVM_GETITEMPOSITION, i, &mut pt as *mut _ as isize) == 0 { continue; }
-            (pt.x + cell_w / 2, pt.y + ui::sc(4))
+            (pt.x + icon_px / 2, pt.y + ui::sc(4)) // the position is the icon's, not the cell's (desk::cell_inset)
         };
         let st_bits = SendMessageW(list, LVM_GETITEMSTATE, i, (LVIS_SELECTED | LVIS_DROPHILITED) as isize) as u32;
         let (sel, drop_lit) = ((st_bits & LVIS_SELECTED) != 0, (st_bits & LVIS_DROPHILITED) != 0);
         let (_, tw, _) = compute_tile_rect(cx, iy, icon_px, cell_w, cell_h, 20, pad_top, gap, pad_bot, cw, ch);
         let max_lbl_w = (tw - pad_x * 2).max(24);
-        let (ref name, sys_idx) = rows_snap[i];
+        let (ref raw, ref name, _, hdr, sys_idx) = rows_snap[i];
+        let clip = if hdr || !crate::clipcue::any() { crate::clipcue::NONE } else { crate::clipcue::state(&dir.join(raw.as_str())) };
         let text_h = ensure_label(name, max_lbl_w, font_px, if sel { 3 } else { 2 }).map_or((font_px * 1.4).ceil() as i32, |v| v.3);
         let (tile, _, lbl_top) = compute_tile_rect(cx, iy, icon_px, cell_w, cell_h, text_h, pad_top, gap, pad_bot, cw, ch);
-        items.push(ItemLayout { idx: i, name: name.clone(), sys_idx, cx, iy, lbl_top, max_lbl_w, tile, sel, drop_lit });
+        items.push(ItemLayout { idx: i, name: name.clone(), sys_idx, cx, iy, lbl_top, max_lbl_w, tile, sel, drop_lit, clip });
     }
     STATE.with_borrow_mut(|s| { s.items = items; s.icon_px = icon_px; s.font_px = font_px; s.cw = cw; s.ch = ch; });
 }
@@ -402,16 +466,27 @@ unsafe fn fill_bg_dirty(surf: &mut Surface, dirty: RECT, live: bool, cutouts: &[
     }
 }
 
+/// An icon at half strength (a cut file waiting to be pasted).
+unsafe fn draw_faded(g: *mut GpGraphics, gp: *mut GpBitmap, x: i32, y: i32, px: i32) {
+    let mut ia: *mut GpImageAttributes = ptr::null_mut();
+    if GdipCreateImageAttributes(&mut ia) != 0 || ia.is_null() { return; }
+    let cm = ColorMatrix { m: [1.0,0.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0,0.0, 0.0,0.0,1.0,0.0,0.0, 0.0,0.0,0.0,0.5,0.0, 0.0,0.0,0.0,0.0,1.0] };
+    GdipSetImageAttributesColorMatrix(ia, ColorAdjustTypeBitmap, 1, &cm, ptr::null(), ColorMatrixFlagsDefault);
+    GdipDrawImageRectRectI(g, gp as *mut GpImage, x, y, px, px, 0, 0, px, px, UnitPixel, ia, 0, ptr::null_mut());
+    GdipDisposeImageAttributes(ia);
+}
+
 unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: Option<HDC>) {
-    if list.is_null() || IsWindowVisible(list) == 0 || RENDERING.replace(true) { return; }
+    if list.is_null() || IsWindowVisible(list) == 0 { return; }
+    if RENDERING.replace(true) { RERENDER.set(true); return; }
+    {
     let _guard = RenderGuard;
-    let mut cr: RECT = std::mem::zeroed();
-    if GetClientRect(list, &mut cr) == 0 || cr.right <= 0 || cr.bottom <= 0 { return; }
-    let (cw, ch) = (cr.right, cr.bottom);
-    let need_full = dirty_opt.is_none() || SURFACE.with_borrow(|s| !s.ready || s.w != cw || s.h != ch) || STATE.with_borrow(|s| s.cw != cw || s.ch != ch);
+    let live = LIVE_MODE.get();
+    let (cw, ch) = surface_extent(list, live);
+    if cw <= 0 || ch <= 0 { return; }
+    let need_full = dirty_opt.is_none() || SURFACE_DIRTY.get() || !SURFACE.with(|s| s.try_borrow().is_ok_and(|s| s.ready && s.w == cw && s.h == ch)) || STATE.with_borrow(|s| s.cw != cw || s.ch != ch);
     if need_full { refresh_layout(list, cw, ch); }
 
-    let live = LIVE_MODE.get();
     let edit_hwnd = if live { SendMessageW(list, LVM_GETEDITCONTROL, 0, 0) as HWND } else { ptr::null_mut() };
     let edit_snap = (!edit_hwnd.is_null() && IsWindowVisible(edit_hwnd) != 0).then(|| {
         let mut er: RECT = std::mem::zeroed();
@@ -429,12 +504,25 @@ unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: Option<HDC>
         (s.items.clone(), s.cutouts.clone(), s.hot, s.marquee, s.drag_ghost, s.icon_px.max(1), s.font_px.max(10.0))
     });
     let full = RECT { left: 0, top: 0, right: cw, bottom: ch };
-    let dirty = if need_full { full } else { rect_clamp(dirty_opt.unwrap_or(full), cw, ch) };
-    if rect_empty(dirty) { return; }
+    let dirty = if need_full || SURFACE_DIRTY.get() { full } else { rect_clamp(dirty_opt.unwrap_or(full), cw, ch) };
+    if !rect_empty(dirty) {
+    // Pre-warm shell icons before borrowing SURFACE: SHGetImageList / GetIcon can pump COM messages (#722).
+    for it in &items {
+        if rects_intersect(rect_inflate(it.tile, 6), dirty) {
+            let _ = desk_icons::ensure_cached(it.sys_idx, icon_px);
+        }
+    }
+    if let Some((sys_idx, _, _)) = drag_ghost {
+        let _ = desk_icons::ensure_cached(sys_idx, icon_px);
+    }
 
-    SURFACE.with_borrow_mut(|surf| {
+    let pre_dirty = SURFACE_DIRTY.replace(false);
+    if pre_dirty && !need_full { RERENDER.set(true); }
+    SURFACE.with(|cell| {
+        let Ok(mut surf) = cell.try_borrow_mut() else { RERENDER.set(true); return; };
+        let surf = &mut *surf;
         if !surf.ensure(cw, ch) { return; }
-        let was_ready = surf.ready;
+        let was_ready = surf.ready && !pre_dirty;
         let eff = if !was_ready { full } else { dirty };
         fill_bg_dirty(surf, eff, live, &cutouts);
 
@@ -455,8 +543,10 @@ unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: Option<HDC>
                     else if it.sel { draw_rounded_rect(g, it.tile, rad, 0x3DFF_FFFF, Some((0x7AFF_FFFF, 1.0))); }
                     else if is_hot { draw_rounded_rect(g, it.tile, rad, 0x24FF_FFFF, Some((0x3DFF_FFFF, 1.0))); }
 
-                    let gp_icon = desk_icons::ensure_cached(it.sys_idx, icon_px);
-                    if !gp_icon.is_null() { GdipDrawImageRectI(g, gp_icon as *mut GpImage, it.cx - icon_px / 2, it.iy, icon_px, icon_px); }
+                    let gp_icon = desk_icons::get_cached(it.sys_idx, icon_px);
+                    if !gp_icon.is_null() && it.clip == crate::clipcue::CUT { draw_faded(g, gp_icon, it.cx - icon_px / 2, it.iy, icon_px); } // cut: half-faded, like Explorer
+                    else if !gp_icon.is_null() { GdipDrawImageRectI(g, gp_icon as *mut GpImage, it.cx - icon_px / 2, it.iy, icon_px, icon_px); }
+                    if it.clip == crate::clipcue::COPY { draw_rounded_rect(g, it.tile, rad, 0, Some((argb(150, accent), 1.0))); } // copied: a thin accent outline
                     if !(edit_snap.is_some() && it.sel) {
                         if let Some((lbl, lw, lh, _, pad)) = ensure_label(&it.name, it.max_lbl_w, font_px, if it.sel { 3 } else { 2 }) {
                             GdipDrawImageRectI(g, lbl as *mut GpImage, it.cx - lw / 2, it.lbl_top - pad, lw, lh);
@@ -468,7 +558,7 @@ unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: Option<HDC>
                     if rects_intersect(rect_inflate(mr, 2), eff) { draw_crisp_marquee(g, mr, accent); }
                 }
                 if let Some((sys_idx, gx, gy)) = drag_ghost {
-                    let gp = desk_icons::ensure_cached(sys_idx, icon_px);
+                    let gp = desk_icons::get_cached(sys_idx, icon_px);
                     let mut ia: *mut GpImageAttributes = ptr::null_mut();
                     if !gp.is_null() && GdipCreateImageAttributes(&mut ia) == 0 && !ia.is_null() {
                         let cm = ColorMatrix { m: [1.0,0.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0,0.0, 0.0,0.0,1.0,0.0,0.0, 0.0,0.0,0.0,0.72,0.0, 0.0,0.0,0.0,0.0,1.0] };
@@ -502,6 +592,11 @@ unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: Option<HDC>
             else { let hdc = GetDC(list); if !hdc.is_null() { BitBlt(hdc, dx, dy, dw, dh, surf.dc, dx, dy, SRCCOPY); ReleaseDC(list, hdc); } }
         }
     });
+    }
+    }
+    if (SURFACE_DIRTY.get() || RERENDER.replace(false)) && IsWindowVisible(list) != 0 {
+        request_render(list);
+    }
 }
 
 // ---------- Hit-Testing, Marquee, and Subclass ----------
@@ -512,19 +607,142 @@ unsafe fn current_selection(list: HWND) -> Vec<usize> {
     out
 }
 
-unsafe fn hit_item(list: HWND, pt: POINT) -> isize {
-    let cached = STATE.with_borrow(|s| (!s.items.is_empty()).then(|| s.items.iter().find(|it| pt.x >= it.tile.left && pt.x < it.tile.right && pt.y >= it.tile.top && pt.y < it.tile.bottom).map_or(-1, |it| it.idx as isize)));
-    if let Some(hit) = cached { return hit; }
+unsafe fn native_hit(list: HWND, pt: POINT) -> isize {
     let mut ht: LVHITTESTINFO = std::mem::zeroed();
     ht.pt = pt;
     SendMessageW(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize)
 }
 
+unsafe fn hit_item(list: HWND, pt: POINT) -> isize {
+    let cached = STATE.with_borrow(|s| (!s.items.is_empty()).then(|| s.items.iter().find(|it| pt.x >= it.tile.left && pt.x < it.tile.right && pt.y >= it.tile.top && pt.y < it.tile.bottom).map_or(-1, |it| it.idx as isize)));
+    if let Some(hit) = cached { return hit; }
+    native_hit(list, pt)
+}
+
 unsafe fn remap_tile_lp(list: HWND, lp: LPARAM, hit: isize) -> LPARAM {
-    let mut ht: LVHITTESTINFO = std::mem::zeroed();
-    ht.pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
-    if SendMessageW(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize) >= 0 { return lp; }
+    let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+    if native_hit(list, pt) == hit { return lp; }
     STATE.with_borrow(|s| s.items.iter().find(|it| it.idx as isize == hit).map_or(lp, |it| ((((it.iy + s.icon_px / 2) as u16) as isize) << 16) | (it.cx as u16) as isize))
+}
+
+/// Computes desktop tile selection state for a WM_LBUTTONDOWN inside the drawn Win11 tile rect
+/// when the pointer misses SysListView32's narrower native icon/label hit-test box.
+/// Returns `(selected_indices, new_selection_mark, collapse_to_clicked_on_release)`.
+fn tile_click_selection(current: &[usize], anchor: Option<usize>, idx: usize, ctrl: bool, shift: bool) -> (Vec<usize>, Option<usize>, bool) {
+    let was_sel = current.contains(&idx);
+    if shift {
+        let a = anchor.unwrap_or(idx);
+        let (lo, hi) = (a.min(idx), a.max(idx));
+        let mut next: Vec<usize> = if ctrl { current.to_vec() } else { vec![] };
+        for i in lo..=hi {
+            if !next.contains(&i) { next.push(i); }
+        }
+        next.sort_unstable();
+        (next, None, false)
+    } else if ctrl {
+        let mut next = current.to_vec();
+        if let Some(pos) = next.iter().position(|&i| i == idx) {
+            next.remove(pos);
+        } else {
+            next.push(idx);
+            next.sort_unstable();
+        }
+        (next, Some(idx), false)
+    } else if was_sel {
+        // Keep multi-selection intact while DragDetect runs so dragging moves all selected icons.
+        (current.to_vec(), None, current.len() > 1)
+    } else {
+        (vec![idx], Some(idx), false)
+    }
+}
+
+struct SuppressPostGuard(bool);
+impl SuppressPostGuard {
+    fn new() -> Self {
+        Self(SUPPRESS_POST.replace(true))
+    }
+}
+impl Drop for SuppressPostGuard {
+    fn drop(&mut self) {
+        SUPPRESS_POST.set(self.0);
+    }
+}
+
+unsafe fn apply_selection(list: HWND, next: &[usize], focus: usize, mark: Option<usize>) {
+    let _suppress = SuppressPostGuard::new();
+    let mut clear: LVITEMW = std::mem::zeroed();
+    clear.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+    put(list, LVM_SETITEMSTATE, usize::MAX, &clear as *const _ as isize);
+    let mut sel: LVITEMW = std::mem::zeroed();
+    sel.stateMask = LVIS_SELECTED;
+    sel.state = LVIS_SELECTED;
+    for &i in next {
+        put(list, LVM_SETITEMSTATE, i, &sel as *const _ as isize);
+    }
+    let mut foc: LVITEMW = std::mem::zeroed();
+    foc.stateMask = LVIS_FOCUSED;
+    foc.state = LVIS_FOCUSED;
+    put(list, LVM_SETITEMSTATE, focus, &foc as *const _ as isize);
+    if let Some(m) = mark {
+        put(list, LVM_SETSELECTIONMARK, 0, m as isize);
+    }
+}
+
+/// Handles a click in the extra Win11 tile area without forging WM_LBUTTONDOWN coordinates:
+/// passing a remapped icon center to SysListView32 poisons its internal DragDetect (any 1 px
+/// jitter relative to the real cursor immediately fires LVN_BEGINDRAG and eats double-clicks).
+/// Intentional trade-off: returning 0 from WM_LBUTTONDOWN without forwarding means slow-clicking
+/// an already-selected item in the extra tile margin won't start inline rename (LVS_EDITLABELS);
+/// clicking the label directly or pressing F2 still does.
+unsafe fn tile_lbutton_down(h: HWND, wp: WPARAM, pt: POINT, idx: usize) {
+    use windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT};
+    SetFocus(h);
+    let ctrl = (wp & MK_CONTROL.0 as usize) != 0;
+    let shift = (wp & MK_SHIFT.0 as usize) != 0;
+    let cur = current_selection(h);
+    let raw_mark = put(h, LVM_GETSELECTIONMARK, 0, 0);
+    let anchor = if raw_mark >= 0 {
+        Some(raw_mark as usize)
+    } else {
+        usize::try_from(put(h, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize)).ok()
+    };
+    let (next, mark, collapse_on_click) = tile_click_selection(&cur, anchor, idx, ctrl, shift);
+    let can_drag = next.contains(&idx);
+    if next != cur || mark.is_some() {
+        apply_selection(h, &next, idx, mark);
+    } else {
+        let mut foc: LVITEMW = std::mem::zeroed();
+        foc.stateMask = LVIS_FOCUSED;
+        foc.state = LVIS_FOCUSED;
+        put(h, LVM_SETITEMSTATE, idx, &foc as *const _ as isize);
+    }
+    request_render(h);
+    if !can_drag { return; }
+    let mut screen_pt = pt;
+    let dragged = ClientToScreen(h, &mut screen_pt) != 0 && DragDetect(h, screen_pt) != 0;
+    // DragDetect runs a nested modal loop during which the window can close or items can reload.
+    if IsWindow(h) == 0 { return; }
+    let count = put(h, LVM_GETITEMCOUNT, 0, 0);
+    if count <= 0 || idx >= count as usize {
+        request_render(h);
+        return;
+    }
+    if dragged {
+        let parent = GetParent(h);
+        if !parent.is_null() {
+            let mut nmlv: NMLISTVIEW = std::mem::zeroed();
+            let id_from = GetDlgCtrlID(h) as u32 as usize;
+            nmlv.hdr = NMHDR { hwndFrom: h, idFrom: id_from, code: LVN_BEGINDRAG };
+            nmlv.iItem = idx as i32;
+            nmlv.ptAction = pt;
+            SendMessageW(parent, WM_NOTIFY, id_from, &mut nmlv as *mut _ as isize);
+        }
+    } else if collapse_on_click {
+        apply_selection(h, &[idx], idx, Some(idx));
+    }
+    if IsWindow(h) != 0 {
+        request_render(h);
+    }
 }
 
 unsafe fn update_marquee_selection(list: HWND, mr: RECT, base: &[usize]) -> RECT {
@@ -571,6 +789,11 @@ unsafe extern "system" fn desk_list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM,
 unsafe fn desk_list_sub_body(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
     let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
     match m {
+        WM_NCCALCSIZE => return 0, // desktop icon view spans the full virtual screen; never reserve scrollbar non-client strips
+        WM_STYLECHANGING if wp == GWL_STYLE as usize => {
+            let ss = &mut *(lp as *mut STYLESTRUCT);
+            ss.styleNew &= !(WS_HSCROLL | WS_VSCROLL);
+        }
         WM_ERASEBKGND => return 1,
         WM_PAINT => {
             if LIVE_MODE.get() { ValidateRect(h, ptr::null()); render_core(h, None, None); }
@@ -578,7 +801,7 @@ unsafe fn desk_list_sub_body(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
                 let hdc = BeginPaint(h, &mut ps);
                 if !hdc.is_null() {
-                    let ready = SURFACE.with_borrow(|s| s.ready);
+                    let ready = surface_is_ready();
                     render_core(h, (ready && !rect_empty(ps.rcPaint)).then_some(ps.rcPaint), Some(hdc));
                 }
                 EndPaint(h, &ps);
@@ -586,8 +809,8 @@ unsafe fn desk_list_sub_body(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize
             return 0;
         }
         WM_PRINTCLIENT if !LIVE_MODE.get() => { if !(wp as HDC).is_null() { render_core(h, None, Some(wp as HDC)); } return 0; }
-        WM_DESK_RENDER => { render_core(h, None, None); return 0; }
-        WM_SIZE => { let r = DefSubclassProc(h, m, wp, lp); SURFACE.with_borrow_mut(|s| s.ready = false); render_core(h, None, None); return r; }
+        WM_DESK_RENDER => { STATE.with_borrow_mut(|s| s.pending = false); render_core(h, None, None); return 0; }
+        WM_SIZE => { let r = DefSubclassProc(h, m, wp, lp); mark_surface_dirty(); render_core(h, None, None); return r; }
         WM_LBUTTONDOWN => {
             let hit = hit_item(h, pt);
             if hit < 0 {
@@ -608,9 +831,13 @@ unsafe fn desk_list_sub_body(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize
                 if !rect_empty(dirty) { render_core(h, Some(dirty), None); }
                 return 0;
             }
-            let r = DefSubclassProc(h, m, wp, remap_tile_lp(h, lp, hit));
-            request_render(h);
-            return r;
+            if native_hit(h, pt) == hit {
+                let r = DefSubclassProc(h, m, wp, lp);
+                request_render(h);
+                return r;
+            }
+            tile_lbutton_down(h, wp, pt, hit as usize);
+            return 0;
         }
         WM_LBUTTONDBLCLK | WM_RBUTTONDOWN => {
             let hit = hit_item(h, pt);
@@ -692,7 +919,7 @@ mod tests {
     fn gaussian_shadow_preserves_premultiplied_alpha_invariant() {
         let mut mask = vec![0u8; 16 * 16];
         for y in 6..10 { for x in 6..10 { mask[y * 16 + x] = 255; } }
-        let out = composite_white_over_shadow(&mask, 16, 16, 1);
+        let out = composite_white_over_shadow(&mask, 16, 16, 1, 1);
         for &p in &out {
             let (a, r, g, b) = ((p >> 24) & 0xFF, (p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF);
             assert!(r <= a && g <= a && b <= a);
@@ -700,6 +927,18 @@ mod tests {
         assert_eq!(out[7 * 16 + 7], 0xFFFF_FFFF);
         let below = out[11 * 16 + 7];
         assert!((below >> 24) > 0 && (below & 0x00FF_FFFF) == 0);
+    }
+
+    #[test]
+    fn thin_strokes_get_a_soft_shadow_down_right() {
+        // a 1 px vertical stroke: visibly darker beside it on the right, lighter on the left, never a hard outline
+        let mut mask = vec![0u8; 16 * 16];
+        for y in 3..13 { mask[y * 16 + 8] = 255; }
+        let out = composite_white_over_shadow(&mask, 16, 16, 1, 1);
+        let (right, left) = (out[8 * 16 + 9] >> 24, out[8 * 16 + 7] >> 24);
+        assert!((60..=200).contains(&right), "right alpha {right}");
+        assert!(left < right, "left {left} right {right}");
+        assert_eq!(out[8 * 16 + 9] & 0x00FF_FFFF, 0);
     }
 
     #[test]
@@ -726,5 +965,185 @@ mod tests {
         let mut s = Surface::default();
         unsafe { s.clear(); }
         drop(s);
+    }
+
+    #[test]
+    fn surface_dirty_and_ready_checks_do_not_panic_while_borrowed() {
+        SURFACE_DIRTY.set(false);
+        SURFACE.with(|cell| {
+            let mut guard = cell.borrow_mut();
+            guard.ready = true;
+            assert!(!surface_is_ready(), "borrowed surface reports not ready instead of panicking");
+            mark_surface_dirty();
+            assert!(SURFACE_DIRTY.get());
+        });
+        assert!(!surface_is_ready());
+        SURFACE_DIRTY.set(false);
+        SURFACE.with_borrow_mut(|s| s.ready = false);
+    }
+
+    #[test]
+    fn desktop_subclass_strips_scrollbars_and_live_extent_uses_window_rect() {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        unsafe {
+            let inst = GetModuleHandleW(ptr::null());
+            let parent = CreateWindowExW(0, w("STATIC").as_ptr(), ptr::null(), WS_POPUP, 0, 0, 320, 200, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
+            assert!(!parent.is_null());
+            // A bordered child has GetClientRect < GetWindowRect: live surface_extent must still return the full window rect.
+            let bordered = CreateWindowExW(0, w("STATIC").as_ptr(), ptr::null(), WS_CHILD | WS_BORDER, 0, 0, 320, 200, parent, ptr::null_mut(), inst, ptr::null());
+            assert!(!bordered.is_null());
+            let (lw, lh) = surface_extent(bordered, true);
+            let (sw, sh) = surface_extent(bordered, false);
+            assert_eq!((lw, lh), (320, 200));
+            assert!(sw < lw && sh < lh);
+
+            // Desktop subclass suppresses WS_HSCROLL/WS_VSCROLL and keeps client rect equal to window rect.
+            let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_HSCROLL | WS_VSCROLL, 0, 0, 320, 200, parent, ptr::null_mut(), inst, ptr::null());
+            assert!(!list.is_null());
+            SetWindowSubclass(list, Some(desk_list_sub), 2, 0);
+            SetWindowLongPtrW(list, GWL_STYLE, GetWindowLongPtrW(list, GWL_STYLE) | (WS_HSCROLL | WS_VSCROLL) as isize);
+            SetWindowPos(list, ptr::null_mut(), 0, 0, 320, 200, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            let style = GetWindowLongPtrW(list, GWL_STYLE) as u32;
+            assert_eq!(style & (WS_HSCROLL | WS_VSCROLL), 0);
+            assert_eq!(surface_extent(list, false), (320, 200));
+            assert_eq!(surface_extent(list, true), (320, 200));
+            RemoveWindowSubclass(list, Some(desk_list_sub), 2);
+            DestroyWindow(parent);
+        }
+    }
+
+    #[test]
+    fn tile_click_selection_handles_plain_ctrl_shift_and_multisel() {
+        // Plain click on unselected icon selects only that icon and sets anchor mark.
+        assert_eq!(tile_click_selection(&[], None, 2, false, false), (vec![2], Some(2), false));
+        assert_eq!(tile_click_selection(&[0, 1], Some(0), 2, false, false), (vec![2], Some(2), false));
+        // Plain click on already-selected single icon keeps it selected with no collapse needed.
+        assert_eq!(tile_click_selection(&[2], Some(2), 2, false, false), (vec![2], None, false));
+        // Plain click on an item inside a multi-selection preserves the group for dragging,
+        // and asks the caller to collapse to the clicked item if DragDetect returns false.
+        assert_eq!(tile_click_selection(&[1, 2, 4], Some(1), 2, false, false), (vec![1, 2, 4], None, true));
+        // Ctrl toggles membership.
+        assert_eq!(tile_click_selection(&[1], Some(1), 3, true, false), (vec![1, 3], Some(3), false));
+        assert_eq!(tile_click_selection(&[1, 3], Some(1), 3, true, false), (vec![1], Some(3), false));
+        // Shift selects inclusive range from anchor; Ctrl+Shift unions with existing selection.
+        assert_eq!(tile_click_selection(&[1], Some(1), 4, false, true), (vec![1, 2, 3, 4], None, false));
+        assert_eq!(tile_click_selection(&[0], Some(2), 4, true, true), (vec![0, 2, 3, 4], None, false));
+    }
+
+    #[test]
+    fn tile_edge_double_click_with_mousemove_activates_without_spurious_drag() {
+        use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering::Relaxed};
+        static BEGINS: AtomicUsize = AtomicUsize::new(0);
+        static ACTIVATED: AtomicI32 = AtomicI32::new(-1);
+
+        struct TestCleanup {
+            inst: HINSTANCE,
+            cls: Vec<u16>,
+            registered: bool,
+            host: HWND,
+            lv: HWND,
+            il: HIMAGELIST,
+            subclassed: bool,
+            _suppress: Option<SuppressPostGuard>,
+        }
+        impl Drop for TestCleanup {
+            fn drop(&mut self) {
+                unsafe {
+                    if self.subclassed && !self.lv.is_null() {
+                        RemoveWindowSubclass(self.lv, Some(desk_list_sub), 2);
+                    }
+                    STATE.with_borrow_mut(|s| s.items.clear());
+                    self._suppress = None;
+                    if !self.host.is_null() { DestroyWindow(self.host); }
+                    if self.il != 0 { ImageList_Destroy(self.il); }
+                    if self.registered { UnregisterClassW(self.cls.as_ptr(), self.inst); }
+                }
+            }
+        }
+
+        unsafe extern "system" fn host_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+            if m == WM_NOTIFY {
+                let nm = &*(lp as *const NMHDR);
+                if nm.code == LVN_BEGINDRAG { BEGINS.fetch_add(1, Relaxed); }
+                if nm.code == LVN_ITEMACTIVATE {
+                    ACTIVATED.store((*(lp as *const NMITEMACTIVATE)).iItem, Relaxed);
+                }
+            }
+            DefWindowProcW(h, m, wp, lp)
+        }
+
+        unsafe {
+            BEGINS.store(0, Relaxed);
+            ACTIVATED.store(-1, Relaxed);
+            let icc = INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES };
+            InitCommonControlsEx(&icc);
+            let inst = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(ptr::null());
+            let cls = w("RxDeskAlphaDblClkTest");
+            let registered = RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(host_proc), hInstance: inst, lpszClassName: cls.as_ptr(), ..std::mem::zeroed() }) != 0;
+            let mut guard = TestCleanup {
+                inst, cls, registered,
+                host: ptr::null_mut(), lv: ptr::null_mut(), il: 0,
+                subclassed: false, _suppress: None,
+            };
+
+            // Place the unshown host so `edge_pt` aligns with the current cursor screen position:
+            // posted WM_MOUSEMOVE stamps msg.pt = GetCursorPos(), so real DragDetect sees 0 px delta
+            // from edge_pt while a forged icon-center DragDetect would see ~30 px and false-fire.
+            let mut cur = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut cur);
+            let edge = POINT { x: 8, y: 66 };
+            guard.host = CreateWindowExW(WS_EX_TOOLWINDOW, guard.cls.as_ptr(), ptr::null(), WS_POPUP, cur.x - edge.x, cur.y - edge.y, 240, 240, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
+            assert!(!guard.host.is_null());
+            guard.lv = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS, 0, 0, 240, 240, guard.host, ptr::null_mut(), inst, ptr::null());
+            assert!(!guard.lv.is_null());
+            guard.il = ImageList_Create(48, 48, ILC_COLOR32 | ILC_MASK, 4, 4);
+            put(guard.lv, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, guard.il as isize);
+            put(guard.lv, LVM_SETICONSPACING, 0, (85 << 16) | 76);
+            let mut label = w("App");
+            let mut it: LVITEMW = std::mem::zeroed();
+            it.mask = LVIF_TEXT | LVIF_IMAGE;
+            it.iItem = 0;
+            it.pszText = label.as_mut_ptr();
+            it.iImage = 0;
+            put(guard.lv, LVM_INSERTITEMW, 0, &it as *const _ as isize);
+
+            let mut ri = RECT { left: LVIR_ICON as i32, ..std::mem::zeroed() };
+            assert_ne!(SendMessageW(guard.lv, LVM_GETITEMRECT, 0, &mut ri as *mut _ as isize), 0);
+            let cx = (ri.left + ri.right) / 2;
+            let iy = (ri.top + ri.bottom - 48) / 2;
+            // Confirm `edge` lies outside SysListView32's native hit rect (triggers tile-area path).
+            assert!(native_hit(guard.lv, edge) < 0, "expected edge point to miss native LVM_HITTEST");
+
+            // Populate cached Win11 tile covering `edge`, attach subclass, and suppress render posts.
+            STATE.with_borrow_mut(|s| {
+                s.icon_px = 48;
+                s.items = vec![ItemLayout {
+                    idx: 0, name: "App".into(), sys_idx: 0, cx, iy, lbl_top: iy + 53, max_lbl_w: 68,
+                    tile: RECT { left: 1, top: 1, right: 75, bottom: 80 }, sel: false, drop_lit: false, clip: 0,
+                }];
+            });
+            guard._suppress = Some(SuppressPostGuard::new());
+            guard.subclassed = SetWindowSubclass(guard.lv, Some(desk_list_sub), 2, 0) != 0;
+            assert!(guard.subclassed);
+
+            let edge_lp = (((edge.y as u16) as isize) << 16) | (edge.x as u16) as isize;
+            PostMessageW(guard.lv, WM_LBUTTONDOWN, 1, edge_lp);
+            PostMessageW(guard.lv, WM_MOUSEMOVE, 1, edge_lp);
+            PostMessageW(guard.lv, WM_LBUTTONUP, 0, edge_lp);
+            PostMessageW(guard.lv, WM_LBUTTONDBLCLK, 1, edge_lp);
+            PostMessageW(guard.lv, WM_LBUTTONUP, 0, edge_lp);
+
+            let mut msg: MSG = std::mem::zeroed();
+            for _ in 0..100 {
+                if PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) == 0 { break; }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+
+            drop(guard);
+
+            assert_eq!(BEGINS.load(Relaxed), 0, "tile-edge click + mousemove must not false-trigger LVN_BEGINDRAG");
+            assert_eq!(ACTIVATED.load(Relaxed), 0, "first double-click on tile edge must activate item 0");
+        }
     }
 }

@@ -39,6 +39,13 @@ unsafe fn insert_as(m: HMENU, id: usize, label: &str, glyph: &'static str, check
     let mut mi: MENUITEMINFOW = std::mem::zeroed();
     mi.cbSize = size_of::<MENUITEMINFOW>() as u32;
     mi.fMask = MIIM_FTYPE | MIIM_ID | MIIM_DATA | MIIM_STATE | if sub.is_null() { 0 } else { MIIM_SUBMENU };
+    // Menu extensions such as Nilesoft Shell can redraw rows without calling our WM_DRAWITEM.
+    // Expose the same label through the native menu API so those rows still have text.
+    if !sep {
+        mi.fMask |= MIIM_STRING;
+        mi.dwTypeData = e.msaa_text.cast_mut();
+        mi.cch = e.msaa_len;
+    }
     mi.fType = MFT_OWNERDRAW | if sep { MFT_SEPARATOR } else { 0 };
     mi.fState = if checked { MFS_CHECKED } else { 0 } | if off { MFS_DISABLED } else { 0 };
     mi.wID = id as u32;
@@ -50,6 +57,14 @@ unsafe fn insert_as(m: HMENU, id: usize, label: &str, glyph: &'static str, check
 
 pub unsafe fn item(m: HMENU, id: usize, glyph: &'static str, label: &str, checked: bool) {
     insert(m, id, label, glyph, checked, false, std::ptr::null_mut());
+}
+
+/// An item with a picture of its own (a 32-bit bitmap, e.g. a program's icon) in the place of the glyph. The caller deletes the bitmap
+/// after `track`.
+#[allow(dead_code)] // upstream's menu icon item; this fork's menus do not build bitmap items yet
+pub unsafe fn item_icon(m: HMENU, id: usize, label: &str, bitmap: HBITMAP) {
+    insert(m, id, label, "", false, false, std::ptr::null_mut());
+    ITEMS.with_borrow_mut(|v| if let Some(e) = v.last_mut() { e.bitmap = bitmap; });
 }
 
 /// An item that is there but greyed out, as Windows shows Paste with nothing to paste (#438).
@@ -184,9 +199,10 @@ fn ours<'a>(ctl: u32, data: usize) -> Option<&'a Entry> {
     Some(unsafe { &*p }) // boxed: stays put until `track` clears the list, after the menu is gone
 }
 
+/// Label and shortcut (after a tab) of a row. Our own items can carry a shortcut too, e.g. "New folder\tCtrl+Shift+N".
 fn parts(e: &Entry) -> (&[u16], &[u16]) {
     let text = &e.label[..e.msaa_len as usize];
-    if let Some(i) = text.iter().position(|&ch| e.shell && ch == b'\t' as u16) {
+    if let Some(i) = text.iter().position(|&ch| ch == b'\t' as u16) {
         (&text[..i], &text[i + 1..])
     } else {
         (text, &[])
@@ -267,12 +283,13 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
         let f = font(14, if e.default { 600 } else { 400 }, ui_face()) as HFONT;
         let old = SelectObject(dc, f);
         let (label, shortcut) = parts(e);
+        let hint = if shortcut.is_empty() { 0 } else { sc(24) + label_width(dc, shortcut) };
         let width = if e.shell {
-            label_width(dc, label) + if shortcut.is_empty() { 0 } else { sc(24) + label_width(dc, shortcut) }
+            label_width(dc, label) + hint
         } else {
             let mut extent = SIZE::default();
             GetTextExtentPoint32W(dc, label.as_ptr(), label.len() as i32, &mut extent);
-            extent.cx
+            extent.cx + hint
         };
         SelectObject(dc, old);
         DeleteObject(f);
@@ -336,6 +353,39 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_drawn_rows_also_expose_native_menu_text() {
+        unsafe {
+            let m = CreatePopupMenu();
+            let sub = CreatePopupMenu();
+            item(sub, 1, "", "新しいフォルダー", true);
+            submenu(m, "", "New", sub);
+            sep(m);
+            item_off(m, 3, "", "Вставить");
+
+            for (menu, pos, label, state) in [
+                (m, 0, "New", 0), (m, 2, "Вставить", MFS_DISABLED), (sub, 0, "新しいフォルダー", MFS_CHECKED),
+            ] {
+                let mut buf = [0u16; 64];
+                let mut mi = MENUITEMINFOW {
+                    cbSize: size_of::<MENUITEMINFOW>() as u32,
+                    fMask: MIIM_FTYPE | MIIM_STATE | MIIM_DATA | MIIM_STRING,
+                    dwTypeData: buf.as_mut_ptr(), cch: buf.len() as u32, ..Default::default()
+                };
+                assert_ne!(GetMenuItemInfoW(menu, pos, 1, &mut mi), 0);
+                let text = &buf[..mi.cch as usize];
+                assert_eq!(String::from_utf16_lossy(text), label);
+                assert_eq!((mi.fType, mi.fState), (MFT_OWNERDRAW, state));
+                assert_eq!(parts(ours(ODT_MENU, mi.dwItemData).unwrap()).0, text);
+            }
+            assert_eq!(GetSubMenu(m, 0), sub);
+            assert_ne!(GetMenuState(m, 1, MF_BYPOSITION) & MF_SEPARATOR, 0);
+            assert_eq!(GetMenuItemID(sub, 0), 1);
+            DestroyMenu(m);
+            ITEMS.with_borrow_mut(Vec::clear);
+        }
+    }
 
     #[test]
     fn themes_standard_rows_without_replacing_shell_data_or_submenus() {

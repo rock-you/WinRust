@@ -2,7 +2,7 @@
 
 <h1 align="center">WinRust</h1>
 
-> **这是 [Lemxy/WinRust](https://github.com/Lemxy/WinRust) 的 rock-you 分支**：在上游基础上加入了屏幕录制（MP4/GIF，全屏/单屏/单窗口）、崩溃防护外壳（panic 网 + minidump + 符号化栈）、UIA 无障碍树、exFAT/FAT32 盘搜索与 `content:` 全文搜索、PerMonitorV2 任务管理器（模块签名标记）、剪贴板历史与表情选择器，并按用户要求移除了自动更新与栏上的重启/关机按钮。已合并上游至 v0.8.4。**各功能的最新说明以英文 [README.md](README.md) 与 [ROADMAP.md](ROADMAP.md) 为准**；更新为手动方式（下载新 WinRust.exe → Update）。
+> **这是 [Lemxy/WinRust](https://github.com/Lemxy/WinRust) 的 rock-you 分支**：在上游基础上加入了屏幕录制（MP4/GIF，全屏/单屏/单窗口）、崩溃防护外壳（panic 网 + minidump + 符号化栈）、UIA 无障碍树、exFAT/FAT32 盘搜索与 `content:` 全文搜索、PerMonitorV2 任务管理器（模块签名标记）、剪贴板历史与表情选择器，并按用户要求移除了自动更新与栏上的重启/关机按钮。已合并上游至 v0.8.7。**各功能的最新说明以英文 [README.md](README.md) 与 [ROADMAP.md](ROADMAP.md) 为准**；更新为手动方式（下载新 WinRust.exe → Update）。
 
 **用 Rust 编写的 Windows 外壳：比系统自带的更快、更轻。** 一批原生小程序（不用 .NET，不用 Electron）替换掉 Windows 的部件：任务栏、资源管理器、文件搜索、任务管理器，另外还有磁盘清理、磁盘占用图和图片查看器。一个安装程序全部装好，一个按钮全部卸掉。
 

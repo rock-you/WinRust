@@ -427,10 +427,10 @@ unsafe fn paint_overlay(hw: HWND) {
             let mx = if cx + 20 + mag_size < st.vw { cx + 20 } else { cx - 20 - mag_size };
             let my = if cy + 20 + mag_size + 42 < st.vh { cy + 20 } else { cy - 20 - mag_size - 42 };
             SelectObject(src_dc, st.orig);
-            SetStretchBltMode(dc, COLORONCOLOR as i32);
+            SetStretchBltMode(dc, COLORONCOLOR);
             StretchBlt(dc, mx, my, mag_size, mag_size, src_dc, cx - 11, cy - 11, 22, 22, SRCCOPY);
             // Dashed crosshair inside magnifier
-            let pen = CreatePen(PS_DASH as i32, 1, 0x0000_FFFF);
+            let pen = CreatePen(PS_DASH, 1, 0x0000_FFFF);
             let op = SelectObject(dc, pen as _);
             MoveToEx(dc, mx, my + mag_size / 2, null_mut());
             LineTo(dc, mx + mag_size, my + mag_size / 2);
@@ -513,7 +513,7 @@ unsafe fn paint_overlay(hw: HWND) {
         DeleteObject(bmp);
         DeleteDC(dc);
     });
-    EndPaint(hw, &mut ps);
+    EndPaint(hw, &ps);
 }
 
 fn sample_pixel(bgra: &[u8], w: i32, h: i32, x: i32, y: i32) -> (u8, u8, u8) {

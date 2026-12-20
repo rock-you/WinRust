@@ -18,6 +18,7 @@ pub struct Mode {
 thread_local! {
     static SEL: Cell<usize> = const { Cell::new(0) }; // which attached display the rows act on
     static PREV_TOPO: Cell<Option<i32>> = const { Cell::new(None) }; // the screen mode before a change that is not confirmed yet
+    static PREV_SCALE: Cell<Option<i32>> = const { Cell::new(None) }; // the scale step before an unconfirmed scale change
 }
 
 type Name = [u16; 32];
@@ -77,6 +78,12 @@ pub fn monitor_names() -> Vec<String> {
     }).collect();
     SEL.set(keep);
     v
+}
+
+/// The monitor device path of the selected display (see `winrust_common::bar_displays`); None for the main display.
+#[allow(dead_code)] // used by the bar's display rows, which this fork's pages do not build yet
+pub fn selected_key() -> Option<String> {
+    selected().filter(|s| !s.1).and_then(|s| winrust_common::bar_displays::monitor_key(&s.0))
 }
 
 /// Index of the display the rows act on.
@@ -189,12 +196,28 @@ pub fn apply(m: Mode, save: bool) -> bool {
     change(&d, save)
 }
 
-/// Back to the saved mode (and the screen mode from before an unconfirmed change).
+/// Back to the saved mode (and the screen mode / scale from before an unconfirmed change).
 pub fn revert() {
     unsafe { ChangeDisplaySettingsExW(null(), null(), null_mut(), 0, null()) };
     if let Some(t) = PREV_TOPO.take() {
         set_topology(t);
     }
+    if let Some(rel) = PREV_SCALE.take() {
+        set_scale_rel(rel);
+    }
+}
+
+/// Keeps the scale of a change the user confirmed: it is no longer put back by `revert`.
+#[allow(dead_code)] // used by the bar's display rows, which this fork's pages do not build yet
+pub fn keep_scale() {
+    PREV_SCALE.set(None);
+}
+
+/// Sets the scale of the selected display to the raw step `rel` (relative to the recommended scale).
+fn set_scale_rel(rel: i32) -> bool {
+    let Some(p) = selected_path() else { return false };
+    let s = DpiSet { h: header(-4, size_of::<DpiSet>(), &p, false), rel };
+    unsafe { DisplayConfigSetDeviceInfo(&s.h) == 0 }
 }
 
 /// The GDI name of the display a path drives.
@@ -405,12 +428,23 @@ pub fn scales() -> Option<(Vec<u32>, usize)> {
     Some(((min..=max).filter_map(|r| percent(min, r)).collect(), (cur - min).max(0) as usize))
 }
 
-/// Sets the scale to entry `i` of `scales()`. Windows applies it to open windows by itself.
+/// Sets the scale to entry `i` of `scales()`. Windows applies it to open windows by itself. False when the scale is already
+/// `i` or Windows refuses the change. The step in use before is remembered, so an unconfirmed choice can be undone.
 pub fn set_scale_index(i: usize) -> bool {
     let Some(p) = selected_path() else { return false };
-    let Some((min, _, max)) = dpi_steps(&p) else { return false };
-    let mut s = DpiSet { h: header(-4, size_of::<DpiSet>(), &p, false), rel: (min + i as i32).min(max) };
-    unsafe { DisplayConfigSetDeviceInfo(&mut s.h) == 0 }
+    let Some((min, cur, max)) = dpi_steps(&p) else { return false };
+    let rel = (min + i as i32).min(max);
+    if rel == cur {
+        return false;
+    }
+    let s = DpiSet { h: header(-4, size_of::<DpiSet>(), &p, false), rel };
+    if unsafe { DisplayConfigSetDeviceInfo(&s.h) } != 0 {
+        return false;
+    }
+    if PREV_SCALE.get().is_none() {
+        PREV_SCALE.set(Some(cur)); // keep the first step when the choice is changed again during the countdown
+    }
+    true
 }
 
 #[repr(C)]
@@ -443,8 +477,8 @@ fn hdr_state(value: u32) -> Option<bool> {
 
 pub fn set_hdr(on: bool) -> bool {
     let Some(p) = selected_path() else { return false };
-    let mut s = ColorSet { h: header(DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE, size_of::<ColorSet>(), &p, true), enable: on as u32 };
-    unsafe { DisplayConfigSetDeviceInfo(&mut s.h) == 0 }
+    let s = ColorSet { h: header(DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE, size_of::<ColorSet>(), &p, true), enable: on as u32 };
+    unsafe { DisplayConfigSetDeviceInfo(&s.h) == 0 }
 }
 
 #[cfg(test)]

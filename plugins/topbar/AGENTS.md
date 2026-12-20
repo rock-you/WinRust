@@ -11,7 +11,8 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `appmenu.rs` | the right click menu of a button and moving the bar between monitors. |
 | `apps.rs` | programs, shortcuts, package ids and their icons. |
 | `buttons.rs` | the window list, the buttons, their order, layout and hit testing. |
-| `clip.rs` | Win+Shift+S: the region clipper. The desktop is copied once, shown dimmed on a full-screen window, and the rec |
+| `clip.rs` | Win+Shift+S: interactive snip overlay (Region/Window/Full), inline annotations (Pen/Box/Arrow/Blur), Pin, Edit, Save, Copy. |
+| `clip/ui.rs` | Pure layout, hit-testing, and geometry for the snip overlay (host-tested). |
 | `clock.rs` | clock texts, their settings, and the Discord badge. |
 | `discord.rs` | Discord's unread count, read from its window title ("(3) Discord \| Friends"). Under Explorer the app's own ove |
 | `emoji.rs` | Win+. / Win+; without Explorer (#581): borderless Windows 11 Fluent emoji & symbol picker. Captures the foregr |
@@ -26,8 +27,10 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `fly/menus.rs` | context menus and the output device list. |
 | `fly/radio.rs` | Wi-Fi networks, the radio and brightness. |
 | `fly/start.rs` | Start: the app list, groups, search scoring and pins. |
+| `fly/start_pins_ui.rs` | Start pinned-page layout, drag-and-drop, open group overlay, and inline group rename. |
 | `fly/tiles.rs` | the quick settings tiles, sliders and the media card. |
 | `fullscreen.rs` | getting out of the way of full screen windows. |
+| `gesture.rs` | three-finger touchpad swipes: which gesture a stream of contacts is, and whether Windows' setting leaves it to the bar (pure, tested). |
 | `geometry.rs` | where the bar and its parts go: sides, floating mode, DPI scaling and widths. |
 | `grouping.rs` | Which taskbar buttons windows share. One button per app, but a generic host process (Store apps in Application |
 | `hist.rs` | Win+V without Explorer (#171): the bar listens to the clipboard and keeps the last texts copied; Win+V lists t |
@@ -54,12 +57,19 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `slider.rs` | The quick-panel sliders' arithmetic, on its own so the rules can be tested without Windows. / The brightness a |
 | `snap.rs` | snapping, sticking and tiling windows. |
 | `snip.rs` | which capture hotkey the bar takes for itself |
+| `start_pins.rs` | Start menu Pinned Start Apps and Pinned Groups: pure data model, persistence, and drop-zone math (tested on the host). |
 | `status.rs` | volume, battery, network and other status readings |
 | `switcher.rs` | the Alt+Tab grid. |
 | `taskbar.rs` | hiding the stock Windows taskbar and bringing it back. |
 | `thumbs.rs` | window cards with live DWM previews: the Alt+Tab grid and the previews above an app button (#92). |
+| `touchpad.rs` | the precision touchpad's contacts through Raw Input, put together into frames for `gesture.rs`; acts on a recognized swipe. |
 | `tray.rs` | the tray host and its icons |
 | `tray_icon.rs` | The rule for a tray icon update (NIF_ICON), kept free of Windows types so it can be tested on any host. |
 | `widgets.rs` | widgets: the built-in processor and memory ones (#205) and the mods'. The `widget` blocks of the mods run in r |
 | `wmi.rs` | WMI over COM: what used to be a PowerShell `Get-CimInstance` (~0.5 s and a new process per call). / Connects t |
 | `workarea.rs` | The strip the bar reserves on a monitor: pure geometry, kept apart from the Win32 code so it also compiles and |
+
+Upstream module files not wired into this fork yet (they sit in `src/`, are not declared in `main.rs`, and do not compile in):
+`mac.rs` + `liquid.rs` (the macOS style over `vendor/rust-glass`), `launch.rs` (its `open_terminal` lives in `main.rs` now), `snapview.rs`, `shelf.rs`, `jump.rs` (jump lists), `gesture.rs` + `touchpad.rs` (three-finger swipes), `clip/ui.rs` + `clip/` (snip overlay layout), `fly/start_pins_ui.rs`, `start_pins.rs`, `lang/`, `winkeys.rs`, `dnd.rs`, `dropopen.rs`, `fade.rs`, `loose.rs`, `shared.rs`, `shotcfg.rs`.
+Also not ported: the Snipping Tool overlay toolbar with OCR (#905), the Bluetooth devices flyout (#904), the shared DirectWrite renderer, the Close-the-bar takeover rollback (#1030), the icon-contrast settings toggle UI (`Opt::NoIconContrast` works, no row yet). The fork keeps `snapzones.rs` and `workspaces.rs`, which upstream removed.
+Ported from upstream in this merge: middle-click new instance (#1052), previews default on grouped click (#1051), Win+T terminal (#1034), Start pinyin/initials matching (#969).

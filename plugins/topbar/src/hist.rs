@@ -494,7 +494,7 @@ pub unsafe fn on_update(bar: HWND) {
                 ts: now_secs(),
                 kind: ClipKind::Image,
                 text: format!("[Image {w}×{h}]"),
-                preview: format!("🖼 {w}×{h} PNG ({} KB)", (png_bytes.len() + 1023) / 1024),
+                preview: format!("🖼 {w}×{h} PNG ({} KB)", png_bytes.len().div_ceil(1024)),
                 blob_hash: hash,
                 rich_hash: String::new(),
                 rich_format: String::new(),
@@ -1256,7 +1256,7 @@ unsafe fn paint(hw: HWND) {
                         let ob = SelectObject(mem, hb as _);
                         let mut bm: BITMAP = std::mem::zeroed();
                         GetObjectW(hb as _, size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut _);
-                        SetStretchBltMode(dc, HALFTONE as i32);
+                        SetStretchBltMode(dc, HALFTONE);
                         StretchBlt(dc, text_left, r.top + 6, 46, ROW_H - 16, mem, 0, 0, bm.bmWidth.max(1), bm.bmHeight.max(1), SRCCOPY);
                         SelectObject(mem, ob);
                         DeleteDC(mem);
@@ -1329,7 +1329,7 @@ unsafe fn paint(hw: HWND) {
     SelectObject(dc, old);
     DeleteObject(bmp);
     DeleteDC(dc);
-    EndPaint(hw, &mut ps);
+    EndPaint(hw, &ps);
 }
 
 unsafe extern "system" fn wnd_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1498,7 +1498,7 @@ unsafe fn wnd_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         m if m == winrust_common::uia::invoke_msg() => {
             // a UIA Invoke on a history row: the same paste a mouse click would run
-            paste_indices(&[wp as usize], false);
+            paste_indices(&[wp], false);
             0
         }
         WM_CLOSE => {

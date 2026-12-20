@@ -57,19 +57,23 @@ members = [
     "plugins/rtaskmgr-win32",
     "plugins/rs-du",
     "plugins/rust-explorer",
+    "plugins/rust-explorer/picker",
     "plugins/rs-shell",
+    "plugins/rs-wallpaper",
     "plugins/wiztree",
     "plugins/photoview",
     "plugins/debloat",
     "plugins/purge",
     "plugins/rust-settings",
+    "plugins/rust-shortcuts",
     "plugins/wintools",
+    "plugins/oxid-settings",
     "tools/winrust-sign",
 ]
 # Stay separate projects with their own target\ and Cargo.lock: they predate the workspace, run their own build
 # scripts and keep their own dependency history. The profile below defaults to unwind since the panic nets in the
 # resident shell processes (rust-explorer/topbar) depend on it — catch_unwind cannot catch under panic = "abort".
-exclude = ["plugins/rust-search", "plugins/chrome-rs"]
+exclude = ["plugins/rust-search", "plugins/chrome-rs", "vendor/rust-glass"]
 
 [profile.release]
 opt-level = "s"
@@ -117,3 +121,9 @@ unnecessary_sort_by = "allow"
 
 [lints]
 workspace = true
+
+[profile.release.package.topbar]
+opt-level = 3 # the macOS style writes its glass and its fills into pixels itself: speed over size
+
+[profile.release.package.rust-glass]
+opt-level = 3 # Liquid Glass: per-frame work for the macOS style

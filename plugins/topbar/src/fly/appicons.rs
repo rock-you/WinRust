@@ -45,12 +45,18 @@ pub(super) fn enqueue_icon(path: Vec<u16>, px: i32) {
 /// Queues every app icon that is not cached yet (UI thread only: `ICONS` is thread-local). Opening Start warms the
 /// whole list in the background, so scrolling down finds the icons already there instead of iconless rows.
 pub(super) fn enqueue_missing_icons() {
-    let px = icon_px();
-    let apps = APPS.lock().unwrap();
+    let px = icon_px().max(sc(48));
+    let apps = lock_apps();
+    let pin_paths: Vec<Vec<u16>> = lock_pins().all_paths().into_iter().map(wide).collect();
     ICONS.with_borrow_mut(|m| {
         for a in apps.iter().filter(|a| !a.is_group) {
             if !m.contains_key(&a.path) {
                 enqueue_icon(a.path.clone(), px);
+            }
+        }
+        for path in pin_paths {
+            if !m.contains_key(&path) {
+                enqueue_icon(path, px);
             }
         }
     });

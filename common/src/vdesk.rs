@@ -64,7 +64,7 @@ mod tests {
     fn our_own_window_sits_on_its_desktop() {
         // a live COM round trip: two windows of this process are on the same desktop, and a dead handle
         // comes back unknown instead of yes or no
-        use std::ptr::{null, null_mut};
+        use std::ptr::null;
         let cls = wide("WinRustVdeskTest");
         unsafe {
             let hi = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(null());
@@ -84,7 +84,7 @@ mod tests {
             if !fg.is_null() {
                 assert!(matches!(same_desktop_as(a, fg), Some(true) | None), "the test window is not on another desktop");
             }
-            let dead = same_desktop_as(a, 1usize as *mut _); // a handle nothing owns
+            let dead = same_desktop_as(a, std::ptr::dangling_mut()); // a handle nothing owns
             assert_eq!(dead, None, "an unreadable reference is unknown, not same");
             let _ = windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(a);
             let _ = windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(b);

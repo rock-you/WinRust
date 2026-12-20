@@ -178,7 +178,7 @@ pub unsafe fn restore_workspace(name: &str, sync_wait: bool) -> Result<usize, St
         if sync_wait {
             place_spawned();
         } else {
-            std::thread::spawn(move || place_spawned());
+            std::thread::spawn(place_spawned);
         }
     }
 

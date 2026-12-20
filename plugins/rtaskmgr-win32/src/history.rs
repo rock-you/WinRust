@@ -102,7 +102,7 @@ pub fn downsample_frames(frames: &[&Frame5s], max_buckets: usize) -> Vec<Frame5s
     out
 }
 
-pub fn peak_cpu_frame<'a>(frames: &'a [Frame5s]) -> Option<&'a Frame5s> {
+pub fn peak_cpu_frame(frames: &[Frame5s]) -> Option<&Frame5s> {
     frames.iter().max_by_key(|f| f.cpu_x10)
 }
 
@@ -259,7 +259,7 @@ pub fn append_frame(path: &Path, frame: &Frame5s, max: usize) {
     let existing = fs::metadata(path).ok().map(|m| m.len() as usize);
     let can_append = if let Some(len) = existing
         && len >= HEADER_LEN
-        && (len - HEADER_LEN) % REC_LEN == 0
+        && (len - HEADER_LEN).is_multiple_of(REC_LEN)
     {
         let count = (len - HEADER_LEN) / REC_LEN;
         if count < max + TRIM_SLACK {

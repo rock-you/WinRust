@@ -163,6 +163,13 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 }
                 return 1;
             }
+            // Configurable terminal shortcut (default Win+T, #1034)
+            if match_hk(&cfg.hotkeys.open_terminal) {
+                if down0 {
+                    std::thread::spawn(|| unsafe { crate::open_terminal(); });
+                }
+                return 1;
+            }
             // Configurable capture / repeat / F3 pin shortcuts
             if cfg.capture.enabled {
                 if match_hk(&cfg.hotkeys.capture_region) {
@@ -290,11 +297,13 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 _ => None,
             };
             if !EXPLORER_UP.load(Relaxed) && arrow.is_some() && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
-                if down0 {
-                    WIN_ALONE.store(false, Relaxed);
-                    keybd_event(0xE8, 0, 0, 0);
-                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
-                    PostMessageW(BAR.load(Relaxed) as HWND, WIN_SNAP, arrow.unwrap(), 0);
+                if let Some(a) = arrow {
+                    if down0 {
+                        WIN_ALONE.store(false, Relaxed);
+                        keybd_event(0xE8, 0, 0, 0);
+                        keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                        PostMessageW(BAR.load(Relaxed) as HWND, WIN_SNAP, a, 0);
+                    }
                 }
                 return 1;
             }

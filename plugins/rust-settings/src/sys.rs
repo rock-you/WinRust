@@ -25,6 +25,17 @@ pub fn set_hkcu_dword(key: &str, name: &str, v: u32) -> bool {
     unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, wide(key).as_ptr(), wide(name).as_ptr(), REG_DWORD, &v as *const u32 as _, 4) == ERROR_SUCCESS }
 }
 
+/// Writes a REG_DWORD under HKLM (requires administrator privileges).
+pub fn set_hklm_dword(key: &str, name: &str, v: u32) -> bool {
+    unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, wide(key).as_ptr(), wide(name).as_ptr(), REG_DWORD, &v as *const u32 as _, 4) == ERROR_SUCCESS }
+}
+
+/// Writes a REG_SZ under HKLM (requires administrator privileges).
+pub fn set_hklm_string(key: &str, name: &str, v: &str) -> bool {
+    let w = wide(v);
+    unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, wide(key).as_ptr(), wide(name).as_ptr(), REG_SZ, w.as_ptr() as _, (w.len() * 2) as u32) == ERROR_SUCCESS }
+}
+
 /// Tells running programs the theme changed. In a thread: a hung window can hold the broadcast for seconds.
 pub fn announce_theme() {
     std::thread::spawn(|| {
@@ -85,11 +96,16 @@ pub fn wallpaper_name() -> String {
     p.rsplit('\\').next().unwrap_or_default().to_string()
 }
 
-/// Lets the user pick a picture and sets it as the wallpaper. Err(()) when cancelled or refused.
-pub fn pick_wallpaper(owner: HWND) -> Result<(), ()> {
+/// Single-file wallpaper selection. Keep the system dialog available as a fallback.
+pub fn pick_file(owner: HWND, filter: &str) -> Option<String> {
+    winrust_picker::choose(owner, filter, || native_file(owner, filter).map(Into::into))
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+fn native_file(owner: HWND, filter: &str) -> Option<String> {
     use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW};
     let mut file = [0u16; 1024];
-    let filter: Vec<u16> = "Images\0*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff;*.webp\0\0".encode_utf16().collect();
+    let filter: Vec<u16> = format!("{filter}\0\0").encode_utf16().collect();
     let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
     ofn.hwndOwner = owner;
@@ -97,12 +113,33 @@ pub fn pick_wallpaper(owner: HWND) -> Result<(), ()> {
     ofn.lpstrFile = file.as_mut_ptr();
     ofn.nMaxFile = file.len() as u32;
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if unsafe { GetOpenFileNameW(&mut ofn) } == 0 {
-        return Err(());
-    }
+    (unsafe { GetOpenFileNameW(&mut ofn) } != 0).then(|| String::from_utf16_lossy(&file[..file.iter().position(|&c| c == 0).unwrap_or(0)]))
+}
+
+/// Lets the user pick a picture and sets it as the wallpaper. Err(()) when cancelled or refused.
+pub fn pick_wallpaper(owner: HWND) -> Result<(), ()> {
+    let mut file = wide(&pick_file(owner, "Images\0*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff;*.webp").ok_or(())?);
     // SPI_SETDESKWALLPAPER writes the registry value and tells the desktop (rust-explorer follows it like explorer)
     let ok = unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, file.as_mut_ptr() as _, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) };
     if ok != 0 { Ok(()) } else { Err(()) }
+}
+
+/// Windows' folder dialog. None when cancelled or what was picked is not a folder on disk.
+pub fn pick_folder(owner: HWND) -> Option<String> {
+    use windows_sys::Win32::UI::Shell::{BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, SHBrowseForFolderW, SHGetPathFromIDListW};
+    let mut info: BROWSEINFOW = unsafe { std::mem::zeroed() };
+    info.hwndOwner = owner;
+    info.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    let mut path = [0u16; 260];
+    unsafe {
+        let item = SHBrowseForFolderW(&info);
+        if item.is_null() {
+            return None;
+        }
+        let ok = SHGetPathFromIDListW(item, path.as_mut_ptr()) != 0;
+        windows_sys::Win32::System::Com::CoTaskMemFree(item as _);
+        ok.then(|| String::from_utf16_lossy(&path[..path.iter().position(|&c| c == 0).unwrap_or(0)]))
+    }
 }
 
 /// Flushes the Windows DNS client resolver cache directly via `dnsapi.dll` (no ipconfig/cmd process).

@@ -1,6 +1,7 @@
 //! Native Windows Explorer & Desktop Spacebar QuickLook trigger (#ProductivitySuite).
 //! Reuses `hotkeys.rs` WH_KEYBOARD_LL (adds 0 new hooks).
 #![allow(unsafe_op_in_unsafe_fn)]
+#![allow(dead_code)] // fork WIP: no caller routes this subsystem from main() yet (fork HEAD state, kept for the upcoming wiring)
 use std::{
     path::PathBuf,
     process::{Command, Stdio},

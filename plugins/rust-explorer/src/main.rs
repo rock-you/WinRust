@@ -195,7 +195,14 @@ fn desk_bottom() -> i32 {
     let bar_up = unsafe { !FindWindowW(w("topbar").as_ptr(), ptr::null()).is_null() };
     if bar_up && winrust_common::style::style() == winrust_common::style::Style::Dock { ui::sc(52) } else { ui::sc(8) }
 }
-const THUMB: i32 = 96;
+/// Thumbnail edge in physical pixels; Ctrl+wheel and Ctrl+Shift+N step it through THUMB_SIZES.
+static THUMB_PX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(96);
+fn thumb_px() -> i32 { THUMB_PX.load(Relaxed) }
+/// Zoom steps of the icon views (thumbnails and the grouped list) in pixels, smallest first
+/// (Explorer: medium 48, large 96, extra large 256).
+const THUMB_SIZES: [i32; 8] = [48, 64, 80, 96, 128, 160, 192, 256];
+/// The size step the list shows now: the smallest step that is at least the current edge.
+fn zoom_level(px: i32) -> i32 { THUMB_SIZES.iter().position(|&s| s >= px).map_or(THUMB_SIZES.len() as i32 - 1, |i| i as i32) }
 const WM_THUMB: u32 = WM_APP + 2; // worker -> UI: wp = Box<(pane, era, file ID, HBITMAP)>
 
 // ---------- thumbnails: one background worker over a shared wanted set (Arke's loader model) ----------
@@ -1286,6 +1293,8 @@ unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
         menu::item(m, 32, "\u{E737}", t!("Все папки в одном окне", "All folders in one window", ja: "すべてのフォルダーを 1 つのウィンドウで", pt: "Todas as pastas em uma janela", zh: "所有文件夹使用同一窗口", es: "Todas las carpetas en una ventana", de: "Alle Ordner in einem Fenster", fr: "Tous les dossiers dans une seule fenêtre", tr: "Tüm klasörler tek pencerede", tw: "所有資料夾使用同一視窗"), single_marker().exists());
         // Ctrl+B does the same; F5/F6 copy/move across when two panes are up
         menu::item(m, 45, "\u{E71D}", t!("Две панели", "Dual pane", ja: "2 ペイン", pt: "Painel duplo", zh: "双窗格", es: "Panel doble", de: "Zwei Fensterbereiche", fr: "Double volet", tr: "Çift panel", tw: "雙窗格"), dual());
+        // Ctrl+Shift+G does the same: an icon view whose date groups the system folds itself (#790)
+        menu::item(m, 46, "\u{E8FD}", &format!("{}\tCtrl+Shift+G", t!("Группированные значки", "Grouped icons", ja: "グループ化アイコン", pt: "Ícones agrupados", zh: "分组图标", es: "Iconos agrupados", de: "Gruppierte Symbole", fr: "Icônes groupées", tr: "Gruplanmış simgeler", tw: "分組圖示")), GROUPED.load(Relaxed));
     } else {
         menu::item(m, 8, "\u{E8D2}", t!("Упорядочить значки по имени", "Sort icons by name", ja: "名前順にアイコンを並べ替え", pt: "Classificar ícones por nome", zh: "按名称排列图标", es: "Ordenar íconos por nombre", de: "Symbole nach Name sortieren", fr: "Trier les icônes par nom", tr: "Simgeleri ada göre sırala", tw: "依名稱排列圖示"), false);
         menu::item(m, 9, "\u{E787}", t!("Упорядочить значки по дате", "Sort icons by date", ja: "日付順にアイコンを並べ替え", pt: "Classificar ícones por data", zh: "按日期排列图标", es: "Ordenar íconos por fecha", de: "Symbole nach Datum sortieren", fr: "Trier les icônes par date", tr: "Simgeleri tarihe göre sırala", tw: "依日期排列圖示"), false);
@@ -1339,6 +1348,7 @@ unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
         19 => open_code(&dir),
         32 => flip_marker(&single_marker()),
         45 => { if !desk() { toggle_dual(h); } } // the lists keep their folders: no reload
+        46 => { if !desk() { toggle_grouped(h); } } // the grouped icon view; the folder reloads into it
         40..=43 => { // keep saved icon positions, mapped to the new grid
             let size = [75, 85, 100, 125][id as usize - 40];
             let k = desktop_scale_file();
@@ -2041,9 +2051,9 @@ fn make_list(h: HWND, edit: HWND) -> (HWND, isize) {
     let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
     let il = unsafe { SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON) };
     put(list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, il as isize);
-    let himl = unsafe { ImageList_Create(THUMB, THUMB, ILC_COLOR32, 64, 64) };
+    let himl = unsafe { ImageList_Create(thumb_px(), thumb_px(), ILC_COLOR32, 64, 64) };
     put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, himl);
-    put(list, LVM_SETICONSPACING, 0, ((THUMB as isize + 34) << 16) | (THUMB as isize + 24));
+    put(list, LVM_SETICONSPACING, 0, ((thumb_px() as isize + 34) << 16) | (thumb_px() as isize + 24));
     // the same columns, in the same order, as Explorer's details view
     col(list, 0, t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称", es: "Nombre", fr: "Nom", tr: "Ad", tw: "名稱", ko: "이름"), ui::sc(360), false);
     col(list, 1, t!("Дата изменения", "Date modified", ja: "更新日時", pt: "Data de modificação", zh: "修改日期", es: "Fecha de modificación", de: "Änderungsdatum", fr: "Date de modification", tr: "Değiştirilme tarihi", tw: "修改日期"), ui::sc(160), false);
@@ -2689,6 +2699,63 @@ fn toggle_view(h: HWND) {
     reload(h);
 }
 
+/// Wheel `delta` on top of the `rest` of earlier ones -> (whole notches of 120, new rest). Fine wheels and
+/// touchpads send parts of a notch; turning the other way starts again from zero.
+fn wheel_steps(rest: i32, delta: i32) -> (i32, i32) {
+    let sum = if rest.signum() == delta.signum() { rest + delta } else { delta };
+    (sum / 120, sum % 120)
+}
+
+/// Ctrl+wheel over an icon view (thumbnails, the grouped list): away from you is bigger, toward you is
+/// smaller, as in Explorer. The details view ignores the wheel.
+fn zoom(delta: i32) {
+    static REST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    let (steps, rest) = wheel_steps(REST.load(Relaxed), delta);
+    REST.store(rest, Relaxed);
+    if steps == 0 || !ST.with_borrow(|st| st.thumbs || st.p().grouped) { return; }
+    let last = THUMB_SIZES.len() as i32 - 1;
+    let next = (zoom_level(thumb_px()) + steps).clamp(0, last);
+    if next != zoom_level(thumb_px()) { set_thumb_size(THUMB_SIZES[next as usize]); }
+}
+
+/// The thumbnail edge moves (Ctrl+wheel, Ctrl+Shift+1..4): every pane's image list is resized, which
+/// empties it, so each row asks for its picture again; the era bump drops what the workers still hold
+/// of the old size. Window-wide, like the size itself: both panes and the grouped lists follow.
+fn set_thumb_size(size: i32) {
+    if size == thumb_px() { return; }
+    THUMB_PX.store(size, Relaxed);
+    let panes = if dual() { 2 } else { 1 };
+    for pane in 0..panes {
+        let (list, glist, himl) = ST.with_borrow(|st| (st.panes[pane].list, st.panes[pane].glist, st.panes[pane].himl));
+        if himl == 0 { continue; }
+        ST.with_borrow_mut(|st| {
+            let p = &mut st.panes[pane];
+            p.era += 1;
+            for r in &mut p.rows { if !r.hdr { r.thumb = -2; } }
+        });
+        thumb_reset(pane); // the pending pictures of the old size are not wanted
+        unsafe {
+            ImageList_SetIconSize(himl as _, size, size);
+            put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, himl);
+            put(list, LVM_SETICONSPACING, 0, ((size as isize + 34) << 16) | (size as isize + 24));
+            if !glist.is_null() { put(glist, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, himl); InvalidateRect(glist, ptr::null(), 0); }
+            InvalidateRect(list, ptr::null(), 0);
+        }
+    }
+}
+
+/// Ctrl+Shift+1..4 pick the extra large / large / medium / small icon sizes, 6 goes back to the details
+/// view (#1028). Picking a size from the details view turns the thumbnail view on at it, as Explorer does.
+fn view_size_key(h: HWND, vk: u32) {
+    if vk == 0x36 {
+        if ST.with_borrow(|st| st.p().grouped) { toggle_grouped(h); }
+        else if ST.with_borrow(|st| st.thumbs) { toggle_view(h); }
+        return;
+    }
+    set_thumb_size([256, 96, 48, 48][vk as usize - 0x31]);
+    if !ST.with_borrow(|st| st.thumbs || st.p().grouped) { toggle_view(h); }
+}
+
 /// Address box in search mode: empty, a grey hint says what typing does (a "?" in front still works, for those used to it).
 fn search_focus() {
     let edit = ST.with_borrow(|st| st.edit);
@@ -3181,11 +3248,11 @@ mod sh {
             }
             let Ok(f) = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide(path).as_ptr()), None) else { return None };
             // never bigger than the cell: a folder asked at 96 px came back 256 px and pad() cut it off (#988)
-            let Ok(bmp) = f.GetImage(SIZE { cx: super::THUMB, cy: super::THUMB }, SIIGBF_RESIZETOFIT) else { return None };
+            let Ok(bmp) = f.GetImage(SIZE { cx: super::thumb_px(), cy: super::thumb_px() }, SIIGBF_RESIZETOFIT) else { return None };
             let (padded, bits) = pad(bmp.0);
             DeleteObject(bmp.0 as _);
             if padded.is_null() { return None; }
-            super::thumbs_cache::store(path, len, mt, super::THUMB, super::THUMB, &bits);
+            super::thumbs_cache::store(path, len, mt, super::thumb_px(), super::thumb_px(), &bits);
             Some(padded as isize)
         }
     }
@@ -3215,12 +3282,12 @@ mod sh {
         }
     }
 
-    /// Centers `src` (any size up to THUMB, 32-bit with alpha) on a transparent THUMB x THUMB bitmap: ImageList_Add needs exact sizes.
+    /// Centers `src` (any size up to the current thumb edge, 32-bit with alpha) on a transparent edge x edge bitmap: ImageList_Add needs exact sizes.
     /// Returns the bitmap and its BGRA bytes (the disk cache stores exactly this).
     unsafe fn pad(src: *mut c_void) -> (*mut c_void, Vec<u8>) {
         use windows_sys::Win32::Graphics::Gdi::*;
         unsafe {
-            let t = super::THUMB;
+            let t = super::thumb_px();
             let mut bm: BITMAP = std::mem::zeroed();
             GetObjectW(src as _, size_of::<BITMAP>() as i32, &mut bm as *mut _ as _);
             let mut bi: BITMAPINFO = std::mem::zeroed();
@@ -5048,6 +5115,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                             0x52 if ctrl => {} // Ctrl+R: reload below (F5's job when a second pane is up)
                             0x74 => if showing_drives() { ui::nav_refresh(); }, // F5: reload below
                             0x4D if ctrl => { toggle_view(h); return 0; } // Ctrl+M: details <-> thumbnails
+                            0x31..=0x34 | 0x36 if ctrl && shift && !desk() && !this_pc(&dir) => { view_size_key(h, vk); return 0; } // Ctrl+Shift+1..4/6: the view sizes
                             0x47 if ctrl && shift => { toggle_grouped(h); return 0; } // Ctrl+Shift+G: the grouped icon view (the system folds the date groups)
                             0x54 if ctrl && shift => { tab_reopen(h); return 0; } // Ctrl+Shift+T: reopen closed tab
                             0x54 if ctrl => tab_new(),
@@ -5157,7 +5225,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             WM_THUMB => {
                 let (pane, era, id, bmp) = *Box::from_raw(wp as *mut (usize, u32, u32, isize));
                 if era == era_of(pane) {
-                    let (list, himl, row) = ST.with_borrow(|st| (st.panes[pane].list, st.panes[pane].himl, st.panes[pane].position(id)));
+                    let (list, himl, row) = ST.with_borrow(|st| (st.panes[pane].al(), st.panes[pane].himl, st.panes[pane].position(id)));
                     let idx = ImageList_Add(himl as _, bmp as _, ptr::null_mut());
                     if idx >= 0 {
                         ST.with_borrow_mut(|st| st.panes[pane].rows[row].thumb = idx);
@@ -5802,5 +5870,28 @@ mod folder_change_tests {
         let after = super::changed_at(&d);
         let _ = std::fs::remove_dir_all(&d);
         assert_ne!(before, after);
+    }
+}
+
+#[cfg(test)]
+mod zoom_tests {
+    use super::wheel_steps;
+    use super::{THUMB_SIZES, zoom_level};
+
+    #[test]
+    fn fine_wheels_accumulate_into_notches_and_reverse_starts_anew() {
+        assert_eq!(wheel_steps(0, 120), (1, 0));
+        assert_eq!(wheel_steps(80, 60), (1, 20)); // a touchpad's parts of a notch add up
+        assert_eq!(wheel_steps(20, -60), (0, -60)); // the other way: from zero again
+        assert_eq!(wheel_steps(-60, -120), (-1, -60)); // and the reverse parts accumulate too
+        assert_eq!(wheel_steps(0, 40), (0, 40)); // less than a notch: nothing to do yet
+    }
+
+    #[test]
+    fn zoom_level_sits_on_the_smallest_step_that_fits() {
+        assert_eq!(zoom_level(48), 0);
+        assert_eq!(zoom_level(96), 3); // the default edge
+        assert_eq!(zoom_level(97), 4); // a step's inside counts as that step
+        assert_eq!(zoom_level(1000), THUMB_SIZES.len() as i32 - 1); // above the table: the top step
     }
 }

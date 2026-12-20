@@ -458,6 +458,11 @@ unsafe fn redraw_row(list: HWND, i: isize) {
 /// Column header, drawn by hand: bar colour, white / dim title, a sort arrow on the sorted column. The header reports its
 /// custom draw to its parent, the list, so the hook sits on the list.
 unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    if m == WM_MOUSEWHEEL && GetKeyState(VK_CONTROL as i32) < 0
+        && ST.with(|c| c.try_borrow().map(|st| st.pane_of(h).is_some() && (st.thumbs || st.p().grouped)).unwrap_or(false)) {
+        zoom(i32::from((wp >> 16) as u16 as i16)); // the icon views step their size; the details view ignores it
+        return 0;
+    }
     if m == WM_MOUSEMOVE {
         // hover row for list_draw
         let mut ht: LVHITTESTINFO = std::mem::zeroed();

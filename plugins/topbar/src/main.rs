@@ -44,6 +44,8 @@ mod thumbs;
 mod fit;
 mod preview_material;
 mod wmi;
+mod gesture; // three-finger touchpad swipes: the rule, pure (host-tested)
+mod touchpad; // the touchpad's contacts through Raw Input, for those swipes
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*};
 use windows::{
     Win32::{
@@ -3471,6 +3473,7 @@ unsafe fn win_event_body(ev: u32, w: HWND, id: i32, child: i32) {
             if w == GetForegroundWindow() {
                 tray_foreground_changed(w, pid);
                 workspaces::update_focus_highlight(w);
+                touchpad::foreground(w); // Explorer's own switcher during a three-finger swipe that opened ours
             }
             if pid == windows_sys::Win32::System::Threading::GetCurrentProcessId() { return; }
             island::wake(); // back on top of the newly active app at once
@@ -5423,6 +5426,7 @@ unsafe fn wndproc_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         WM_SETTINGCHANGE if wp == SPI_SETWORKAREA as usize => {
             if work_area_drifted() && may_fix_drift() { place(hwnd); }
         }
+        WM_INPUT => { touchpad::input(lp); return DefWindowProcW(hwnd, msg, wp, lp); }
         WM_DESTROY => {
             lang::stop();
             let mut ab: APPBARDATA = zeroed();
@@ -5630,6 +5634,7 @@ fn main() {
         SetTimer(hwnd, 1, 1000, None); // status poll; windows come from win_event
         SetTimer(hwnd, LANG_TIMER, 80, None); // Shift can change IME mode without changing the layout or focus
         BAR.store(hwnd as isize, Relaxed);
+        touchpad::listen(hwnd); // three-finger swipe down: Explorer's own does nothing while its taskbar is hidden
         hist::init(hwnd);
         island::update(); // the Dynamic Island, when it is switched on
         bar_anim(hwnd); // the bar slides in (it starts hidden above the screen)

@@ -34,6 +34,8 @@ mod tray;
 mod status;
 mod run;
 mod shot;
+#[allow(dead_code)] // the naming/hotkey/upload suite arrives with the fork's screenshot settings window
+mod shotcfg; // screenshot settings, names, upload arguments (pure: host-tested)
 mod lang;
 mod settings;
 mod second; // a bar on every other monitor
@@ -46,6 +48,11 @@ mod preview_material;
 mod wmi;
 mod gesture; // three-finger touchpad swipes: the rule, pure (host-tested)
 mod touchpad; // the touchpad's contacts through Raw Input, for those swipes
+#[allow(dead_code)] // the fork's monolith consumes part of the upstream surface; the rest waits for the modular split
+mod mac; // the macOS style's dock
+#[allow(dead_code)] // as above: the panels' glass and tilt arrive with the fly's modular split
+mod liquid; // its Liquid Glass, drawn by rust-glass
+mod fade; // the glass going over from one look to the next, pure
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*};
 use windows::{
     Win32::{
@@ -99,6 +106,22 @@ fn floating_bar() -> bool {
 }
 fn dock() -> bool {
     floats(style(), i18n::style::side(), i18n::style::autohide(), i18n::style::floating())
+}
+/// The macOS style ("Oxid"): a glass dock as wide as its icons.
+fn mac() -> bool {
+    style() == Style::Mac
+}
+/// The macOS dock: a glass shelf as wide as its icons, magnifying under the pointer.
+fn mac_dock() -> bool {
+    mac() && dock()
+}
+/// The scale the bar is drawn at.
+fn display_scale() -> f32 {
+    SCALE.get()
+}
+/// A window drawn edge to edge: no caption and no thick frame (a game in borderless mode).
+fn bare(ws: u32) -> bool {
+    ws & WS_CAPTION != WS_CAPTION && ws & WS_THICKFRAME == 0
 }
 
 #[cfg(test)]
@@ -215,6 +238,7 @@ const NO_WINDOW: u32 = 0x0800_0000;
 const BAR_H: i32 = 48; // Windows 11's taskbar is 48 px at 100%; a button is the icon plus 8 px of air on each side
 // hit-test results. Buttons (Start, pins, windows) are >= 0 in left-to-right order; tray apps are TAPP + index.
 const NONE: i32 = -1;
+const BELL: i32 = -30; // the macOS style's notification bell, left of the clock (clear of WinRust's own ids, which grow downwards)
 const SEARCH: i32 = -10;
 const TASKVIEW: i32 = -14; // Task View button (virtual desktops), right of search (#83)
 const CLOCK: i32 = -4;
@@ -440,6 +464,7 @@ thread_local! {
     static BUSY: Cell<bool> = const { Cell::new(false) }; // a fade is still running: the painter asks for another frame
     static BAR_P: Cell<f32> = const { Cell::new(0.0) }; // bar slide: 0 = off screen, 1 = in place
     static BAR_T: Cell<u64> = const { Cell::new(0) };
+    static SLID_ONCE: Cell<bool> = const { Cell::new(false) }; // the dock's glass: its first frame needs a draw before the slide
     static DESK_T: Cell<u64> = const { Cell::new(0) }; // last moment the bar had a reason to stay on the desktop
     static SCALE: Cell<f32> = const { Cell::new(1.0) };
     static FS_WND: Cell<isize> = const { Cell::new(0) }; // the window last seen fullscreen (fullscreen_now)
@@ -469,9 +494,15 @@ fn sc(v: i32) -> i32 {
 }
 /// Taskbar symbols use the chosen size; slots and hit targets stay unchanged.
 fn icon_sc(v: i32) -> i32 {
+    if mac_dock() {
+        return ((v as f32 * mac::side().1 * display_scale()).round() as i32).max(1); // the Oxid dock: by its height
+    }
     sc((v as f32 * i18n::style::icon_size() as f32 / 100.0).round() as i32).max(1)
 }
 fn bar_h() -> i32 {
+    if mac_dock() {
+        return mac::bar_height();
+    }
     let d = [-6, 0, 8][i18n::style::bar_size() as usize % 3]; // small / normal / large
     if vert() { sc(60 + d) } else { sc(BAR_H + d) }
 }
@@ -659,7 +690,6 @@ unsafe fn fly_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             let f = tip_font();
             let of = SelectObject(dc, f);
             SetBkMode(dc, TRANSPARENT as i32);
-            SetTextColor(dc, pal().dim);
             let mut tip = String::new();
             let over = over_idx();
             TAPPS.with_borrow(|t| {
@@ -684,8 +714,8 @@ unsafe fn fly_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     t!("Средняя кнопка или Ctrl+клик: на панель", "Middle click or Ctrl+click: move to the bar", ja: "中クリックまたは Ctrl+クリック: バーに移動", pt: "Clique do meio ou Ctrl+clique: mover para a barra", zh: "中键或 Ctrl+单击：移到任务栏", es: "Clic central o Ctrl+clic: mover a la barra", fr: "Clic du milieu ou Ctrl+clic : déplacer vers la barre").into()
                 };
             }
-            let mut tr = RECT { left: sc(10), top: r.bottom - sc(26), right: r.right - sc(10), bottom: r.bottom - sc(4) };
-            DrawTextW(dc, wide(&tip).as_ptr(), -1, &mut tr, DT_LEFT | DT_NOPREFIX | DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
+            let tr = RECT { left: sc(10), top: r.bottom - sc(26), right: r.right - sc(10), bottom: r.bottom - sc(4) };
+            winrust_common::dwrite::draw_text(dc, &tip, tr, pal().dim, DT_LEFT | DT_NOPREFIX | DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
             SelectObject(dc, of);
             DeleteObject(f);
             BitBlt(wdc, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY);
@@ -820,9 +850,8 @@ unsafe fn tip_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let f = tip_font();
     let of = SelectObject(dc, f);
     SetBkMode(dc, TRANSPARENT as i32);
-    SetTextColor(dc, pal().text);
-    let mut tr = RECT { left: sc(8), top: sc(5), right: r.right - sc(8), bottom: r.bottom - sc(5) };
-    TIP.with_borrow(|s| DrawTextW(dc, wide(s).as_ptr(), -1, &mut tr, DT_LEFT | DT_NOPREFIX | DT_WORDBREAK));
+    let tr = RECT { left: sc(8), top: sc(5), right: r.right - sc(8), bottom: r.bottom - sc(5) };
+    TIP.with_borrow(|s| winrust_common::dwrite::draw_text(dc, s, tr, pal().text, DT_LEFT | DT_NOPREFIX | DT_WORDBREAK));
     SelectObject(dc, of);
     DeleteObject(f);
     EndPaint(hwnd, &ps);
@@ -899,12 +928,11 @@ unsafe fn show_tip(s: String, cx: i32) {
     }
     let (dc, f) = (GetDC(tw), tip_font());
     let of = SelectObject(dc, f);
-    let mut r = RECT { left: 0, top: 0, right: sc(280), bottom: 0 };
-    DrawTextW(dc, wide(&s).as_ptr(), -1, &mut r, DT_CALCRECT | DT_NOPREFIX | DT_WORDBREAK);
+    let (tw_px, th_px) = winrust_common::dwrite::measure_text(dc, &s, sc(280), DT_NOPREFIX | DT_WORDBREAK);
     SelectObject(dc, of);
     DeleteObject(f);
     ReleaseDC(tw, dc);
-    let (w, h) = (r.right + sc(16), r.bottom + sc(10));
+    let (w, h) = (tw_px + sc(16), th_px + sc(10));
     TIP.set(s);
     SetWindowRgn(tw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(8), rr(8)), 1);
     if vert() {
@@ -1788,6 +1816,9 @@ unsafe fn msix_exe_icon(exe: &str) -> HICON {
 /// Size app icons are drawn at. Icons are loaded at exactly this size:
 /// a 32 px icon stretched by DrawIconEx comes out jagged.
 fn icon_px() -> i32 {
+    if mac_dock() {
+        return mac::icon_load_px();
+    }
     match opt(Opt::AppIconPx) {
         // follows the bar size the way Explorer's does: 16 / 24 / 32 px
         0 => icon_sc([16, 24, 32][i18n::style::bar_size() as usize % 3]),
@@ -2919,6 +2950,12 @@ unsafe fn press(key: i32) {
     PRESS.set((key, now_ms()));
 }
 
+/// 0 below `a`, 1 above `b`, smooth between.
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// 1.0 right after the click, easing to 0 over 320 ms (keeps the painter running meanwhile).
 unsafe fn press_t(key: i32) -> f32 {
     let (k, t0) = PRESS.get();
@@ -2953,14 +2990,27 @@ unsafe fn bar_step(hwnd: HWND) {
     if shown {
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
+    if shown && mac_dock() && !SLID_ONCE.replace(true) {
+        // the first time it has no frame to slide in with: drawn before it moves
+        liquid::refresh(hwnd);
+        RedrawWindow(hwnd, null_mut(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);
+    }
     let (px, py) = bar_pos();
     // on top of the other topmost windows only when it comes back; sliding away must not raise it over a fullscreen game
     SetWindowPos(hwnd, HWND_TOPMOST, px, py, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | if shown { 0 } else { SWP_NOZORDER });
+    if mac_dock() && (shown || p == target) {
+        mac::corner_place(hwnd); // the desktop corner comes and goes with the dock, not a second later
+    }
     if p == target {
         KillTimer(hwnd, 5);
+        if p == 1.0 && mac_dock() {
+            // It came back over something else than it left: the glass looks at what is behind it again.
+            liquid::refresh(hwnd);
+        }
         InvalidateRect(hwnd, null(), 0); // a bar first painted off screen got no WM_PAINT: per-pixel it would stay blank
         if p == 0.0 {
             ShowWindow(hwnd, SW_HIDE); // not just moved away: a hidden bar cannot cover a game
+            mac::corner_hide();
         }
     }
 }
@@ -3395,10 +3445,8 @@ unsafe fn bolt(dc: HDC, r: RECT) {
     g::DeleteObject(brush);
 }
 
-unsafe fn text(dc: HDC, s: &str, mut r: RECT, c: u32, flags: u32) {
-    SetTextColor(dc, c);
-    let w = wide(s);
-    DrawTextW(dc, w.as_ptr(), -1, &mut r, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+unsafe fn text(dc: HDC, s: &str, r: RECT, c: u32, flags: u32) {
+    winrust_common::dwrite::draw_text(dc, s, r, c, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
 unsafe fn icon_of(h: HWND) -> HICON {
@@ -3434,6 +3482,11 @@ thread_local! {
 
 /// Repaints (GDI+, the costly part) only when something shown changed; `tick`: every 10th tick anyway as a safety net.
 unsafe fn repaint_if_changed(hwnd: HWND, tick: bool) {
+    if tick && mac_dock() {
+        mac::tick(hwnd); // the dock keeps moving (magnify, bounce) even when nothing else changed
+    } else if tick {
+        mac::corner_hide();
+    }
     let (last, quiet) = SIG.get();
     let s = view_sig();
     if s != last || (tick && quiet >= 10) {
@@ -3848,6 +3901,11 @@ pub(crate) fn bar_alpha() -> u8 {
     (255 * i18n::style::bar_opacity() as u32 / 100) as u8
 }
 
+/// The dock's language cell: the label the bar's own status paints (the fork has no per-profile keyboard icon).
+unsafe fn paint_language(dc: HDC, rc: RECT, color: u32) {
+    LANG_LABEL.with_borrow(|label| text(dc, label, rc, color, DT_CENTER));
+}
+
 unsafe fn paint(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = zeroed();
     let wdc = BeginPaint(hwnd, &mut ps);
@@ -3856,12 +3914,24 @@ unsafe fn paint(hwnd: HWND) {
     let h = cr.bottom;
     BUSY.set(false);
     let alpha = bar_alpha();
+    let glass = style().glass();
     let dc = CreateCompatibleDC(wdc);
-    let (bmp, bits) = back_buffer(wdc, cr.right, h, alpha < 255);
+    // glass: a DIB whose alpha the mask of solid shapes fills in before it is shown (mac.rs)
+    let (bmp, bits) = if glass { mac::dib(wdc, cr.right, h) } else { back_buffer(wdc, cr.right, h, alpha < 255) };
     let old = SelectObject(dc, bmp);
-    // the background (gradient, facets, hairlines) is the same every frame: drawn once per size / style, then copied
-    BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
-    let bg = background(bits, cr.right, h);
+    let _frame = glass.then(|| liquid::frame(dc, bits, cr.right, h));
+    let bg = if glass {
+        // the glass is made for where the bar stands, also while it slides in or out
+        liquid::home(mac_dock().then(|| (bar_x_w().0, bar_top())));
+        liquid::base(hwnd, bits, cr.right, h, mac::radius(h), liquid::Mat::Bar, true);
+        liquid::home(None);
+        Vec::new()
+    } else {
+        // the background (gradient, facets, hairlines) is the same every frame: drawn once per size / style, then copied
+        BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
+        background(bits, cr.right, h)
+    };
+    let _pm = winrust_common::dwrite::premultiplied_scope(!glass && alpha < 255); // a translucent bar: no opaque ClearType halo
     SetBkMode(dc, TRANSPARENT as i32);
     let rec = winrust_common::recstate::status().is_some(); // feeds the dot and the REC timer at the end
     // the accessibility tree: the fixed chrome as named, invokable regions in this frame's rectangles (the bar
@@ -3905,6 +3975,13 @@ unsafe fn paint(hwnd: HWND) {
 
     if vert() {
         paint_vert(dc, cr, [f_txt, f_small, f_glyph, f_bold]);
+        break 'horiz;
+    }
+    if mac_dock() {
+        let _c = liquid::Span::new("  bar-content");
+        mac::paint(dc, cr, [f_txt, f_small, f_glyph, f_bold]);
+        let _w = liquid::Span::new("  bar-follow");
+        mac::follow_width(hwnd);
         break 'horiz;
     }
     let l = layout(cr.right);
@@ -4070,7 +4147,11 @@ unsafe fn paint(hwnd: HWND) {
     }
     }
 
-    present(hwnd, wdc, dc, bits, &bg, cr, alpha);
+    if glass {
+        liquid::present(hwnd, dc, bits, cr.right, h);
+    } else {
+        present(hwnd, wdc, dc, bits, &bg, cr, alpha);
+    }
     SelectObject(dc, of);
     SelectObject(dc, old);
     DeleteObject(bmp);
@@ -4209,6 +4290,20 @@ unsafe fn open(path: &[u16]) {
 
 /// Starts the disk cleaner (rs-du, installed next to the task manager) elevated: it reads the raw volume.
 /// Right-click menu of an app button, like the Windows taskbar's jump list: pin / unpin, close, end process.
+/// The app id of a store app's process ("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"), "" for any other program.
+unsafe fn proc_aumid(pid: u32) -> String {
+    use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+    let p = OpenProcess(windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if p.is_null() {
+        return String::new();
+    }
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    let ok = GetApplicationUserModelId(p, &mut len, buf.as_mut_ptr()) == 0;
+    CloseHandle(p);
+    if ok { wstr_of(&buf) } else { String::new() }
+}
+
 fn wstr_of(w: &[u16]) -> String {
     String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())])
 }
@@ -4645,6 +4740,7 @@ unsafe fn launch_rust_capture(arg: &str) {
     if let Some(p) = exe {
         let _ = winrust_common::launch::program_args(&p.to_string_lossy(), arg);
     } else if arg == "--region" || arg == "--repeat" {
+        mac::corner_hide(); // the desktop corner would take the selection's first click
         clip::start();
     }
 }
@@ -4719,11 +4815,16 @@ unsafe fn start_menu() {
     let bar = BAR.load(Relaxed) as HWND;
     let (mut items, mut targets, mut letters) = (Vec::new(), Vec::new(), Vec::new());
     let hibernate = winrust_common::power::can_hibernate();
+    let update = mac() && mac::update_waits(); // a Windows update waits for the restart (the macOS style)
     for ((i, (ru, en, ja, pt, zh, to)), k) in WINX_TOOLS.iter().chain(WINX_POWER.iter()).enumerate().zip(WINX_KEYS) {
         if *to == "!hibernate" && !hibernate {
             continue; // switched off in Windows: the item would do nothing (#458)
         }
-        let it = fly::MItem::new(winrust_common::tables::extra(en, t!(*ru, *en, ja: *ja, pt: *pt, zh: *zh)));
+        let it = match *to {
+            "!restart" if update => fly::MItem::new(t!("Обновить и перезагрузить", "Update and restart", ja: "更新して再起動", pt: "Atualizar e reiniciar", zh: "更新并重启", tw: "更新並重新啟動")),
+            "!shutdown" if update => fly::MItem::new(t!("Обновить и выключить", "Update and shut down", ja: "更新してシャットダウン", pt: "Atualizar e desligar", zh: "更新并关机", tw: "更新並關機")),
+            _ => fly::MItem::new(winrust_common::tables::extra(en, t!(*ru, *en, ja: *ja, pt: *pt, zh: *zh))),
+        };
         items.push(if i == WINX_TOOLS.len() { it.sep() } else { it });
         targets.push(*to);
         letters.push(k);
@@ -4743,8 +4844,9 @@ unsafe fn start_menu() {
             "!lock" => quiet(Command::new(winrust_common::sys_exe("rundll32.exe")).args(["user32.dll,LockWorkStation"])),
             "!sleep" => fly::sleep_now(),
             "!hibernate" => quiet(Command::new(winrust_common::sys_exe("shutdown")).arg("/h")),
-            "!restart" => quiet(Command::new(winrust_common::sys_exe("shutdown")).args(["/r", "/t", "0"])),
-            "!shutdown" => quiet(Command::new(winrust_common::sys_exe("shutdown")).args(["/s", "/t", "0"])),
+            // a waiting Windows update is installed on the way (the macOS style): the plain restart is only the fallback
+            "!restart" => if !(update && mac::power_with_update(true)) { quiet(Command::new(winrust_common::sys_exe("shutdown")).args(["/r", "/t", "0"])) },
+            "!shutdown" => if !(update && mac::power_with_update(false)) { quiet(Command::new(winrust_common::sys_exe("shutdown")).args(["/s", "/t", "0"])) },
             _ => open(&wide(to)),
         }
     });
@@ -4893,6 +4995,7 @@ fn pill_text(q: &str) -> String {
 }
 
 unsafe fn click(h: i32, left: bool, mid: bool) {
+    liquid::note(&format!("click {h} left {left}"));
     match h {
         // the wide pill is a search field itself: typing goes into it, the results open over it (#228)
         SEARCH if left && lead_keys().iter().filter(|&&k| k == SEARCH).count() > 1 => {
@@ -4996,6 +5099,12 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
                         } else {
                             open(&lnk);
                         }
+                        if mac_dock() {
+                            // the Mac's launch bounce, until the app's window shows up
+                            if let Some(p) = pin {
+                                mac::bounce(-(p as isize) - 1, false);
+                            }
+                        }
                     }
                 }
                 (Some(&w), false) => {
@@ -5069,6 +5178,8 @@ unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
     // along the bar: screen x for a bottom bar, screen y for a side bar
     (if vert() { 0 } else { bar_x_w().0 }) + match h {
         GEAR => l.gear_x + sc(GEAR_X.1 / 2),
+        SEARCH | TASKVIEW if mac_dock() => mac::lead_cx(h),
+        BELL => mac::bell_x(l) + mac::bell_w() / 2,
         SEARCH | TASKVIEW => l.lead_pos(h).unwrap_or(l.x0) + l.bw / 2,
         CLOCK => (l.clock.0 + l.clock.1) / 2,
         SHOWDESK => l.clock.1 + sc(3),
@@ -5168,6 +5279,30 @@ unsafe fn wndproc_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         }
         WM_PAINT => paint(hwnd),
         WM_ERASEBKGND => return 1,
+        WM_TIMER if wp == 41 => mac::width_step(hwnd),
+        WM_TIMER if wp == 42 => {
+            KillTimer(hwnd, 42);
+            let h = HOT.get();
+            if h >= 1 && !fly::any_open() && thumbs::show_preview(h, tip_cx(&bar_layout(hwnd), h)) {
+                hide_tip(hwnd);
+            }
+        }
+        WM_TIMER if wp == 43 => liquid::refresh(hwnd),
+        WM_TIMER if wp == 2 && mac_dock() => {
+            KillTimer(hwnd, 2);
+            let h = HOT.get();
+            if h != NONE && !(h == SEARCH && mac::search().2) && !fly::any_open() {
+                if thumbs::preview_of() == h {
+                    return 0; // back on the app whose previews are open: they say more than its name
+                }
+                thumbs::hide_preview(); // another app's
+                let cx = tip_cx(&bar_layout(hwnd), h);
+                show_tip(if h >= 0 { mac::label(h) } else { tip_text(h) }, cx);
+                if h >= 1 {
+                    SetTimer(hwnd, 42, 900, None);
+                }
+            }
+        }
         WM_TIMER if wp == 2 => {
             KillTimer(hwnd, 2);
             let h = HOT.get();
@@ -5253,6 +5388,7 @@ unsafe fn wndproc_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         SNIP if wp == 4 => launch_rust_capture("--repeat"),
         SNIP if wp == 5 => launch_rust_capture("--pin-clipboard"),
         SNIP if wp == 6 => record_toggle(hwnd),
+        SNIP if wp == 7 => clip::text_notice(hwnd), // OCR of the selection: copied, or why not
         SNIP => launch_rust_capture("--region"),
         VOLKEY => {
             if wp == 2 { toggle_mute() } else { add_volume(if wp == 0 { 4 } else { -4 }) }
@@ -5322,7 +5458,7 @@ unsafe fn wndproc_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
             if HOT.replace(h) != h {
                 hide_tip(hwnd);
                 if h != NONE {
-                    SetTimer(hwnd, 2, 450, None);
+                    SetTimer(hwnd, 2, if mac_dock() { 380 } else { 450 }, None);
                 }
                 InvalidateRect(hwnd, null(), 0);
             }
@@ -5412,7 +5548,14 @@ unsafe fn wndproc_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                 place(hwnd);
             }
         }
-        WM_DISPLAYCHANGE => place(hwnd),
+        WM_DISPLAYCHANGE => {
+            liquid::refresh(hwnd);
+            place(hwnd);
+        }
+        // the wallpaper changed: the glass shows the new one (a moment later, once it is on screen)
+        WM_SETTINGCHANGE if wp == 0x14 && mac_dock() => {
+            SetTimer(hwnd, 43, 700, None);
+        }
         WM_POWERBROADCAST => {
             // waking from sleep: the clock may have jumped and Modern Standby may have re-enumerated the
             // monitors under the bar — re-place (which resyncs the second bars too) and repaint everything
@@ -5482,6 +5625,10 @@ fn main() {
             announce(); // a killed bar took its tray icons with it; apps re-register with explorer
             return;
         }
+        if let Some(file) = std::env::args().skip_while(|a| a != "--edit").nth(1) {
+            edit(std::path::Path::new(&file)); // a picture in the editor a screenshot's notice opens
+            return;
+        }
         if std::env::args().any(|a| a == "--shot") {
             SetProcessDPIAware();
             let dc = GetDC(null_mut());
@@ -5533,7 +5680,12 @@ fn main() {
                         n(7, "Почта", "Доставка заказа отправлена", 3000),
                     ]);
                 }
-                fly::toggle(if p == "wifi" { fly::Kind::Wifi } else if p == "cal" { fly::Kind::Cal } else { fly::Kind::Quick });
+                fly::toggle(match p.as_str() { "wifi" => fly::Kind::Wifi, "bt" => fly::Kind::Bt, "cal" => fly::Kind::Cal, _ => fly::Kind::Quick });
+            }
+            if let Some(file) = std::env::var_os("OXID_PREVIEW_SHOT") {
+                let _ = liquid::PICTURE.set(file.into()); // a picture on the dock's drop tile, for the preview shot
+            }
+            {
             }
             let mut msg: MSG = zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -5638,6 +5790,7 @@ fn main() {
         hist::init(hwnd);
         island::update(); // the Dynamic Island, when it is switched on
         bar_anim(hwnd); // the bar slides in (it starts hidden above the screen)
+        mac::welcome(); // a first install of Oxid: its welcome page, once
         SetTimer(hwnd, 3, 250, None); // fullscreen watch
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x000A, 0x000B, null_mut(), Some(snap_proc), 0, 0, 0); // EVENT_SYSTEM_MOVESIZESTART..END
         // Foreground includes our own popups, so opening Start or another panel dismisses the tray.

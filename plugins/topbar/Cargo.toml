@@ -6,6 +6,7 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 winrust-common = { path = "../../common", features = ["audio", "uia", "vdesk", "radios", "apps", "dwrite"] }
+rust-glass = { path = "../../vendor/rust-glass" } # the macOS style's Liquid Glass (liquid.rs)
 pinyin = "0.11" # pinyin and initials search keys for Chinese app names
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

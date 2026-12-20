@@ -26,7 +26,7 @@ pub(crate) fn joined(lines: &[String]) -> Option<String> {
 }
 
 /// Starts OCR on `bgra` (top-down rows of `w × h` 32-bit pixels from `GetDIBits`). On its own thread: the text goes to
-/// the clipboard and `bar` is told (`SNIP` 5) how it went.
+/// the clipboard and `bar` is told (`SNIP` 7; upstream's 5 is the fork's pin-clipboard shortcut) how it went.
 pub(crate) fn start(bar: HWND, w: i32, h: i32, bgra: Vec<u8>) {
     let bar_raw = bar as isize; // an HWND is a raw pointer: it crosses the thread as a number
     std::thread::spawn(move || {
@@ -38,7 +38,7 @@ pub(crate) fn start(bar: HWND, w: i32, h: i32, bgra: Vec<u8>) {
         if let Ok(mut d) = DONE.lock() {
             *d = Some(done);
         }
-        let _ = unsafe { PostMessageW(bar, crate::SNIP, 5, 0) };
+        let _ = unsafe { PostMessageW(bar, crate::SNIP, 7, 0) }; // SNIP 7: the fork's wp 5 pins from the clipboard
     });
 }
 
@@ -51,8 +51,7 @@ pub(crate) unsafe fn notice(bar: HWND) {
         Done::Unavailable => t!("Распознавание текста Windows недоступно: не установлен языковой пакет OCR", "Windows text recognition is not available: no OCR language pack is installed", ja: "Windows のテキスト認識を利用できません: OCR 言語パックがインストールされていません", pt: "O reconhecimento de texto do Windows não está disponível: nenhum pacote de idioma de OCR está instalado", zh: "Windows 文本识别不可用：未安装 OCR 语言包", es: "El reconocimiento de texto de Windows no está disponible: no hay ningún paquete de idioma de OCR instalado", de: "Die Texterkennung von Windows ist nicht verfügbar: Es ist kein OCR-Sprachpaket installiert", fr: "La reconnaissance de texte de Windows n’est pas disponible : aucun module linguistique OCR n’est installé", tr: "Windows metin tanıma kullanılamıyor: OCR dil paketi yüklü değil", tw: "Windows 文字辨識無法使用：未安裝 OCR 語言套件").to_string(),
         Done::Failed(e) => tf!("Не удалось распознать текст: {e}", "Could not read the text: {e}", ja: "テキストを認識できませんでした: {e}", pt: "Não foi possível ler o texto: {e}", zh: "无法识别文本：{e}", es: "No se pudo leer el texto: {e}", de: "Der Text konnte nicht gelesen werden: {e}", fr: "Impossible de lire le texte : {e}", tr: "Metin okunamadı: {e}", tw: "無法辨識文字：{e}"),
     };
-    crate::shot::forget_notice(); // the tip is no picture notice: a click on it opens nothing
-    crate::shot::say(bar, msg);
+    crate::shot::say(bar, msg); // the fork has no picture notice to forget: the tip opens nothing
 }
 
 unsafe fn run(bar: HWND, w: i32, h: i32, bgra: &[u8]) -> Done {
@@ -61,7 +60,7 @@ unsafe fn run(bar: HWND, w: i32, h: i32, bgra: &[u8]) -> Done {
     };
     match read(&engine, w, h, bgra) {
         Ok(Some(text)) => {
-            if crate::hist::set_text(bar, &text) {
+            if crate::hist::set_text_clipboard(bar, &text) {
                 Done::Copied
             } else {
                 Done::Failed(t!("Не удалось скопировать текст", "Could not copy the text", ja: "テキストをコピーできませんでした", pt: "Não foi possível copiar o texto", zh: "无法复制文本", es: "No se pudo copiar el texto", de: "Der Text konnte nicht kopiert werden", fr: "Impossible de copier le texte", tr: "Metin kopyalanamadı", tw: "無法複製文字").to_string())

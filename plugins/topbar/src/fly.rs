@@ -1,7 +1,10 @@
 // Own flyouts instead of the stock Windows ones: Start (search + all apps + lock/sleep), Wi-Fi, volume, battery
 // (+ brightness), calendar. One popup window; what it shows depends on `Kind`.
 use super::*;
+mod bt; // the Bluetooth panel: the radio, paired devices and their connect / disconnect (#768)
+use bt::*;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::thread;
 use std::sync::{
     Condvar, Mutex, OnceLock, mpsc,
     atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU64, Ordering::{Acquire, Relaxed, Release}},
@@ -11,6 +14,7 @@ use std::sync::{
 pub enum Kind {
     Quick,
     Wifi,
+    Bt,
     Cal,
     Start,
     Menu, // right-click menu of the bar
@@ -26,6 +30,11 @@ enum Act {
     WifiScan, // look for networks again
     Tile(u8),
     WifiMore,
+    BtMore,   // the Bluetooth tile's corner button: the paired-devices panel
+    BtSwitch, // the Bluetooth panel's switch
+    BtScan,   // the Bluetooth panel's refresh button
+    BtDev(usize),
+    BtOff(usize), // the connected device's Disconnect button (shown on hover)
     Net(usize),
     NetOff, // the connected network's Disconnect button (shown on hover)
     Ctx(u8), // an item of the Wi-Fi panel's right-click menu
@@ -182,6 +191,7 @@ impl AppEntry {
 
 static APPS: Mutex<Vec<AppEntry>> = Mutex::new(Vec::new()); // Start menu shortcuts + precomputed search keys
 static APPS_GEN: AtomicU64 = AtomicU64::new(0);
+pub(crate) static APP_NAMES: Mutex<Option<(HashMap<String, String>, HashMap<String, String>)>> = Mutex::new(None); // the dock's labels: names by store app id (exe targets are not resolved here)
 static LAST_APPS_LOAD: AtomicU64 = AtomicU64::new(0);
 static APPS_LOADING: AtomicBool = AtomicBool::new(false);
 static START_HW: AtomicIsize = AtomicIsize::new(0); // current open Start HWND for background worker notifications
@@ -190,7 +200,9 @@ pub static PREVIEW: AtomicBool = AtomicBool::new(false); // `--preview`: stays o
 const READS_READY: u32 = WM_APP + 1;
 const WIFI_CHANGED: u32 = WM_APP + 2;
 const BRIGHTNESS_CHANGED: u32 = WM_APP + 3;
+const BT_CHANGED: u32 = WM_APP + 5;
 static READ_TARGET: AtomicIsize = AtomicIsize::new(0);
+static BT_NOTE: Mutex<Option<String>> = Mutex::new(None); // a connect/disconnect that found no driver filter: why
 const ROWS: usize = 10;
 const WM_APP_ICON: u32 = WM_APP + 20;
 const WM_APP_APPS: u32 = WM_APP + 21;
@@ -294,6 +306,12 @@ thread_local! {
     static BRIGHT: Cell<i32> = const { Cell::new(-1) }; // -1 = no controllable display
     static PASS: RefCell<Option<(usize, String)>> = const { RefCell::new(None) };
     static NOTE: RefCell<String> = const { RefCell::new(String::new()) };
+    static BT_DEVS: RefCell<Vec<BtDev>> = const { RefCell::new(Vec::new()) };
+    static BT_ON: Cell<Option<bool>> = const { Cell::new(None) };
+    static BT_READY: Cell<bool> = const { Cell::new(false) };
+    static BT_BUSY: RefCell<Option<(String, bool, u64)>> = const { RefCell::new(None) }; // the device being connected / disconnected and since when
+    static BT_SCAN_SPIN: Cell<u64> = const { Cell::new(0) };
+    static BT_READ: RefCell<ReadSlot<BtSnapshot>> = const { RefCell::new(ReadSlot::new()) };
     static CONNECTING: RefCell<Option<(String, u64)>> = const { RefCell::new(None) }; // the network being joined and since when: its row animates
     static CTX: RefCell<Option<(String, i32, i32, u64)>> = const { RefCell::new(None) }; // Wi-Fi right-click menu: network (by name: the list reorders), x, y (px), opened at
     static QUERY: RefCell<String> = const { RefCell::new(String::new()) };
@@ -398,11 +416,23 @@ fn networks_changed() {
 /// A radio operation has finished. Ask the current panel for a fresh list, never publish old data.
 pub(crate) fn wifi_changed() { wake_reads(WIFI_CHANGED); }
 
+fn bt_devices_changed() {
+    BT_READ.with_borrow_mut(|slot| {
+        slot.invalidate();
+        slot.requested = true;
+    });
+    wake_reads(READS_READY);
+}
+
+/// A Bluetooth connect/disconnect finished. Ask the current panel for a fresh list.
+pub(crate) fn bt_changed() { wake_reads(BT_CHANGED); }
+
 unsafe fn deliver_reads(hw: HWND, k: Kind) {
     let generation = READ_GENERATION.get();
     let quick = QUICK_READ.with_borrow_mut(|slot| slot.take(generation));
     let network = NET_READ.with_borrow_mut(|slot| slot.take(generation));
     let bright = BRIGHT_READ.with_borrow_mut(|slot| slot.take(generation));
+    let bt_snap = BT_READ.with_borrow_mut(|slot| slot.take(generation));
     let mut redraw = false;
     if k == Kind::Quick {
         if let Some(s) = quick {
@@ -417,6 +447,32 @@ unsafe fn deliver_reads(hw: HWND, k: Kind) {
     if matches!(k, Kind::Quick | Kind::Wifi) && PASS.with_borrow(|p| p.is_none()) {
         if let Some(n) = network {
             apply_networks(n);
+            redraw = true;
+        }
+    }
+    if k == Kind::Bt {
+        if let Ok(mut n) = BT_NOTE.lock() && let Some(msg) = n.take() {
+            NOTE.set(msg);
+            BT_BUSY.set(None);
+            redraw = true;
+        }
+        if let Some(snap) = bt_snap {
+            let now = unsafe { now_ms() };
+            if snap.on != Some(true) {
+                BT_BUSY.set(None); // the radio went off: nothing can settle any more
+            } else {
+                BT_BUSY.with_borrow_mut(|busy| {
+                    if let Some((id, want, started)) = busy.as_ref() {
+                        let settled = snap.devs.iter().find(|d| d.id == *id).is_some_and(|d| d.connected == *want);
+                        if settled || now.saturating_sub(*started) > 15_000 {
+                            *busy = None;
+                        }
+                    }
+                });
+            }
+            BT_ON.set(snap.on);
+            BT_DEVS.set(snap.devs);
+            BT_READY.set(true);
             redraw = true;
         }
     }
@@ -436,6 +492,9 @@ unsafe fn deliver_reads(hw: HWND, k: Kind) {
         if NET_READ.with_borrow_mut(|slot| slot.start(generation, move || unsafe { read_nets(scan) })) {
             SCAN_NETWORKS.set(false);
         }
+    }
+    if k == Kind::Bt {
+        BT_READ.with_borrow_mut(|slot| slot.start(generation, read_bt));
     }
 }
 
@@ -512,9 +571,11 @@ pub fn load_apps() {
     }
     // Store apps (Settings, Calculator, Terminal, Photos...) have no .lnk: the shell's Apps folder lists them
     let have: HashSet<String> = v.iter().map(|a| a.lower.clone()).collect();
+    let mut ids: Vec<(String, String)> = Vec::new(); // (app id, name): the dock's labels ask for these
     for (name, id) in apps_folder() {
         let ok = id.contains('!') || has_exe_suffix(&id) || id.starts_with("Microsoft.Windows."); // apps, not docs / web links
         if ok {
+            ids.push((id.to_lowercase(), name.clone()));
             let entry = AppEntry::new(name, wide(&format!(r"shell:AppsFolder\{id}")), false);
             if !have.contains(&entry.lower) && !entry.lower.contains("uninstall") {
                 v.push(entry);
@@ -554,6 +615,7 @@ pub fn load_apps() {
         }
     };
     *APPS.lock().unwrap() = v;
+    *APP_NAMES.lock().unwrap() = Some((HashMap::new(), ids.into_iter().collect()));
     APPS_GEN.fetch_add(1, Release);
     LAST_APPS_LOAD.store(unsafe { now_ms() }, Relaxed);
     APPS_LOADING.store(false, Release);
@@ -730,6 +792,11 @@ pub fn start_pin(path: &str) -> bool {
     start_toggle(path);
     JUST.set((path.to_string(), unsafe { now_ms() }));
     true
+}
+
+/// The calendar is open as the month alone (the island's mini month: the fork's calendar always opens in full).
+pub fn month_only() -> bool {
+    false
 }
 
 pub fn is_open(k: Kind) -> bool {
@@ -1334,10 +1401,7 @@ unsafe fn rem_edit_body(ed: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     let f = REM_FONT.get();
                     let of = if !f.is_null() { SelectObject(dc, f as _) } else { null_mut() };
                     SetBkMode(dc, TRANSPARENT as i32);
-                    SetTextColor(dc, pal().dim);
-                    let mut wtxt = wide(rem_placeholder());
-                    wtxt.pop();
-                    DrawTextW(dc, wtxt.as_mut_ptr(), wtxt.len() as i32, &mut rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    winrust_common::dwrite::draw_text(dc, rem_placeholder(), rc, pal().dim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                     if !of.is_null() {
                         SelectObject(dc, of);
                     }
@@ -1424,6 +1488,7 @@ fn size(k: Kind) -> (i32, i32) {
         Kind::Quick => (360, SL_TOP + 44 * sliders() + OUTPUT_H + 12 + (MEDIA_H - 8) + 12 + 48),
         Kind::Cal => (330, CAL_H + REM_H + notes_h()),
         Kind::Wifi => (360, wifi_rows().2),
+        Kind::Bt => (360, bt_rows().2),
         Kind::Start => (560, start_h()),
         Kind::Menu => (MW, menu_rows().1),
     }
@@ -1636,11 +1701,11 @@ fn r(l: i32, t: i32, rr: i32, b: i32) -> RECT {
     RECT { left: sc(l), top: sc(t), right: sc(rr), bottom: sc(b) }
 }
 
-/// The tile's corner button: Wi-Fi's network list, the settings pages of Bluetooth and the hotspot.
+/// The tile's corner button: Wi-Fi's network list, the Bluetooth panel, the hotspot's settings page.
 fn more(tile: u8) -> Option<Act> {
     match tile {
         0 => Some(Act::WifiMore),
-        1 => Some(Act::Settings("ms-settings:bluetooth")),
+        1 => Some(Act::BtMore),
         6 => Some(Act::Settings("ms-settings:network-mobilehotspot")),
         _ => None,
     }
@@ -1781,6 +1846,24 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v.push((r(12, h - 44, w - 84, h - 8), Act::Settings("ms-settings:network-wifi")));
             v.push((r(w - 80, h - 44, w - 12, h - 8), Act::Settings("ms-settings:network-vpn"))); // #340
             v.extend(ctx_rects()); // last: on top of the rows
+            v
+        }
+        Kind::Bt => {
+            let rows = bt_rows().0;
+            let mut v = Vec::with_capacity(rows.len() + 4);
+            BT_DEVS.with_borrow(|devs| {
+                for (i, &(t, b)) in rows.iter().enumerate() {
+                    v.push((r(12, t, w - 12, b), Act::BtDev(i)));
+                    if devs.get(i).is_some_and(|d| d.connected) {
+                        v.push((r(w - 12 - 108, t + 14, w - 24, b - 14), Act::BtOff(i)));
+                    }
+                }
+            });
+            v.push((r(w - 58, 18, w - 16, 42), Act::BtSwitch));
+            if BT_ON.get() == Some(true) {
+                v.push((r(w - 96, 14, w - 64, 46), Act::BtScan));
+            }
+            v.push((r(12, h - 44, w - 12, h - 8), Act::Settings("ms-settings:bluetooth")));
             v
         }
         Kind::Menu => {
@@ -2119,15 +2202,16 @@ unsafe fn resize_state_panel(hw: HWND, k: Kind) {
 }
 
 unsafe fn begin_state_reads(hw: HWND, k: Kind) {
-    if !matches!(k, Kind::Quick | Kind::Wifi) {
+    if !matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt) {
         return;
     }
     READ_GENERATION.set(READ_GENERATION.get() + 1);
     READ_TARGET.store(hw as isize, Relaxed);
     SCAN_NETWORKS.set(k == Kind::Wifi);
-    NET_READ.with_borrow_mut(|slot| slot.requested = true);
+    NET_READ.with_borrow_mut(|slot| slot.requested = matches!(k, Kind::Quick | Kind::Wifi));
     QUICK_READ.with_borrow_mut(|slot| slot.requested = k == Kind::Quick);
     BRIGHT_READ.with_borrow_mut(|slot| slot.requested = k == Kind::Quick);
+    BT_READ.with_borrow_mut(|slot| slot.requested = k == Kind::Bt);
     deliver_reads(hw, k);
 }
 
@@ -2170,6 +2254,15 @@ pub fn toggle(k: Kind) {
             Kind::Quick => {
                 read_volume();
                 crate::quick::refresh();
+            }
+            Kind::Bt => {
+                BT_DEVS.set(Vec::new());
+                BT_READY.set(false);
+                BT_BUSY.set(None);
+                BT_ON.set(crate::quick::bluetooth());
+                if let Ok(mut n) = BT_NOTE.lock() {
+                    *n = None;
+                }
             }
             Kind::Cal => crate::notif::refresh(),
             Kind::Start => {
@@ -2228,7 +2321,7 @@ pub fn toggle(k: Kind) {
         if k == Kind::Cal {
             focus_rem_edit();
         }
-        if matches!(k, Kind::Quick | Kind::Wifi | Kind::Cal) {
+        if matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Cal) {
             SetTimer(hw, 1, 1000, None);
         }
         SetTimer(hw, 3, 15, None);
@@ -2372,6 +2465,47 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             slide(a, x, rect);
         }
         Act::WifiMore => toggle(Kind::Wifi),
+        Act::BtMore => toggle(Kind::Bt),
+        Act::BtSwitch => match BT_ON.get().or_else(crate::quick::bluetooth) {
+            Some(on) => {
+                let next = !on;
+                BT_ON.set(Some(next));
+                NOTE.set(String::new());
+                if next {
+                    BT_READY.set(false);
+                } else {
+                    BT_DEVS.set(Vec::new());
+                    BT_BUSY.set(None);
+                }
+                crate::quick::set(false, next);
+                resize_state_panel(FH.get(), Kind::Bt);
+                InvalidateRect(FH.get(), null(), 0);
+            }
+            None => {
+                crate::quick::refresh();
+                open(&wide("ms-settings:bluetooth"));
+                close();
+            }
+        },
+        Act::BtScan => {
+            BT_SCAN_SPIN.set(now_ms());
+            bt_devices_changed();
+            InvalidateRect(FH.get(), null(), 0);
+        }
+        Act::BtDev(i) => {
+            let dev = BT_DEVS.with_borrow(|d| d.get(i).cloned());
+            if let Some(d) = dev.filter(|d| !d.connected) && BT_BUSY.with_borrow(|b| b.as_ref().is_none_or(|(id, _, _)| *id != d.id)) {
+                bt_toggle_conn(d, true);
+                InvalidateRect(FH.get(), null(), 0);
+            }
+        }
+        Act::BtOff(i) => {
+            let dev = BT_DEVS.with_borrow(|d| d.get(i).cloned());
+            if let Some(d) = dev.filter(|d| d.connected) && BT_BUSY.with_borrow(|b| b.as_ref().is_none_or(|(id, _, _)| *id != d.id)) {
+                bt_toggle_conn(d, false);
+                InvalidateRect(FH.get(), null(), 0);
+            }
+        }
         Act::WifiScan => {
             SCAN_SPIN.set(now_ms());
             SCAN_NETWORKS.set(true);
@@ -3057,10 +3191,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 text(dc, &dots, r(30, 90, w - 30, 128), pal().text, DT_LEFT);
                 // a blinking caret after the dots
                 if (now_ms() / 530).is_multiple_of(2) {
-                    let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                    let wd = wide(&dots);
-                    DrawTextW(dc, wd.as_ptr(), -1, &mut tr, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-                    let cx = sc(30) + tr.right - tr.left + sc(2);
+                    let cw = winrust_common::dwrite::measure_text(dc, &dots, 0, DT_SINGLELINE | DT_NOPREFIX).0;
+                    let cx = sc(30) + cw + sc(2);
                     fill(dc, RECT { left: cx, top: sc(100), right: cx + sc(2), bottom: sc(118) }, pal().accent, 0);
                 }
                 BUSY.set(true);
@@ -3208,6 +3340,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 }
             }
         }
+        Kind::Bt => paint_bt(dc, k, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs),
         Kind::Menu => {
             // header: the app's icon on an accent-tinted tile, its name, and what is open
             MHEAD.with_borrow(|hd| {
@@ -3280,11 +3413,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 text(dc, &q, r(64, 20, w - 64, 56), if SELALL.get() { pal().accent } else { pal().text }, DT_LEFT);
             }
             // a still caret: shows where the typing goes (#235)
-            let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-            if !q.is_empty() {
-                DrawTextW(dc, wide(&q).as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
-            }
-            let cx = (sc(64) + tr.right).min(sc(w - 64)) + sc(1);
+            let qw = if q.is_empty() { 0 } else { winrust_common::dwrite::measure_text(dc, &q, 0, DT_SINGLELINE | DT_NOPREFIX).0 };
+            let cx = (sc(64) + qw).min(sc(w - 64)) + sc(1);
             fill(dc, RECT { left: cx, top: sc(28), right: cx + sc(1).max(1), bottom: sc(48) }, pal().accent, 0);
             if let Some((kr, ka)) = rects(k).into_iter().find(|(_, a)| *a == Act::Keyboard) {
                 g(ka, kr, card, mix(card, pal().text, 0.1), sc(14));
@@ -3394,6 +3524,151 @@ unsafe fn paint(hw: HWND, k: Kind) {
     EndPaint(hw, &ps);
 }
 
+/// The Bluetooth panel: the radio switch and refresh up top, a card per paired device (connected ones can
+/// disconnect, the rest connect), and the settings row at the bottom (#768).
+unsafe fn paint_bt(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_title: HFONT, f_semi: HFONT, f_gs: HFONT) {
+    let card = card();
+    let over = OVER.get();
+    let hot = |a: Act| over == Some(a);
+    let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
+    let on = BT_ON.get() == Some(true);
+    let ready = BT_READY.get();
+    let note = NOTE.with_borrow(|n| n.clone());
+    let sub = if !note.is_empty() {
+        Some((note, pal().dim))
+    } else if !ready {
+        None
+    } else if !on {
+        Some((t!("Выключен", "Turned off", ja: "オフ", pt: "Desligado", zh: "已关闭", es: "Apagado", de: "Ausgeschaltet", fr: "Désactivé", tr: "Kapatıldı", tw: "已關閉").into(), pal().dim))
+    } else {
+        None
+    };
+    SelectObject(dc, f_title);
+    match &sub {
+        Some((s, c)) => {
+            text(dc, "Bluetooth", r(18, 13, w - 100, 33), pal().text, DT_LEFT);
+            SelectObject(dc, f_small);
+            text(dc, s, r(18, 33, w - 100, 51), *c, DT_LEFT);
+        }
+        None => text(dc, "Bluetooth", r(18, 18, w - 100, 42), pal().text, DT_LEFT),
+    }
+    if on {
+        let b = r(w - 96, 14, w - 64, 46);
+        g(Act::BtScan, b, card, mix(card, pal().text, 0.1), sc(32));
+        let since = now_ms().saturating_sub(BT_SCAN_SPIN.get());
+        if since < 1500 {
+            spinner(dc, b, pal().accent, (since % 900) as f32 * 0.4);
+            BUSY.set(true);
+        } else {
+            SelectObject(dc, f_glyph);
+            text(dc, "\u{E72C}", b, pal().text, DT_CENTER);
+        }
+    }
+    let sw = r(w - 58, 18, w - 16, 42);
+    let ts = ease(hv(1_500_001, on));
+    let swh = sw.bottom - sw.top;
+    fill(dc, sw, mix(mix(card, pal().text, 0.18), pal().accent, ts), swh);
+    let kr = swh / 2 - sc(2);
+    let kx = sw.left + swh / 2 + ((sw.right - sw.left - swh) as f32 * ts) as i32;
+    let ky = (sw.top + sw.bottom) / 2;
+    fill(dc, RECT { left: kx - kr, top: ky - kr, right: kx + kr, bottom: ky + kr }, rgb(255, 255, 255), 2 * kr);
+
+    let rs = rects(k);
+    let (rows, label, _) = bt_rows();
+    let busy_state = BT_BUSY.with_borrow(|b| b.clone());
+    let age = now_ms().saturating_sub(T0.get()) as f32;
+    let now = now_ms();
+    BT_DEVS.with_borrow(|devs| {
+        if devs.is_empty() {
+            SelectObject(dc, f_txt);
+            let msg = if !ready {
+                t!("Поиск устройств…", "Looking for devices…", ja: "デバイスを検索中…", pt: "Procurando dispositivos…", zh: "正在查找设备…", es: "Buscando dispositivos…", de: "Suche nach Geräten…", fr: "Recherche d’appareils…", tr: "Cihazlar aranıyor…", tw: "正在尋找裝置…")
+            } else if on {
+                t!("Нет сопряжённых устройств", "No paired devices", ja: "ペアリング済みデバイスはありません", pt: "Nenhum dispositivo pareado", zh: "没有已配对的设备", es: "No hay dispositivos emparejados", de: "Keine gekoppelten Geräte", fr: "Aucun appareil associé", tr: "Eşleştirilmiş cihaz yok", tw: "沒有已配對的裝置")
+            } else {
+                t!("Включите Bluetooth, чтобы увидеть устройства", "Turn Bluetooth on to see devices", ja: "デバイスを表示するには Bluetooth をオンにしてください", pt: "Ative o Bluetooth para ver os dispositivos", zh: "开启 Bluetooth 以查看设备", es: "Activa el Bluetooth para ver los dispositivos", de: "Bluetooth einschalten, um Geräte zu sehen", fr: "Activez le Bluetooth pour voir les appareils", tr: "Cihazları görmek için Bluetooth'u aç", tw: "開啟藍牙以檢視裝置")
+            };
+            text(dc, msg, r(18, 70, w - 18, 110), pal().dim, DT_LEFT);
+        }
+        if let Some(ly) = label {
+            SelectObject(dc, f_small);
+            text(dc, t!("Сопряжённые устройства", "Paired devices", ja: "ペアリング済みデバイス", pt: "Dispositivos pareados", zh: "已配对设备", es: "Dispositivos emparejados", de: "Gekoppelte Geräte", fr: "Appareils associés", tr: "Eşleştirilmiş cihazlar", tw: "已配對裝置"), r(20, ly + 2, w - 16, ly + 22), pal().dim, DT_LEFT);
+        }
+        let others: Vec<usize> = (0..devs.len()).filter(|&i| !devs[i].connected).collect();
+        if let (Some(&a), Some(&b)) = (others.first(), others.last()) {
+            surface(dc, r(12, rows[a].0, w - 12, rows[b].1), card, sc(14));
+        }
+        for (i, d) in devs.iter().enumerate() {
+            let Some(&(rc, _)) = rs.iter().find(|(_, a)| *a == Act::BtDev(i)) else { continue };
+            let t = ease(((age - 40.0 * i as f32) / 220.0).clamp(0.0, 1.0));
+            if t < 1.0 {
+                BUSY.set(true);
+            }
+            let ink = |c: u32| mix(card, c, t);
+            let dev_busy = busy_state.as_ref().filter(|(id, _, _)| *id == d.id).map(|(_, want, _)| *want);
+            if d.connected {
+                surface(dc, rc, card, sc(14));
+            } else if others.last() != Some(&i) {
+                fill(dc, RECT { left: rc.left + sc(48), top: rc.bottom - 1, right: rc.right - sc(14), bottom: rc.bottom }, mix(card, pal().text, 0.08), 0);
+            }
+            let open = hot(Act::BtDev(i)) || (d.connected && hot(Act::BtOff(i)));
+            g(Act::BtDev(i), RECT { left: rc.left + sc(4), top: rc.top + sc(4), right: rc.right - sc(4), bottom: rc.bottom - sc(4) }, card, mix(card, pal().text, 0.045), sc(10));
+            let cy = (rc.top + rc.bottom) / 2;
+            SelectObject(dc, f_glyph);
+            let gc = if d.connected || dev_busy.is_some() { pal().accent } else { pal().text };
+            text(dc, "\u{E702}", RECT { left: rc.left + sc(12), right: rc.left + sc(42), ..rc }, ink(gc), DT_CENTER);
+            let (st_text, st_col) = match dev_busy {
+                Some(true) => {
+                    BUSY.set(true);
+                    (format!("{}{}", t!("Подключение", "Connecting", ja: "接続中", pt: "Conectando", zh: "正在连接", es: "Conectando", de: "Verbindung wird hergestellt", fr: "Connexion en cours", tr: "Bağlanıyor", tw: "正在連線"), &"...."[..(now / 400 % 4) as usize]), pal().accent)
+                }
+                Some(false) => {
+                    BUSY.set(true);
+                    (format!("{}{}", t!("Отключение", "Disconnecting", ja: "切断中", pt: "Desconectando", zh: "正在断开", es: "Desconectando", de: "Wird getrennt", fr: "Déconnexion en cours", tr: "Bağlantı kesiliyor", tw: "正在中斷連線"), &"...."[..(now / 400 % 4) as usize]), pal().dim)
+                }
+                None if d.connected => (t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線").into(), pal().dim),
+                None => (t!("Сопряжено", "Paired", ja: "ペアリング済み", pt: "Pareado", zh: "已配对", es: "Emparejado", de: "Gekoppelt", fr: "Associé", tr: "Eşleştirildi", tw: "已配對").into(), pal().dim),
+            };
+            let right = rc.right - sc(118);
+            SelectObject(dc, if d.connected { f_semi } else { f_txt });
+            text(dc, &d.name, RECT { left: rc.left + sc(48), top: cy - sc(19), right, bottom: cy + sc(1) }, ink(pal().text), DT_LEFT);
+            SelectObject(dc, f_small);
+            text(dc, &st_text, RECT { left: rc.left + sc(48), top: cy, right, bottom: cy + sc(18) }, ink(st_col), DT_LEFT);
+            if dev_busy.is_some() {
+                let (l, rr) = (rc.left + sc(48), rc.right - sc(16));
+                let span = rr - l;
+                let p = (now % 1300) as f32 / 1300.0;
+                let a = l + ((span as f32) * (ease(p) * 1.3 - 0.3)) as i32;
+                let b = a + span * 3 / 10;
+                fill(dc, RECT { left: l, top: rc.bottom - sc(5), right: rr, bottom: rc.bottom - sc(3) }, mix(card, pal().accent, 0.18), sc(2));
+                fill(dc, RECT { left: a.max(l), top: rc.bottom - sc(5), right: b.min(rr), bottom: rc.bottom - sc(3) }, pal().accent, sc(2));
+            }
+            if d.connected {
+                if open && dev_busy.is_none() {
+                    if let Some(&(ob, _)) = rs.iter().find(|(_, a)| *a == Act::BtOff(i)) {
+                        g(Act::BtOff(i), ob, card, mix(card, BAD, 0.14), ob.bottom - ob.top);
+                        SelectObject(dc, f_semi);
+                        text(dc, t!("Отключиться", "Disconnect", ja: "切断", pt: "Desconectar", zh: "断开连接", es: "Desconectar", de: "Trennen", fr: "Déconnecter", tr: "Bağlantıyı kes", tw: "中斷連線"), ob, if hot(Act::BtOff(i)) { BAD } else { pal().dim }, DT_CENTER);
+                    }
+                } else if dev_busy.is_none() {
+                    SelectObject(dc, f_glyph);
+                    text(dc, "\u{E73E}", RECT { left: rc.right - sc(44), right: rc.right - sc(14), ..rc }, ink(pal().accent), DT_CENTER);
+                }
+            } else if open && dev_busy.is_none() {
+                SelectObject(dc, f_semi);
+                text(dc, t!("Подключить", "Connect", ja: "接続", pt: "Conectar", zh: "连接", es: "Conectar", de: "Verbinden", fr: "Connecter", tr: "Bağlan", tw: "連線"), RECT { left: rc.right - sc(130), right: rc.right - sc(16), ..rc }, pal().accent, DT_RIGHT);
+            }
+        }
+    });
+    if let Some(&(lr, la)) = rs.iter().find(|(_, a)| matches!(a, Act::Settings(_))) {
+        g(la, lr, pal().bg, mix(pal().bg, pal().text, 0.05), sc(10));
+        SelectObject(dc, f_txt);
+        text(dc, t!("Параметры Bluetooth", "Bluetooth settings", ja: "Bluetooth 設定", pt: "Configurações de Bluetooth", zh: "蓝牙设置", es: "Configuración de Bluetooth", de: "Bluetooth-Einstellungen", fr: "Paramètres Bluetooth", tr: "Bluetooth ayarları", tw: "藍牙設定"), RECT { left: lr.left + sc(8), ..lr }, pal().accent, DT_LEFT);
+        SelectObject(dc, f_gs);
+        text(dc, "\u{E76C}", RECT { left: lr.right - sc(34), ..lr }, pal().dim, DT_CENTER);
+    }
+}
+
 // ---------- window proc ----------
 
 unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -3422,6 +3697,7 @@ unsafe fn fly_panel_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
     match msg {
         READS_READY => deliver_reads(hw, k),
         WIFI_CHANGED if matches!(k, Kind::Quick | Kind::Wifi) => networks_changed(),
+        BT_CHANGED if k == Kind::Bt => bt_devices_changed(),
         BRIGHTNESS_CHANGED if k == Kind::Quick => {
             BRIGHT_READ.with_borrow_mut(|slot| {
                 slot.invalidate();
@@ -3524,7 +3800,10 @@ unsafe fn fly_panel_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
             if k == Kind::Wifi && PASS.with_borrow(|p| p.is_none()) {
                 NET_READ.with_borrow_mut(|slot| slot.requested = true);
             }
-            if matches!(k, Kind::Quick | Kind::Wifi) {
+            if k == Kind::Bt {
+                BT_READ.with_borrow_mut(|slot| slot.requested = true);
+            }
+            if matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt) {
                 deliver_reads(hw, k);
             }
             InvalidateRect(hw, null(), 0);

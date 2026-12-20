@@ -3561,6 +3561,7 @@ version = "0.1.0"
 dependencies = [
  "embed-resource",
  "pinyin",
+ "rust-glass",
  "serde",
  "serde_json",
  "windows",

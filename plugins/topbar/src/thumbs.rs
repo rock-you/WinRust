@@ -215,6 +215,11 @@ thread_local! {
     static PV_AWAY: Cell<u64> = const { Cell::new(0) };
 }
 
+/// The button whose previews are open (`NONE` when none): the dock's hover keeps them over its name.
+pub(crate) fn preview_of() -> i32 {
+    PV_BTN.get()
+}
+
 /// Shows the windows of app button `btn` as live previews above it. False when it has no windows (the caller shows the tip).
 pub(crate) unsafe fn show_preview(btn: i32, cx: i32) -> bool {
     let wins: Vec<HWND> = BTNS.with_borrow(|b| b.get(btn as usize).map(|b| b.wins.clone()).unwrap_or_default()).into_iter().filter(|&w| IsWindow(w) != 0).collect();

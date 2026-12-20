@@ -646,7 +646,7 @@ unsafe fn dib_to_png(dib: &[u8]) -> Result<(Vec<u8>, i32, i32), String> {
     Ok((bytes, w, h))
 }
 
-unsafe fn set_text_clipboard(bar: HWND, text: &str) -> bool {
+pub(crate) unsafe fn set_text_clipboard(bar: HWND, text: &str) -> bool {
     if !open_clipboard_retry(bar) {
         return false;
     }

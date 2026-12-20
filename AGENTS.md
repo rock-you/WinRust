@@ -56,6 +56,7 @@ start the installer through `explorer.exe` (details in `docs/agents/gotchas.md`)
 | `vendor/rust-glass/` | glass renderer, an own Cargo project |
 | `mods/` | rust-search mods and the signed list of reviewed ones |
 | `docs/agents/` | architecture, gotchas, build and test notes for agents |
+| `.agents/skills/` | repo-local SOP skills (`add-plugin`, `add-shortcut`, `upstream-merge-sync`, `ui-verify`, `safe-install-edit`) |
 | `scripts/` | build, check, update and screenshot scripts (PowerShell) |
 | `payload.txt` | the only list of embedded exes |
 

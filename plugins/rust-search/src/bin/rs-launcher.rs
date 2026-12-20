@@ -11,8 +11,6 @@
 mod common;
 #[path = "../bookmarks.rs"]
 mod bookmarks;
-#[path = "../content.rs"]
-mod content;
 #[path = "../expander.rs"]
 mod expander;
 #[path = "../regsweep.rs"]
@@ -1045,7 +1043,7 @@ unsafe fn wndproc_body(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if m == winrust_common::uia::invoke_msg() {
         // a UIA Invoke on a search result row: the word is the visible row index, the lParam is the row's
         // center in client px — select that result and open it, the same path Enter would run
-        let idx = st(|s| s.top + wp as usize);
+        let idx = st(|s| s.top + wp);
         st(|s| s.sel = idx.min(s.results.len().saturating_sub(1)));
         open(h, false);
         return 0;

@@ -52,7 +52,7 @@ fn install_preview(args: Result<Vec<&str>, ()>) -> i32 {
 //   plugin-launcher install <plugin>... --yes   (several names, or `all` for the defaults; without --yes it only prints warnings)
 //   plugin-launcher uninstall <plugin>
 //   plugin-launcher rollback --yes
-//   plugin-launcher selftest [capture|taskmgr|...]  (runs every exe selftest: one table, one exit code)
+//   plugin-launcher selftest [capture|taskmgr|...] [--json]  (runs every exe selftest: one table, one exit code)
 //   plugin-launcher try [minutes]           (the bar for a while from a temporary folder, then everything as it was)
 // Exit code 0 = done, 1 = failed, 2 = bad arguments or --yes missing. Run it from an elevated terminal: the manifest
 // demands admin, and from a normal one Windows opens a separate elevated console whose output is lost.
@@ -65,14 +65,16 @@ pub(crate) fn cli(args: &[String]) -> i32 {
         !output.is_null() && output != INVALID_HANDLE_VALUE
     };
     let redirected = stdout_available();
-    if let Some(args) = preview::install_args(args) {
-        if !redirected {
-            unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
-            if !stdout_available() {
-                return 1;
+    if args.first().map(String::as_str) != Some("selftest") {
+        if let Some(args) = preview::install_args(args) {
+            if !redirected {
+                unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+                if !stdout_available() {
+                    return 1;
+                }
             }
+            return install_preview(args);
         }
-        return install_preview(args);
     }
     let mut out: Box<dyn Write> = if redirected {
         Box::new(std::io::stdout())

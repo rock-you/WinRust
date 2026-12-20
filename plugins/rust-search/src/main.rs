@@ -1006,7 +1006,6 @@ fn wake_if_needed(drive: char, sh: &Mutex<Shared>) {
                 g.usn = usn;
                 g.dirty = dirty;
                 g.sleeping = false;
-                return;
             }
         } else {
             unsafe { CloseHandle(h) };

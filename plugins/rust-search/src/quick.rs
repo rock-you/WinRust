@@ -231,10 +231,8 @@ fn base_rows(q: &str) -> Option<Vec<String>> {
         (16, r)
     } else if let Some(r) = ql.strip_prefix("0b") {
         (2, r)
-    } else if let Some(r) = ql.strip_prefix("0o") {
-        (8, r)
     } else {
-        return None;
+        (8, ql.strip_prefix("0o")?)
     };
     let clean = raw.replace('_', "");
     if clean.is_empty() {

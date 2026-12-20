@@ -241,9 +241,9 @@ mod tests {
         // deliberately NOT in HARD_DENY_PARTS: only the resolved .ssh component may trip the deny)
         let link = dir.join("docs").join("ssh");
         #[cfg(windows)]
-        let made = std::os::windows::fs::symlink_dir(&dir.join(".ssh"), &link).is_ok();
+        let made = std::os::windows::fs::symlink_dir(dir.join(".ssh"), &link).is_ok();
         #[cfg(not(windows))]
-        let made = std::os::unix::fs::symlink(&dir.join(".ssh"), &link).is_ok();
+        let made = std::os::unix::fs::symlink(dir.join(".ssh"), &link).is_ok();
         if !made {
             let _ = std::fs::remove_dir_all(&dir);
             return; // no symlink privilege on this account: the string-level checks still ran above

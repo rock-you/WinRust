@@ -681,12 +681,34 @@ fn bootstrap() -> bool {
     }
 }
 
+fn selftest() -> i32 {
+    let q = split_exe_command(r#""C:\Program Files\App\foo.exe" --flag 1"#);
+    if q != Some((r"C:\Program Files\App\foo.exe".into(), "--flag 1".into())) {
+        eprintln!("rs-shell selftest: quoted split failed: {q:?}");
+        return 1;
+    }
+    let u = split_exe_command(r"C:\Program Files\App\bar.exe --ok");
+    if u != Some((r"C:\Program Files\App\bar.exe".into(), "--ok".into())) {
+        eprintln!("rs-shell selftest: unquoted split failed: {u:?}");
+        return 1;
+    }
+    let dp = DesktopPolicy::new(true, true);
+    if dp.replace || dp.custom_desktop {
+        eprintln!("rs-shell selftest: DesktopPolicy mismatch: {dp:?}");
+        return 1;
+    }
+    let _ = autostart();
+    println!("rs-shell selftest ok");
+    0
+}
+
 fn main() {
     winrust_common::crash::install("rs-shell");
     let a: Vec<String> = std::env::args().skip(1).collect();
     let code = match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [] => { if !bootstrap() { run_shell(); } 0 }
         ["--overlay"] => { overlay(); 0 }
+        ["--selftest"] => selftest(),
         ["--dry-run"] => {
             println!("desktop policy: {:?}", DesktopPolicy::new(replace_on(), reg::get_dword(r"HKCU\Software\rs-shell", "NativeDesktop") == Some(1)));
             println!("wallpaper: {:?}", reg::get_text(r"HKCU\Control Panel\Desktop", "WallPaper"));
@@ -711,7 +733,7 @@ fn main() {
             println!("done: normal shell at the next sign-in");
             0
         }
-        _ => { eprintln!("usage: rs-shell [--enable | --disable | --dry-run]"); 2 }
+        _ => { eprintln!("usage: rs-shell [--enable | --disable | --dry-run | --selftest]"); 2 }
     };
     std::process::exit(code);
 }

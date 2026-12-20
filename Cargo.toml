@@ -22,6 +22,10 @@ name = "install-preview"
 path = "src/cli/preview.rs"
 
 [[test]]
+name = "cli-selftest"
+path = "src/cli/selftest.rs"
+
+[[test]]
 name = "update-manifest"
 path = "src/update/manifest.rs"
 

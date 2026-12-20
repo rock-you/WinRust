@@ -820,17 +820,22 @@ mod tests {
 
     #[test]
     fn own_process_has_named_file_and_section_handles() {
+        use windows_sys::Win32::System::Memory::{CreateFileMappingW, PAGE_READWRITE};
         let dir = std::env::temp_dir().join(format!("winrust-handles-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let _held = fs::OpenOptions::new().create(true).truncate(false).write(true).read(true).open(dir.join("held.dat")).unwrap();
+        let held = fs::OpenOptions::new().create(true).truncate(false).write(true).read(true).open(dir.join("held.dat")).unwrap();
+        let section = unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, null(), PAGE_READWRITE, 0, 4096, null()) };
+        assert!(!section.is_null(), "CreateFileMappingW must yield a Section handle");
         let types = handle_types_of(std::process::id());
+        unsafe { CloseHandle(section); }
+        drop(held);
         assert!(!types.is_empty(), "our own handle table must be readable");
         for t in &types {
             assert!(t.count > 0);
         }
         assert!(types.iter().any(|t| t.name == "File"), "File type missing: {types:?}");
-        assert!(types.iter().any(|t| t.name == "Section"), "the exe image is a Section: {types:?}");
+        assert!(types.iter().any(|t| t.name == "Section"), "Section type missing: {types:?}");
         let _ = fs::remove_dir_all(&dir);
     }
 

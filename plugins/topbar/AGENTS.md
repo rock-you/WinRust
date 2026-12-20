@@ -59,7 +59,8 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `snip.rs` | which capture hotkey the bar takes for itself |
 | `start_pins.rs` | Start menu Pinned Start Apps and Pinned Groups: pure data model, persistence, and drop-zone math (tested on the host). |
 | `status.rs` | volume, battery, network and other status readings |
-| `switcher.rs` | the Alt+Tab grid. |
+| `main_tests.rs` | unit tests extracted from `main.rs` (`pin_match_tests`, `tests`, `env_tests`, `restore_rect_tests`, `pill_tests`, `monitor_tests`, `smart_hide_tests`, `opacity_tests`, `fullscreen_hold_tests`). |
+| `switcher.rs` | the Alt+Tab grid with live DWM previews and type-to-filter (extracted from `main.rs` and wired via `use switcher::*;`). |
 | `taskbar.rs` | hiding the stock Windows taskbar and bringing it back. |
 | `thumbs.rs` | window cards with live DWM previews: the Alt+Tab grid and the previews above an app button (#92). |
 | `touchpad.rs` | the precision touchpad's contacts through Raw Input, put together into frames for `gesture.rs`; acts on a recognized swipe. |

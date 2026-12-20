@@ -338,7 +338,51 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
+fn selftest() -> i32 {
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+        0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+        0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+        0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    decode::com_init();
+    let path = std::env::temp_dir().join(format!("winrust-photoview-selftest-{}.png", std::process::id()));
+    if let Err(e) = std::fs::write(&path, TINY_PNG) {
+        eprintln!("photoview selftest: write temp failed: {e}");
+        return 1;
+    }
+    let decoded = decode::decode(&path.to_string_lossy(), [0x20, 0x20, 0x20]);
+    let _ = std::fs::remove_file(&path);
+    let img = match decoded {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("photoview selftest: decode failed: {e}");
+            return 1;
+        }
+    };
+    if img.w != 1 || img.h != 1 || img.bgra.len() != 4 {
+        eprintln!("photoview selftest: unexpected image {}x{} ({} bytes)", img.w, img.h, img.bgra.len());
+        return 1;
+    }
+    let mut c = cache::Scaled::default();
+    c.set(1, 1, 1, img.bgra.clone());
+    if c.get(1, 1, 1) != Some(img.bgra.as_slice()) || c.get(2, 1, 1).is_some() {
+        eprintln!("photoview selftest: cache lookup mismatch");
+        return 1;
+    }
+    c.clear();
+    if c.get(1, 1, 1).is_some() {
+        eprintln!("photoview selftest: cache clear failed");
+        return 1;
+    }
+    0
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "--selftest") {
+        std::process::exit(selftest());
+    }
     unsafe {
         decode::com_init();
         SetProcessDPIAware();
@@ -444,5 +488,10 @@ mod tests {
         assert_eq!(photo_key_action(&t, 0x52, 0), None);
         assert_eq!(photo_key_action(&t, VK_HOME as u32, winrust_common::shortcuts::MOD_CONTROL), Some(KeyAction::First));
         assert_eq!(photo_key_action(&t, VK_END as u32, winrust_common::shortcuts::MOD_CONTROL), Some(KeyAction::Last));
+    }
+
+    #[test]
+    fn headless_selftest_decodes_png_and_caches() {
+        assert_eq!(selftest(), 0);
     }
 }

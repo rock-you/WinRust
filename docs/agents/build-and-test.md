@@ -3,14 +3,23 @@
 ## The check that decides if a change is good
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\check.ps1            # clippy (warnings are errors) + tests, all three Cargo projects
-powershell -ExecutionPolicy Bypass -File scripts\check.ps1 -p topbar  # one workspace package
+powershell -ExecutionPolicy Bypass -File scripts\check.ps1                  # agent-lint + clippy (warnings are errors) + tests, all four Cargo projects
+powershell -ExecutionPolicy Bypass -File scripts\check.ps1 -p topbar        # one workspace package (also works for rust-search, chrome-rs, rust-glass)
+powershell -ExecutionPolicy Bypass -File scripts\check.ps1 -Json            # compact JSON summary
+powershell -ExecutionPolicy Bypass -File scripts\check.ps1 -Selftest        # also run target\release\plugin-launcher.exe selftest
+powershell -ExecutionPolicy Bypass -File scripts\agent-lint.ps1             # static repository guardrails (also supports -Json)
 ```
 
-It covers the workspace, `plugins/rust-search` and `plugins/chrome-rs`. If `payload\` has no exes it builds the plugins first, because
-the installer embeds them (`build.rs`) and does not compile with an empty payload.
+It covers the workspace, `plugins/rust-search`, `plugins/chrome-rs` and `vendor/rust-glass`. If `payload\` has no exes it builds the
+plugins first, because the installer embeds them (`build.rs`) and does not compile with an empty payload.
 
-`vendor/rust-glass` is a separate project: run `cargo test` inside it if you change it.
+Headless binary selftests (after a full build):
+
+```powershell
+target\release\plugin-launcher.exe selftest          # runs capture, capture-gif, capture-stop, capture-monitor, capture-window, taskmgr, photoview, rs-shell
+target\release\plugin-launcher.exe selftest --json   # structured JSON report (ok, pass, fail, skip, results[])
+target\release\plugin-launcher.exe selftest taskmgr  # one named selftest
+```
 
 ## Build
 
@@ -34,8 +43,11 @@ Every workspace exe lands in `target\release`. Close a running `plugin-launcher.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\shot-window.ps1 rust-settings out.png
+powershell -ExecutionPolicy Bypass -File scripts\shot-window.ps1 rust-shortcuts out.png -Json
 powershell -ExecutionPolicy Bypass -File scripts\shot-window.ps1 rust-explorer out.png C:\Windows
 ```
+
+Supports `rust-settings`, `rust-explorer`, `wintools`, `photoview`, `wiztree`, `rust-shortcuts`, `oxid-settings` (native `--shot`), and `rtaskmgr-win32`. With `-Json`, returns dimensions, sampled distinct color count, `is_blank`, and `crash_detected`.
 
 ## Update an installed plugin (needs a person)
 

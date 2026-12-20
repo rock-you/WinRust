@@ -147,7 +147,7 @@ pub fn term_day(y: i32, n: usize) -> Option<i32> {
 pub fn solar_term(y: i32, m: i32, d: i32) -> Option<&'static str> {
     for (k, name) in TERM_CN.iter().enumerate() {
         let n = k + 1;
-        let tm = (n + 1).div_ceil(2);
+        let tm = n.div_ceil(2);
         if tm == m as usize && term_day(y, n) == Some(d) { return Some(name); }
     }
     None

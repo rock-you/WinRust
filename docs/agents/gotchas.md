@@ -17,8 +17,9 @@ HKLM is real.
 
 `plugin-launcher.exe` has `test = false`: its manifest demands admin, so a test exe could not start from a normal shell. Testable
 installer logic lives in modules registered as extra `[[test]]` targets in the root `Cargo.toml` (`selection.rs`, `task.rs`,
-`install/put.rs`, `update/manifest.rs`, `update/swap.rs`, parts of `install/explorer/`). Such a file may use only `std` and the
-`t!`/`tf!` macros. Put new pure logic there, not in a file that pulls in the whole `crate::*`.
+`cli/preview.rs`, `cli/selftest.rs`, `install/put.rs`, `update/manifest.rs`, `update/swap.rs`, parts of `install/explorer/`).
+Such a file may use only `std`, `winrust-common` and the `t!`/`tf!` macros. Put new pure logic there, not in a file that pulls in
+the whole `crate::*`. `scripts\agent-lint.ps1` fails if any `src/` file with `#[cfg(test)]` is not registered in `Cargo.toml`.
 
 ## Install code was not run end to end
 
@@ -38,11 +39,12 @@ with delete-and-copy.
 shell disables `explorer.exe`. Running them to "try a change" changes the user's live session. Use the tests and
 `scripts\shot-window.ps1` for the windows that are safe to open.
 
-## Two Cargo projects live outside the workspace
+## Three Cargo projects live outside the workspace
 
-`plugins/rust-search` and `plugins/chrome-rs` need `panic = "unwind"` (rust-search's service threads must not take the process
-down, chrome-rs catches panics per page). The workspace profile is `panic = "abort"`. They have their own `target\` and `Cargo.lock`.
-`vendor/rust-glass` is a third project. A workspace-wide `cargo test` does not cover them: use `scripts\check.ps1`.
+`plugins/rust-search`, `plugins/chrome-rs` and `vendor/rust-glass` stay separate Cargo projects with their own `target\` and
+`Cargo.lock` (historical separation, independent dependencies, and `rust-glass`'s `rust-version = "1.90"`). The root workspace
+release profile also keeps `panic = "unwind"` (default) so shell panic nets in `rust-explorer`/`topbar` can catch FFI-boundary
+panics. A workspace-wide `cargo test` does not cover those three projects: use `scripts\check.ps1`.
 
 ## Formatting
 

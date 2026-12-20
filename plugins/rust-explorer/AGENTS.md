@@ -1,10 +1,13 @@
 # rust-explorer
 
-The file manager, Recycle Bin and desktop. `main.rs` holds types, shared state, the window procedure and `main` (the desktop mode and its helpers are inline modules in it). The feature modules share its items through `use super::*;`. Test with `scripts\check.ps1 -p rust-explorer`; look at it with `scripts\shot-window.ps1 rust-explorer out.png C:\Windows`.
+The file manager, Recycle Bin and desktop. `main.rs` holds types, shared state, the window procedure and `main`. The feature modules share its items through `use super::*;`. Test with `scripts\check.ps1 -p rust-explorer`; look at it with `scripts\shot-window.ps1 rust-explorer out.png C:\Windows`.
 
 | File under `src/` | What |
 |---|---|
-| `main.rs` | types, shared state, the window procedure and its big arms, the async listing/sorting/navigation (the read runs on a worker and returns over `WM_DIR`; folder sizes walk with four workers and a write-time cache; the Details view carries a Dimensions column fed by a background header reader), tabs (each remembers its selection and scroll), archives browsed like folders and written through rewrites (paste / delete / rename / drops), the desktop mode (`wall`, `sh`, `desk` inline), the parallel Shift+Delete executor, the command line. |
+| `main.rs` | types, shared state, the window procedure and its big arms, the async listing/sorting/navigation (the read runs on a worker and returns over `WM_DIR`; folder sizes walk with four workers and a write-time cache; the Details view carries a Dimensions column fed by a background header reader), tabs (each remembers its selection and scroll), archives browsed like folders and written through rewrites (paste / delete / rename / drops), the parallel Shift+Delete executor, the command line. |
+| `wall.rs` | wallpaper framing and monitor rectangle helpers for the desktop window (extracted from `main.rs`). |
+| `sh.rs` | shell integration through COM (`windows` crate): file operations, context menu, drag and drop, `Outcome`/`delete_recycle`/`move_as`/`copy_as` (extracted from `main.rs`). |
+| `desk.rs` | desktop icon grid, saved positions, drag-onto-folder moves, calendar card, and Wallpaper Engine `WorkerW` host (extracted from `main.rs`). |
 | `desk_alpha.rs` | the desktop's 32-bit per-pixel-alpha compositor (replaces the old colour-key window). |
 | `dims.rs` | picture dimensions from the file header (PNG / JPEG / GIF / BMP / WebP / TIFF, at most 64 KB read, no decoder): the Details view's Dimensions column, read for visible rows by a background worker over a write-time cache. |
 | `desk_icons.rs` | High-DPI desktop icon extraction (SHIL_LARGE / EXTRALARGE / JUMBO with GDI+ scaling) and translucent labels. |
@@ -24,7 +27,7 @@ The file manager, Recycle Bin and desktop. `main.rs` holds types, shared state, 
 | `ui.rs` | the look: chrome (tabs, toolbar, address pill, command buttons), nav pane, status line, pane layout, the themed file list and its header, the column-line cleanup below details rows (#1031). |
 | `zipx.rs` | our own ZIP: CRC-32, inflate, deflate (LZ77 + dynamic Huffman) and the container with ZIP64; no crates. |
 
-Wired into the fork in this merge: `undo.rs` (Ctrl+Z / Ctrl+Y over the jobs engine's paste/move trail; the recycle arm needs `undo::delete_to_bin` in `delete_selection` to record), `progress.rs` (the file-job dialog, opened from `jobs::spawn`), `clipcue.rs` (cut / copy cues on the desktop and in windows). Their `sh` dependencies (`Outcome`, `delete_recycle`, `move_as`, `copy_as`) were ported into `main.rs`'s inline `sh`.
+Wired into the fork in this merge: `undo.rs` (Ctrl+Z / Ctrl+Y over the jobs engine's paste/move trail; the recycle arm needs `undo::delete_to_bin` in `delete_selection` to record), `progress.rs` (the file-job dialog, opened from `jobs::spawn`), `clipcue.rs` (cut / copy cues on the desktop and in windows). Their `sh` dependencies (`Outcome`, `delete_recycle`, `move_as`, `copy_as`) live in `sh.rs`.
 
 Upstream module files not wired into this fork yet (they sit in `src/`, are not declared in `main.rs`, and do not compile in):
 `openwith.rs` + `appchooser.rs` + `picker/` ("Open with…" #667), `classic.rs` (#342), `layouts.rs` + `desk_metrics.rs` (desktop icon layouts), `drop_effect.rs`.

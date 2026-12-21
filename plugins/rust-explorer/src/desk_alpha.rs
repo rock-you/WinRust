@@ -436,7 +436,7 @@ unsafe fn refresh_layout(list: HWND, cw: i32, ch: i32) {
     STATE.with_borrow_mut(|s| { s.items = items; s.icon_px = icon_px; s.font_px = font_px; s.cw = cw; s.ch = ch; });
 }
 
-unsafe fn fill_bg_dirty(surf: &mut Surface, dirty: RECT, live: bool, cutouts: &[RECT]) {
+unsafe fn fill_bg_dirty(surf: &mut Surface, dirty: RECT, live: bool, cutouts: &[RECT], bg: (i32, i32)) {
     let (cw, ch) = (surf.w, surf.h);
     let (x0, x1, y0, y1) = (dirty.left.clamp(0, cw), dirty.right.clamp(0, cw), dirty.top.clamp(0, ch), dirty.bottom.clamp(0, ch));
     if x1 <= x0 || y1 <= y0 { return; }
@@ -444,7 +444,8 @@ unsafe fn fill_bg_dirty(surf: &mut Surface, dirty: RECT, live: bool, cutouts: &[
         let buf = std::slice::from_raw_parts_mut(surf.bits, (cw * ch) as usize);
         for y in y0..y1 { buf[(y * cw) as usize + x0 as usize..(y * cw) as usize + x1 as usize].fill(0x0100_0000); }
         for cut in cutouts {
-            let (cx0, cx1, cy0, cy1) = (cut.left.clamp(x0, x1), cut.right.clamp(x0, x1), cut.top.clamp(y0, y1), cut.bottom.clamp(y0, y1));
+            // cutouts are in the desktop's (virtual-screen) client px; the list starts below the bar, so shift them here
+            let (cx0, cx1, cy0, cy1) = ((cut.left - bg.0).clamp(x0, x1), (cut.right - bg.0).clamp(x0, x1), (cut.top - bg.1).clamp(y0, y1), (cut.bottom - bg.1).clamp(y0, y1));
             for y in cy0..cy1 { buf[(y * cw) as usize + cx0 as usize..(y * cw) as usize + cx1 as usize].fill(0); }
         }
     } else {
@@ -453,7 +454,8 @@ unsafe fn fill_bg_dirty(surf: &mut Surface, dirty: RECT, live: bool, cutouts: &[
             let mem = CreateCompatibleDC(surf.dc);
             if !mem.is_null() {
                 let old = SelectObject(mem, bmp as HGDIOBJ);
-                BitBlt(surf.dc, x0, y0, x1 - x0, y1 - y0, mem, x0, y0, SRCCOPY);
+                // WALL is the whole virtual screen; the list starts at (bg.0, bg.1) within it
+                BitBlt(surf.dc, x0, y0, x1 - x0, y1 - y0, mem, x0 + bg.0, y0 + bg.1, SRCCOPY);
                 SelectObject(mem, old); DeleteDC(mem);
             }
             let buf = std::slice::from_raw_parts_mut(surf.bits, (cw * ch) as usize);
@@ -524,7 +526,12 @@ unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: Option<HDC>
         if !surf.ensure(cw, ch) { return; }
         let was_ready = surf.ready && !pre_dirty;
         let eff = if !was_ready { full } else { dirty };
-        fill_bg_dirty(surf, eff, live, &cutouts);
+        // the list sits below the top bar (place_desk_list), while WALL and the cutouts use the desktop's own px
+        let (vx, vy, ..) = crate::virt();
+        let mut wr: RECT = std::mem::zeroed();
+        GetWindowRect(list, &mut wr);
+        let bg = (wr.left - vx, wr.top - vy);
+        fill_bg_dirty(surf, eff, live, &cutouts, bg);
 
         let mut gpbmp: *mut GpBitmap = ptr::null_mut();
         if GdipCreateBitmapFromScan0(cw, ch, cw * 4, PX_PARGB, surf.bits as *mut u8, &mut gpbmp) == 0 && !gpbmp.is_null() {

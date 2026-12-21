@@ -1099,9 +1099,11 @@ unsafe fn set_work_area(mut want: RECT) {
     GetMonitorInfoW(MonitorFromRect(&want, MONITOR_DEFAULTTONEAREST), &mut mi);
     let cur = mi.rcWork;
     if (cur.left, cur.top, cur.right, cur.bottom) != (want.left, want.top, want.right, want.bottom) {
-        // SPIF_SENDCHANGE waits for every top-level window (took ~3 s, #94): set quietly and post the notice instead
+        // SPIF_SENDCHANGE waits for every top-level window (took ~3 s, #94): set quietly and notify asynchronously.
+        // PostMessageW cannot carry WM_SETTINGCHANGE across processes (ERROR_MESSAGE_SYNC_ONLY, 1159): the desktop
+        // never heard the new work area and its icons stayed under a top bar. SendNotifyMessage delivers it async.
         SystemParametersInfoW(SPI_SETWORKAREA, 0, &mut want as *mut _ as *mut _, 0);
-        PostMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA as usize, 0);
+        SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA as usize, 0);
         EnumWindows(Some(fit_maximized), &want as *const RECT as isize);
     }
 }

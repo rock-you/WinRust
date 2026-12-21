@@ -70,12 +70,19 @@ fn virt() -> (i32, i32, i32, i32) {
 /// the primary instead, the wallpaper (the parent) still spans every screen and icons can flow onto monitors right
 /// or below the primary (#125).
 fn place_desk_list(list: HWND) {
+    let (x, y, w, h) = desk_list_rect();
+    unsafe { MoveWindow(list, x, y, w, h, 1) };
+    desk::relayout(list); // the bar's strips or a monitor changed
+}
+/// Where the list belongs for the current bar strips: (x, y, w, h) in the desktop window's client px. The bar slides in
+/// from off screen at start, so a notification read mid-slide can still see no strip; the desktop timer compares this
+/// with the live rect and moves the list once the bar has settled.
+fn desk_list_rect() -> (i32, i32, i32, i32) {
     let (vx, vy, vw, vh) = virt();
     let (l, _) = desk_sides();
     let x = -vx + l;
     let y = -vy + desk_top();
-    unsafe { MoveWindow(list, x, y, vw - x, vh - y, 1) };
-    desk::relayout(list); // the bar's strips or a monitor changed
+    (x, y, vw - x, vh - y)
 }
 /// Renders the wallpaper for the current monitor layout (at start and when monitors change), freeing the old one.
 /// A render that fails while a picture is up (the BMP locked mid-conversion, monitors mid-change) keeps the old
@@ -160,6 +167,12 @@ fn bar_strips(side: winrust_common::style::Side, theme: winrust_common::style::S
     }
 }
 
+/// The bar's on-edge rect wins over a stale work area; while the bar is still sliding in at start (its window sits
+/// off screen and reads as no strip) the work area is the truth.
+fn bar_strip_or_work(from_bar: (i32, i32), work: (i32, i32)) -> (i32, i32) {
+    if from_bar.0 > 0 || from_bar.1 > 0 { from_bar } else { work }
+}
+
 /// What the bar reserves at the top and bottom of the screen.
 fn work_strips() -> (i32, i32) {
     let mut r: RECT = unsafe { std::mem::zeroed() };
@@ -171,7 +184,7 @@ fn work_strips() -> (i32, i32) {
     use winrust_common::style;
     let mut b: RECT = unsafe { std::mem::zeroed() };
     if unsafe { GetWindowRect(bar, &mut b) } == 0 { return fallback; }
-    bar_strips(style::side(), style::style(), style::autohide(), b, sh)
+    bar_strip_or_work(bar_strips(style::side(), style::style(), style::autohide(), b, sh), fallback)
 }
 /// What a side bar covers on the left and right (#295).
 fn desk_sides() -> (i32, i32) {
@@ -3670,6 +3683,15 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             WM_TIMER if desk() && wp == 7 => {
                 follow_wallpaper(h);
                 let list = ST.with_borrow(|st| st.p().list);
+                // the bar may have finished sliding in after its notification was read: follow its strip now
+                let (x, y, w, hgt) = desk_list_rect();
+                let (vx, vy, _, _) = virt(); // the desktop window's client px -> screen px
+                let mut wr: RECT = std::mem::zeroed();
+                if GetWindowRect(list, &mut wr) != 0
+                    && (wr.left != x + vx || wr.top != y + vy || wr.right - wr.left != w || wr.bottom - wr.top != hgt)
+                {
+                    place_desk_list(list);
+                }
                 if set_desktop_spacing(list) { reload(h); }
                 desk::check_live(h, list);
                 desk::snap_when_filled(list); // a first fill flows from the virtual corner: pull it onto the primary
@@ -3921,6 +3943,18 @@ mod tests {
         assert_eq!(super::bar_strips(Side::Bottom, Style::Normal, false, bottom, 1080), (0, 34));
         assert_eq!(super::bar_strips(Side::Bottom, Style::Tiling, false, top, 1080), (34, 0));
         assert_eq!(super::bar_strips(Side::Top, Style::Normal, true, top, 1080), (0, 0));
+    }
+
+    #[test]
+    fn a_bar_still_sliding_in_falls_back_to_the_work_area() {
+        // at start place() sets the work area before the bar slides in, so its rect still reads off screen
+        assert_eq!(super::bar_strip_or_work((0, 0), (48, 0)), (48, 0));
+        assert_eq!(super::bar_strip_or_work((0, 0), (0, 40)), (0, 40));
+        // once the bar is on its edge its rect is the truth, even if the work area is stale
+        assert_eq!(super::bar_strip_or_work((48, 0), (0, 0)), (48, 0));
+        assert_eq!(super::bar_strip_or_work((0, 40), (48, 0)), (0, 40));
+        // no bar strip and no work-area strip: genuinely none
+        assert_eq!(super::bar_strip_or_work((0, 0), (0, 0)), (0, 0));
     }
 
     #[test]

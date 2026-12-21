@@ -1,8 +1,8 @@
 {
   "plugins/topbar/src/main.rs": 5425,
   "plugins/rust-explorer/src/main.rs": 4232,
-  "plugins/topbar/src/fly.rs": 4229,
-  "plugins/rtaskmgr-win32/src/app.rs": 2936,
+  "plugins/topbar/src/fly.rs": 2016,
+  "plugins/rtaskmgr-win32/src/app.rs": 1579,
   "plugins/rust-settings/src/main.rs": 2688,
   "plugins/rust-search/src/bin/rs-launcher.rs": 2597,
   "vendor/rust-glass/src/gpu/mod.rs": 2310,

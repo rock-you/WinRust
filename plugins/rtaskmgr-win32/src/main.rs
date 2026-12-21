@@ -180,6 +180,13 @@ fn main() {
     if std::env::args().any(|a| a == "--diag-selftest") {
         std::process::exit(diag_selftest());
     }
+    {
+        let a: Vec<String> = std::env::args().skip(1).collect();
+        if a.iter().any(|x| x == "--snapshot") && a.iter().any(|x| x == "--json") {
+            let top_n = a.iter().position(|x| x == "--top").and_then(|i| a.get(i + 1)?.parse::<usize>().ok()).unwrap_or(20).clamp(1, 200);
+            std::process::exit(snapshot_json(top_n));
+        }
+    }
     if let Some(i) = std::env::args().position(|a| a == "--net-selftest")
         && let Some(out) = std::env::args().nth(i + 1) {
             return net_selftest(&out);
@@ -607,4 +614,81 @@ fn collect_dropped_files(hdrop: winapi::um::shellapi::HDROP) -> Vec<std::path::P
         DragFinish(hdrop);
     }
     paths
+}
+
+fn json_escape(out: &mut String, s: &str) {
+    use std::fmt::Write;
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn format_snapshot_json(cpu_count: usize, total_mem_kb: u64, used_mem_kb: u64, proc_count: usize, top: &[(u32, String, u64)]) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "{{\"ok\":true,\"cpu_count\":{cpu_count},\"total_mem_kb\":{total_mem_kb},\"used_mem_kb\":{used_mem_kb},\"proc_count\":{proc_count},\"top\":["
+    );
+    for (i, (pid, name, mem_kb)) in top.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{{\"pid\":{pid},\"name\":");
+        json_escape(&mut out, name);
+        let _ = write!(out, ",\"memory_kb\":{mem_kb}}}");
+    }
+    out.push_str("]}");
+    out
+}
+
+fn snapshot_json(top_n: usize) -> i32 {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    winrust_common::utf8_console();
+    let mut s = match System::new() {
+        Ok(sys) => sys,
+        Err(e) => {
+            eprintln!("sysinfo init failed: {e}");
+            return 1;
+        }
+    };
+    s.refresh_cpu_usage();
+    s.refresh_memory();
+    s.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_memory());
+    let mut procs: Vec<(u32, String, u64)> = s
+        .processes()
+        .values()
+        .map(|p| (p.pid().as_u32(), p.name().to_string_lossy().into_owned(), p.memory() / 1024))
+        .collect();
+    let proc_count = procs.len();
+    procs.sort_by(|a, b| b.2.cmp(&a.2));
+    procs.truncate(top_n);
+    println!("{}", format_snapshot_json(s.cpus().len(), s.total_memory() / 1024, s.used_memory() / 1024, proc_count, &procs));
+    0
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_json_formats_and_escapes() {
+        let out = format_snapshot_json(8, 16_000_000, 4_000_000, 2, &[(42, "a\"b\\c.exe".into(), 1234)]);
+        assert_eq!(
+            out,
+            "{\"ok\":true,\"cpu_count\":8,\"total_mem_kb\":16000000,\"used_mem_kb\":4000000,\"proc_count\":2,\"top\":[{\"pid\":42,\"name\":\"a\\\"b\\\\c.exe\",\"memory_kb\":1234}]}"
+        );
+    }
 }

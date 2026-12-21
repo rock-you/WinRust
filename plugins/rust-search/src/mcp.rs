@@ -209,6 +209,15 @@ pub fn run_stdio() {
     }
 }
 
+pub fn status_json(drives: &[char], mcp_enabled: bool, exclude_count: usize) -> String {
+    let drive_strs: Vec<String> = drives.iter().map(|c| c.to_string()).collect();
+    json!({ "ok": true, "drives": drive_strs, "mcp_enabled": mcp_enabled, "exclude_count": exclude_count }).to_string()
+}
+
+pub fn search_json(query: &str, paths: &[String]) -> String {
+    json!({ "ok": true, "query": query, "count": paths.len(), "paths": paths }).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,5 +262,22 @@ mod tests {
         assert!(!is_path_denied(&clean, &cfg.mcp_deny_globs), "the plain glob must NOT see through the reparse point");
         assert!(is_path_denied_deep(&clean, &cfg.mcp_deny_globs), "the resolved target is denied");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_json_builders_emit_valid_objects() {
+        let s = status_json(&['C', 'D'], false, 1);
+        let v: Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["mcp_enabled"], false);
+        assert_eq!(v["drives"], json!(["C", "D"]));
+        assert_eq!(v["exclude_count"], 1);
+
+        let r = search_json("hello", &[r"C:\a.txt".into()]);
+        let vr: Value = serde_json::from_str(&r).unwrap();
+        assert_eq!(vr["ok"], true);
+        assert_eq!(vr["query"], "hello");
+        assert_eq!(vr["count"], 1);
+        assert_eq!(vr["paths"], json!([r"C:\a.txt"]));
     }
 }

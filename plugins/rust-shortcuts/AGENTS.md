@@ -11,7 +11,7 @@ Standalone Win32 UI to view and remap configurable keyboard shortcuts for instal
 
 ## Pure / Testable Logic
 
-Unit tests live in `src/state.rs`. New shortcut registration itself happens in `common/src/shortcuts.rs` — see `docs/agents/shortcuts.md` before adding or changing actions.
+Unit tests live in `src/state.rs`. New shortcut registration itself happens in `common/src/shortcuts.rs` — see `docs/agents/shortcuts.md` before adding or changing actions. `rust-shortcuts.exe --list --json` exports the registry read-only without opening a window (wired into `plugin-launcher selftest`).
 
 ## Safety Red Lines
 

@@ -15,6 +15,7 @@ The client side of the pipe is in `common/src/search.rs`; topbar uses it too.
 
 | File under `src/` | What |
 |---|---|
+| `mcp.rs` | opt-in read-only stdio MCP server (`rs --mcp`) and JSON builders for `rs --status --json` / `rs --json <term>...` |
 | `common.rs` | NTFS drive list and helpers shared by both programs |
 | `quick.rs` | instant rows above file results: calculator, Windows tools and settings by name |
 | `recent.rs` | search history |

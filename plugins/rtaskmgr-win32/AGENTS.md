@@ -5,8 +5,10 @@ Task Manager opens this one. Test with `scripts\check.ps1 -p rtaskmgr-win32`. Us
 
 | File under `src/` | What |
 |---|---|
-| `main.rs` | entry point and the ETW self-check |
-| `app.rs` | the window: UI state, layout, events, menus, actions |
+| `main.rs` | entry point, ETW self-check, `--diag-selftest`, and read-only `--snapshot --json [--top N]` |
+| `app.rs` | the window: UI state, layout, paging, timers, settings, export |
+| `app/input.rs` | `App` input handling, hit-testing, tooltips, mouse and keyboard dispatch (extracted from `app.rs`) |
+| `app/actions.rs` | `App` context menus and process/service/startup/boost actions (extracted from `app.rs`) |
 | `model.rs` | pages, columns, table rows and how they are built from data |
 | `data.rs` | system data: processes, services, startup, history, rules, performance numbers |
 | `draw.rs`, `ui.rs` | painting each page (GDI); theme, fonts, drawing primitives |

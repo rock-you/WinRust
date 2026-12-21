@@ -1200,7 +1200,22 @@ fn main() {
         explicit = Some(drive);
         args.drain(..2);
     }
+    let json_out = args.iter().any(|a| a == "--json");
+    args.retain(|a| a != "--json");
     let cmd = args.first().map(String::as_str);
+    if cmd == Some("--status") {
+        let drives = drive_letters();
+        let mcp_enabled = winrust_common::config::load().search.mcp_enabled;
+        let ex = excludes();
+        if json_out {
+            println!("{}", mcp::status_json(&drives, mcp_enabled, ex.len()));
+        } else {
+            println!("drives: {}", drives.iter().map(|c| format!("{c}:")).collect::<Vec<_>>().join(", "));
+            println!("mcp_enabled: {mcp_enabled}");
+            println!("excludes: {}", ex.len());
+        }
+        return;
+    }
     if cmd == Some("--mcp") {
         mcp::run_stdio();
         return;
@@ -1243,11 +1258,12 @@ fn main() {
     // Ask every drive's service; a missing pipe only means that drive has none (or the user excluded the whole drive).
     let rules = excludes();
     let mut answered = false;
+    let mut json_paths: Vec<String> = Vec::new();
     for d in explicit.map_or_else(drive_letters, |d| vec![d]) {
         match ask_excluding(d, &q, &rules) {
             Some(Ok(out)) => {
                 answered = true;
-                print!("{out}");
+                if json_out { json_paths.extend(out.lines().filter(|l| !l.is_empty()).map(str::to_string)); } else { print!("{out}"); }
             }
             Some(Err(e)) => {
                 eprintln!("cannot reach the {d}: service: {e}");
@@ -1257,6 +1273,7 @@ fn main() {
         }
     }
     if answered {
+        if json_out { println!("{}", mcp::search_json(&q, &json_paths)); }
         return;
     }
     // No service anywhere: scan the volume(s) ourselves. NTFS volumes are read through the MFT (needs an

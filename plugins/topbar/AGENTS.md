@@ -24,11 +24,15 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `fly/appicons.rs` | loading icons of the Start list in the background. |
 | `fly/calendar.rs` | the month grid and reminders. |
 | `fly/draw.rs` | drawing the flyouts. |
+| `fly/fly_tests.rs` | flyout unit tests extracted from `fly.rs`. |
+| `fly/geom.rs` | flyout geometry and hit-testing extracted from `fly.rs`. |
 | `fly/menus.rs` | context menus and the output device list. |
+| `fly/paint.rs` | flyout GDI painting helpers extracted from `fly.rs`. |
 | `fly/radio.rs` | Wi-Fi networks, the radio and brightness. |
 | `fly/start.rs` | Start: the app list, groups, search scoring and pins. |
 | `fly/start_pins_ui.rs` | Start pinned-page layout, drag-and-drop, open group overlay, and inline group rename. |
 | `fly/tiles.rs` | the quick settings tiles, sliders and the media card. |
+| `fly/wndproc.rs` | flyout window procedure extracted from `fly.rs`. |
 | `fullscreen.rs` | getting out of the way of full screen windows. |
 | `gesture.rs` | three-finger touchpad swipes: which gesture a stream of contacts is, and whether Windows' setting leaves it to the bar (pure, tested). |
 | `geometry.rs` | where the bar and its parts go: sides, floating mode, DPI scaling and widths. |

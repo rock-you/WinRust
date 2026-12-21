@@ -56,7 +56,14 @@ fn focus_existing(arg: &str) -> bool {
 }
 
 fn main() {
-    let arg = std::env::args().nth(1).unwrap_or_default();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--list") && args.iter().any(|a| a == "--json") {
+        winrust_common::utf8_console();
+        sc::reload();
+        println!("{}", state::list_json(&sc::snapshot()));
+        return;
+    }
+    let arg = args.first().cloned().unwrap_or_default();
     if focus_existing(&arg) {
         return;
     }

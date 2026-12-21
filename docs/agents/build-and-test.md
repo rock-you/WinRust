@@ -49,6 +49,22 @@ powershell -ExecutionPolicy Bypass -File scripts\shot-window.ps1 rust-explorer o
 
 Supports `rust-settings`, `rust-explorer`, `wintools`, `photoview`, `wiztree`, `rust-shortcuts`, `oxid-settings` (native `--shot`), and `rtaskmgr-win32`. With `-Json`, returns dimensions, sampled distinct color count, `is_blank`, and `crash_detected`.
 
+## Machine-readable JSON interfaces
+
+Read-only commands and verification scripts that emit structured JSON for coding or desktop agents:
+
+| Command | Output |
+|---|---|
+| `scripts\agent-lint.ps1 -Json` | static guardrails (`ok`, `checks[]`, `warnings[]`) |
+| `scripts\check.ps1 -Json` | build/clippy/test summary (`ok`, `steps[]`) |
+| `scripts\shot-window.ps1 <app> <out.png> -Json` | window snapshot + blank/crash checks |
+| `scripts\install-touches.ps1 <plugin\|all> -Json` | source-level Windows touch points |
+| `plugin-launcher install <plugin>...\|all --dry-run --json` | ordered component preview and warnings |
+| `plugin-launcher selftest [names...] --json` | headless binary selftest summary (`results[]`) |
+| `rust-shortcuts --list --json` | installed tools and shortcuts (`current`, `default`, `overridden`, `disabled`) |
+| `Task manager --snapshot --json [--top N]` | CPU count, memory KB, process count, and top-N processes |
+| `rs --status --json` / `rs [-d X] --json <term>...` / `rs --mcp` | search drives, MCP gate, exclude count, JSON hits, and opt-in stdio MCP server |
+
 ## Update an installed plugin (needs a person)
 
 ```powershell

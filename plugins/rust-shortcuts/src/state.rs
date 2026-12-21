@@ -275,6 +275,58 @@ pub(crate) fn hit_test(a: &App, cw_log: i32, ch_log: i32, lx: i32, ly: i32) -> O
     None
 }
 
+fn json_escape(out: &mut String, s: &str) {
+    use std::fmt::Write;
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Serializes installed tools and every registered shortcut (current vs default) as compact JSON.
+pub(crate) fn list_json(table: &Table) -> String {
+    use std::fmt::Write;
+    let mut out = String::from("{\"ok\":true,\"tools\":[");
+    for (i, tool) in TOOLS.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"id\":");
+        json_escape(&mut out, tool.id());
+        let _ = write!(out, ",\"installed\":{}}}", tool.is_installed());
+    }
+    out.push_str("],\"shortcuts\":[");
+    for (i, &act) in sc::ALL.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let cur = table[act as usize];
+        let def = act.default();
+        out.push_str("{\"id\":");
+        json_escape(&mut out, act.id());
+        out.push_str(",\"tool\":");
+        json_escape(&mut out, act.tool().id());
+        let _ = write!(out, ",\"global\":{},\"current\":", act.global());
+        json_escape(&mut out, &cur.display());
+        out.push_str(",\"default\":");
+        json_escape(&mut out, &def.display());
+        let _ = write!(out, ",\"overridden\":{},\"disabled\":{}}}", cur != def, cur.is_none());
+    }
+    out.push_str("]}");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,5 +436,20 @@ mod tests {
         assert_eq!(smoothstep(0.5), 0.5);
         assert_eq!(smoothstep(1.0), 1.0);
         assert_eq!(smoothstep(1.5), 1.0);
+    }
+
+    #[test]
+    fn list_json_exports_tools_and_overrides() {
+        let mut tbl = sc::defaults();
+        let act = sc::ALL[0];
+        tbl[act as usize] = sc::NONE;
+        let out = list_json(&tbl);
+        assert!(out.starts_with("{\"ok\":true,\"tools\":["), "{out}");
+        assert!(out.contains("\"shortcuts\":["), "{out}");
+        assert!(out.contains(&format!("\"id\":\"{}\"", act.id())), "{out}");
+        assert!(out.contains("\"overridden\":true,\"disabled\":true"), "{out}");
+        let mut esc = String::new();
+        json_escape(&mut esc, "a\"b\\c\n");
+        assert_eq!(esc, "\"a\\\"b\\\\c\\n\"");
     }
 }

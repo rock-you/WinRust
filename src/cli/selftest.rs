@@ -30,6 +30,8 @@ const EXE_SELFTESTS: &[ExeSelftest] = &[
     ExeSelftest { name: "capture-monitor", exe: "rust-capture.exe", args: &["--record-selftest", "monitor"], what: "one-monitor recording keeps the monitor's own frame size" },
     ExeSelftest { name: "capture-window", exe: "rust-capture.exe", args: &["--record-selftest", "window"], what: "recording a single window captures its own bounds" },
     ExeSelftest { name: "taskmgr", exe: "Task manager.exe", args: &["--diag-selftest"], what: "the inspector data paths (token, handles, GPU) answer headless" },
+    ExeSelftest { name: "taskmgr-snapshot", exe: "Task manager.exe", args: &["--snapshot", "--json", "--top", "5"], what: "system and top-process snapshot exports headless JSON" },
+    ExeSelftest { name: "shortcuts", exe: "rust-shortcuts.exe", args: &["--list", "--json"], what: "shortcut registry exports headless JSON" },
     ExeSelftest { name: "photoview", exe: "photoview.exe", args: &["--selftest"], what: "WIC decode and scaled pixel cache work headless" },
     ExeSelftest { name: "rs-shell", exe: "rs-shell.exe", args: &["--selftest"], what: "command splitting, desktop policy and autostart enumeration work headless" },
 ];
@@ -239,6 +241,8 @@ mod tests {
         assert!(EXE_SELFTESTS.iter().any(|t| t.args == ["--record-selftest", "window"]), "the window path is in the harness");
         assert!(EXE_SELFTESTS.iter().any(|t| t.name == "photoview"), "photoview is in the harness");
         assert!(EXE_SELFTESTS.iter().any(|t| t.name == "rs-shell"), "rs-shell is in the harness");
+        assert!(EXE_SELFTESTS.iter().any(|t| t.name == "shortcuts"), "shortcuts is in the harness");
+        assert!(EXE_SELFTESTS.iter().any(|t| t.name == "taskmgr-snapshot"), "taskmgr-snapshot is in the harness");
         let mut names: Vec<_> = EXE_SELFTESTS.iter().map(|t| t.name).collect();
         names.sort();
         names.dedup();

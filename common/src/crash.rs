@@ -365,6 +365,9 @@ fn time_parts() -> (u32, u32, u32, u32, u32, u32) {
 mod tests {
     use super::*;
 
+    // MiniDumpWriteDump on the current process is not thread-safe across parallel test threads.
+    static DUMP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("winrust-crash-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -373,6 +376,7 @@ mod tests {
 
     #[test]
     fn dump_of_this_process_is_a_valid_minidump() {
+        let _guard = DUMP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tmp("selfdump");
         let p = self_dump(&dir).expect("self dump");
         let b = std::fs::read(&p).unwrap();
@@ -383,6 +387,7 @@ mod tests {
 
     #[test]
     fn every_dump_logs_a_line() {
+        let _guard = DUMP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tmp("log");
         let _ = self_dump(&dir);
         let s = std::fs::read_to_string(dir.join("crash.log")).unwrap_or_default();

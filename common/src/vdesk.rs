@@ -78,7 +78,25 @@ mod tests {
             let a = window(&cls);
             let b = window(&cls);
             let fg = windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
-            let same = same_desktop_as(a, b);
+            let mut same = None;
+            for _ in 0..30 {
+                let mut msg: windows_sys::Win32::UI::WindowsAndMessaging::MSG = std::mem::zeroed();
+                while windows_sys::Win32::UI::WindowsAndMessaging::PeekMessageW(
+                    &mut msg,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    windows_sys::Win32::UI::WindowsAndMessaging::PM_REMOVE,
+                ) != 0
+                {
+                    windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
+                }
+                same = same_desktop_as(a, b);
+                if same.is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
             assert_eq!(same, Some(true), "two windows of one process share the current desktop");
             // against the foreground the answer depends on where the test runs; unknown and true are both fine
             if !fg.is_null() {

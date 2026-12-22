@@ -16,6 +16,8 @@ The client side of the pipe is in `common/src/search.rs`; topbar uses it too.
 | File under `src/` | What |
 |---|---|
 | `mcp.rs` | opt-in read-only stdio MCP server (`rs --mcp`) and JSON builders for `rs --status --json` / `rs --json <term>...` |
+| `launcher_actions.rs` | `rs-launcher` right-click menu, rename, recycle, and purge actions (extracted from `src/bin/rs-launcher.rs`) |
+| `launcher_draw.rs` | `rs-launcher` icon resolution, IME placement, and GDI/GDI+ rendering (extracted from `src/bin/rs-launcher.rs`) |
 | `common.rs` | NTFS drive list and helpers shared by both programs |
 | `quick.rs` | instant rows above file results: calculator, Windows tools and settings by name |
 | `recent.rs` | search history |

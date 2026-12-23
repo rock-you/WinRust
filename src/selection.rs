@@ -42,6 +42,29 @@ pub(crate) fn linked(name: &str, on: bool) -> Option<(&'static str, bool)> {
     }
 }
 
+/// Which installed plugins `update all` refreshes: bulk components only, never extras (debloat/purge would re-apply).
+pub(crate) fn updatable_all(plugins: impl IntoIterator<Item = (usize, bool, bool, bool)>) -> Vec<usize> {
+    plugins.into_iter().filter(|&(_, has_actions, bulk, installed)| has_actions && bulk && installed).map(|(i, ..)| i).collect()
+}
+
+/// Whether `update <plugin>` must require `--yes` and print the plugin's warning first.
+pub(crate) fn update_needs_yes(bulk: bool) -> bool {
+    !bulk
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum UpdateAction { Confirm, RefreshPurge, RefreshDebloat, Install }
+
+pub(crate) fn update_action(name: &str, bulk: bool, yes: bool) -> UpdateAction {
+    if update_needs_yes(bulk) && !yes { return UpdateAction::Confirm; }
+    // These installers invoke --apply. An update may replace the tool but must not run it.
+    match name {
+        "purge" => UpdateAction::RefreshPurge,
+        "debloat" => UpdateAction::RefreshDebloat,
+        _ => UpdateAction::Install,
+    }
+}
+
 /// The window's "Recommended" choice: the tools that replace nothing. (the ones to add, true when all of them are
 /// already there and the list is the installed ones instead).
 pub(crate) fn safe_plan<'a>(components: impl IntoIterator<Item = (usize, &'a str, bool)>) -> (Vec<usize>, bool) {
@@ -113,5 +136,31 @@ mod tests {
         assert_eq!(plan(&[]), (vec![4, 5, 6], false));
         assert_eq!(plan(&[0, 1, 2, 3, 4, 7, 8]), (vec![5, 6], false));
         assert_eq!(plan(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]), (vec![4, 5, 6], true));
+    }
+
+    #[test]
+    fn explicit_cleanup_updates_never_apply_cleanup() {
+        use UpdateAction::*;
+        for (name, action) in [("purge", RefreshPurge), ("debloat", RefreshDebloat)] {
+            assert_eq!(update_action(name, false, false), Confirm);
+            assert_eq!(update_action(name, false, true), action);
+        }
+        assert_eq!(update_action("topbar", true, false), Install);
+        assert_eq!(update_action("extra", false, false), Confirm);
+        assert_eq!(update_action("extra", false, true), Install);
+    }
+
+    #[test]
+    fn update_all_skips_non_bulk_extras_and_single_extra_needs_yes() {
+        // (index, has_actions, bulk, installed)
+        let plugins = [
+            (0, true, true, true),    // bulk installed -> updated
+            (1, true, true, false),   // bulk not installed -> skipped
+            (2, false, true, true),   // stub -> skipped
+            (3, true, false, true),   // debloat / purge installed -> skipped by `update all`
+        ];
+        assert_eq!(updatable_all(plugins), vec![0]);
+        assert!(!update_needs_yes(true));
+        assert!(update_needs_yes(false));
     }
 }

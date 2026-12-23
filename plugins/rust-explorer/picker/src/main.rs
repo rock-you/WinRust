@@ -234,7 +234,9 @@ fn main() {
                         if m.hwnd.is_null() && m.message==CHECK {
                             let h=m.wParam as HWND;
                             // Showing a fallback emits the same event as a new Open dialog.
-                            if !restored.consume(h) && let Some(pipe)=reader.stdin.as_mut() { present(h,pipe,&mut restored); }
+                            if !restored.consume(h) {
+                                if let Some(pipe)=reader.stdin.as_mut() { present(h,pipe,&mut restored); }
+                            }
                         }
                         else { TranslateMessage(&m);DispatchMessageW(&m); }
                     }

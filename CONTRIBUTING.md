@@ -4,7 +4,7 @@ Thank you for your interest in improving WinRust. Bug reports, focused fixes, th
 
 ## Before you start
 
-- For a bug or feature request, [open an issue](https://github.com/Lemxy/WinRust/issues/new) first. For larger changes, discuss the approach before starting implementation.
+- For a bug or feature request, [open an issue](https://github.com/HuhDept/WinRust/issues/new) first. For larger changes, discuss the approach before starting implementation.
 - Keep each pull request focused on one fix or one feature. Pull requests that combine unrelated changes are difficult to review and may be closed.
 - Please do not include unrelated formatting changes or generated build output.
 

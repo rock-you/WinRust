@@ -486,6 +486,30 @@ unsafe fn emoji_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             0
         }
+        winrust_common::touch::WM_GESTURENOTIFY => {
+            winrust_common::touch::allow_vertical_pan(hw);
+            DefWindowProcW(hw, msg, wp, lp)
+        }
+        winrust_common::touch::WM_GESTURE => {
+            // one row per step of about 28 px, like the mouse wheel
+            if let Some(steps) = winrust_common::touch::vertical_pan_steps(hw, lp, 28) {
+                if steps != 0 {
+                    let changed = STATE.with_borrow_mut(|s| {
+                        let p = s.as_mut()?;
+                        let rows = p.items.len().div_ceil(COLS);
+                        let max_scroll = rows.saturating_sub(6);
+                        let next = if steps < 0 { p.scroll.saturating_sub(steps.unsigned_abs() as usize) } else { (p.scroll + steps as usize).min(max_scroll) };
+                        Some(std::mem::replace(&mut p.scroll, next) != next)
+                    }).unwrap_or(false);
+                    if changed {
+                        InvalidateRect(hw, null(), 0);
+                    }
+                }
+                0
+            } else {
+                DefWindowProcW(hw, msg, wp, lp)
+            }
+        }
         WM_MOUSEWHEEL => {
             let delta = ((wp >> 16) as u16) as i16;
             let changed = STATE.with_borrow_mut(|s| {

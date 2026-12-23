@@ -43,12 +43,15 @@ mod preview; // the picture next to the pointer over pictures and videos
 mod power; // the desktop's Alt+F4: shut down, restart, sleep, sign out
 mod ui; // the look: palette, painted tabs / toolbar / address pill / status line, dark theme
 mod pins;
+mod explorer_pins; // Windows Explorer's pinned Quick access folders, imported on first run (#1109)
 mod recycle; // rust-explorer --bin: the Recycle Bin window (restore, delete, empty) without Explorer
 mod extras; // quick-filter, streaming SHA-256 checksum, multi-select batch rename
 mod desk_icons; // high-DPI shell icons (SHIL_EXTRALARGE / SHIL_JUMBO) and drag ghost bitmaps
 mod desk_alpha; // unified 32-bit ARGB dirty-rect desktop compositor (live wallpapers + static)
+mod desk_thumbs; // desktop file thumbnails loaded in the background (#1123)
 
 static DESKTOP: AtomicBool = AtomicBool::new(false);
+pub static GEN: AtomicU32 = AtomicU32::new(0); // the desktop listing's generation: stale file thumbnails are dropped (#1123)
 fn desk() -> bool { DESKTOP.load(Relaxed) }
 /// The cursor is on the built-in calendar card: double clicks there belong to the card, not the icon toggle.
 fn on_calendar_card(h: HWND) -> bool {
@@ -457,6 +460,7 @@ const WM_ICON: u32 = WM_APP + 12; // icon worker -> UI: wp = Box<(era, file ID, 
 const WM_DIR: u32 = WM_APP + 13; // listing worker -> UI: wp = Box<DirResult> (+4 is ui::WM_UI, +6 shellwin::WM_SHELL_SELECT)
 const WM_SEARCH: u32 = WM_APP + 14; // search worker -> UI: wp = Box<SearchResult>
 const WM_DIMS: u32 = WM_APP + 15; // dims worker -> UI: wp = Box<(pane, era, file ID, String)>
+const WM_DESTHUMB: u32 = WM_APP + 42; // desktop thumbnail worker -> UI: wp = Box<desk_thumbs::ThumbResult> (#1123)
 
 /// The Dimensions column's cache: path → (write time, text). A pending ask is (0, ""), the answer carries
 /// the picture's write time (so a changed file is read again); capped by a wholesale clear at 4096.
@@ -810,6 +814,21 @@ fn paste(h: HWND, dir: &PathBuf) {
         let _ = sh::fileop(h, if cut { sh::Op::Move } else { sh::Op::Copy }, &paths, dir);
     }
     if cut { sh::clip_clear(); }
+}
+
+/// "Paste shortcut", as in Explorer: a `.lnk` in `dir` for each file or folder on the clipboard ("name - Shortcut",
+/// numbered when taken). The clipboard keeps what it holds, also after a cut (#1332).
+fn paste_shortcuts(h: HWND, dir: &Path) -> Vec<PathBuf> {
+    if in_zip() { return Vec::new(); } // an archive is read-only here
+    let Some((paths, _)) = sh::clip_get() else { return Vec::new() };
+    let mut made = Vec::new();
+    for p in &paths {
+        match sh::create_shortcut(p, dir) {
+            Ok(lnk) => made.push(lnk),
+            Err(e) => { warn(h, &e); break; } // one box, not one per item: the rest would fail the same way (a read-only folder)
+        }
+    }
+    made
 }
 
 fn warn_job_busy(h: HWND) {
@@ -1238,6 +1257,7 @@ unsafe fn apply_icon_size(list: HWND) {
     let scale = desktop_scale() as i32;
     let px = ui::sc((32 * scale + 50) / 100).max(1);
     desk_icons::clear_cache(px);
+    desk_thumbs::reset(); // pictures were made for the old icon size
     desk_alpha::clear_label_cache();
     let il = ImageList_Create(px, px, ILC_COLOR32 | ILC_MASK, 64, 64);
     if il == 0 { return; }
@@ -1257,7 +1277,11 @@ fn set_icons_hidden(hide: bool) {
     let m = icons_marker();
     if hide { if let Some(d) = m.parent() { let _ = fs::create_dir_all(d); } let _ = fs::write(&m, "1"); } else { let _ = fs::remove_file(&m); }
     let list = ST.with_borrow(|st| st.p().list);
-    unsafe { ShowWindow(list, if hide { SW_HIDE } else { SW_SHOW }); if !hide { desk_alpha::request_render(list); } }
+    unsafe {
+        ShowWindow(list, if hide { SW_HIDE } else { SW_SHOW });
+        desk::check_live(GetAncestor(list, GA_ROOT), list); // the wallpaper surface hears right clicks again (#1319)
+        if !hide { desk_alpha::request_render(list); }
+    }
 }
 
 /// Right click on empty space: the folder's own menu.
@@ -1274,6 +1298,9 @@ unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
     menu::item(m, 2, "\u{E8A5}", t!("Новый текстовый файл", "New text file", ja: "新しいテキスト ドキュメント", pt: "Novo arquivo de texto", zh: "新建文本文件", es: "Nuevo archivo de texto", de: "Neue Textdatei", fr: "Nouveau fichier texte", tr: "Yeni metin dosyası", tw: "新增文字檔"), false);
     let paste_lbl = t!("Вставить", "Paste", ja: "貼り付け", pt: "Colar", zh: "粘贴", es: "Pegar", de: "Einfügen", fr: "Coller", tr: "Yapıştır", tw: "貼上");
     if sh::can_paste() { menu::item(m, 3, "\u{E77F}", paste_lbl, false); } else { menu::item_off(m, 3, "\u{E77F}", paste_lbl); }
+    // Explorer's "Paste shortcut": a .lnk to each copied file or folder, right under Paste (#1332)
+    let lnk_lbl = t!("Вставить ярлык", "Paste shortcut", ja: "ショートカットの貼り付け", pt: "Colar atalho", zh: "粘贴快捷方式", es: "Pegar acceso directo", de: "Verknüpfung einfügen", fr: "Coller le raccourci", tr: "Kısayol yapıştır", tw: "貼上捷徑");
+    if sh::can_paste_link() && !in_zip() { menu::item(m, 48, "\u{E71B}", lnk_lbl, false); } else { menu::item_off(m, 48, "\u{E71B}", lnk_lbl); }
     if console_dir(&cur_dir()) {
         menu::item(m, 17, "\u{E756}", t!("Открыть командную строку здесь", "Open cmd here", ja: "ここでコマンド プロンプトを開く", pt: "Abrir cmd aqui", zh: "在此处打开命令提示符", es: "Abrir cmd aquí", de: "Eingabeaufforderung hier öffnen", fr: "Ouvrir l’invite de commandes ici", tr: "cmd'yi burada aç", tw: "在此處開啟命令提示字元"), false);
         menu::item(m, 33, "\u{E7EF}", cmd_admin_label(), false);
@@ -1399,6 +1426,7 @@ unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
             return;
         }
         3 => paste(h, &dir),
+        48 => { paste_shortcuts(h, &dir); reload(h); return; }
         5 => properties(&dir),
         _ => {}
     }
@@ -1725,7 +1753,7 @@ fn shown_name(name: &str, desktop: bool) -> String {
     if name == BIN { return t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera de reciclaje", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통").to_string(); }
     let file = std::path::Path::new(name).file_name().map_or_else(|| name.to_string(), |n| n.to_string_lossy().into_owned());
     let lower = file.to_lowercase();
-    if lower.ends_with(".lnk") || lower.ends_with(".url") { file[..file.len() - 4].to_string() } else { file }
+    if lower.ends_with(".lnk") || lower.ends_with(".url") || lower.ends_with(".pif") { file[..file.len() - 4].to_string() } else { file }
 }
 
 /// Type-ahead of the virtual list (LVN_ODFINDITEM): the first row at or after `start` whose name begins with `typed`, wrapping
@@ -1945,6 +1973,12 @@ fn load_pane_impl(h: HWND, pane: usize, dir: PathBuf, reselect: Vec<PathBuf>, re
 fn dir_ready(h: HWND, r: DirResult) {
     let DirResult { pane, seq, dir, same, seen, rows, reselect, record, restore } = r;
     if !ST.with_borrow(|st| st.panes.get(pane).is_some_and(|p| p.load_gen == seq)) { return; } // the pane has asked for another folder since
+    if desk() {
+        // a new listing: the desktop's pending file thumbnails are stale (#1123), and their cache entries go with them:
+        // a path left `Loading` would never be asked for again
+        GEN.fetch_add(1, Relaxed);
+        desk_thumbs::reset();
+    }
     let rows = match rows {
         Ok(rows) => rows,
         Err(d) => {
@@ -2924,13 +2958,15 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         if !desk() && m == WM_ACTIVATE && (wp & 0xffff) != WA_INACTIVE as usize {
             ui::nav_refresh_pins();
         }
-        let style_changed = m == winrust_common::style::msg();
+        // Explorer can run without topbar. Desktop labels have a separate Windows font.
+        let style_changed = m == winrust_common::style::msg()
+            || (m == WM_SETTINGCHANGE && (wp == SPI_SETNONCLIENTMETRICS as usize || (desk() && wp == SPI_SETICONTITLELOGFONT as usize)));
         let windows_changed = (m == WM_THEMECHANGED || (m == WM_SETTINGCHANGE && wp == 0))
             && winrust_common::style::refresh_windows_look();
         if style_changed || windows_changed {
-            // the topbar switched the WinRust style: take it now (the desktop's list keeps its see-through colours)
+            // the topbar switched the WinRust style or UI font: take it now (the desktop's list keeps its see-through colours)
             if style_changed { winrust_common::style::reload(); }
-            if desk() { InvalidateRect(h, ptr::null(), 1); } else { ui::restyle(h); }
+            if desk() { desk_alpha::clear_label_cache(); InvalidateRect(h, ptr::null(), 1); } else { ui::restyle(h); winrust_common::icons::apply(h, 1); }
             return 0;
         }
         match m {
@@ -2969,8 +3005,9 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     put(list, LVM_SETTEXTCOLOR, 0, 0x00FF_FFFF);
                     desk_alpha::attach(list);
                     reload_wall();
-                    // like explorer's desktop: wallpaper apps look for a SHELLDLL_DefView under Progman
-                    CreateWindowExW(0, w("SHELLDLL_DefView").as_ptr(), ptr::null(), WS_CHILD, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
+                    // like explorer's desktop: wallpaper apps look for a SHELLDLL_DefView under Progman.
+                    // Layered, so wallpaper_input can make it a nearly transparent hit surface over web wallpapers (#1319)
+                    CreateWindowExW(WS_EX_LAYERED, w("SHELLDLL_DefView").as_ptr(), ptr::null(), WS_CHILD, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
                     watch_desktop(h as isize);
                     SetTimer(h, 7, 2000, None); // live wallpaper on / off (desk::check_live)
                 } else {
@@ -3135,6 +3172,12 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); }
                     SetForegroundWindow(h);
                 }
+                0
+            }
+            WM_DESTHUMB => {
+                let res = *Box::from_raw(wp as *mut desk_thumbs::ThumbResult);
+                let list = ST.with_borrow(|st| st.p().list);
+                desk_thumbs::on_result(list, res);
                 0
             }
             WM_DIMS => {
@@ -3445,6 +3488,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                                 put(list, LVM_SETITEMSTATE, usize::MAX, &it as *const _ as isize);
                                 return 0;
                             }
+                            0x56 if ctrl && shift && !this_pc(&dir) => { paste_shortcuts(h, &dir); reload(h); return 0; } // Ctrl+Shift+V: paste shortcuts (#1332)
                             0x56 if ctrl && !this_pc(&dir) => paste(h, &dir),
                             // Ctrl+N: another tab, like the + button; Ctrl+Shift+N (and Ctrl+N on the desktop, which has no tabs): a new
                             // folder with its name box open, as in Explorer
@@ -3757,6 +3801,7 @@ fn main() {
     let new_window = env::args().skip(1).any(|arg| arg == "--new-window");
     if !bin && !new_window && env::args().nth(1).as_deref() != Some("--desktop") && single_marker().exists() && give_to_open_window() { return; }
     sh::init();
+    if !bin { pins::import_explorer_once(&pins::known_folders()); }
     unsafe {
         // DPI awareness is declared in the manifest. The screen DPI is just the startup default.
         ui::init_scale();
@@ -3825,6 +3870,16 @@ fn main() {
             {
                 if msg.lParam & (1 << 30) == 0 { tab_close(browser); } // only the first key-down, never auto-repeat
                 continue;
+            }
+            // ` opens Terminal in the folder shown (#655); WM_CHAR already accounts for Shift and the layout, edit boxes are left alone
+            if msg.message == WM_CHAR && msg.wParam == b'`' as usize && !msg.hwnd.is_null() && IsWindowEnabled(browser) != 0 {
+                let list = ST.with_borrow(|st| st.p().al());
+                let root = GetAncestor(list, GA_ROOT);
+                let dir = cur_dir();
+                if (msg.hwnd == list || desk() && msg.hwnd == root) && dir.is_absolute() && !this_pc(&dir) && !sh::is_portable(&dir) {
+                    if msg.lParam & (1 << 30) == 0 { open_term(&dir); } // once per press
+                    continue;
+                }
             }
             if desk() && desk::context_key(&msg) { continue; }
             // Alt+Left / Right / Up / Enter arrive as WM_SYSKEYDOWN at the list, which never reports them: handle them here
@@ -4059,6 +4114,7 @@ mod tests {
         assert_eq!(shown_name("Notes.txt", true), "Notes.txt");
         assert_eq!(shown_name(super::BIN, true), "Корзина");
         assert_eq!(shown_name(r"C:\x\Game.URL", true), "Game");
+        assert_eq!(shown_name("Legacy.pif", true), "Legacy");
         assert_eq!(shown_name(r"C:\x\Steam.lnk", false), r"C:\x\Steam.lnk");
     }
 

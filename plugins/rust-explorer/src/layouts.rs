@@ -107,7 +107,7 @@ impl Store {
 
     fn current(&self) -> io::Result<Option<String>> {
         let Some(bytes) = read(&self.live)? else { return Ok(None) };
-        if let Ok(s) = std::str::from_utf8(&bytes) && validate(s).is_ok() { return Ok(Some(s.to_owned())); }
+        if let Some(s) = std::str::from_utf8(&bytes).ok().filter(|s| validate(s).is_ok()) { return Ok(Some(s.to_owned())); }
         // Never promote damaged bytes to history. Preserve them before replacing a bad file.
         let path = self.root.join(format!("unreadable-{}.bin", unique()));
         atomic(&path, &bytes)?;
@@ -154,8 +154,11 @@ impl Store {
             let item = item?;
             let name = item.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with("save-") && name.ends_with(".layout") &&
-                let Ok(Some(raw)) = read(&item.path()) && let Ok(p) = CopyPoint::decode(&raw) { v.push(p); }
+            if name.starts_with("save-") && name.ends_with(".layout") {
+                if let Ok(Some(raw)) = read(&item.path()) {
+                    if let Ok(p) = CopyPoint::decode(&raw) { v.push(p); }
+                }
+            }
         }
         v.sort_by(|a, b| b.date.cmp(&a.date));
         Ok(v)
@@ -183,7 +186,7 @@ impl Store {
     fn restore(&self, chosen: &CopyPoint, visible: &str, names: &[String]) -> io::Result<()> {
         let (_, points) = validate(&chosen.data)?;
         if !names.iter().any(|name| points.contains_key(name)) {
-            return Err(io::Error::other(t!("Нет совпадающих значков.", "No matching icons on this desktop.")));
+            return Err(io::Error::other(t!("Нет совпадающих значков.", "No matching icons on this desktop.", tw: "此桌面上沒有相符的圖示。")));
         }
         let previous = self.current()?.unwrap_or_else(|| visible.to_owned());
         let rollback = CopyPoint::new(0, &previous)?;
@@ -205,15 +208,15 @@ impl Store {
 }
 
 fn report(h: HWND, error: io::Error) {
-    warn(h, &format!("{}\n{error}", t!("Не удалось сохранить или восстановить расположение значков.", "Could not save or restore the icon layout.")));
+    warn(h, &format!("{}\n{error}", t!("Не удалось сохранить или восстановить расположение значков.", "Could not save or restore the icon layout.", tw: "無法儲存或還原圖示配置。")));
 }
 
 pub fn on_first_fill(list: HWND) {
     static SEEN: AtomicBool = AtomicBool::new(false);
     if SEEN.swap(true, Relaxed) { return; }
     let result = Store::local().and_then(|s| {
-        if let Some(raw) = read(&s.live)? && let Ok(text) = std::str::from_utf8(&raw) && validate(text).is_ok() {
-            s.remember(text)?;
+        if let Some(raw) = read(&s.live)? {
+            if let Some(text) = std::str::from_utf8(&raw).ok().filter(|t| validate(t).is_ok()) { s.remember(text)?; }
         }
         Ok(())
     });
@@ -241,14 +244,14 @@ impl Menu {
     pub unsafe fn append(&mut self, parent: HMENU, store: io::Result<Store>) {
         unsafe {
             let m = CreatePopupMenu();
-            menu::item(m, SAVE as usize, "\u{E74E}", t!("Сохранить расположение", "Save layout"), false);
+            menu::item(m, SAVE as usize, "\u{E74E}", t!("Сохранить расположение", "Save layout", tw: "儲存配置"), false);
             let mut failed = true;
             if let Ok(s) = store {
                 self.undo = read(&s.undo()).ok().flatten().and_then(|v| CopyPoint::decode(&v).ok());
                 if let (Ok(manual), Ok(auto)) = (s.saved(), s.history()) {
                     failed = false;
-                    for (title, items) in [(t!("Восстановить сохранённое", "Restore saved layout"), manual),
-                                           (t!("Восстановить автоматическую копию", "Restore automatic backup"), auto)] {
+                    for (title, items) in [(t!("Восстановить сохранённое", "Restore saved layout", tw: "還原已儲存的配置"), manual),
+                                           (t!("Восстановить автоматическую копию", "Restore automatic backup", tw: "還原自動備份"), auto)] {
                         if items.is_empty() { menu::item_off(m, 0, "\u{E8B5}", title); continue; }
                         let sub = CreatePopupMenu();
                         for p in items {
@@ -260,11 +263,11 @@ impl Menu {
                     }
                 }
             }
-            if failed { menu::item_off(m, 0, "", t!("История недоступна", "History unavailable")); }
-            let title = t!("Отменить восстановление", "Undo restore");
+            if failed { menu::item_off(m, 0, "", t!("История недоступна", "History unavailable", tw: "無法取得歷史記錄")); }
+            let title = t!("Отменить восстановление", "Undo restore", tw: "復原還原動作");
             if self.undo.is_some() { menu::item(m, UNDO as usize, "\u{E7A7}", title, false); }
             else { menu::item_off(m, UNDO as usize, "\u{E7A7}", title); }
-            menu::submenu(parent, "\u{E8A9}", t!("Расположение значков", "Icon layout"), m);
+            menu::submenu(parent, "\u{E8A9}", t!("Расположение значков", "Icon layout", tw: "圖示配置"), m);
         }
     }
 
@@ -283,7 +286,7 @@ impl Menu {
         match result {
             Err(e) => report(h, e),
             Ok(()) if id == SAVE => unsafe {
-                MessageBoxW(h, w(t!("Расположение значков сохранено.", "Icon layout saved.")).as_ptr(),
+                MessageBoxW(h, w(t!("Расположение значков сохранено.", "Icon layout saved.", tw: "已儲存圖示配置。")).as_ptr(),
                     w("WinRust Explorer").as_ptr(), MB_OK | MB_ICONINFORMATION);
             },
             Ok(()) => {

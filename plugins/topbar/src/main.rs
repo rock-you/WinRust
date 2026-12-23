@@ -31,6 +31,8 @@ mod fly;
 mod file_manager;
 mod quick;
 mod tray;
+mod tray_icon; // the tray icon's frame after an update, pure (host-tested)
+mod slider; // the quick-panel sliders' arithmetic (pure: host-tested)
 mod status;
 mod run;
 mod shot;
@@ -286,6 +288,7 @@ const WIN_NUM: u32 = WM_APP + 15; // posted by the keyboard hook: Win+1..9 (wp 0
 const WIN_X: u32 = WM_APP + 17; // posted by the keyboard hook: Win+X = our power-user menu (start_menu)
 const TOAST: u32 = WM_APP + 20; // posted by notif::poll: new notifications wait in notif::FRESH
 const NEXT_LANG: u32 = WM_APP + 16; // posted by the keyboard hook: Win+Space with no explorer (wp 1 = Shift held: previous layout)
+const FLASH_TIMER: usize = 47; // the blink of a window asking for attention
 const LANG_TIMER: usize = 10; // 9 is the charging animation
 const REC_TIMER: usize = 11; // the recording dot: one repaint a second while a recording runs (12 is snap)
 const LANG_READY: u32 = WM_APP + 21; // a lang worker has a new label
@@ -315,7 +318,7 @@ struct Btn {
     pin: Option<usize>,
     wins: Vec<HWND>,
     icon: HICON, // the window's icon for unpinned buttons, looked up on refresh, not every animation frame
-    mon: isize, // the other monitor whose bar alone shows it; 0 = primary
+    mon: isize, // the other monitor whose bar alone shows it; 0 = the main bar
     title: String,
 }
 
@@ -324,6 +327,7 @@ struct TIcon {
     hwnd: HWND, // the app's callback window
     uid: u32,
     guid: [u8; 16], // zero unless the app identifies the icon by GUID
+    pid: u32,       // process that registered the icon: a GUID icon may only be changed by it
     icon: HICON,    // our own copy
     cb: u32,        // uCallbackMessage
     ver: u32,       // NIM_SETVERSION value; >= 4 means the NOTIFYICON_VERSION_4 message format
@@ -458,6 +462,7 @@ thread_local! {
     static SHOWN: RefCell<Option<Vec<String>>> = const { RefCell::new(None) }; // tray icons kept on the bar (by exe); None = none: every tray icon lives in the chevron flyout
     static TRAYFLY: Cell<HWND> = const { Cell::new(null_mut()) };
     static TRAY_MENU_OWNER: Cell<u32> = const { Cell::new(0) };
+    static TRAY_MENU_UNTIL: Cell<u64> = const { Cell::new(0) }; // after a right click: whoever comes to the front until then shows the menu
     static TF_ANIM: Cell<(u64, i32, i32)> = const { Cell::new((0, 0, 0)) }; // tray flyout: when it opened, its final x, y
     static FHOT: Cell<i32> = const { Cell::new(-1) };
     static HOT: Cell<i32> = const { Cell::new(NONE) };
@@ -484,8 +489,9 @@ thread_local! {
     static OVERLAYS: RefCell<Vec<(HWND, HICON)>> = const { RefCell::new(Vec::new()) };
     static FLASH: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) }; // windows asking for attention (FlashWindowEx) until activated (#129)
     static APP_FG: Cell<HWND> = const { Cell::new(null_mut()) }; // last foreground window that is not ours: the language button acts on it
-    static LANG_TRY: Cell<(u32, usize, usize)> = const { Cell::new((0, 0, 0)) }; // (thread, layout before, layout asked for) of the last switch, checked by timer 7
+    static LANG_TRY: Cell<(u32, usize, usize, isize)> = const { Cell::new((0, 0, 0, 0)) }; // (thread, layout before, layout asked for, window asked) of the last switch, checked by timer 7
     static BAR_WORK: Cell<(i32, i32, i32, i32)> = const { Cell::new((-1, -1, -1, -1)) }; // last work area reserved by place()
+    static FLASH_ON: Cell<bool> = const { Cell::new(true) }; // blink phase of the flashing buttons/tray icons, toggled by FLASH_TIMER
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -607,6 +613,7 @@ unsafe fn fly_toggle() {
 
 unsafe fn hide_tray_flyout(window: HWND) {
     TRAY_MENU_OWNER.set(0);
+    TRAY_MENU_UNTIL.set(0);
     KillTimer(window, 1);
     ShowWindow(window, SW_HIDE);
     let bar = BAR.load(Relaxed) as HWND;
@@ -617,6 +624,12 @@ unsafe fn hide_tray_flyout(window: HWND) {
 
 unsafe fn tray_foreground_changed(window: HWND, pid: u32) {
     let flyout = TRAYFLY.get();
+    // some apps show their tray menu from a helper process, not the one that owns the icon (#1001)
+    if pid != 0 && window != flyout && now_ms() < TRAY_MENU_UNTIL.get() {
+        TRAY_MENU_UNTIL.set(0);
+        TRAY_MENU_OWNER.set(pid);
+        return;
+    }
     if !window.is_null() && window != flyout && IsWindowVisible(flyout) != 0
         && (pid == 0 || pid != TRAY_MENU_OWNER.get()) {
         hide_tray_flyout(flyout);
@@ -753,8 +766,11 @@ unsafe fn fly_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 } else {
                     let mut pid = 0;
                     GetWindowThreadProcessId(t.0, &mut pid);
-                    // The app may bring up its own menu as soon as it receives the click.
-                    TRAY_MENU_OWNER.set(pid);
+                    // A right click keeps the panel for the app's menu. After a left click it goes as soon as anything
+                    // comes to the front, the app's window included, like Windows 11 (#1001).
+                    let menu = msg == WM_RBUTTONDOWN;
+                    TRAY_MENU_OWNER.set(if menu { pid } else { 0 });
+                    TRAY_MENU_UNTIL.set(if menu { now_ms() + 700 } else { 0 });
                     tray_click(t, msg == WM_LBUTTONDOWN);
                 }
             }
@@ -793,7 +809,7 @@ mod tray_flyout_tests {
             assert!(!flyout.is_null() && !owner.is_null());
             TRAYFLY.set(flyout);
             const CALLBACK: u32 = WM_APP + 16;
-            TAPPS.set(vec![TIcon { hwnd: owner, uid: 7, guid: [0; 16], icon: null_mut(), cb: CALLBACK,
+            TAPPS.set(vec![TIcon { hwnd: owner, uid: 7, guid: [0; 16], pid: 0, icon: null_mut(), cb: CALLBACK,
                 ver: 0, hidden: false, tip: String::new(), key: "tray-test".into() }]);
             let at = (sc(18) << 16 | sc(18)) as LPARAM;
             for (click, release) in [(WM_LBUTTONDOWN, WM_LBUTTONUP), (WM_RBUTTONDOWN, WM_RBUTTONUP)] {
@@ -807,6 +823,13 @@ mod tray_flyout_tests {
             }
             let mut pid = 0;
             GetWindowThreadProcessId(owner, &mut pid);
+            tray_foreground_changed(owner, pid + 1); // the menu comes from a helper process (#1001)
+            assert_ne!(IsWindowVisible(flyout), 0);
+            fly_proc(flyout, WM_LBUTTONDOWN, 0, at);
+            tray_foreground_changed(owner, pid); // the app's window after a left click
+            assert_eq!(IsWindowVisible(flyout), 0);
+            ShowWindow(flyout, SW_SHOWNA);
+            fly_proc(flyout, WM_RBUTTONDOWN, 0, at);
             tray_foreground_changed(owner, pid);
             assert_ne!(IsWindowVisible(flyout), 0);
             tray_foreground_changed(owner, 0); // a foreground change outside the app's menu
@@ -1272,6 +1295,32 @@ unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
     1
 }
 
+/// A hidden top-level window of `exe` that can stand for the app (#1193): `collect` only lists visible windows,
+/// so an app hidden to the tray looks "not running" and a click would start a second instance — a single-instance
+/// app would only forward it to the hidden one and exit, and nothing would appear.
+unsafe fn hidden_window_of(exe: &str) -> Option<HWND> {
+    struct Find { exe: String, found: Option<HWND> }
+    unsafe extern "system" fn find(h: HWND, lp: LPARAM) -> i32 {
+        let f = &mut *(lp as *mut Find);
+        if f.found.is_some() {
+            return 0;
+        }
+        let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+        let mut cloaked = 0u32;
+        DwmGetWindowAttribute(h, 14, &mut cloaked as *mut _ as *mut _, 4);
+        let skipped = SKIP.with_borrow(|s| s.contains(&h));
+        if IsWindowVisible(h) == 0 && GetWindow(h, GW_OWNER).is_null() && cloaked == 0 && !skipped && app_style(ex)
+            && (GetWindowTextLengthW(h) > 0 || ex & WS_EX_APPWINDOW != 0) && exe_of(h) == f.exe {
+            f.found = Some(h);
+            return 0;
+        }
+        1
+    }
+    let mut f = Find { exe: exe.to_string(), found: None };
+    EnumWindows(Some(find), &mut f as *mut _ as LPARAM);
+    f.found
+}
+
 /// Extended styles of a window that gets a button: not a tool window unless it asks for one (WS_EX_APPWINDOW), and never a
 /// tool window that cannot be activated: that is an overlay (a full-screen layer of a tray app), even with WS_EX_APPWINDOW.
 /// Such apps also call ITaskbarList::DeleteTab (SKIP), but one that did it before the bar started and does not repeat it on
@@ -1683,7 +1732,7 @@ unsafe fn taskband_links() -> Vec<((String, String), PathBuf)> {
 unsafe fn load_pins() {
     let Some(appdata) = std::env::var_os("APPDATA") else { return };
     let replacement = i18n::replacement_file_manager();
-    file_manager::INSTALLED.set(replacement.clone());
+    file_manager::set_replacement(replacement.clone());
     PINS.with_borrow_mut(|pins| pins.drain(..).for_each(|p| { DestroyIcon(p.icon); }));
     let dir = PathBuf::from(appdata).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
     let mut files: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))).collect();
@@ -1823,7 +1872,12 @@ fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
     for w in ordered {
         let exe = unsafe { exe_of(w) };
         if active && unsafe { file_manager::window(w, &exe) } {
-            if let Some(i) = manager { btns[1 + i].wins.push(w); } else { loose.push(w); }
+            if let Some(i) = manager {
+                btns[1 + i].wins.push(w);
+                if split { btns[1 + i].title = unsafe { win_title(w) }; } // labels mode: the file manager's folder path (#1037)
+            } else {
+                loose.push(w);
+            }
             continue;
         }
         let exe = as_pinned_exe(&exe, &explorer, explorer_pinned);
@@ -3213,7 +3267,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let r = cell(y, l.bw);
             let mid = y + l.bw / 2;
             let act = b.wins.contains(&fg);
-            let att = !act && FLASH.with_borrow(|f| b.wins.iter().any(|w| f.contains(w))); // flashing: lit until it is activated
+            let att = !act && flashing_in(&b.wins) && flash_phase(); // asking for attention: lit until activated, and it blinks (#632)
             let (th, ta, tp) = (hv(i as i32, hot == i as i32), hv(2000 + i as i32, act), press_t(i as i32));
             if th > 0.01 || ta > 0.01 || tp > 0.0 {
                 fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), sc(8));
@@ -3263,7 +3317,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let (i, ti) = (k + 1, &t[ix]);
             let y = l.apps.0 + i as i32 * sc(24);
             glow(dc, TAPP + i as i32, hot == TAPP + i as i32, cell(y, sc(24)), pal().bg, pal().hover, sc(8));
-            if !ti.icon.is_null() {
+            if !ti.icon.is_null() && (!tray_flashing(ix) || flash_phase()) {
                 let r = tray::main_icon_bounds(cr, y);
                 let size = r.right - r.left;
                 icon_contrast::draw(dc, r.left, r.top, ti.icon, size);
@@ -3338,12 +3392,17 @@ unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
     if dc.is_null() {
         dc = CreateCompatibleDC(wdc);
     }
-    if !bmp.is_null() {
-        DeleteObject(bmp);
+    // select the new bitmap into the DC before the old one is deleted, and keep everything when the
+    // allocation failed: deleting a still-selected bitmap is a GDI leak, a null one must not blank the bar (#1161)
+    let next = CreateCompatibleBitmap(wdc, cr.right, h);
+    if !next.is_null() {
+        let prev = SelectObject(dc, next);
+        if !bmp.is_null() && prev == bmp {
+            DeleteObject(bmp);
+        }
+        bmp = next;
+        BG.set((dc, bmp, key));
     }
-    bmp = CreateCompatibleBitmap(wdc, cr.right, h);
-    SelectObject(dc, bmp); // the DC's first bitmap is the stock 1x1 one: nothing to give back
-    BG.set((dc, bmp, key));
     // frosted-glass look: a hairline on top, a faint light catch under it, then the panel colour fading in
     let lit = mix(pal().bg, pal().text, 0.045);
     if vert() {
@@ -3587,7 +3646,7 @@ unsafe fn paint(hwnd: HWND) {
             let r = RECT { left: x, top, right: x + bw, bottom: bot };
             let labeled = show_labels() && i > 0 && !b.wins.is_empty() && bw > l.bw + sc(16);
             let act = b.wins.contains(&fg);
-            let att = !act && FLASH.with_borrow(|f| b.wins.iter().any(|w| f.contains(w))); // flashing: lit until it is activated
+            let att = !act && flashing_in(&b.wins) && flash_phase(); // asking for attention: lit until activated, and it blinks (#632)
             let (th, ta, tp) = (if lifted { 1.0 } else { hv(i as i32, hot == i as i32) }, hv(2000 + i as i32, act), press_t(i as i32));
             if th > 0.01 || ta > 0.01 || tp > 0.0 {
                 let base = if labeled { mix(pal().bg, pal().text, 0.05) } else { pal().bg };
@@ -3662,7 +3721,7 @@ unsafe fn paint(hwnd: HWND) {
             let (i, ti) = (k + 1, &t[ix]);
             let x = l.apps.0 + i as i32 * sc(24);
             glow(dc, TAPP + i as i32, hot == TAPP + i as i32, cell(x, sc(24)), pal().bg, pal().hover, sc(8));
-            if !ti.icon.is_null() {
+            if !ti.icon.is_null() && (!tray_flashing(ix) || flash_phase()) {
                 let r = tray::main_icon_bounds(cr, x);
                 let size = r.right - r.left;
                 icon_contrast::draw(dc, r.left, r.top, ti.icon, size);
@@ -3762,20 +3821,6 @@ unsafe fn keys(vks: &[u16]) {
     vks.iter().rev().for_each(|&v| send(v, true));
 }
 
-/// Releases a Win key with an unassigned key tap before it (so no Start opens): one SendInput call, so no real key lands in
-/// between. false = Windows took nothing or only a part.
-unsafe fn win_release(vk: u16) -> bool {
-    let key = |vk: u16, flags: u32| {
-        let mut i: INPUT = zeroed();
-        i.r#type = INPUT_KEYBOARD;
-        i.Anonymous.ki.wVk = vk;
-        i.Anonymous.ki.dwFlags = flags;
-        i
-    };
-    let v = [key(0xE8, 0), key(0xE8, KEYEVENTF_KEYUP), key(vk, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY)];
-    SendInput(v.len() as u32, v.as_ptr(), size_of::<INPUT>() as i32) == v.len() as u32
-}
-
 /// WM_CLOSE. A window of an elevated app ignores it from our normal-rights process (UIPI), so then
 /// ask for admin once (UAC) and let an elevated taskkill send the close request.
 unsafe fn close_window(w: HWND) {
@@ -3832,9 +3877,11 @@ unsafe fn open(path: &[u16]) {
     if p.to_lowercase().starts_with("ms-settings:") {
         return winrust_common::settings::open(&p); // needs Explorer as shell: it is started for the time Settings is open
     }
-    if let Some(exe) = file_manager::replacement() && let Some(target) = file_manager::target(&p, &exe) {
-        target.launch(&exe, false);
-        return;
+    if let Some(exe) = file_manager::replacement() {
+        if let Some(target) = file_manager::target(&p, &exe) {
+            target.launch(&exe, false);
+            return;
+        }
     }
     // Store (MSIX) apps: by app id through the activation manager. A path into the protected package folder ("no app
     // associated") and shell:AppsFolder via explorer ("class not registered" when Explorer is not the shell) both fail.
@@ -4019,10 +4066,12 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
                     .collect();
                 pids.sort_unstable();
                 pids.dedup(); // several windows of one app: one kill (and at most one UAC prompt), not one per window
+                // the shell and Rust Explorer start unrelated apps: their tree must not go down with them (#1265)
+                let tree = !wins.iter().any(|&w| { let e = exe_of(w); e.ends_with(r"\explorer.exe") || e.ends_with(r"\rust-explorer.exe") });
                 for pid in pids {
                     let p = OpenProcess(1, 0, pid); // PROCESS_TERMINATE; works on elevated apps when the bar itself runs elevated
                     if p.is_null() || TerminateProcess(p, 1) == 0 {
-                        ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide("taskkill.exe").as_ptr(), wide(&format!("/F /T /PID {pid}")).as_ptr(), null(), SW_HIDE);
+                        ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide("taskkill.exe").as_ptr(), wide(&format!("/F {} /PID {pid}", if tree { "/T" } else { "" })).as_ptr(), null(), SW_HIDE);
                     }
                     if !p.is_null() {
                         CloseHandle(p);
@@ -4609,7 +4658,21 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
         // left: the language picker; right: straight to the next one (Win+Space is explorer's, gone under rs-shell)
         LANG if left => lang_menu(BAR.load(Relaxed) as HWND),
         LANG => next_lang(BAR.load(Relaxed) as HWND, false),
-        WIFI_I => fly::toggle_click(if left { fly::Kind::Quick } else { fly::Kind::Wifi }), // right click: the network list
+        WIFI_I => {
+            if status::wlan_present() == Some(true) {
+                fly::toggle_click(if left { fly::Kind::Quick } else { fly::Kind::Wifi }) // right click: the network list
+            } else if !left {
+                // right click with no wireless adapter: only Network settings (like Windows 11’s Ethernet icon)
+                let items = vec![
+                    fly::MItem::new(t!("Параметры сети", "Network settings", ja: "ネットワーク設定", pt: "Configurações de rede", zh: "网络设置", es: "Configuración de red", de: "Netzwerkeinstellungen", fr: "Paramètres réseau", tr: "Ağ ayarları", tw: "網路設定")),
+                ];
+                fly::menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), WIFI_I), None, items, |_| {
+                    open(&wide("ms-settings:network"));
+                });
+            } else {
+                fly::toggle_click(fly::Kind::Quick)
+            }
+        }
         VOL_I | BAT_I => fly::toggle_click(fly::Kind::Quick),
         CLOCK if left => fly::toggle_click(fly::Kind::Cal),
         CLOCK => {
@@ -4661,11 +4724,15 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
                         if !p.file_manager {
                             p.target = fix_msix_pin(&p.lnk, &p.target).unwrap_or(std::mem::take(&mut p.target));
                         }
-                        (p.file_manager, p.lnk.clone())
+                        (p.file_manager, p.lnk.clone(), p.target.clone())
                     }));
-                    if let Some((manager, lnk)) = launch {
+                    if let Some((manager, lnk, target)) = launch {
                         if manager {
                             if let Some(exe) = file_manager::replacement() { open_file_manager(&exe, false); }
+                        } else if let Some(w) = hidden_window_of(&target) {
+                            // the app is running with its window hidden: show it instead of starting a second instance (#1193)
+                            if IsIconic(w) != 0 { ShowWindow(w, SW_RESTORE); } else { ShowWindow(w, SW_SHOW); }
+                            bring(w);
                         } else {
                             open(&lnk);
                         }
@@ -4701,7 +4768,7 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
                     let fg = GetForegroundWindow();
                     if wins.contains(&fg) && IsIconic(fg) == 0 {
                         note_minimize(fg);
-                        ShowWindow(fg, SW_MINIMIZE);
+                        ShowWindowAsync(fg, SW_MINIMIZE); // never wait for the app: a busy one held the bar
                     } else {
                         bring(w);
                     }
@@ -4726,21 +4793,31 @@ struct ShellHookInfo {
 
 /// HSHELL_GETMINRECT: a window is minimizing / restoring and asks where its taskbar button is: the shrink animation
 /// flies there instead of to the bottom left corner of the screen.
-unsafe fn min_rect(info: *mut ShellHookInfo, bar: HWND) {
-    let (w, l) = ((*info).hwnd, bar_layout(bar));
+/// `info` comes from any sender (the message is let past UIPI), so it is never dereferenced: Read/WriteProcessMemory on
+/// ourselves fail instead of crashing, and nothing is written unless the struct holds a live window.
+unsafe fn min_rect(info: usize, bar: HWND) -> bool {
+    use windows_sys::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
+    let me = windows_sys::Win32::System::Threading::GetCurrentProcess();
+    let mut got: ShellHookInfo = zeroed();
+    if ReadProcessMemory(me, info as *const _, &mut got as *mut _ as *mut _, size_of::<ShellHookInfo>(), null_mut()) == 0 || IsWindow(got.hwnd) == 0 {
+        return false;
+    }
+    let (w, l) = (got.hwnd, bar_layout(bar));
     let exe = exe_of(w);
     let i = BTNS.with_borrow(|b| b.iter().position(|b| b.wins.contains(&w)).or_else(|| b.iter().position(|b| !exe.is_empty() && b.wins.first().is_some_and(|&x| exe_of(x) == exe))));
     let (x, bw) = match i {
         Some(i) => (l.btn_pos(i as i32), l.btn_width(i as i32)),
         None => ((l.x0 + l.apps.0) / 2, l.bw), // no button (yet): the middle of the bar
     };
-    if vert() {
+    let rc = if vert() {
         let left = bar_x() + sc(4);
-        (*info).rc = RECT { left, top: x, right: left + bar_h() - sc(8), bottom: x + bw };
-        return;
-    }
-    let (top, x) = (bar_top() + sc(4), x + bar_x_w().0);
-    (*info).rc = RECT { left: x, top, right: x + bw, bottom: top + bar_h() - sc(8) };
+        RECT { left, top: x, right: left + bar_h() - sc(8), bottom: x + bw }
+    } else {
+        let (top, x) = (bar_top() + sc(4), x + bar_x_w().0);
+        RECT { left: x, top, right: x + bw, bottom: top + bar_h() - sc(8) }
+    };
+    let to = info.wrapping_add(std::mem::offset_of!(ShellHookInfo, rc));
+    WriteProcessMemory(me, to as *const _, &rc as *const _ as *const _, size_of::<RECT>(), null_mut()) != 0
 }
 
 /// Screen x of the middle of a bar element, for its tooltip and menus.
@@ -4780,6 +4857,37 @@ unsafe fn appbar_new(hwnd: HWND) {
     EXP_TRAY.set(tray()[0]);
 }
 
+/// True while a flashing window is in its "lit" phase (FLASH_TIMER toggles `FLASH_ON` every 500 ms).
+fn flash_phase() -> bool { FLASH_ON.get() }
+
+/// PID of a window; 0 when it is gone.
+unsafe fn pid_of(w: HWND) -> u32 {
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(w, &mut pid);
+    pid
+}
+
+/// Any of `wins` is (a) listed as flashing, or (b) belongs to a process that has a flashing window.
+/// (b) is what makes tray-only apps like WeChat flash their button: the window that calls
+/// FlashWindowEx is hidden (closed to the tray), so it is not in the bar's window list, but the
+/// chat windows the app keeps open are (#129).
+fn flashing_in(wins: &[HWND]) -> bool {
+    FLASH.with_borrow(|f| {
+        f.iter().any(|&w| {
+            wins.contains(&w) || {
+                let pw = unsafe { pid_of(w) };
+                pw != 0 && wins.iter().any(|&x| unsafe { pid_of(x) } == pw)
+            }
+        })
+    })
+}
+
+/// A tray icon (by index into TAPPS) flashes when its owning process has a flashing window.
+fn tray_flashing(ix: usize) -> bool {
+    let pid = TAPPS.with_borrow(|t| t.get(ix).map_or(0, |ti| unsafe { pid_of(ti.hwnd) }));
+    pid != 0 && FLASH.with_borrow(|f| f.iter().any(|&w| unsafe { pid_of(w) } == pid))
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // the panic net (see profile.release): a TLS panic caught inside the FFI boundary, hook already logged
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { wndproc_body(hwnd, msg, wp, lp) }))
@@ -4798,12 +4906,15 @@ unsafe fn wndproc_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
     }
     if msg != 0 && msg == SH_MSG.get() {
         if wp == 5 && lp != 0 {
-            min_rect(lp as *mut ShellHookInfo, hwnd); // HSHELL_GETMINRECT
-            return 1;
+            return min_rect(lp as usize, hwnd) as isize; // HSHELL_GETMINRECT
         }
         let w = lp as HWND;
         match wp {
-            0x8006 => FLASH.with_borrow_mut(|f| if !f.contains(&w) { f.push(w) }), // HSHELL_FLASH
+            0x8006 => {
+                FLASH.with_borrow_mut(|f| if !f.contains(&w) { f.push(w) }); // HSHELL_FLASH
+                FLASH_ON.set(true);
+                SetTimer(hwnd, FLASH_TIMER, 500, None); // blink while a window asks for attention
+            }
             4 | 0x8004 | 2 => FLASH.with_borrow_mut(|f| f.retain(|&x| x != w)), // activated (HSHELL_WINDOWACTIVATED / RUDEAPPACTIVATED), destroyed
             _ => return 0,
         }
@@ -4896,19 +5007,34 @@ unsafe fn wndproc_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         WM_TIMER if wp == 3 => fs_update(hwnd),
         WM_TIMER if wp == 7 => {
             KillTimer(hwnd, 7);
-            let (tid, before, next) = LANG_TRY.get();
-            if GetKeyboardLayout(tid) as usize == before && !system_switcher() {
-                // no explorer, so no system switcher to fall back on: ask the app's top-level window as well (some apps
-                // only listen there, not on the focused child)
-                PostMessageW(app_window(), WM_INPUTLANGCHANGEREQUEST, 0, next as isize);
-            } else if GetKeyboardLayout(tid) as usize == before {
-                let w = app_window();
-                if GetForegroundWindow() != w {
-                    force_fg(w); // Win+Space switches the window in front: put the app back there first
+            let (tid, before, next, asked) = LANG_TRY.get();
+            match lang_retry(before, GetKeyboardLayout(tid) as usize, asked, lang_target() as isize) {
+                LangRetry::Cancel => {} // the user moved to another window: never retry into it (#1337)
+                LangRetry::Done => {}
+                LangRetry::Retry if !system_switcher() => {
+                    // no explorer, so no system switcher to fall back on: ask the app's top-level window as well (some apps
+                    // only listen there, not on the focused child)
+                    PostMessageW(app_window(), WM_INPUTLANGCHANGEREQUEST, 0, next as isize);
                 }
-                keys(&[VK_LWIN, VK_SPACE]); // the app ignored the request: the system switcher always works (with explorer)
+                LangRetry::Retry => {
+                    let w = app_window();
+                    if GetForegroundWindow() != w {
+                        force_fg(w); // Win+Space switches the window in front: put the app back there first
+                    }
+                    keys(&[VK_LWIN, VK_SPACE]); // the app ignored the request: the system switcher always works (with explorer)
+                }
             }
             refresh_lang();
+        }
+        WM_TIMER if wp == FLASH_TIMER => {
+            // the flash blink: toggle the lit phase of flashing buttons and tray icons (1 s period)
+            if FLASH.with_borrow(|f| f.is_empty()) {
+                KillTimer(hwnd, FLASH_TIMER);
+            } else {
+                FLASH_ON.set(!FLASH_ON.get());
+                InvalidateRect(hwnd, null(), 0);
+                second::invalidate();
+            }
         }
         WM_TIMER if wp == LANG_TIMER => refresh_lang(),
         LANG_READY => lang_ready(hwnd),
@@ -5375,6 +5501,7 @@ fn main() {
             // every key waits for this thread: a game using all cores must not delay it (#308)
             KB_TID.store(windows_sys::Win32::System::Threading::GetCurrentThreadId(), Relaxed);
             windows_sys::Win32::System::Threading::SetThreadPriority(windows_sys::Win32::System::Threading::GetCurrentThread(), 15); // THREAD_PRIORITY_TIME_CRITICAL
+            run::init_synth(); // the synthetic keys must exist before the hook sends the first one (#1294)
             let mut hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), GetModuleHandleW(null()), 0);
             let mut wheel_hook = if winrust_common::config::load().window_kit.workspaces_enabled {
                 SetWindowsHookExW(WH_MOUSE_LL, Some(wheel_mouse_hook), GetModuleHandleW(null()), 0)

@@ -171,7 +171,49 @@ pub fn describe(line: &str) -> Option<usize> {
     KNOWN.iter().position(|k| k.0.eq_ignore_ascii_case(line.trim()))
 }
 
-/// Program names Run can start by name: the .exe files on PATH and the App Paths entries (chrome, winword...).
+fn same_name(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() { a.eq_ignore_ascii_case(b) } else { a.to_lowercase() == b.to_lowercase() }
+}
+
+/// Only a whole, unambiguous display name may stand in for a missing command.
+pub fn app_row(line: &str, apps: &[winrust_common::apps::App]) -> Option<String> {
+    let line = line.trim();
+    if line.is_empty() || line.contains(['\\', '/', ':', '"']) { return None; }
+    let mut matches = apps.iter().filter(|a| same_name(&a.name, line));
+    let app = matches.next()?;
+    matches.next().is_none().then(|| app.row.clone())
+}
+
+/// Read just the alias, without following it or enumerating installed packages.
+pub fn alias_row(path: &str) -> Option<String> {
+    use std::os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle};
+    use windows_sys::Win32::{Storage::FileSystem::*, System::{IO::DeviceIoControl, Ioctl::FSCTL_GET_REPARSE_POINT}};
+    if !path.as_bytes().last_chunk::<4>()?.eq_ignore_ascii_case(b".exe")
+        || std::fs::symlink_metadata(path).ok()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 { return None; }
+    let file = std::fs::File::options().access_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).ok()?;
+    let mut buf = [0u16; MAXIMUM_REPARSE_DATA_BUFFER_SIZE as usize / 2];
+    let mut n = 0;
+    unsafe {
+        if DeviceIoControl(file.as_raw_handle(), FSCTL_GET_REPARSE_POINT, std::ptr::null(), 0,
+            buf.as_mut_ptr().cast(), MAXIMUM_REPARSE_DATA_BUFFER_SIZE, &mut n, std::ptr::null_mut()) == 0 { return None; }
+    }
+    alias_target(&buf[..n as usize / 2])
+}
+
+fn alias_target(data: &[u16]) -> Option<String> {
+    use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_APPEXECLINK;
+    // Reparse header (8 bytes), version (4), then NUL-terminated package family and app id.
+    let strings = data.get(6..)?;
+    if u32::from(data[0]) | (u32::from(data[1]) << 16) != IO_REPARSE_TAG_APPEXECLINK { return None; }
+    let mut fields = strings.split(|&c| c == 0);
+    let family = fields.next()?;
+    let id = fields.next()?;
+    let app = id.strip_prefix(family)?.strip_prefix(&[u16::from(b'!')])?;
+    if family.is_empty() || app.is_empty() || fields.next().is_none() { return None; }
+    Some(format!("{}{}", winrust_common::apps::ROW_PREFIX, String::from_utf16(id).ok()?))
+}
+
+/// Program names from PATH, App Paths and the installed apps shown in Start.
 /// Sorted, no duplicates, without ".exe".
 pub fn programs() -> Vec<String> {
     let mut v: Vec<String> = std::env::var_os("PATH")
@@ -188,9 +230,10 @@ pub fn programs() -> Vec<String> {
             n.truncate(n.len() - 4);
             Some(n)
         })
+        .chain(winrust_common::apps::catalog().iter().map(|a| a.name.clone()))
         .collect();
     v.sort_by_cached_key(|s| s.to_lowercase());
-    v.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    v.dedup_by(|a, b| same_name(a, b));
     v
 }
 
@@ -294,6 +337,32 @@ pub fn suggest(text: &str, history: &[String], programs: &[String]) -> Vec<(Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alias_requires_an_app_link_and_a_complete_matching_id() {
+        let mut data = vec![0x1b, 0x8000, 0, 0, 3, 0];
+        data.extend("Pkg\0Pkg!Editor\0".encode_utf16());
+        assert_eq!(alias_target(&data).as_deref(), Some(r"shell:AppsFolder\Pkg!Editor"));
+        for n in 0..data.len() { assert_eq!(alias_target(&data[..n]), None); }
+        data[6] += 1;
+        assert_eq!(alias_target(&data), None);
+        data[6] -= 1;
+        data[0] = 0;
+        assert_eq!(alias_target(&data), None);
+    }
+
+    #[test]
+    fn missing_commands_match_only_whole_app_names() {
+        use winrust_common::apps::App;
+        let mut apps = vec![App::new("My App", "pkg!App"), App::shortcut(r"C:\Menu\Éditor.lnk")];
+        assert_eq!(app_row(" my APP ", &apps), Some(apps[0].row.clone()));
+        assert_eq!(app_row("éditor", &apps), Some(apps[1].row.clone()));
+        for line in ["My", "My App -x", r".\My App", "my:app", "\"My App\""] {
+            assert_eq!(app_row(line, &apps), None);
+        }
+        apps.push(App::shortcut(r"C:\Other\Éditor.lnk"));
+        assert_eq!(app_row("Éditor", &apps), None);
+    }
 
     #[test]
     fn applets_go_to_control() {

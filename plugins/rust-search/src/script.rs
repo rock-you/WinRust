@@ -104,11 +104,20 @@ impl Host for NullHost {
 /// program or a script (an .exe, a shortcut, a .bat ...): a script mod must not be able to run code outside the sandbox.
 pub fn may_open(t: &str) -> bool {
     let l = t.trim().to_ascii_lowercase();
-    if l.starts_with("https://") || l.starts_with("http://") || l.starts_with("ms-settings:") || l.starts_with("shell:") {
+    if l.starts_with("https://") || l.starts_with("http://") || l.starts_with("ms-settings:") {
         return true;
     }
+    if let Some(folder) = l.strip_prefix("shell:") {
+        // a folder's name only: shell:System\cmd.exe and shell:AppsFolder\... start programs
+        return !folder.is_empty() && folder.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ');
+    }
+    // no UNC (merely looking at it logs on to that server), no stream names, no trailing dot Windows would drop
+    let slash = |c: &&u8| matches!(**c, b'\\' | b'/');
+    if l.as_bytes().iter().take(2).filter(slash).count() == 2 || l.ends_with('.') || l.get(2..).is_some_and(|r| r.contains(':')) {
+        return false;
+    }
     const RUNS: &[&str] = &[
-        "exe", "com", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi", "msp", "scr", "pif", "lnk", "url", "reg", "hta", "cpl", "msc", "jar", "appref-ms", "application", "settingcontent-ms", "library-ms", "search-ms",
+        "exe", "com", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi", "msp", "scr", "pif", "lnk", "url", "reg", "hta", "cpl", "msc", "jar", "appref-ms", "application", "settingcontent-ms", "library-ms", "search-ms", "py", "pyw", "ws", "diagcab",
     ];
     let p = std::path::Path::new(t.trim());
     p.is_absolute() && (p.is_dir() || (p.is_file() && p.extension().is_some_and(|e| !RUNS.contains(&e.to_string_lossy().to_ascii_lowercase().as_str()))))
@@ -185,8 +194,9 @@ fn need(ok: bool, perm: &str) -> Res<()> {
 fn url_host(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://")?;
     let host = rest.split(['/', '?', '#']).next()?;
-    let host = host.rsplit('@').next()?.split(':').next()?;
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+    // no user@, \ or %xx: nothing curl could read differently than this does
+    let (host, port) = host.split_once(':').unwrap_or((host, ""));
+    (!host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) && port.chars().all(|c| c.is_ascii_digit())).then(|| host.to_ascii_lowercase())
 }
 
 // ---------------------------------------------------------------- the friendlier syntax
@@ -486,7 +496,11 @@ impl Ctx {
         let _ = std::fs::create_dir_all(f.parent().unwrap());
         let mut old = std::fs::read_to_string(&f).unwrap_or_default();
         if old.len() > 256 * 1024 {
-            old = old[old.len() / 2..].to_string();
+            let mut half = old.len() / 2;
+            while !old.is_char_boundary(half) {
+                half += 1;
+            }
+            old = old[half..].to_string();
             if let Some(n) = old.find('\n') {
                 old = old[n + 1..].to_string();
             }
@@ -496,14 +510,36 @@ impl Ctx {
     }
 }
 
+/// `key = value` lines, values as written: the settings file is the user's, so C:\new or \\server stay what they are.
 fn kv_read(f: &std::path::Path) -> Vec<(String, String)> {
-    std::fs::read_to_string(f).unwrap_or_default().lines().filter(|l| !l.trim_start().starts_with(['#', ';'])).filter_map(|l| l.split_once('=').map(|(k, v)| (k.trim().to_string(), v.trim().replace("\\n", "\n")))).collect()
+    std::fs::read_to_string(f).unwrap_or_default().lines().filter(|l| !l.trim_start().starts_with(['#', ';'])).filter_map(|l| l.split_once('=').map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))).collect()
 }
 
 fn kv_write(f: &std::path::Path, kv: &[(String, String)], head: &str) {
     let _ = std::fs::create_dir_all(f.parent().unwrap());
-    let body: String = kv.iter().map(|(k, v)| format!("{k} = {}\n", v.replace('\n', "\\n"))).collect();
+    let body: String = kv.iter().map(|(k, v)| format!("{k} = {}\n", v.replace(['\r', '\n'], " "))).collect();
     let _ = std::fs::write(f, format!("{head}{body}"));
+}
+
+/// The mod's own memory (`save` / `load`) holds any text on one line: \ and newlines escaped.
+fn escape(v: &str) -> String {
+    v.replace('\\', "\\\\").replace('\n', "\\n")
+}
+
+fn unescape(v: &str) -> String {
+    let (mut out, mut it) = (String::new(), v.chars().peekable());
+    while let Some(c) = it.next() {
+        match (c, it.peek()) {
+            ('\\', Some('n')) => out.push('\n'),
+            ('\\', Some('\\')) => out.push('\\'),
+            _ => {
+                out.push(c);
+                continue;
+            }
+        }
+        it.next();
+    }
+    out
 }
 
 /// `5.min` and friends: seconds.
@@ -574,12 +610,12 @@ fn engine(host: Arc<dyn Host>, ctx: Ctx, perms: Perms, reg: Option<Arc<Mutex<Reg
             let f = c.file("data", "txt");
             let mut kv = kv_read(&f);
             kv.retain(|(k, _)| k != key);
-            kv.push((key.to_string(), value.to_string()));
+            kv.push((key.to_string(), escape(&value.to_string())));
             kv_write(&f, &kv, "");
         });
         let c = ctx.clone();
         e.register_fn("load", move |key: &str, default: Dynamic| -> Dynamic {
-            kv_read(&c.file("data", "txt")).into_iter().find(|(k, _)| k == key).map_or(default, |(_, v)| v.into())
+            kv_read(&c.file("data", "txt")).into_iter().find(|(k, _)| k == key).map_or(default, |(_, v)| unescape(&v).into())
         });
     }
 
@@ -868,7 +904,7 @@ pub const TEMPLATE: &str = r#"// name: My mod
 // permissions: clipboard
 //
 // Permissions you can add: clipboard, windows, system, keyboard, net:api.example.com
-// Docs: https://github.com/Lemxy/WinRust/blob/main/mods/README.md
+// Docs: https://github.com/HuhDept/WinRust/blob/main/mods/README.md
 // Save the file and open the search card (Alt+Space): the mod reloads. print(...) goes to the mod's log.
 
 hotkey "Win+Shift+D" {
@@ -1041,6 +1077,12 @@ mod tests {
         assert!(may_open("https://github.com") && may_open("ms-settings:display"));
         assert!(!may_open("C:\\Windows\\System32\\cmd.exe") && !may_open("notepad") && !may_open("file.lnk"));
         assert!(may_open("C:\\Windows"), "an existing folder");
+        assert!(may_open("shell:Downloads") && !may_open("shell:System\\cmd.exe") && !may_open("shell:AppsFolder\\x"));
+        assert!(!may_open("\\\\server\\share") && !may_open("//server/share") && !may_open("C:\\Windows\\System32\\cmd.exe."));
+        for bad in ["https://a.com:{/,x@evil.org}", "https://evil.org@a.com", "https://a.com\\@evil.org"] {
+            assert_eq!(url_host(bad), None, "{bad}");
+        }
+        assert_eq!(url_host("https://A.com:8443/x?y@z"), Some("a.com".into()));
     }
 
     #[test]
@@ -1062,6 +1104,13 @@ mod tests {
         let ctx = Ctx { name: s.name.clone(), dir: dir() };
         assert!(std::fs::read_to_string(ctx.settings_file()).unwrap().contains("city = Moscow"));
         assert!(std::fs::read_to_string(ctx.log_file()).unwrap().contains("city Moscow n 42"));
+    }
+
+    #[test]
+    fn memory_keeps_backslashes() {
+        for v in ["C:\\new", "a\nb", "\\\\server\\n"] {
+            assert_eq!(unescape(&escape(v)), v);
+        }
     }
 
     #[test]

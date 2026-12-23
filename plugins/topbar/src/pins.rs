@@ -12,6 +12,17 @@ pub(super) fn key_line(k: &(String, String)) -> String {
     format!("{}|{}", k.0, k.1)
 }
 
+/// The bar runs elevated and the folders under %APPDATA% are the user's to change: it deletes there only when no part
+/// of the path below %APPDATA% is a junction or a symlink.
+fn real_dir(dir: &std::path::Path) -> bool {
+    let Some(mut p) = std::env::var_os("APPDATA").map(PathBuf::from) else { return false };
+    let Ok(rest) = dir.strip_prefix(&p) else { return false };
+    rest.components().all(|c| {
+        p.push(c);
+        std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir())
+    })
+}
+
 /// Windows keeps every taskbar pin, in order, as serialized shortcuts in `Taskband\FavoritesResolve` (also those with no
 /// .lnk in the TaskBar folder: Steam, Chrome app shortcuts, #93). Each one is written out as a .lnk of our own, named by
 /// target and arguments so the name stays the same between runs. Returns (key = target + args, file) in the taskbar's order.
@@ -32,6 +43,9 @@ pub(super) unsafe fn taskband_links() -> Vec<((String, String), PathBuf)> {
     let dir = appdata_file("topbar-taskband");
     let _ = std::fs::create_dir_all(&dir);
     // copies from an earlier run: a pin removed in Windows since must not linger
+    if !real_dir(&dir) {
+        return vec![];
+    }
     std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk"))).for_each(|e| {
         let _ = std::fs::remove_file(e.path());
     });
@@ -81,7 +95,7 @@ pub(super) unsafe fn taskband_links() -> Vec<((String, String), PathBuf)> {
 pub(super) unsafe fn load_pins() {
     let Some(appdata) = std::env::var_os("APPDATA") else { return };
     let replacement = i18n::replacement_file_manager();
-    file_manager::INSTALLED.set(replacement.clone());
+    file_manager::set_replacement(replacement.clone());
     PINS.with_borrow_mut(|pins| pins.drain(..).for_each(|p| { DestroyIcon(p.icon); }));
     let dir = PathBuf::from(appdata).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
     let mut files: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))).collect();
@@ -210,7 +224,10 @@ pub(super) unsafe fn unpin(i: usize) {
         let _ = std::fs::create_dir_all(appdata_file("topbar-taskband"));
         let _ = std::fs::write(unpinned_file(), t);
     }
-    let _ = std::fs::remove_file(String::from_utf16_lossy(&p.lnk[..n]));
+    let lnk = PathBuf::from(String::from_utf16_lossy(&p.lnk[..n]));
+    if lnk.parent().is_some_and(real_dir) {
+        let _ = std::fs::remove_file(lnk);
+    }
     DestroyIcon(p.icon);
 }
 
@@ -344,9 +361,9 @@ pub(super) unsafe fn drop_files(hwnd: HWND, h: i32, files: Vec<String>) {
             fly::toggle(fly::Kind::Start);
         }
         fly::note(&match added.len() {
-            0 => "Already in Start".to_string(),
-            1 => format!("Added to Start: {}", name(added[0])),
-            n => format!("Added {n} items to Start"),
+            0 => t!("Already in Start", "Already in Start", tw: "已釘選到「開始」").to_string(),
+            1 => tf!("Added to Start: {}", "Added to Start: {}", tw: "已將「{}」釘選到「開始」", name(added[0])),
+            n => tf!("Added {n} items to Start", "Added {n} items to Start", tw: "已將 {n} 個項目釘選到「開始」"),
         });
     } else if let Some((exe, args, manager)) = button_app(h) {
         // the app that starts from here must be allowed to come to the front, the bar never holds the foreground

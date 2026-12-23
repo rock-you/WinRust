@@ -70,15 +70,15 @@ pub(super) unsafe fn start_menu(cx: i32) {
             continue; // switched off in Windows: the item would do nothing (#458)
         }
         let it = match *to {
-            "!restart" if update => fly::MItem::new(t!("Обновить и перезагрузить", "Update and restart")),
-            "!shutdown" if update => fly::MItem::new(t!("Обновить и выключить", "Update and shut down")),
+            "!restart" if update => fly::MItem::new(t!("Обновить и перезагрузить", "Update and restart", tw: "更新並重新啟動")),
+            "!shutdown" if update => fly::MItem::new(t!("Обновить и выключить", "Update and shut down", tw: "更新並關機")),
             _ => fly::MItem::new(winrust_common::tables::extra(en, t!(*ru, *en, ja: *ja, pt: *pt, zh: *zh))),
         };
         items.push(if i == WINX_TOOLS.len() { it.sep() } else { it });
         targets.push(*to);
         letters.push(k);
     }
-    let head = (null_mut(), "\u{E700}", t!("Пуск", "Start", ja: "開始", pt: "Iniciar", zh: "启动", es: "Iniciar", fr: "Démarrer", tr: "Başlat", tw: "啟動").to_string(), String::new());
+    let head = (null_mut(), "\u{E700}", t!("Пуск", "Start", ja: "開始", pt: "Iniciar", zh: "启动", es: "Iniciar", fr: "Démarrer", tr: "Başlat", tw: "開始").to_string(), String::new());
     fly::menu(cx, Some(head), items, move |i| {
         let Some(&to) = targets.get(i) else { return };
         let quiet = |c: &mut Command| { let _ = c.creation_flags(NO_WINDOW).spawn(); };
@@ -90,8 +90,8 @@ pub(super) unsafe fn start_menu(cx: i32) {
             "!lock" => if ask_power(0) { quiet(Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"])) },
             "!sleep" => if ask_power(1) { fly::sleep_now() },
             "!hibernate" => if ask_power(4) { quiet(Command::new("shutdown").arg("/h")) },
-            "!restart" => if ask_power(2) && !(update && crate::mac::power_with_update(true)) { quiet(Command::new("shutdown").args(["/r", "/t", "0"])) },
-            "!shutdown" => if ask_power(3) && !(update && crate::mac::power_with_update(false)) { quiet(Command::new("shutdown").args(["/s", "/t", "0"])) },
+            "!restart" => if ask_power(2) && !(update && crate::mac::power_with_update(true)) { quiet(Command::new("shutdown").args(winrust_common::power::Action::Restart.shutdown_args().unwrap_or(&["/r", "/t", "0"]))) },
+            "!shutdown" => if ask_power(3) && !(update && crate::mac::power_with_update(false)) { quiet(Command::new("shutdown").args(winrust_common::power::Action::ShutDown.shutdown_args().unwrap_or(&["/s", "/t", "0"]))) },
             _ => open(&wide(to)),
         }
     });
@@ -111,9 +111,9 @@ pub(super) fn appcommand_of(lp: LPARAM) -> u32 {
 /// Dispatches shell-level media and launch `APPCOMMAND_*` keys when Explorer is not running (#572).
 pub(super) unsafe fn handle_appcommand(hwnd: HWND, cmd: u32) -> bool {
     match cmd {
-        APPCOMMAND_VOLUME_UP => { PostMessageW(hwnd, VOLKEY, 0, 0); true }
-        APPCOMMAND_VOLUME_DOWN => { PostMessageW(hwnd, VOLKEY, 1, 0); true }
-        APPCOMMAND_VOLUME_MUTE => { PostMessageW(hwnd, VOLKEY, 2, 0); true }
+        APPCOMMAND_VOLUME_UP => { crate::popups::request_vol_osd(); PostMessageW(hwnd, VOLKEY, 0, 0); true }
+        APPCOMMAND_VOLUME_DOWN => { crate::popups::request_vol_osd(); PostMessageW(hwnd, VOLKEY, 1, 0); true }
+        APPCOMMAND_VOLUME_MUTE => { crate::popups::request_vol_osd(); PostMessageW(hwnd, VOLKEY, 2, 0); true }
         APPCOMMAND_MEDIA_PREVIOUSTRACK => { quick::media(0); true }
         APPCOMMAND_MEDIA_PLAY_PAUSE => { quick::media(1); true }
         APPCOMMAND_MEDIA_NEXTTRACK => { quick::media(2); true }

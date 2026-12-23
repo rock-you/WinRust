@@ -56,6 +56,6 @@ fn main() {
         "disks" => disks::run(),
         "player" => player::run(file),
         "notify" => notify::run(&rest.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()),
-        _ => gui::info(std::ptr::null_mut(), "wintools notepad | calc | regedit | events | devices | disks | player | notify <title> <text>"),
+        _ => gui::info(std::ptr::null_mut(), winrust_common::t!("wintools notepad | calc | regedit | events | devices | disks | player | notify <title> <text>", "wintools notepad | calc | regedit | events | devices | disks | player | notify <title> <text>", tw: "用法：wintools notepad | calc | regedit | events | devices | disks | player | notify <標題> <內容>")),
     }
 }

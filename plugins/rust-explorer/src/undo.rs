@@ -207,7 +207,7 @@ fn recycle_delete_once(h: HWND, paths: &[PathBuf]) -> sh::DeleteResult {
     use std::sync::atomic::{AtomicBool, AtomicU64};
     let flag = || std::sync::Arc::new(AtomicBool::new(false));
     let count = || std::sync::Arc::new(AtomicU64::new(0));
-    sh::delete_recycle(h, paths, flag(), flag(), count(), count())
+    sh::delete_recycle(h, paths, flag(), flag(), count())
 }
 
 /// The delete itself, on the calling thread: whether all of it was done, and what the undo history should remember.

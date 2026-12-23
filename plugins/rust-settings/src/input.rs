@@ -8,9 +8,15 @@ use super::*;
 pub(super) static MAIN: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 /// The row under client y (device px), None above the rows or past the last one.
-pub(super) fn row_at_scrolled(a: &App, y: i32) -> Option<usize> {
+/// Whether `x` is over the column the rows are drawn in: the side margins and the scrollbar are not rows.
+fn over_rows(cw: i32, dpi: i32, x: i32) -> bool {
+    let (l, r) = col(cw, dpi);
+    x >= l && x < r
+}
+
+pub(super) fn row_at_scrolled(a: &App, cw: i32, x: i32, y: i32) -> Option<usize> {
     let p = |v: i32| (v as f64 * (a.dpi as f64 / 96.0)) as i32;
-    if y < p(ROWS_TOP - 8) {
+    if y < p(ROWS_TOP - 8) || !over_rows(cw, a.dpi, x) {
         return None;
     }
     let rows = &a.pages.get(a.page)?.rows;
@@ -31,8 +37,8 @@ pub(super) fn click(x: i32, y: i32, cw: i32) -> Option<Act> {
             return security::card_at(cw, a.dpi, a.scroll, x, y).map(Act::SecCard);
         }
         let rows = &a.pages.get(a.page)?.rows;
-        match rows.get(row_at_scrolled(a, y)?)? {
-            Row::Cycle(_, _, op) if listed(*op) => Some(Act::Pick(*op, row_at_scrolled(a, y)?)),
+        match rows.get(row_at_scrolled(a, cw, x, y)?)? {
+            Row::Cycle(_, _, op) if listed(*op) => Some(Act::Pick(*op, row_at_scrolled(a, cw, x, y)?)),
             Row::Cycle(_, _, op) => Some(Act::Do(*op)),
             Row::Slider(_, src) => {
                 let (l, r) = track(cw, a.dpi);
@@ -52,7 +58,7 @@ pub(super) fn click(x: i32, y: i32, cw: i32) -> Option<Act> {
             Row::Optional(id, ..) => Some(Act::Cmd(Cmd::PickUpdate(id.clone()))),
             Row::Adapter(ad, _) => Some(Act::Adapter(ad.name.clone())),
             Row::Switch(_, _, op) => Some(Act::Do(*op)),
-            Row::Info(..) | Row::Header(_) => None,
+            Row::Info(..) | Row::Header(_) | Row::State(..) => None,
         }
     })
 }
@@ -327,6 +333,27 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
             look::reset_colors();
             InvalidateRect(hwnd, null(), 0);
         }
+        Cmd::UiFont => {
+            let cur = winrust_common::style::ui_face();
+            if let Some(name) = pick_ui_font(hwnd, cur) {
+                match winrust_common::style::set_custom_ui_font(&name) {
+                    Ok(()) => {
+                        sync_ui_font_row(hwnd);
+                        say(tf!("Шрифт изменён: {}", "UI font changed: {}", tw: "介面字型已變更：{}", name));
+                    }
+                    Err(e) => say(e),
+                }
+            }
+        }
+        Cmd::ResetUiFont => {
+            match winrust_common::style::set_custom_ui_font("") {
+                Ok(()) => {
+                    sync_ui_font_row(hwnd);
+                    say(t!("Шрифт интерфейса сброшен", "UI font reset to default", tw: "介面字型已重設為預設值").into());
+                }
+                Err(e) => say(e),
+            }
+        }
         Cmd::Wallpaper => {
                         if sys::pick_wallpaper(hwnd).is_ok() {
                             winrust_common::live_wallpaper::off();
@@ -349,6 +376,7 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                             }
                         }
                     }
+                    Cmd::Engine => live::open_engine(),
                     Cmd::LiveOff => {
                         if let Err(e) = live::play(None) {
                             say(e);
@@ -367,17 +395,13 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                             security::add_exclusion(folder);
                         }
                     }
-                    Cmd::DefaultApps => {
-                        use windows_sys::Win32::UI::Shell::ShellExecuteW;
-                        let (op, page) = (wide("open"), wide("ms-settings:defaultapps"));
-                        ShellExecuteW(null_mut(), op.as_ptr(), page.as_ptr(), null(), null(), SW_SHOWNORMAL);
-                    }
+                    Cmd::DefaultApps(app, _) => default_apps::open(hwnd, &app),
                     Cmd::OpenShortcuts(tool) => {
                         if !winrust_common::shortcuts::open_tool(tool) {
                             if winrust_common::shortcuts::open_file_in_notepad() {
-                                say(t!("rust-shortcuts не установлен — файл shortcuts.txt открыт в Блокноте.", "rust-shortcuts is not installed — opened shortcuts.txt in Notepad.", ja: "rust-shortcuts が未導入のため、shortcuts.txt をメモ帳で開きました。", pt: "rust-shortcuts não está instalado — shortcuts.txt aberto no Bloco de Notas.", zh: "未安装 rust-shortcuts，已用记事本打开 shortcuts.txt。").into());
+                                say(t!("rust-shortcuts не установлен — файл shortcuts.txt открыт в Блокноте.", "rust-shortcuts is not installed — opened shortcuts.txt in Notepad.", ja: "rust-shortcuts が未導入のため、shortcuts.txt をメモ帳で開きました。", pt: "rust-shortcuts não está instalado — shortcuts.txt aberto no Bloco de Notas.", zh: "未安装 rust-shortcuts，已用记事本打开 shortcuts.txt。", tw: "尚未安裝 rust-shortcuts，已用記事本開啟 shortcuts.txt。").into());
                             } else {
-                                say(t!("Установите rust-shortcuts через установщик WinRust.", "Install rust-shortcuts from the WinRust setup.", ja: "WinRust セットアップから rust-shortcuts をインストールしてください。", pt: "Instale o rust-shortcuts pelo instalador da WinRust.", zh: "请先通过 WinRust 安装程序安装 rust-shortcuts。").into());
+                                say(t!("Установите rust-shortcuts через установщик WinRust.", "Install rust-shortcuts from the WinRust setup.", ja: "WinRust セットアップから rust-shortcuts をインストールしてください。", pt: "Instale o rust-shortcuts pelo instalador da WinRust.", zh: "请先通过 WinRust 安装程序安装 rust-shortcuts。", tw: "請透過 WinRust 安裝程式安裝 rust-shortcuts。").into());
                             }
                         }
                     }
@@ -438,7 +462,21 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
     }
 }
 
-/// Scrolls the rows by `by` logical px, keeping them inside their range (also after a resize).
+/// Updates cached fonts and the `UI font…` row label without rebuilding all pages.
+pub(super) unsafe fn sync_ui_font_row(hwnd: HWND) {
+    refresh_fonts();
+    let face = winrust_common::style::ui_face().to_string();
+    APP.with_borrow_mut(|a| {
+        for p in &mut a.pages {
+            for r in &mut p.rows {
+                if let Row::Item(_, val, Cmd::UiFont) = r {
+                    *val = face.clone();
+                }
+            }
+        }
+    });
+    unsafe { InvalidateRect(hwnd, null(), 0) };
+}
 pub(super) unsafe fn clamp_scroll(hwnd: HWND, by: i32) {
     unsafe {
         let mut rc: RECT = std::mem::zeroed();
@@ -453,5 +491,49 @@ pub(super) unsafe fn clamp_scroll(hwnd: HWND, by: i32) {
             };
             a.scroll = (a.scroll + by).clamp(0, max);
         });
+    }
+}
+
+/// Opens Windows' native font picker pre-seeded with `current` and returns the selected family name.
+pub(super) unsafe fn pick_ui_font(hwnd: HWND, current: &str) -> Option<String> {
+    use windows_sys::Win32::{
+        Graphics::Gdi::LOGFONTW,
+        UI::Controls::Dialogs::{CF_INITTOLOGFONTSTRUCT, CF_SCREENFONTS, CHOOSEFONTW, ChooseFontW},
+    };
+    unsafe {
+        let mut lf: LOGFONTW = std::mem::zeroed();
+        lf.lfHeight = -16;
+        lf.lfWeight = 400;
+        for (dst, src) in lf.lfFaceName.iter_mut().zip(current.encode_utf16()) {
+            *dst = src;
+        }
+        let mut cf: CHOOSEFONTW = std::mem::zeroed();
+        cf.lStructSize = std::mem::size_of::<CHOOSEFONTW>() as u32;
+        cf.hwndOwner = hwnd;
+        cf.lpLogFont = &mut lf;
+        cf.Flags = CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT;
+        if ChooseFontW(&mut cf) == 0 {
+            return None;
+        }
+        let end = lf.lfFaceName.iter().position(|&c| c == 0).unwrap_or(lf.lfFaceName.len());
+        let name = String::from_utf16_lossy(&lf.lfFaceName[..end]).trim().to_string();
+        (!name.is_empty()).then_some(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_side_margins_are_not_rows() {
+        let (cw, dpi) = (940, 96);
+        let (l, r) = col(cw, dpi);
+        assert!(over_rows(cw, dpi, l) && over_rows(cw, dpi, r - 1), "the row column");
+        assert!(!over_rows(cw, dpi, l - 1) && !over_rows(cw, dpi, r), "just outside it");
+        assert!(!over_rows(cw, dpi, 0) && !over_rows(cw, dpi, cw - 1), "the margins and the scrollbar");
+        // a scaled display keeps the same rule
+        let (l, r) = col(1400, 144);
+        assert!(over_rows(1400, 144, l) && over_rows(1400, 144, r - 1) && !over_rows(1400, 144, r));
     }
 }

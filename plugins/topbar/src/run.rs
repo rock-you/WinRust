@@ -9,6 +9,66 @@ fn stuck_win(seen: u8, system: u8) -> u8 {
     system & !seen
 }
 
+// ---------- synthetic keys, off the hook thread (#1294) ----------
+
+/// The injections the hook asks for: the unassigned-key mask that hides a lone release (no Start menu or menu bar
+/// opens), and a Win release behind its mask.
+enum Synth {
+    Mask,
+    ReleaseWin(u16),
+}
+
+static SYNTH: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<Synth>>> = std::sync::OnceLock::new();
+static SYNTH_FAIL: AtomicBool = AtomicBool::new(false); // SendInput was refused lately (elevated or protected foreground)
+
+fn key_input(vk: u16, flags: u32) -> INPUT {
+    // SAFETY: INPUT is a union of integer-only structs, and all-zero is a valid keyboard frame.
+    let mut i: INPUT = unsafe { zeroed() };
+    i.r#type = INPUT_KEYBOARD;
+    i.Anonymous.ki = KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 };
+    i
+}
+
+/// Spawns the worker that runs SendInput off the WH_KEYBOARD_LL hook thread. An injected key waits for every
+/// keyboard hook in line, and a blocked one stalled the hook thread and with it the bar's shortcuts (#1294).
+pub(super) fn init_synth() {
+    SYNTH.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Synth>(16);
+        std::thread::Builder::new().name("kb-synth".into()).spawn(move || {
+            for cmd in rx {
+                let v: Vec<INPUT> = match cmd {
+                    Synth::Mask => vec![key_input(0xE8, 0), key_input(0xE8, KEYEVENTF_KEYUP)],
+                    Synth::ReleaseWin(vk) => vec![key_input(0xE8, 0), key_input(0xE8, KEYEVENTF_KEYUP), key_input(vk, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY)],
+                };
+                // SAFETY: v is a live slice of INPUT structs with the length passed in.
+                let ok = unsafe { SendInput(v.len() as u32, v.as_ptr(), size_of::<INPUT>() as i32) } == v.len() as u32;
+                SYNTH_FAIL.store(!ok, Relaxed);
+            }
+        }).ok().map(|_| tx)
+    });
+}
+
+/// Hands `cmd` to the worker. False = SendInput kept failing here, the queue is full, or the worker is gone: the
+/// caller lets the real key through. A refused send is retried by the next chord, which self-heals the flag.
+fn queue(cmd: Synth) -> bool {
+    init_synth();
+    let Some(tx) = SYNTH.get().and_then(Option::as_ref) else { return false };
+    if tx.try_send(cmd).is_err() {
+        return false;
+    }
+    !SYNTH_FAIL.load(Relaxed)
+}
+
+/// The unassigned key tap between a chord's key and Win's release, so no Start menu (or menu bar) opens on it.
+fn queue_mask() -> bool {
+    queue(Synth::Mask)
+}
+
+/// Releases a Win key with an unassigned key tap before it, one SendInput so no real key lands in between.
+fn queue_release_win(vk: u16) -> bool {
+    queue(Synth::ReleaseWin(vk))
+}
+
 /// The Windows "Run" box. `rundll32 shell32.dll,#61` cannot do it: ordinal 61 is RunFileDlg(hwnd, icon, dir, title,
 /// prompt, flags) and rundll32 passes other arguments. Its own thread: the box runs a modal loop until closed.
 pub(crate) fn run_dialog() {
@@ -85,7 +145,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             let stuck = stuck_win(WIN_DOWN.load(Relaxed), sys);
             for (bit, vk) in [(1, VK_LWIN), (2, VK_RWIN)] {
                 if stuck & bit != 0 {
-                    win_release(vk);
+                    queue_release_win(vk);
                 }
             }
         }
@@ -118,8 +178,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             if cfg.window_kit.workspaces_enabled && k.vkCode == b'T' as u32 && (held(VK_LWIN) || held(VK_RWIN)) && held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
-                    keybd_event(0xE8, 0, 0, 0);
-                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                    queue_mask();
                     PostMessageW(BAR.load(Relaxed) as HWND, WIN_AOT, 0, 0);
                 }
                 return 1;
@@ -134,8 +193,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             {
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
-                    keybd_event(0xE8, 0, 0, 0);
-                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                    queue_mask();
                     PostMessageW(BAR.load(Relaxed) as HWND, WIN_SNAP_ZONE, (k.vkCode - 0x30) as usize, 0);
                 }
                 return 1;
@@ -202,8 +260,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
                     if win_shift_s {
-                        keybd_event(0xE8, 0, 0, 0);
-                        keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                        queue_mask();
                     }
                     let wp = if alt_snip { 3 } else { snip_key as usize }; // wp 3: Alt+PrtSc, 1: PrtSc, 0: region
                     PostMessageW(BAR.load(Relaxed) as HWND, SNIP, wp, 0);
@@ -214,8 +271,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             if (0x31..=0x39).contains(&k.vkCode) && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
-                    keybd_event(0xE8, 0, 0, 0); // a key between Win down and up: no Start menu on release
-                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                    queue_mask(); // a key between Win down and up: no Start menu on release
                     PostMessageW(BAR.load(Relaxed) as HWND, WIN_NUM, k.vkCode as usize - 0x31, 0);
                 }
                 return 1;
@@ -226,8 +282,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             if (!system_switcher() || own_foreground()) && k.vkCode == VK_SPACE as u32 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) {
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
-                    keybd_event(0xE8, 0, 0, 0); // a key between Win down and up: no Start menu on release
-                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                    queue_mask(); // a key between Win down and up: no Start menu on release
                     PostMessageW(BAR.load(Relaxed) as HWND, NEXT_LANG, held(VK_SHIFT) as usize, 0);
                 }
                 return 1;
@@ -236,8 +291,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             if k.vkCode == b'R' as u32 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
-                    keybd_event(0xE8, 0, 0, 0); // a key between Win down and up: no Start menu on release
-                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                    queue_mask(); // a key between Win down and up: no Start menu on release
                     run_box();
                 }
                 return 1;
@@ -248,8 +302,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 if !h.is_null() {
                     if down0 {
                         WIN_ALONE.store(false, Relaxed);
-                        keybd_event(0xE8, 0, 0, 0); // a key between Win down and up: no Start menu on release
-                        keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                        queue_mask(); // a key between Win down and up: no Start menu on release
                         let mut pid = 0;
                         GetWindowThreadProcessId(h, &mut pid);
                         AllowSetForegroundWindow(pid);
@@ -262,8 +315,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             if !EXPLORER_UP.load(Relaxed) && k.vkCode == b'I' as u32 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
-                    keybd_event(0xE8, 0, 0, 0); // a key between Win down and up: no Start menu on release
-                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                    queue_mask(); // a key between Win down and up: no Start menu on release
                     std::thread::spawn(|| winrust_common::settings::open("ms-settings:")); // the hook must not wait
                 }
                 return 1;
@@ -272,8 +324,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             if (!EXPLORER_UP.load(Relaxed) || cfg.hotkeys.takeover_win_v_in_express) && cfg.clipboard.enabled && k.vkCode == b'V' as u32 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
-                    keybd_event(0xE8, 0, 0, 0); // a key between Win down and up: no Start menu on release
-                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                    queue_mask(); // a key between Win down and up: no Start menu on release
                     PostMessageW(BAR.load(Relaxed) as HWND, WIN_V, 0, 0);
                 }
                 return 1;
@@ -282,8 +333,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             if !EXPLORER_UP.load(Relaxed) && matches!(k.vkCode, 0xBE | 0xBA) && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
-                    keybd_event(0xE8, 0, 0, 0);
-                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                    queue_mask();
                     PostMessageW(BAR.load(Relaxed) as HWND, WIN_DOT, 0, 0);
                 }
                 return 1;
@@ -300,8 +350,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 if let Some(a) = arrow {
                     if down0 {
                         WIN_ALONE.store(false, Relaxed);
-                        keybd_event(0xE8, 0, 0, 0);
-                        keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                        queue_mask();
                         PostMessageW(BAR.load(Relaxed) as HWND, WIN_SNAP, a, 0);
                     }
                 }
@@ -311,8 +360,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             if k.vkCode == b'X' as u32 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
-                    keybd_event(0xE8, 0, 0, 0); // a key between Win down and up: no Start menu on release
-                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                    queue_mask(); // a key between Win down and up: no Start menu on release
                     PostMessageW(BAR.load(Relaxed) as HWND, WIN_X, 0, 0);
                 }
                 return 1;
@@ -354,7 +402,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                                 // Enter: switch now; the Alt release afterwards must not open the menu bar
                                 SWITCHING.store(false, Relaxed);
                                 PostMessageW(bar, ALT_UP, 0, 0);
-                                keys(&[0xE8]);
+                                queue_mask();
                             }
                         }
                     }
@@ -369,7 +417,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 }
                 if matches!(k.vkCode as u16, VK_LMENU | VK_RMENU | VK_MENU) && !down {
                     SWITCHING.store(false, Relaxed);
-                    keys(&[0xE8]); // the target app must not take the lone Alt release as "open the menu bar"
+                    queue_mask(); // the target app must not take the lone Alt release as "open the menu bar"
                     PostMessageW(bar, ALT_UP, 0, 0);
                 }
             }
@@ -383,11 +431,12 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                     // it sees a key between down and up (so no Start), and the synthetic up still clears the Win key for
                     // everything else (our own hook skips it: injected). A Win+key chord never reaches here: the key down
                     // clears WIN_ALONE before the release.
-                    let sent = win_release(k.vkCode as u16);
+                    let queued = queue_release_win(k.vkCode as u16);
                     PostMessageW(BAR.load(Relaxed) as HWND, WIN_START, 0, 0);
-                    if sent {
-                        return 1; // not sent (UIPI, secure desktop): the real release must get through
+                    if queued {
+                        return 1;
                     }
+                    // not queued (SendInput kept failing, queue full): the real release must get through
                 }
             } else if down {
                 WIN_ALONE.store(false, Relaxed); // Win+something else: a shortcut, not a Start press

@@ -11,7 +11,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     ptr::{null, null_mut},
-    sync::{Mutex, OnceLock},
+    sync::{Mutex, OnceLock, atomic::{AtomicBool, Ordering::SeqCst}},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use windows_sys::Win32::{
@@ -418,12 +418,40 @@ unsafe fn read_cf_bytes(h: HANDLE) -> Option<Vec<u8>> {
     Some(b)
 }
 
-/// `WM_CLIPBOARDUPDATE`: captures text, rich text, file drop, color, or DIB image unless marked private or excluded.
+/// `WM_CLIPBOARDUPDATE`: a copy came in. Asking for the data can wait for the app that copied it (it may render it
+/// only when asked), and a busy one held the bar meanwhile (#1201): the clipboard is read on a thread of its own,
+/// one copy after the other, and each capture lands in the store there.
 pub unsafe fn on_update(bar: HWND) {
-    let cfg = config::load().clipboard;
-    if !cfg.enabled {
+    if !config::load().clipboard.enabled {
         return;
     }
+    let _ = bar; // reading needs no owner window; it happens on the reader thread
+    AGAIN.store(true, SeqCst);
+    if READING.swap(true, SeqCst) {
+        return; // the reader looks again when it is done
+    }
+    let started = std::thread::Builder::new().name("clipboard".into()).spawn(move || loop {
+        while AGAIN.swap(false, SeqCst) {
+            unsafe { read_and_store() };
+        }
+        READING.store(false, SeqCst);
+        // a copy that came in between the last look and now
+        if !AGAIN.load(SeqCst) || READING.swap(true, SeqCst) {
+            break;
+        }
+    });
+    if started.is_err() {
+        READING.store(false, SeqCst);
+    }
+}
+
+static READING: AtomicBool = AtomicBool::new(false);
+static AGAIN: AtomicBool = AtomicBool::new(false);
+
+/// Captures text, rich text, file drop, color, or DIB image unless marked private or excluded, and puts it in the
+/// store. Runs on the clipboard reader thread, never on the bar's (#1201).
+unsafe fn read_and_store() {
+    let cfg = config::load().clipboard;
     let private = private_formats().iter().any(|&f| f != 0 && IsClipboardFormatAvailable(f) != 0);
     if private {
         return;
@@ -432,7 +460,7 @@ pub unsafe fn on_update(bar: HWND) {
     if is_process_excluded(&source_exe, &cfg.excluded_processes) {
         return;
     }
-    if !open_clipboard_retry(bar) {
+    if !open_clipboard_retry(null_mut()) {
         return;
     }
 
@@ -1392,6 +1420,26 @@ unsafe fn wnd_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 DeleteObject(old as _);
             }
             BR.load(std::sync::atomic::Ordering::Relaxed)
+        }
+        winrust_common::touch::WM_GESTURENOTIFY => {
+            winrust_common::touch::allow_vertical_pan(hw);
+            DefWindowProcW(hw, msg, wp, lp)
+        }
+        winrust_common::touch::WM_GESTURE => {
+            if let Some(dy) = winrust_common::touch::vertical_pan(hw, lp) {
+                if dy != 0 {
+                    UI.with_borrow_mut(|s| {
+                        if let Some(u) = s.as_mut() {
+                            let max_scroll = ((u.filtered.len() as i32 * ROW_H) - (PANEL_H - HDR_H - FTR_H)).max(0);
+                            u.scroll = (u.scroll + dy).clamp(0, max_scroll);
+                        }
+                    });
+                    InvalidateRect(hw, null(), 0);
+                }
+                0
+            } else {
+                DefWindowProcW(hw, msg, wp, lp)
+            }
         }
         WM_MOUSEWHEEL => {
             let delta = ((wp >> 16) as i16) as i32;

@@ -23,22 +23,31 @@ pub(crate) enum Edge {
     Max,
     Left,
     Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
 }
 
-/// The drop rule (unchanged): pointer `pt` on monitor `m` with work area `a`. Top edge (y <= top + 1) = maximize; left
-/// edge (x <= left + 1) = left half of the work area; right edge (x >= right - 2) = right half. On a shared edge between
-/// two monitors these bands still apply to each monitor's own side.
+/// Four corners tile the corresponding quarter of the work area. The top and side bands retain their existing
+/// maximize and half-screen behavior away from corners. Use this rule for both the preview and the drop.
 pub(crate) fn edge_rule(pt: POINT, m: RECT, a: RECT) -> Option<(Edge, RECT)> {
-    let half = (a.right - a.left) / 2;
-    let r = |left, right| RECT { left, top: a.top, right, bottom: a.bottom };
-    if pt.y <= m.top + 1 {
-        Some((Edge::Max, a))
-    } else if pt.x <= m.left + 1 {
-        Some((Edge::Left, r(a.left, a.left + half)))
-    } else if pt.x >= m.right - 2 {
-        Some((Edge::Right, r(a.left + half, a.left + 2 * half)))
-    } else {
-        None
+    let mid_x = a.left + (a.right - a.left) / 2;
+    let mid_y = a.top + (a.bottom - a.top) / 2;
+    let left_edge = pt.x <= m.left + 1;
+    let right_edge = pt.x >= m.right - 2;
+    let top_edge = pt.y <= m.top + 1;
+    let bottom_edge = pt.y >= m.bottom - 2;
+    let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+    match (left_edge, right_edge, top_edge, bottom_edge) {
+        (true, _, true, _) => Some((Edge::TopLeft, r(a.left, a.top, mid_x, mid_y))),
+        (_, true, true, _) => Some((Edge::TopRight, r(mid_x, a.top, a.right, mid_y))),
+        (true, _, _, true) => Some((Edge::BottomLeft, r(a.left, mid_y, mid_x, a.bottom))),
+        (_, true, _, true) => Some((Edge::BottomRight, r(mid_x, mid_y, a.right, a.bottom))),
+        (_, _, true, _) => Some((Edge::Max, a)),
+        (true, _, _, _) => Some((Edge::Left, r(a.left, a.top, mid_x, a.bottom))),
+        (_, true, _, _) => Some((Edge::Right, r(mid_x, a.top, a.right, a.bottom))),
+        _ => None,
     }
 }
 
@@ -349,8 +358,21 @@ mod tests {
         assert_eq!(at(&mons, p(3838, 900)), Some((Edge::Right, (1920, 0, 3840, 2076))));
         assert_eq!(at(&mons, p(3839, 900)), Some((Edge::Right, (1920, 0, 3840, 2076))));
         assert_eq!(at(&mons, p(3837, 900)), None);
-        // a corner: the top edge wins (as the drop always did)
-        assert_eq!(at(&mons, p(0, 0)), Some((Edge::Max, (0, 0, 3840, 2076))));
+    }
+
+    #[test]
+    fn four_corners_partition_an_odd_work_area_on_a_negative_monitor() {
+        let m = RECT { left: -1600, top: -850, right: 1, bottom: 51 };
+        let a = RECT { left: -1570, top: -841, right: -3, bottom: 12 };
+        let mons = [(m, a)];
+        assert_eq!(at(&mons, p(-1600, -850)), Some((Edge::TopLeft, (-1570, -841, -787, -415))));
+        assert_eq!(at(&mons, p(0, -850)), Some((Edge::TopRight, (-787, -841, -3, -415))));
+        assert_eq!(at(&mons, p(-1600, 50)), Some((Edge::BottomLeft, (-1570, -415, -787, 12))));
+        assert_eq!(at(&mons, p(0, 50)), Some((Edge::BottomRight, (-787, -415, -3, 12))));
+        assert_eq!(at(&mons, p(-800, -850)), Some((Edge::Max, t(a))));
+        assert_eq!(at(&mons, p(0, -400)), Some((Edge::Right, (-787, -841, -3, 12))));
+        assert_eq!(at(&mons, p(-800, 50)), None);
+        assert_eq!(at(&mons, p(-1599, -848)), Some((Edge::Left, (-1570, -841, -787, 12))));
     }
 
     #[test]
@@ -393,10 +415,13 @@ mod tests {
         assert_eq!(tick(&mut d, None, 1200).map(t), None);
         assert_eq!(tick(&mut d, left, 1216).map(t), None);
         assert_eq!(tick(&mut d, left, 1216 + DWELL_MS).map(t), Some((8, 8, 1912, 2068)));
-        // straight on to another target (top-left corner, then the top edge): a new dwell
-        let top = decide(p(0, 0), m, a, true, false);
-        assert_eq!(tick(&mut d, top, 1400).map(t), None);
-        assert_eq!(tick(&mut d, top, 1400 + DWELL_MS).map(t), Some((8, 8, 3832, 2068)));
+        // A corner and the center of the top edge are distinct targets.
+        let corner = decide(p(0, 0), m, a, true, false);
+        assert_eq!(tick(&mut d, corner, 1300).map(t), None);
+        assert_eq!(tick(&mut d, corner, 1300 + DWELL_MS).map(t), Some((8, 8, 1912, 1030)));
+        let top = decide(p(1000, 0), m, a, true, false);
+        assert_eq!(tick(&mut d, top, 1500).map(t), None);
+        assert_eq!(tick(&mut d, top, 1500 + DWELL_MS).map(t), Some((8, 8, 3832, 2068)));
     }
 
     #[test]

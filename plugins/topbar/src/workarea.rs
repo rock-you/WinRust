@@ -17,10 +17,11 @@ pub(crate) fn work_area_lost(monitor: [i32; 4], work_area: [i32; 4], strip: i32,
     work_area != work(monitor, strip, top)
 }
 
-/// True when the bar has to place itself again: the primary monitor's reserved area changed, or another monitor lost
-/// its strip. `primary` is (reserved, current) on the primary monitor, `None` when it could not be read.
-pub(crate) fn drifted(primary: Option<([i32; 4], [i32; 4])>, others: &[([i32; 4], [i32; 4])], strip: i32, top: bool) -> bool {
-    primary.is_some_and(|(want, now)| want != now) || others.iter().any(|&(monitor, work_area)| work_area_lost(monitor, work_area, strip, top))
+/// True when the bar has to place itself again: the main bar monitor's reserved area changed, or another monitor lost
+/// its strip. `primary` is (reserved, current) on the main bar's monitor, `None` when it could not be read.
+/// Each entry in `others` is (monitor, current work area, reserved strip height for that monitor's DPI).
+pub(crate) fn drifted(primary: Option<([i32; 4], [i32; 4])>, others: &[([i32; 4], [i32; 4], i32)], top: bool) -> bool {
+    primary.is_some_and(|(want, now)| want != now) || others.iter().any(|&(monitor, work_area, strip)| work_area_lost(monitor, work_area, strip, top))
 }
 
 #[cfg(test)]
@@ -41,29 +42,37 @@ mod tests {
     #[test]
     fn nothing_drifts_when_every_monitor_keeps_its_strip() {
         let primary = Some(([0, 40, 1920, 1200], [0, 40, 1920, 1200]));
-        let others = [(SIDE, [1920, 40, 3840, 1280])];
-        assert!(!drifted(primary, &others, 40, true));
+        let others = [(SIDE, [1920, 40, 3840, 1280], 40)];
+        assert!(!drifted(primary, &others, true));
     }
 
     #[test]
     fn a_lost_strip_on_another_monitor_still_counts() {
         // the primary is exactly as reserved; the second monitor maximizes under the bar again (#601)
         let primary = Some(([0, 40, 1920, 1200], [0, 40, 1920, 1200]));
-        let others = [(SIDE, [1920, 0, 3840, 1280])];
-        assert!(drifted(primary, &others, 40, true));
+        let others = [(SIDE, [1920, 0, 3840, 1280], 40)];
+        assert!(drifted(primary, &others, true));
     }
 
     #[test]
     fn a_bottom_bar_reserves_the_bottom_of_each_monitor() {
         // the second monitor's strip is gone: its work area is the whole monitor again
-        let others = [(SIDE, [1920, 0, 3840, 1280])];
-        assert!(drifted(None, &others, 40, false));
-        assert!(!drifted(None, &[(SIDE, [1920, 0, 3840, 1240])], 40, false));
+        let others = [(SIDE, [1920, 0, 3840, 1280], 40)];
+        assert!(drifted(None, &others, false));
+        assert!(!drifted(None, &[(SIDE, [1920, 0, 3840, 1240], 40)], false));
     }
 
     #[test]
     fn auto_hide_reserves_nothing() {
-        let others = [(SIDE, [1920, 0, 3840, 1280])];
-        assert!(!drifted(None, &others, 0, true));
+        let others = [(SIDE, [1920, 0, 3840, 1280], 0)];
+        assert!(!drifted(None, &others, true));
+    }
+
+    #[test]
+    fn mixed_dpi_monitors_check_their_own_strip_height() {
+        let primary = Some(([0, 0, 1920, 1140], [0, 0, 1920, 1140]));
+        let others = [(SIDE, [1920, 0, 3840, 1210], 70)];
+        assert!(!drifted(primary, &others, false));
+        assert!(drifted(primary, &[(SIDE, [1920, 0, 3840, 1240], 70)], false));
     }
 }

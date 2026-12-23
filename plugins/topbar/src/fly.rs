@@ -7,6 +7,8 @@ mod geom;
 use geom::*;
 mod paint;
 use paint::*;
+mod reads; // the flyouts' coalesced background reads (quick settings, Wi-Fi, brightness, Bluetooth), pure
+use reads::ReadSlot;
 mod wndproc;
 use wndproc::*;
 #[cfg(test)]
@@ -14,7 +16,7 @@ mod fly_tests;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::thread;
 use std::sync::{
-    Condvar, Mutex, OnceLock, mpsc,
+    Condvar, Mutex, OnceLock,
     atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU64, Ordering::{Acquire, Relaxed, Release}},
 };
 
@@ -44,7 +46,7 @@ enum Act {
     BtDev(usize),
     BtOff(usize), // the connected device's Disconnect button (shown on hover)
     Net(usize),
-    NetOff, // the connected network's Disconnect button (shown on hover)
+    NetOff(usize), // Disconnect of network i (shown on the connected row's hover)
     Ctx(u8), // an item of the Wi-Fi panel's right-click menu
     Settings(&'static str),
     Menu(u8),
@@ -89,7 +91,8 @@ pub fn touch_keyboard() {
 }
 
 struct Net {
-    ssid: String,
+    ssid: String, // the label shown: unique per SSID, see ssid_label
+    raw: Vec<u8>, // the SSID bytes themselves: identity, and what a new profile's SSID block needs
     q: i32,
     secure: bool,
     profile: Option<String>,
@@ -98,13 +101,35 @@ struct Net {
     g: windows_sys::core::GUID, // the adapter that sees it
 }
 
+/// The adapter to disconnect for the Disconnect action on network `i`: only that network's adapter,
+/// never every Wi-Fi adapter (a second adapter may carry another connection, #1335).
+fn disconnect_target(nets: &[Net], i: usize) -> Option<windows_sys::core::GUID> {
+    nets.get(i).map(|n| n.g)
+}
+
 struct Conn {
     ssid: String,
+    raw: Vec<u8>,
     auth: i32,
     q: i32,
     rx: u32, // Mbps
     tx: u32,
     phy: &'static str,
+}
+
+/// Hex of an SSID's bytes, as a WLAN profile's `<SSID><hex>` wants it.
+fn ssid_hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02X}")).collect()
+}
+
+/// The row label and profile key of an SSID. Plain UTF-8 normally; an SSID that is not valid UTF-8 carries its bytes
+/// in brackets, so two different networks that both decode to the same replacement character never share one row or
+/// one profile name (#1338).
+fn ssid_label(b: &[u8]) -> String {
+    match std::str::from_utf8(b) {
+        Ok(s) => s.to_string(),
+        Err(_) => format!("{} [{}]", String::from_utf8_lossy(b), ssid_hex(b)),
+    }
 }
 
 fn auth_name(a: i32) -> &'static str {
@@ -348,56 +373,6 @@ thread_local! {
     static QUICK_CACHE: Cell<QuickState> = const { Cell::new(QuickState { access: false, saver: false, night_light: None }) };
 }
 
-/// One in-flight query per data source. Opening again or polling while it runs coalesces
-/// into one pending read; the UI alone applies replies.
-struct ReadSlot<T> {
-    requested: bool,
-    revision: u64,
-    job: Option<ReadJob<T>>,
-}
-
-struct ReadJob<T> {
-    generation: u64,
-    revision: u64,
-    rx: mpsc::Receiver<T>,
-}
-
-impl<T: Send + 'static> ReadSlot<T> {
-    const fn new() -> Self {
-        Self { requested: false, revision: 0, job: None }
-    }
-
-    fn invalidate(&mut self) {
-        self.revision += 1;
-    }
-
-    fn take(&mut self, generation: u64) -> Option<T> {
-        let job = self.job.as_ref()?;
-        let reply = job.rx.try_recv();
-        if matches!(reply, Err(mpsc::TryRecvError::Empty)) {
-            return None;
-        }
-        let current = job.generation == generation && job.revision == self.revision;
-        self.job = None;
-        if current { reply.ok() } else { None }
-    }
-
-    fn start(&mut self, generation: u64, read: impl FnOnce() -> T + Send + 'static) -> bool {
-        if self.job.is_some() || !self.requested {
-            return false;
-        }
-        self.requested = false;
-        let (tx, rx) = mpsc::channel();
-        self.job = Some(ReadJob { generation, revision: self.revision, rx });
-        thread::spawn(move || {
-            if tx.send(read()).is_ok() {
-                wake_reads(READS_READY);
-            }
-        });
-        true
-    }
-}
-
 fn wake_reads(msg: u32) {
     let hw = READ_TARGET.load(Relaxed) as HWND;
     if !hw.is_null() {
@@ -406,18 +381,12 @@ fn wake_reads(msg: u32) {
 }
 
 fn quick_changed() {
-    QUICK_READ.with_borrow_mut(|slot| {
-        slot.invalidate();
-        slot.requested = true;
-    });
+    QUICK_READ.with_borrow_mut(ReadSlot::refresh);
     wake_reads(READS_READY);
 }
 
 fn networks_changed() {
-    NET_READ.with_borrow_mut(|slot| {
-        slot.invalidate();
-        slot.requested = true;
-    });
+    NET_READ.with_borrow_mut(ReadSlot::refresh);
     wake_reads(READS_READY);
 }
 
@@ -425,10 +394,7 @@ fn networks_changed() {
 pub(crate) fn wifi_changed() { wake_reads(WIFI_CHANGED); }
 
 fn bt_devices_changed() {
-    BT_READ.with_borrow_mut(|slot| {
-        slot.invalidate();
-        slot.requested = true;
-    });
+    BT_READ.with_borrow_mut(ReadSlot::refresh);
     wake_reads(READS_READY);
 }
 
@@ -459,10 +425,12 @@ unsafe fn deliver_reads(hw: HWND, k: Kind) {
         }
     }
     if k == Kind::Bt {
-        if let Ok(mut n) = BT_NOTE.lock() && let Some(msg) = n.take() {
-            NOTE.set(msg);
-            BT_BUSY.set(None);
-            redraw = true;
+        if let Ok(mut n) = BT_NOTE.lock() {
+            if let Some(msg) = n.take() {
+                NOTE.set(msg);
+                BT_BUSY.set(None);
+                redraw = true;
+            }
         }
         if let Some(snap) = bt_snap {
             let now = unsafe { now_ms() };
@@ -489,20 +457,21 @@ unsafe fn deliver_reads(hw: HWND, k: Kind) {
         InvalidateRect(hw, null(), 0);
     }
 
+    let wake = || wake_reads(READS_READY);
     if k == Kind::Quick {
-        QUICK_READ.with_borrow_mut(|slot| slot.start(generation, QuickState::read));
+        QUICK_READ.with_borrow_mut(|slot| slot.start(generation, QuickState::read, wake));
         if DRAG.get() != 2 {
-            BRIGHT_READ.with_borrow_mut(|slot| slot.start(generation, read_brightness));
+            BRIGHT_READ.with_borrow_mut(|slot| slot.start(generation, read_brightness, wake));
         }
     }
     if matches!(k, Kind::Quick | Kind::Wifi) && PASS.with_borrow(|p| p.is_none()) {
         let scan = SCAN_NETWORKS.get();
-        if NET_READ.with_borrow_mut(|slot| slot.start(generation, move || unsafe { read_nets(scan) })) {
+        if NET_READ.with_borrow_mut(|slot| slot.start(generation, move || unsafe { read_nets(scan) }, wake)) {
             SCAN_NETWORKS.set(false);
         }
     }
     if k == Kind::Bt {
-        BT_READ.with_borrow_mut(|slot| slot.start(generation, read_bt));
+        BT_READ.with_borrow_mut(|slot| slot.start(generation, read_bt, wake));
     }
 }
 
@@ -1061,12 +1030,13 @@ unsafe fn read_one(h: HANDLE, g: &windows_sys::core::GUID) -> (Vec<Net>, Option<
             let l = &*list;
             for i in 0..l.dwNumberOfItems as usize {
                 let n = &*l.Network.as_ptr().add(i);
-                let ssid = String::from_utf8_lossy(&n.dot11Ssid.ucSSID[..n.dot11Ssid.uSSIDLength as usize]).to_string();
+                let raw = n.dot11Ssid.ucSSID[..n.dot11Ssid.uSSIDLength as usize].to_vec();
+                let ssid = ssid_label(&raw);
                 if ssid.is_empty() {
                     continue;
                 }
                 let pn = String::from_utf16_lossy(&n.strProfileName[..n.strProfileName.iter().position(|&c| c == 0).unwrap_or(0)]);
-                let net = Net { ssid, q: n.wlanSignalQuality as i32, secure: n.bSecurityEnabled != 0, profile: (n.dwFlags & 2 != 0 && !pn.is_empty()).then_some(pn), connected: n.dwFlags & 1 != 0, auth: n.dot11DefaultAuthAlgorithm as i32, g: *g };
+                let net = Net { ssid, raw, q: n.wlanSignalQuality as i32, secure: n.bSecurityEnabled != 0, profile: (n.dwFlags & 2 != 0 && !pn.is_empty()).then_some(pn), connected: n.dwFlags & 1 != 0, auth: n.dot11DefaultAuthAlgorithm as i32, g: *g };
                 match out.iter_mut().find(|o| o.ssid == net.ssid) {
                     Some(o) if o.q < net.q => *o = net,
                     Some(_) => {}
@@ -1080,8 +1050,9 @@ unsafe fn read_one(h: HANDLE, g: &windows_sys::core::GUID) -> (Vec<Net>, Option<
         let conn = (WlanQueryInterface(h, g, wlan_intf_opcode_current_connection, null(), &mut size, &mut data, null_mut()) == 0).then(|| {
             let at = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
             let a = &at.wlanAssociationAttributes;
-            let ssid = String::from_utf8_lossy(&a.dot11Ssid.ucSSID[..a.dot11Ssid.uSSIDLength as usize]).to_string();
-            let c = Conn { ssid, auth: at.wlanSecurityAttributes.dot11AuthAlgorithm, q: a.wlanSignalQuality as i32, rx: a.ulRxRate / 1000, tx: a.ulTxRate / 1000, phy: phy_name(a.dot11PhyType) };
+            let raw = a.dot11Ssid.ucSSID[..a.dot11Ssid.uSSIDLength as usize].to_vec();
+            let ssid = ssid_label(&raw);
+            let c = Conn { ssid, raw, auth: at.wlanSecurityAttributes.dot11AuthAlgorithm, q: a.wlanSignalQuality as i32, rx: a.ulRxRate / 1000, tx: a.ulTxRate / 1000, phy: phy_name(a.dot11PhyType) };
             WlanFreeMemory(data);
             c
         });
@@ -1092,7 +1063,7 @@ unsafe fn read_one(h: HANDLE, g: &windows_sys::core::GUID) -> (Vec<Net>, Option<
                     out[i].connected = true;
                     out.swap(0, i);
                 }
-                None => out.insert(0, Net { ssid: c.ssid.clone(), q: c.q, secure: c.auth != 1, profile: Some(c.ssid.clone()), connected: true, auth: c.auth, g: *g }),
+                None => out.insert(0, Net { ssid: c.ssid.clone(), raw: c.raw.clone(), q: c.q, secure: c.auth != 1, profile: Some(c.ssid.clone()), connected: true, auth: c.auth, g: *g }),
             }
         }
         (out, conn, err == ERROR_ACCESS_DENIED)
@@ -1190,7 +1161,9 @@ unsafe fn wifi_join(n: &Net, pass: &str) {
         format!("<authEncryption><authentication>{auth}</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption><sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>", esc(&key))
     };
     let name = esc(&n.ssid);
-    let xml = format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{name}</name><SSIDConfig><SSID><name>{name}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security>{sec}</security></MSM></WLANProfile>");
+    // the profile name is our label; the SSID itself must stay the exact bytes, so a non-UTF-8 one goes as hex (#1338)
+    let ssid_xml = if std::str::from_utf8(&n.raw).is_ok() { format!("<name>{name}</name>") } else { format!("<hex>{}</hex>", ssid_hex(&n.raw)) };
+    let xml = format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{name}</name><SSIDConfig><SSID>{ssid_xml}</SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security>{sec}</security></MSM></WLANProfile>");
     let x = wide(&xml);
     let mut reason = 0u32;
     let ok = with_iface(&n.g, |h, g| WlanSetProfile(h, g, 0, x.as_ptr(), null(), 1, null_mut(), &mut reason) == 0).unwrap_or(false);
@@ -1379,10 +1352,14 @@ pub fn close() {
         destroy_rem_edit();
         repaint_bar(); // the search pill drops the typed text
         kill_ghost();
-        GHOST.set((h, now_ms(), FIN.get()));
-        KillTimer(h, 1);
-        KillTimer(h, 2);
-        SetTimer(h, 3, 15, None);
+        if winrust_common::motion::enabled() {
+            GHOST.set((h, now_ms(), FIN.get()));
+            KillTimer(h, 1);
+            KillTimer(h, 2);
+            SetTimer(h, 3, 15, None);
+        } else {
+            DestroyWindow(h); // with Windows' animation effects off there is no fade-out
+        }
     }
 }
 
@@ -1400,6 +1377,9 @@ unsafe fn kill_ghost() {
 }
 
 fn opening_opacity(now: u64) -> f32 {
+    if !winrust_common::motion::enabled() {
+        return 1.0; // there at once with Windows' animation effects off
+    }
     let t = (now.saturating_sub(T0.get()) as f32 / 220.0).min(1.0);
     1.0 - (1.0 - t).powi(3)
 }
@@ -1516,10 +1496,10 @@ unsafe fn begin_state_reads(hw: HWND, k: Kind) {
     READ_GENERATION.set(READ_GENERATION.get() + 1);
     READ_TARGET.store(hw as isize, Relaxed);
     SCAN_NETWORKS.set(k == Kind::Wifi);
-    NET_READ.with_borrow_mut(|slot| slot.requested = matches!(k, Kind::Quick | Kind::Wifi));
-    QUICK_READ.with_borrow_mut(|slot| slot.requested = k == Kind::Quick);
-    BRIGHT_READ.with_borrow_mut(|slot| slot.requested = k == Kind::Quick);
-    BT_READ.with_borrow_mut(|slot| slot.requested = k == Kind::Bt);
+    NET_READ.with_borrow_mut(|slot| slot.set_requested(matches!(k, Kind::Quick | Kind::Wifi)));
+    QUICK_READ.with_borrow_mut(|slot| slot.set_requested(k == Kind::Quick));
+    BRIGHT_READ.with_borrow_mut(|slot| slot.set_requested(k == Kind::Quick));
+    BT_READ.with_borrow_mut(|slot| slot.set_requested(k == Kind::Bt));
     deliver_reads(hw, k);
 }
 
@@ -1632,18 +1612,20 @@ pub fn toggle(k: Kind) {
         if matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Cal) {
             SetTimer(hw, 1, 1000, None);
         }
-        SetTimer(hw, 3, 15, None);
+        SetTimer(hw, 3, 15, None); // anim_step fades it in; with motion off the first frame is already the final one
     }
 }
 
 // ---------- actions ----------
 
 unsafe fn slide(a: Act, x: i32, rect: RECT) {
-    let f = ((x - rect.left - sc(8)) as f32 / (rect.right - rect.left - sc(16)) as f32).clamp(0.0, 1.0);
     if a == Act::VolSlide {
-        set_volume((f * 100.0).round() as i32);
-    } else {
-        BRIGHT.set(((f * 100.0) as i32).max(1));
+        // write only when the level changes: fast drags skip redundant audio endpoint COM calls (#1128)
+        if let Some(v) = crate::slider::volume_at(VOL.get().0, x, rect.left + sc(8), rect.right - rect.left - sc(16)).1 {
+            set_volume(v);
+        }
+    } else if let Some(v) = crate::slider::brightness_at(BRIGHT.get(), x, rect.left + sc(8), rect.right - rect.left - sc(16)).1 {
+        BRIGHT.set(v); // the drag takes effect as it moves, without rewriting the same level (#558)
     }
 }
 
@@ -1767,6 +1749,8 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         Act::VolSlide | Act::BrightSlide => {
             if a == Act::BrightSlide {
                 BRIGHT_READ.with_borrow_mut(ReadSlot::invalidate);
+            } else {
+                read_volume();
             }
             DRAG.set(if a == Act::VolSlide { 1 } else { 2 });
             SetCapture(FH.get());
@@ -1817,7 +1801,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         Act::WifiScan => {
             SCAN_SPIN.set(now_ms());
             SCAN_NETWORKS.set(true);
-            NET_READ.with_borrow_mut(|slot| slot.requested = true);
+            NET_READ.with_borrow_mut(ReadSlot::request);
             deliver_reads(FH.get(), Kind::Wifi); // the 1 s timer then shows what the scan finds
             InvalidateRect(FH.get(), null(), 0);
         }
@@ -1972,8 +1956,11 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 close();
             }
         }
-        Act::NetOff => {
-            for_each_wlan(|h, g| _ = WlanDisconnect(h, g, null()));
+        Act::NetOff(i) => {
+            // only the clicked network's adapter: a second adapter keeps its connection (#1335)
+            if let Some(g) = NETS.with_borrow(|n| disconnect_target(n, i)) {
+                with_iface(&g, |h, g| _ = WlanDisconnect(h, g, null()));
+            }
             CONNECTING.set(None);
             NOTE.set(t!("Отключено", "Disconnected", ja: "切断", pt: "Desconectado", zh: "已断开", es: "Desconectado", de: "Getrennt", fr: "Déconnecté", tr: "Bağlı değil", tw: "已中斷連線").into());
             networks_changed();
@@ -1986,7 +1973,11 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                         run_act(Act::Net(i), rect, x);
                     }
                 }
-                Some(1) => run_act(Act::NetOff, rect, x),
+                Some(1) => {
+                    if let Some(i) = NETS.with_borrow(|n| n.iter().position(|n| n.ssid == ssid)) {
+                        run_act(Act::NetOff(i), rect, x);
+                    }
+                }
                 Some(2) => forget(&ssid),
                 Some(3) => {
                     open(&wide("ms-settings:network-wifisettings"));

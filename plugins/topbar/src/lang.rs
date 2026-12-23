@@ -1,5 +1,6 @@
 //! topbar: lang (split out of main.rs; shares its items through `super::*`).
 use super::*;
+
 use std::sync::mpsc;
 use windows_sys::Win32::{System::{SystemServices::LANG_CHINESE, Threading::GetCurrentThreadId}, UI::Input::Ime::{IME_CMODE_NATIVE, ImmGetDefaultIMEWnd}};
 
@@ -137,7 +138,7 @@ pub(crate) unsafe fn lang_menu(bar: HWND) {
         let (name, short) = layout_names(k);
         fly::MItem::new(name).on(k == cur).hint(short)
     }).collect();
-    items.push(fly::MItem::new(t!("Параметры клавиатуры", "Keyboard settings", ja: "キーボード設定", pt: "Configurações do teclado", zh: "键盘设置", es: "Configuración del teclado", fr: "Paramètres du clavier")).sep());
+    items.push(fly::MItem::new(t!("Параметры клавиатуры", "Keyboard settings", ja: "キーボード設定", pt: "Configurações do teclado", zh: "键盘设置", es: "Configuración del teclado", fr: "Paramètres du clavier", tw: "鍵盤設定")).sep());
     let head = (null_mut(), "\u{E775}", t!("Язык ввода", "Input language", ja: "入力言語", pt: "Idioma de entrada", zh: "输入语言", es: "Idioma de entrada", de: "Eingabesprache", fr: "Langue de saisie", tr: "Giriş dili", tw: "輸入語言").to_string(), t!("Win+Пробел — следующий", "Win+Space — next one", ja: "Win+Space — 次の言語", pt: "Win+Espaço — o próximo", zh: "Win+Space — 下一个", es: "Win+Espacio — el siguiente", de: "Win+Leertaste — nächste", fr: "Win+Espace — suivante", tr: "Win+Space - sonraki dil", tw: "Win+Space — 下一個").to_string());
     fly::menu(tip_cx(&bar_layout(bar), LANG), Some(head), items, move |i| match list.get(i) {
         Some(&k) => set_lang(bar, k),
@@ -179,7 +180,7 @@ unsafe fn focused_window(tid: u32, fallback: HWND) -> HWND {
     if GetGUIThreadInfo(tid, &mut gi) != 0 && !gi.hwndFocus.is_null() { gi.hwndFocus } else { fallback }
 }
 
-unsafe fn lang_target() -> HWND {
+pub(super) unsafe fn lang_target() -> HWND {
     let app = app_window();
     let mut pid = 0;
     let thread = GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
@@ -188,10 +189,15 @@ unsafe fn lang_target() -> HWND {
     focused_window(tid, app)
 }
 
+/// Consecutive queries without a label for the same window and layout before the indicator
+/// expires: one miss keeps the old value, a persistently unreadable IME must not show it forever.
+const LANG_MISS_LIMIT: u32 = 4;
+
 fn update_language_label(result: &(isize, isize, Option<String>)) -> bool {
     let source = (result.0, result.1);
     match &result.2 {
         Some(label) => {
+            LANG_MISSES.set(0);
             LANG_SOURCE.set(Some(source));
             if LANG_LABEL.with_borrow(|shown| shown == label) {
                 return false;
@@ -199,8 +205,13 @@ fn update_language_label(result: &(isize, isize, Option<String>)) -> bool {
             LANG_LABEL.set(label.clone());
             true
         }
-        None if LANG_SOURCE.get() == Some(source) => false,
+        None if LANG_SOURCE.get() == Some(source) && LANG_MISSES.get() + 1 < LANG_MISS_LIMIT => {
+            LANG_MISSES.set(LANG_MISSES.get() + 1);
+            false
+        }
         None => {
+            // a different source, or the same one missed too often: back to neutral
+            LANG_MISSES.set(0);
             LANG_SOURCE.set(None);
             if LANG_LABEL.with_borrow(|shown| shown == "—") {
                 return false;
@@ -211,6 +222,25 @@ fn update_language_label(result: &(isize, isize, Option<String>)) -> bool {
     }
 }
 
+/// What timer 7 does after a layout switch was requested: `Done` when the layout changed, `Cancel` when
+/// the user moved to another window meanwhile (a retry would reach the wrong editor, #1337), else `Retry`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum LangRetry {
+    Done,
+    Cancel,
+    Retry,
+}
+
+pub(super) fn lang_retry(before: usize, now: usize, asked: isize, current: isize) -> LangRetry {
+    if now != before {
+        LangRetry::Done
+    } else if asked != current {
+        LangRetry::Cancel
+    } else {
+        LangRetry::Retry
+    }
+}
+
 /// Asks the app in front to switch to layout `next` (the bar's own thread cannot change another app's language).
 pub(crate) unsafe fn set_lang(bar: HWND, next: HKL) {
     let w = app_window();
@@ -218,7 +248,7 @@ pub(crate) unsafe fn set_lang(bar: HWND, next: HKL) {
     let cur = GetKeyboardLayout(tid);
     let target = focused_window(tid, w);
     PostMessageW(target, WM_INPUTLANGCHANGEREQUEST, 0, next as isize);
-    LANG_TRY.set((tid, cur as usize, next as usize));
+    LANG_TRY.set((tid, cur as usize, next as usize, target as isize));
     SetTimer(bar, 7, 250, None);
 }
 
@@ -302,6 +332,7 @@ pub(crate) unsafe fn lang_ready(bar: HWND) {
 thread_local! {
     pub(crate) static LANG_LABEL: RefCell<String> = const { RefCell::new(String::new()) };
     static LANG_SOURCE: Cell<Option<(isize, isize)>> = const { Cell::new(None) };
+    static LANG_MISSES: Cell<u32> = const { Cell::new(0) }; // consecutive label-less queries for LANG_SOURCE
     pub(crate) static SIG: Cell<(u64, u32)> = const { Cell::new((0, 0)) }; // (hash of the last painted state, ticks since the last repaint)
 }
 
@@ -345,6 +376,19 @@ fn chinese_ime_mode_follows_conversion() {
 }
 
 #[test]
+fn language_label_expires_after_repeated_misses() {
+    assert!(update_language_label(&(7, 42, Some("中".into()))));
+    for _ in 1..LANG_MISS_LIMIT {
+        assert!(!update_language_label(&(7, 42, None)), "a few misses keep the old label");
+        assert_eq!(LANG_LABEL.with_borrow(|shown| shown.clone()), "中");
+    }
+    assert!(update_language_label(&(7, 42, None)), "the last miss expires it");
+    assert_eq!(LANG_LABEL.with_borrow(|shown| shown.clone()), "—");
+    assert!(update_language_label(&(7, 42, Some("英".into()))), "the next good query restores a label");
+    assert_eq!(LANG_LABEL.with_borrow(|shown| shown.clone()), "英");
+}
+
+#[test]
 fn language_label_keeps_only_its_source_on_timeout() {
     assert!(update_language_label(&(1, 42, Some("中".into()))));
     assert_eq!(LANG_SOURCE.get(), Some((1, 42)));
@@ -357,4 +401,12 @@ fn language_label_keeps_only_its_source_on_timeout() {
     assert!(update_language_label(&(1, 43, Some("英".into()))));
     assert!(update_language_label(&(1, 42, None)));
     assert_eq!(LANG_LABEL.with_borrow(|shown| shown.clone()), "—");
+}
+
+#[test]
+fn a_layout_retry_is_cancelled_when_the_editor_changed() {
+    use LangRetry::*;
+    assert_eq!(lang_retry(10, 20, 5, 5), Done, "the layout changed: nothing to retry");
+    assert_eq!(lang_retry(10, 10, 5, 9), Cancel, "another window is in front: do not retry into it");
+    assert_eq!(lang_retry(10, 10, 5, 5), Retry, "same window, same layout: retry");
 }

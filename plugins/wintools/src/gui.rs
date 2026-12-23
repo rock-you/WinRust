@@ -120,7 +120,7 @@ fn store(h: HWND) -> Option<windows::Win32::UI::Shell::PropertiesSystem::IProper
 fn set_identity(h: HWND) {
     let id = ICON.load(std::sync::atomic::Ordering::Relaxed);
     let Some(&(tool, ru, en)) = TOOLS.get(id.wrapping_sub(1)) else { return };
-    let name = winrust_common::t!(ru, en);
+    let name = winrust_common::tables::extra(en, winrust_common::t!(ru, en));
     if let Some(s) = store(h) {
         unsafe {
             set_prop(&s, 5, &format!("WinRust.{tool}"));
@@ -157,7 +157,7 @@ pub fn run(main: HWND, keys: &[(bool, u16, usize)]) {
         ShowWindow(main, SW_SHOW);
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
-            let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+            let ctrl = GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_MENU as i32) >= 0; // AltGr is Ctrl+Alt: it types letters
             if m.message == WM_KEYDOWN && GetAncestor(m.hwnd, GA_ROOT) == main {
                 if let Some(k) = keys.iter().find(|k| k.0 == ctrl && k.1 as usize == m.wParam) {
                     send(main, WM_COMMAND, k.2, 0);
@@ -289,6 +289,8 @@ fn file_dialog(owner: HWND, save: bool, initial: &str, filter: &str) -> Option<s
     for (d, s) in buf.iter_mut().zip(initial.encode_utf16().take(32000)) {
         *d = s;
     }
+    // the first filter's extension, added when the typed name has none (else "notes" saves with no .txt)
+    let def_ext = filter.split('|').next().and_then(|p| p.strip_prefix("*.")).filter(|e| !e.is_empty() && *e != "*").map(w);
     let filter = w(&filter.replace('|', "\0"));
     let mut o: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     o.lStructSize = size_of::<OPENFILENAMEW>() as u32;
@@ -296,6 +298,7 @@ fn file_dialog(owner: HWND, save: bool, initial: &str, filter: &str) -> Option<s
     o.lpstrFilter = filter.as_ptr();
     o.lpstrFile = buf.as_mut_ptr();
     o.nMaxFile = buf.len() as u32;
+    o.lpstrDefExt = def_ext.as_ref().map_or(std::ptr::null(), |e| e.as_ptr());
     o.Flags = OFN_NOCHANGEDIR | OFN_HIDEREADONLY | if save { OFN_OVERWRITEPROMPT } else { OFN_FILEMUSTEXIST };
     let ok = unsafe { if save { GetSaveFileNameW(&mut o) } else { GetOpenFileNameW(&mut o) } } != 0;
     ok.then(|| from_w(&buf).into())
@@ -332,7 +335,7 @@ pub fn prompt(owner: HWND, title: &str, initial: &str) -> Option<String> {
     let edit = ctl(h, "EDIT", initial, WS_TABSTOP | ES_AUTOHSCROLL as u32, WS_EX_CLIENTEDGE, 100);
     send(edit, EM_SETLIMITTEXT, 0x10000, 0);
     let ok = ctl(h, "BUTTON", "OK", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, IDOK as usize);
-    let no = ctl(h, "BUTTON", winrust_common::t!("Отмена", "Cancel"), WS_TABSTOP, 0, IDCANCEL as usize);
+    let no = ctl(h, "BUTTON", winrust_common::t!("Отмена", "Cancel", tw: "取消"), WS_TABSTOP, 0, IDCANCEL as usize);
     let (cx, cy) = client(h);
     place(edit, px(12), px(16), cx - px(24), px(24));
     place(ok, cx - px(196), cy - px(40), px(90), px(28));

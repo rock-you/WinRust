@@ -69,8 +69,9 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
     }
     center_open_with_once(ev, w);
     if ev == 0x8001 || (ev == 0x8003 && IsWindowVisible(w) == 0) {
-        if ev == 0x8001 { dnd::note_window(w, false); }
+        snap_group::remove_window(w);
         sw_remove_window(w); // EVENT_OBJECT_DESTROY / HIDE (including apps that close to the tray)
+        drop_target::note_window(w, false); // gone or hidden: a drag can bring it no more
     }
     let bar = BAR.load(Relaxed) as HWND;
     if bar.is_null() {
@@ -86,9 +87,23 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
                 tray_foreground_changed(w, pid);
                 update_remote_fg(w);
                 touchpad::foreground(w); // Explorer's own switcher during a three-finger swipe that opened ours
+                drop_target::note_window(w, true); // the activation history a drag's bring picks from
             }
             if pid == windows_sys::Win32::System::Threading::GetCurrentProcessId() { return; }
-            dnd::note_window(w, true);
+            if crate::run::suppressing_stock_start() && crate::run::is_stock_start(w) {
+                let launcher = crate::run::launcher_hwnd();
+                let prev = APP_FG.get();
+                let valid_prev = !prev.is_null() && IsWindow(prev) != 0 && IsWindowVisible(prev) != 0 && !crate::run::is_stock_start(prev);
+                let target = fly::current_hwnd()
+                    .or_else(|| (!launcher.is_null() && IsWindowVisible(launcher) != 0).then_some(launcher))
+                    .or_else(|| valid_prev.then_some(prev));
+                if let Some(target) = target.filter(|&t| t != w) {
+                    crate::run::allow_fg(target);
+                    force_fg(target);
+                }
+            } else {
+                APP_FG.set(w);
+            }
             island::wake(); // back on top of the newly active app at once
             shelf::update(); // the dot under the app in front
             fs_update(bar); // EVENT_SYSTEM_FOREGROUND: the active button and fullscreen may change
@@ -107,6 +122,7 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
 pub(super) unsafe fn view_sig() -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    crate::devbat::list().hash(&mut h);
     BTNS.with_borrow(|b| b.iter().for_each(|b| (b.pin, b.icon as usize, &b.title, b.wins.iter().map(|&w| (w as usize, IsIconic(w))).collect::<Vec<_>>()).hash(&mut h)));
     (uncombine(), GetForegroundWindow() as usize, BAT.get(), CHARGING.load(Relaxed), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts(), i18n::style::glass_cfg(), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
     PINS.with_borrow(|pins| pins.iter().for_each(|p| (p.icon as usize, p.file_manager).hash(&mut h)));

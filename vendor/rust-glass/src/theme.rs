@@ -21,7 +21,7 @@ pub struct Theme {
     pub adaptive: bool,
     /// Makes glass nearly opaque.
     pub reduce_transparency: bool,
-    /// Replaces bouncy springs with short, calm ones and turns off stretching.
+    /// Jumps springs straight to their targets (no overshoot, no way there) and turns off stretching.
     pub reduce_motion: bool,
     /// Strengthens outlines and edges.
     pub increase_contrast: bool,

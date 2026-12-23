@@ -123,9 +123,67 @@ pub fn activate_message() -> u32 {
     unsafe { RegisterWindowMessageW(wide(ACTIVATE).as_ptr()) }
 }
 
+/// After a display change (e.g. RDP), we can find the normal window at the minimized coordinates
+/// (-32000, -32000). SW_RESTORE alone then succeeds without showing any pixels.
+/// Check the restored HWND against all monitors, including those left of the primary.
+pub fn ensure_on_screen(hwnd: HWND) {
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0
+            || !MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_null() {
+            return;
+        }
+        let mut r = mem::zeroed();
+        if GetWindowRect(hwnd, &mut r) == 0 || r.right <= r.left || r.bottom <= r.top {
+            return;
+        }
+        let place = winrust_common::place::centered(r.right - r.left, r.bottom - r.top);
+        SetWindowPos(hwnd, ptr::null_mut(), place.x, place.y, place.w, place.h, SWP_NOACTIVATE | SWP_NOZORDER);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recover_stranded_rdp_window_without_moving_usable_windows() {
+        unsafe {
+            // A real top-level window, isolated from the running Task Manager and its settings.
+            let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), ptr::null(),
+                WS_OVERLAPPEDWINDOW, -32000, -32000, 860, 560, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+            assert!(!hwnd.is_null());
+            struct TestWindow(HWND);
+            impl Drop for TestWindow {
+                fn drop(&mut self) { unsafe { DestroyWindow(self.0); } }
+            }
+            let _window = TestWindow(hwnd);
+            let bounds = || {
+                let mut r = mem::zeroed();
+                assert_ne!(GetWindowRect(hwnd, &mut r), 0);
+                (r.left, r.top, r.right, r.bottom)
+            };
+            let offscreen = bounds();
+            ensure_on_screen(hwnd);
+            assert_eq!(bounds(), offscreen, "hidden tray window must stay put");
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            SetWindowPos(hwnd, ptr::null_mut(), -32000, -32000, 860, 560, SWP_NOZORDER | SWP_NOACTIVATE);
+            assert!(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_null());
+            ensure_on_screen(hwnd);
+            assert!(!MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_null(), "RDP restore left the window at {:?}", bounds());
+            let (x, y, _, _) = bounds();
+            SetWindowPos(hwnd, ptr::null_mut(), x + 12, y + 9, 420, 300, SWP_NOZORDER | SWP_NOACTIVATE);
+            let good = bounds();
+            ensure_on_screen(hwnd);
+            assert_eq!(bounds(), good);
+            ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+            ensure_on_screen(hwnd);
+            assert_ne!(IsIconic(hwnd), 0);
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            SetWindowPos(hwnd, ptr::null_mut(), -32000, -32000, 4200, 2500, SWP_NOZORDER | SWP_NOACTIVATE);
+            ensure_on_screen(hwnd);
+            assert!(!MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_null());
+        }
+    }
 
     #[test]
     fn mutex_is_taken_only_once() {

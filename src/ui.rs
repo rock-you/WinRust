@@ -130,6 +130,7 @@ const ID_CUSTOM: usize = 12;
 const ID_TRY: usize = 13; // "try without installing" on the first page, nothing installed yet
 const ID_UPD_PAGE: usize = 15; // first page: "Update" lists the installed components to update (#539)
 const ID_SHORTCUTS: usize = 16; // opens rust-shortcuts.exe when installed
+const ID_DEFAULT_APPS: usize = 17; // done page: opens Default apps for WinRust Notepad
 const MODE_CARDS: [usize; 2] = [ID_RECOMMENDED, ID_CUSTOM];
 pub(crate) const ID_CHECK: usize = 100; // + plugin index: the whole row toggles it
 pub(crate) const STARTING: usize = usize::MAX - 1; // JOB before apply() picks its first step
@@ -235,6 +236,33 @@ fn card_box(k: usize) -> Box4 {
     [X0, t, X1, t + 90.0]
 }
 
+/// "WinRust Notepad as default…": plain accent text at the bottom left of the done page, like "Remove WinRust" on the first.
+fn default_apps_box() -> Box4 {
+    [X0 - 4.0, BTN_Y, back_box()[0] - 12.0, BTN_Y + BTN_H]
+}
+
+thread_local! { static SHOW_DEFAULT: Cell<Option<bool>> = const { Cell::new(None) }; } // computed once per job
+
+/// After installing wintools, when the signed-in user's .txt still opens with another program: Windows lets only the user
+/// pick the default, so the done page links to Settings > Default apps > WinRust Notepad, where one click sets it.
+fn show_default_link() -> bool {
+    SHOW_DEFAULT.with(|c| {
+        c.get().unwrap_or_else(|| {
+            let installed = RESULTS.lock().unwrap().iter().any(|(i, install, err)| *install && err.is_none() && PLUGINS[*i].name == "wintools");
+            let v = installed && !text_default_is_ours();
+            c.set(Some(v));
+            v
+        })
+    })
+}
+
+/// The user's handler for .txt is WinRust Notepad (UserChoiceLatest on newer Windows 11, else UserChoice).
+fn text_default_is_ours() -> bool {
+    let base = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.txt";
+    let choice = reg_str(&format!(r"{base}\UserChoiceLatest\ProgId"), "ProgId").or_else(|| reg_str(&format!(r"{base}\UserChoice"), "ProgId"));
+    choice.is_some_and(|p| p.eq_ignore_ascii_case("WinRustText"))
+}
+
 /// The custom page's list, top down: (section, None) is a section's caption, (section, Some(plugin)) a component's row.
 /// The update mode lists only what it can update; a section with nothing in it is left out.
 fn lines() -> Vec<(u8, Option<usize>, Box4)> {
@@ -287,9 +315,11 @@ pub(crate) fn lang_box(_w: f32) -> Box4 {
 const LANG_ITEM_H: f32 = 26.0; // one item of the open list
 const LANG_LIST: &str = "WinRustLangList";
 
-/// Dialog panel and its (cancel, ok) buttons.
+/// Dialog panel and its (cancel, ok) buttons. Grows with the text: warnings must not end in "...".
 pub(crate) fn dialog_boxes(w: f32) -> (Box4, Box4, Box4) {
-    panel_boxes(w, 440.0)
+    // shortcut: lines are estimated from the length (wide scripts count double); measure the text if it still gets cut
+    let lines: usize = DIALOG.with_borrow(|d| d.as_ref().map_or(0, |d| d.text.lines().map(|l| l.chars().map(|c| if c >= '\u{2E80}' { 2 } else { 1 }).sum::<usize>().div_ceil(66).max(1)).sum()));
+    panel_boxes(w, (lines as f32 * 17.5 + 150.0).clamp(440.0, WIN_H - 16.0))
 }
 
 /// The settings panel (one switch) and its (unused, done) buttons: a dialog's, shorter.
@@ -389,10 +419,10 @@ unsafe fn title(ui: &Ui, t: &str, sub: &str) {
 /// A section's caption on the custom page.
 fn group_name(g: u8) -> &'static str {
     match g {
-        SHELL => t!("Оболочка: панель задач и Проводник", "Shell: the taskbar and Explorer", ja: "シェル: タスクバーとエクスプローラー", pt: "Shell: barra de tarefas e Explorer", zh: "外壳：任务栏和资源管理器"),
-        REPLACE => t!("Замены программ Windows", "Replacements for Windows programs", ja: "Windows プログラムの置き換え", pt: "Substitutos de programas do Windows", zh: "替换 Windows 程序"),
-        APPS => t!("Программы, которые ничего не меняют в Windows", "Apps that change nothing in Windows", ja: "Windows を何も変更しないアプリ", pt: "Apps que não mudam nada no Windows", zh: "不更改 Windows 的程序"),
-        _ => t!("Очистка Windows: только по вашему выбору", "Windows clean-up: only when you choose", ja: "Windows のクリーンアップ: 選択したときのみ", pt: "Limpeza do Windows: só quando você escolher", zh: "Windows 清理：仅在手动选择时"),
+        SHELL => t!("Оболочка: панель задач и Проводник", "Shell: the taskbar and Explorer", ja: "シェル: タスクバーとエクスプローラー", pt: "Shell: barra de tarefas e Explorer", zh: "外壳：任务栏和资源管理器", tw: "殼層：工作列與檔案總管"),
+        REPLACE => t!("Замены программ Windows", "Replacements for Windows programs", ja: "Windows プログラムの置き換え", pt: "Substitutos de programas do Windows", zh: "替换 Windows 程序", tw: "取代 Windows 內建程式"),
+        APPS => t!("Программы, которые ничего не меняют в Windows", "Apps that change nothing in Windows", ja: "Windows を何も変更しないアプリ", pt: "Apps que não mudam nada no Windows", zh: "不更改 Windows 的程序", tw: "不更動 Windows 設定的應用程式"),
+        _ => t!("Очистка Windows: только по вашему выбору", "Windows clean-up: only when you choose", ja: "Windows のクリーンアップ: 選択したときのみ", pt: "Limpeza do Windows: só quando você escolher", zh: "Windows 清理：仅在手动选择时", tw: "Windows 清理：僅在您選擇時執行"),
     }
 }
 
@@ -507,16 +537,16 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             let (adds, all_there) = safe_steps();
             let cards = [
                 (
-                    t!("Рекомендуемая", "Recommended", ja: "推奨", pt: "Recomendada", zh: "推荐"),
+                    t!("Рекомендуемая", "Recommended", ja: "推奨", pt: "Recomendada", zh: "推荐", tw: "建議"),
                     if all_there {
-                        t!("Анализ диска, просмотр фото и параметры уже стоят. Остальное выбирается ниже.", "Disk analysis, the photo viewer and Settings are already installed. Pick anything else below.", ja: "ディスク分析、フォト ビューアー、設定はインストール済みです。ほかのものは下で選べます。", pt: "Análise de disco, visualizador de fotos e Configurações já estão instalados. Escolha o resto abaixo.", zh: "磁盘分析、图片查看器和设置都已安装。其他组件请在下方选择。").to_string()
+                        t!("Анализ диска, просмотр фото и параметры уже стоят. Остальное выбирается ниже.", "Disk analysis, the photo viewer and Settings are already installed. Pick anything else below.", ja: "ディスク分析、フォト ビューアー、設定はインストール済みです。ほかのものは下で選べます。", pt: "Análise de disco, visualizador de fotos e Configurações já estão instalados. Escolha o resto abaixo.", zh: "磁盘分析、图片查看器和设置都已安装。其他组件请在下方选择。", tw: "磁碟分析、相片檢視器與設定均已安裝。其他元件請在下方選擇。").to_string()
                     } else {
-                        tf!("Установит: {}. Ничего в Windows не заменяется и не удаляется.", "Installs {}. Nothing in Windows is replaced or removed.", ja: "インストールするもの: {}。Windows のものは何も置き換えず、削除もしません。", pt: "Instala: {}. Nada no Windows é substituído ou removido.", zh: "将安装：{}。不替换也不删除 Windows 的任何东西。", names(&adds))
+                        tf!("Установит: {}. Ничего в Windows не заменяется и не удаляется.", "Installs {}. Nothing in Windows is replaced or removed.", ja: "インストールするもの: {}。Windows のものは何も置き換えず、削除もしません。", pt: "Instala: {}. Nada no Windows é substituído ou removido.", zh: "将安装：{}。不替换也不删除 Windows 的任何东西。", tw: "將安裝：{}。不會取代或移除 Windows 的任何項目。", names(&adds))
                     },
                 ),
                 (
-                    t!("Выбрать самому", "Choose yourself", ja: "自分で選ぶ", pt: "Escolher você mesmo", zh: "自己选择"),
-                    t!("Панель задач, замена Проводника, поиск, диспетчер задач, очистка Windows. Здесь же удаляется установленное.", "The taskbar, the Explorer replacement, search, Task Manager, the Windows clean-up. Installed components are removed here too.", ja: "タスクバー、エクスプローラーの置き換え、検索、タスク マネージャー、Windows のクリーンアップ。インストール済みのものの削除もここで行います。", pt: "Barra de tarefas, substituição do Explorer, pesquisa, Gerenciador de Tarefas, limpeza do Windows. Os componentes instalados também são removidos aqui.", zh: "任务栏、替换资源管理器、搜索、任务管理器、Windows 清理。已安装的组件也在这里移除。").to_string(),
+                    t!("Выбрать самому", "Choose yourself", ja: "自分で選ぶ", pt: "Escolher você mesmo", zh: "自己选择", tw: "自行選擇"),
+                    t!("Панель задач, замена Проводника, поиск, диспетчер задач, очистка Windows. Здесь же удаляется установленное.", "The taskbar, the Explorer replacement, search, Task Manager, the Windows clean-up. Installed components are removed here too.", ja: "タスクバー、エクスプローラーの置き換え、検索、タスク マネージャー、Windows のクリーンアップ。インストール済みのものの削除もここで行います。", pt: "Barra de tarefas, substituição do Explorer, pesquisa, Gerenciador de Tarefas, limpeza do Windows. Os componentes instalados também são removidos aqui.", zh: "任务栏、替换资源管理器、搜索、任务管理器、Windows 清理。已安装的组件也在这里移除。", tw: "工作列、取代檔案總管、搜尋、工作管理員、Windows 清理。已安裝的元件也可在此移除。").to_string(),
                 ),
             ];
             for (k, (&id, (head, text))) in MODE_CARDS.iter().zip(&cards).enumerate() {
@@ -536,11 +566,11 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 let rb = rollback_box(w);
                 ui.text(t!("Удалить WinRust", "Remove WinRust", ja: "WinRust を削除", pt: "Remover a WinRust", zh: "移除 WinRust", es: "Quitar WinRust", de: "WinRust entfernen", fr: "Désinstaller WinRust", tr: "WinRust'u kaldır", tw: "移除 WinRust", ko: "WinRust 제거"), rb, 13.0, 400, if hot(ID_ROLLBACK) { lerp(BAD, TEXT, 0.3) } else { BAD }, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
                 if winrust_common::shortcuts::tool_exe().is_some() {
-                    ui.text(t!("Горячие клавиши…", "Shortcuts…", ja: "ショートカット…", pt: "Atalhos…", zh: "快捷键设置…"), shortcuts_box(), 13.0, 600, if hot(ID_SHORTCUTS) { TEXT } else { ACCENT }, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                    ui.text(t!("Горячие клавиши…", "Shortcuts…", ja: "ショートカット…", pt: "Atalhos…", zh: "快捷键设置…", tw: "快速鍵…"), shortcuts_box(), 13.0, 600, if hot(ID_SHORTCUTS) { TEXT } else { ACCENT }, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
                 }
             }
             if updatable().next().is_some() {
-                button(&ui, back_box(), t!("Обновить…", "Update…", ja: "更新…", pt: "Atualizar…", zh: "更新…"), 1, hot(ID_UPD_PAGE));
+                button(&ui, back_box(), t!("Обновить…", "Update…", ja: "更新…", pt: "Atualizar…", zh: "更新…", tw: "更新…"), 1, hot(ID_UPD_PAGE));
             }
             let label = if mode == ID_CUSTOM {
                 t!("Далее", "Next", ja: "次へ", pt: "Avançar", zh: "下一步", es: "Siguiente", de: "Weiter", fr: "Suivant", tr: "İleri", tw: "下一步", ko: "다음")
@@ -553,7 +583,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         1 => {
             let upd = UPD_ONLY.get();
             if upd {
-                title(&ui, t!("Обновление", "Update", ja: "更新", pt: "Atualização", zh: "更新"), t!("Отмеченное обновится из этой версии установщика. Настройки сохраняются.", "The ticked components are updated from this installer. Settings are kept.", ja: "チェックしたものをこのインストーラーから更新します。設定は保持されます。", pt: "Os marcados são atualizados a partir deste instalador. As configurações são mantidas.", zh: "勾选的组件将用此安装程序更新，设置会保留。"));
+                title(&ui, t!("Обновление", "Update", ja: "更新", pt: "Atualização", zh: "更新", tw: "更新"), t!("Отмеченное обновится из этой версии установщика. Настройки сохраняются.", "The ticked components are updated from this installer. Settings are kept.", ja: "チェックしたものをこのインストーラーから更新します。設定は保持されます。", pt: "Os marcados são atualizados a partir deste instalador. As configurações são mantidas.", zh: "勾选的组件将用此安装程序更新，设置会保留。", tw: "已勾選的元件將由此安裝程式進行更新，設定將會保留。"));
             } else {
                 title(&ui, t!("Выборочная установка", "Custom installation", ja: "カスタム インストール", pt: "Instalação personalizada", zh: "自定义安装", es: "Instalación personalizada", de: "Benutzerdefinierte Installation", fr: "Installation personnalisée", tr: "Özel kurulum", tw: "自訂安裝", ko: "사용자 지정 설치"), t!("Отметьте, что должно стоять. Снятая галочка у установленного компонента удалит его.", "Tick what should be installed. Unticking an installed component removes it.", ja: "インストールするものにチェックを入れてください。インストール済みのもののチェックを外すと削除されます。", pt: "Marque o que deve ficar instalado. Desmarcar um componente instalado o remove.", zh: "勾选要安装的组件。取消勾选已安装的组件会将其移除。", es: "Marca lo que se debe instalar. Desmarcar un componente instalado lo quita.", de: "Haken Sie an, was installiert werden soll. Wenn Sie den Haken bei einer installierten Komponente entfernen, wird sie entfernt.", fr: "Cochez les composants à installer. Décocher un composant installé le supprimera.", tr: "Yüklemek istediklerini işaretle. Kurulu bir bileşenin işaretini kaldırırsan o bileşen silinir.", tw: "勾選要安裝的元件。取消勾選已安裝的元件將會移除它。", ko: "설치할 구성 요소를 선택하세요. 이미 설치된 항목의 선택을 해제하면 제거됩니다."));
             }
@@ -583,7 +613,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 }
                 let installed = INSTALLED[i].load(Relaxed);
                 let status = if upd {
-                    Some(if on { (t!("Будет обновлён", "Will be updated", ja: "更新されます", pt: "Será atualizado", zh: "将被更新"), ACCENT) } else { (t!("Не меняется", "Left as it is", ja: "変更なし", pt: "Fica como está", zh: "保持不变"), DIM) })
+                    Some(if on { (t!("Будет обновлён", "Will be updated", ja: "更新されます", pt: "Será atualizado", zh: "将被更新", tw: "將會更新"), ACCENT) } else { (t!("Не меняется", "Left as it is", ja: "変更なし", pt: "Fica como está", zh: "保持不变", tw: "保持不變"), DIM) })
                 } else if to_rm.contains(&i) {
                     Some((t!("Будет удалён", "Will be removed", ja: "削除されます", pt: "Será removido", zh: "将被移除", es: "Se quitará", de: "Wird entfernt", fr: "Sera supprimé", tr: "Kaldırılacak", tw: "將會移除"), BAD))
                 } else if to_add.contains(&i) {
@@ -611,10 +641,10 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             button(&ui, back_box(), t!("Назад", "Back", ja: "戻る", pt: "Voltar", zh: "上一步", es: "Atrás", de: "Zurück", fr: "Retour", tr: "Geri", tw: "上一步", ko: "뒤로"), 1, hot(ID_BACK));
             let n_pick = picked().len();
             let (label, kind) = if upd {
-                if n_pick == 0 { (t!("Ничего не выбрано", "Nothing selected", ja: "未選択", pt: "Nada selecionado", zh: "未选择").to_string(), 3) } else { (tf!("Обновить ({n_pick})", "Update ({n_pick})", ja: "更新 ({n_pick})", pt: "Atualizar ({n_pick})", zh: "更新（{n_pick}）"), 0) }
+                if n_pick == 0 { (t!("Ничего не выбрано", "Nothing selected", ja: "未選択", pt: "Nada selecionado", zh: "未选择", tw: "未選取任何項目").to_string(), 3) } else { (tf!("Обновить ({n_pick})", "Update ({n_pick})", ja: "更新 ({n_pick})", pt: "Atualizar ({n_pick})", zh: "更新（{n_pick}）", tw: "更新（{n_pick}）"), 0) }
             } else { match (to_rm.len(), to_add.len()) {
                 (0, 0) if n_inst == 0 => (t!("Ничего не выбрано", "Nothing selected", ja: "未選択", pt: "Nada selecionado", zh: "未选择", es: "No hay nada seleccionado", de: "Nichts ausgewählt", fr: "Aucun composant sélectionné", tr: "Hiçbir şey seçilmedi", tw: "未選取任何項目").to_string(), 3),
-                (0, 0) => (t!("Обновить…", "Update…", ja: "更新…", pt: "Atualizar…", zh: "更新…").to_string(), 0), // not a dead button on an installed set (#932)
+                (0, 0) => (t!("Обновить…", "Update…", ja: "更新…", pt: "Atualizar…", zh: "更新…", tw: "更新…").to_string(), 0), // not a dead button on an installed set (#932)
                 (0, a) => (tf!("Установить ({a})", "Install ({a})", ja: "インストール ({a})", pt: "Instalar ({a})", zh: "安装（{a}）", es: "Instalar ({a})", de: "Installieren ({a})", fr: "Installer ({a})", tr: "Yükle ({a})", tw: "安裝（{a}）"), 0),
                 (r, 0) => (tf!("Удалить ({r})", "Remove ({r})", ja: "削除 ({r})", pt: "Remover ({r})", zh: "移除（{r}）", es: "Quitar ({r})", de: "Entfernen ({r})", fr: "Supprimer ({r})", tr: "Kaldır ({r})", tw: "移除（{r}）"), 2),
                 (r, a) => (tf!("Применить +{a} −{r}", "Apply +{a} −{r}", ja: "適用 +{a} −{r}", pt: "Aplicar +{a} −{r}", zh: "应用 +{a} −{r}", es: "Aplicar +{a} −{r}", de: "Anwenden +{a} −{r}", fr: "Appliquer +{a} −{r}", tr: "Uygula +{a} -{r}", tw: "套用 +{a} −{r}"), 0),
@@ -627,7 +657,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             title(
                 &ui,
                 if all { t!("Удаление WinRust", "Removing WinRust", ja: "WinRust を削除しています", pt: "Removendo a WinRust", zh: "正在移除 WinRust", es: "Quitando WinRust", de: "WinRust wird entfernt", fr: "Désinstallation de WinRust", tr: "WinRust kaldırılıyor", tw: "正在移除 WinRust") } else { t!("Установка WinRust", "Installing WinRust", ja: "WinRust をインストールしています", pt: "Instalando a WinRust", zh: "正在安装 WinRust", es: "Instalando WinRust", de: "WinRust wird installiert", fr: "Installation de WinRust", tr: "WinRust yükleniyor", tw: "正在安裝 WinRust") },
-                t!("Не закрывайте окно до конца. Экран может мигнуть, пока меняются части Windows.", "Keep the window open until it finishes. The screen may flicker while Windows parts are swapped.", ja: "完了するまでウィンドウを閉じないでください。Windows の部品を入れ替える間、画面がちらつくことがあります。", pt: "Mantenha a janela aberta até terminar. A tela pode piscar enquanto partes do Windows são trocadas.", zh: "完成之前请不要关闭窗口。替换 Windows 部件时屏幕可能会闪烁。", es: "Deja la ventana abierta hasta que termine. La pantalla puede parpadear mientras se cambian partes de Windows.", de: "Lassen Sie das Fenster geöffnet, bis der Vorgang abgeschlossen ist. Der Bildschirm kann flackern, während Windows-Teile ausgetauscht werden.", fr: "Gardez cette fenêtre ouverte jusqu’à la fin. L’écran peut clignoter pendant le remplacement des composants Windows.", tr: "İşlem bitene kadar pencereyi açık tut. Windows bileşenleri değişirken ekran titreyebilir.", tw: "完成前請勿關閉此視窗。替換 Windows 元件時，螢幕可能會閃爍。"),
+                t!("Не закрывайте окно до конца. Экран может мигнуть, пока меняются части Windows.", "Keep the window open until it finishes. The screen may flicker while Windows parts are swapped.", ja: "完了するまでウィンドウを閉じないでください。Windows の部品を入れ替える間、画面がちらつくことがあります。", pt: "Mantenha a janela aberta até terminar. A tela pode piscar enquanto partes do Windows são trocadas.", zh: "完成之前请不要关闭窗口。替换 Windows 部件时屏幕可能会闪烁。", es: "Deja la ventana abierta hasta que termine. La pantalla puede parpadear mientras se cambian partes de Windows.", de: "Lassen Sie das Fenster geöffnet, bis der Vorgang abgeschlossen ist. Der Bildschirm kann flackern, während Windows-Teile ausgetauscht werden.", fr: "Gardez cette fenêtre ouverte jusqu’à la fin. L’écran peut clignoter pendant le remplacement des composants Windows.", tr: "İşlem bitene kadar pencereyi açık tut. Windows bileşenleri değişirken ekran titreyebilir.", tw: "完成前請勿關閉此視窗。取代 Windows 元件時，螢幕可能會閃爍。"),
             );
             let steps = STEPS.lock().unwrap().clone();
             let job = JOB.load(Relaxed);
@@ -708,6 +738,9 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 ui.text(word, [X0 + 260.0, y, X1, y + 26.0], 13.0, 600, c, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
             }
             ui.text(&msg, [X0, NOTE_Y, X1, FOOT_Y - 8.0], 12.0, 400, if ok { DIM } else { BAD }, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
+            if show_default_link() {
+                ui.text(t!("Сделать Блокнот WinRust программой по умолчанию…", "Make WinRust Notepad the default app…", ja: "WinRust メモ帳を既定のアプリにする…", pt: "Definir o Bloco de Notas WinRust como padrão…", zh: "将 WinRust 记事本设为默认应用…", es: "Hacer de WinRust Bloc de notas la app predeterminada…", de: "WinRust Editor als Standard-App festlegen…", fr: "Faire de WinRust Bloc-notes l’app par défaut…", tr: "WinRust Not Defteri'ni varsayılan uygulama yap…", tw: "將 WinRust 記事本設為預設應用程式…"), default_apps_box(), 13.0, 600, if hot(ID_DEFAULT_APPS) { TEXT } else { ACCENT }, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+            }
             button(&ui, back_box(), t!("К параметрам", "Options", ja: "オプション", pt: "Opções", zh: "选项", es: "Opciones", de: "Zu den Optionen", tr: "Seçenekler", tw: "選項"), 1, hot(ID_BACK));
             button(&ui, primary_box(), t!("Закрыть", "Close", ja: "閉じる", pt: "Fechar", zh: "关闭", es: "Cerrar", de: "Schließen", fr: "Fermer", tr: "Kapat", tw: "關閉"), 0, hot(ID_MAIN));
         }
@@ -834,6 +867,9 @@ pub(crate) unsafe fn hit(hwnd: HWND, lp: isize) -> Option<usize> {
             (inside(primary_box()) && !off).then_some(ID_MAIN)
         }
         3 => {
+            if show_default_link() && inside(default_apps_box()) {
+                return Some(ID_DEFAULT_APPS);
+            }
             if inside(back_box()) {
                 return Some(ID_BACK);
             }
@@ -850,6 +886,7 @@ pub(crate) fn start(hwnd: HWND, which: usize, job: impl FnOnce() -> Result<Strin
     BUSY.store(true, Relaxed);
     REMOVING_ALL.set(which == PLUGINS.len());
     RESULTS.lock().unwrap().clear();
+    SHOW_DEFAULT.set(None);
     MSG.lock().unwrap().0.clear();
     HOVER.set(None);
     PAGE.set(2);
@@ -978,7 +1015,7 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             repaint();
         }
         (_, ID_UPDATE) => {
-            let _ = Command::new("explorer.exe").arg(format!("{}/latest", update::BASE)).spawn();
+            let _ = Command::new(winrust_common::sys_exe("explorer.exe")).arg(format!("{}/latest", update::BASE)).spawn();
         }
         (_, ID_SHORTCUTS) => {
             let _ = winrust_common::shortcuts::open_tool(None);
@@ -1039,9 +1076,9 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
         }
         (1, ID_MAIN) if UPD_ONLY.get() => {
             ask(hwnd, Dialog {
-                title: t!("Обновить выбранные?", "Update the selected?", ja: "選択したものを更新しますか?", pt: "Atualizar os selecionados?", zh: "更新所选项目？").into(),
-                text: tf!("Будут обновлены из этой версии установщика: {}. Остальные компоненты не трогаются, настройки сохраняются.", "Updated from this installer: {}. The other components are left alone, settings are kept.", ja: "このインストーラーから更新: {}。他のコンポーネントは変更されず、設定は保持されます。", pt: "Atualizados a partir deste instalador: {}. Os outros componentes ficam como estão, as configurações são mantidas.", zh: "将用此安装程序更新：{}。其他组件保持不变，设置会保留。", names(&picked())),
-                ok: t!("Обновить", "Update", ja: "更新", pt: "Atualizar", zh: "更新").into(),
+                title: t!("Обновить выбранные?", "Update the selected?", ja: "選択したものを更新しますか?", pt: "Atualizar os selecionados?", zh: "更新所选项目？", tw: "要更新所選項目嗎？").into(),
+                text: tf!("Будут обновлены из этой версии установщика: {}. Остальные компоненты не трогаются, настройки сохраняются.", "Updated from this installer: {}. The other components are left alone, settings are kept.", ja: "このインストーラーから更新: {}。他のコンポーネントは変更されず、設定は保持されます。", pt: "Atualizados a partir deste instalador: {}. Os outros componentes ficam como estão, as configurações são mantidas.", zh: "将用此安装程序更新：{}。其他组件保持不变，设置会保留。", tw: "將由此安裝程式更新：{}。其他元件保持不變，設定將會保留。", names(&picked())),
+                ok: t!("Обновить", "Update", ja: "更新", pt: "Atualizar", zh: "更新", tw: "更新").into(),
                 danger: false,
                 act: Act::UpdatePicked,
             })
@@ -1069,7 +1106,9 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
                 text.push_str(&tf!("Будет удалено: {} (вернутся стандартные части Windows).", "To be removed: {} (the stock Windows parts come back).", ja: "削除されるもの: {} (Windows 標準の部品が元に戻ります)。", pt: "Serão removidos: {} (as partes originais do Windows voltam).", zh: "将移除：{}（系统自带的 Windows 部件会恢复）。", es: "Se quitará: {} (vuelven las partes originales de Windows).", de: "Wird entfernt: {} (die Standardteile von Windows kommen zurück).", fr: "À supprimer : {} (les composants Windows d’origine seront restaurés).", tr: "Kaldırılacak: {} (Windows'un kendi bileşenleri geri gelir).", tw: "將移除：{}（Windows 原廠元件將會還原）。", names(&rm)));
             }
             // what the big ones change gets its own warning
-            for &i in add.iter().filter(|&&i| PLUGINS[i].name == RUST_EXPLORER || !PLUGINS[i].bulk) {
+            let mut big: Vec<usize> = add.iter().copied().filter(|&i| PLUGINS[i].name == RUST_EXPLORER || !PLUGINS[i].bulk).collect();
+            big.sort_by_key(|&i| PLUGINS[i].name != "purge"); // the one that cannot be undone is read first
+            for i in big {
                 text.push_str(&format!("\n\n{}: {}", PLUGINS[i].title.get(), PLUGINS[i].warn.get()));
             }
             if !add.is_empty() {
@@ -1086,6 +1125,12 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
                 (t!("Применить изменения?", "Apply the changes?", ja: "変更を適用しますか?", pt: "Aplicar as alterações?", zh: "应用更改？", es: "¿Aplicar los cambios?", de: "Änderungen anwenden?", fr: "Appliquer les modifications ?", tr: "Değişiklikler uygulansın mı?", tw: "要套用變更嗎？"), t!("Применить", "Apply", ja: "適用", pt: "Aplicar", zh: "应用", es: "Aplicar", de: "Anwenden", fr: "Appliquer", tr: "Uygula", tw: "套用"), false)
             };
             ask(hwnd, Dialog { title: title.into(), text, ok: ok.into(), danger, act: Act::InstallAll });
+        }
+        (3, ID_DEFAULT_APPS) => {
+            // the installer runs elevated: explorer.exe opens Settings as the desktop user; one click there sets the default
+            // RegisteredApplications keeps the English name in every UI language
+            let uri = winrust_common::settings::default_apps_uri("WinRust Notepad");
+            let _ = Command::new(winrust_common::sys_exe("explorer.exe")).arg(uri).spawn();
         }
         (3, ID_BACK) => {
             reset_selection();

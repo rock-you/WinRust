@@ -53,10 +53,11 @@ pub(super) fn choices(id: u8) -> (Vec<String>, Option<usize>) {
         ], SIDES.iter().position(|&s| s == st::side())),
         1 => (vec![off(), t!("Под окном", "Under windows", ja: "重なる時", pt: "Sob janelas", zh: "被遮挡时", es: "Bajo ventanas", de: "Bei Fenstern", fr: "Sous fenêtre", tr: "Pencerede", tw: "被遮擋時", ko: "창에 가릴 때").into(), always()], AUTOHIDES.iter().position(|&h| h == st::autohide_mode())),
         2 => (vec![
+            t!("Очень маленькая", "Very small", ja: "極小", pt: "Muito pequena", zh: "极小", es: "Muy pequeña", de: "Sehr klein", fr: "Très petit", tr: "Çok küçük", tw: "極小", ko: "아주 작게").into(),
             t!("Маленькая", "Small", ja: "小", pt: "Pequena", zh: "小", es: "Pequeña", de: "Klein", fr: "Petit", tr: "Küçük", tw: "小", ko: "작게").into(),
             t!("Обычная", "Normal", ja: "通常", pt: "Normal", zh: "正常", tw: "標準", ko: "보통").into(),
             t!("Большая", "Large", ja: "大", pt: "Grande", zh: "大", es: "Grande", de: "Groß", fr: "Grand", tr: "Büyük", tw: "大", ko: "크게").into(),
-        ], Some(st::bar_size() as usize)),
+        ], st::BAR_SIZES.iter().position(|&v| v == st::bar_size())),
         3 => (pct(&ICON_SIZES), ICON_SIZES.iter().position(|&v| v == st::icon_size())),
         4 => (pct(&OPACITIES), OPACITIES.iter().position(|&v| v == st::bar_opacity())),
         5 => (vec![t!("По центру", "Centered", ja: "中央", pt: "No centro", zh: "居中", es: "Al centro", de: "Zentriert", fr: "Au centre", tr: "Ortada", tw: "置中", ko: "가운데").into(), t!("Слева", "Left", ja: "左", pt: "Esquerda", zh: "左侧", es: "Izquierda", de: "Links", fr: "Gauche", tr: "Sol", tw: "左側", ko: "왼쪽").into()], Some(st::align_left() as usize)),
@@ -73,7 +74,7 @@ pub(super) fn choose(id: u8, i: usize) {
     let res = match id {
         0 => SIDES.get(i).copied().map_or(Ok(()), st::try_set_side),
         1 => AUTOHIDES.get(i).copied().map_or(Ok(()), st::try_set_autohide_mode),
-        2 => st::try_set_bar_size(i as u8),
+        2 => st::BAR_SIZES.get(i).copied().map_or(Ok(()), st::try_set_bar_size),
         3 => ICON_SIZES.get(i).copied().map_or(Ok(()), st::try_set_icon_size),
         4 => OPACITIES.get(i).copied().map_or(Ok(()), st::try_set_bar_opacity),
         5 => st::try_set_align_left(i == 1),
@@ -150,7 +151,7 @@ fn color_name(i: usize) -> &'static str {
 pub(super) unsafe fn card(dc: HDC, r: RECT, i: usize, font: isize, t: &Theme, dpi: i32) {
     let Some(&s) = ALL.get(i) else { return };
     let p = |v: i32| (v as f64 * (dpi as f64 / 96.0)) as i32;
-    let pal = &PALS[i];
+    let pal = if s == st::Style::Mac && st::mac_light() { &st::MAC_LIGHT } else { &PALS[i] };
     let corner = |v: i32| if s.square() { 0 } else { p(v) * 2 };
     let inset = |r: RECT, d: i32| RECT { left: r.left + d, top: r.top + d, right: r.right - d, bottom: r.bottom - d };
     let view = RECT { left: r.left + p(8), top: r.top + p(8), right: r.right - p(8), bottom: r.top + p(76) };

@@ -29,37 +29,6 @@ mod group_tests {
 }
 
 #[cfg(test)]
-mod state_read_tests {
-    use super::*;
-
-    #[test]
-    fn only_replies_for_this_opening_and_revision_are_accepted() {
-        let ready = |generation, revision| {
-            let (tx, rx) = mpsc::channel();
-            tx.send(42).unwrap();
-            ReadSlot { job: Some(ReadJob { generation, revision, rx }), revision: 3, ..ReadSlot::new() }
-        };
-        assert_eq!(ready(6, 3).take(7), None);
-        assert_eq!(ready(7, 2).take(7), None);
-        assert_eq!(ready(7, 3).take(7), Some(42));
-    }
-
-    #[test]
-    fn a_refresh_can_wait_behind_an_in_flight_read() {
-        let (tx, rx) = mpsc::channel();
-        let mut slot = ReadSlot { job: Some(ReadJob { generation: 1, revision: 0, rx }), ..ReadSlot::new() };
-        slot.requested = true;
-        assert_eq!(slot.take(2), None); // the previous opening is still reading
-        assert!(!slot.start(2, || 9));
-        assert!(slot.requested);
-        tx.send(1).unwrap();
-        assert_eq!(slot.take(2), None); // old reply is discarded and frees the worker slot
-        assert!(slot.start(2, || 9));
-        assert!(!slot.requested);
-    }
-}
-
-#[cfg(test)]
 mod tests {
     #[test]
     fn search_exe_suffix_handles_unicode_paths() {

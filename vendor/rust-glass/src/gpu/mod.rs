@@ -14,10 +14,11 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::context::ImageUpload;
 use crate::paint::{Cmd, DrawData, GShapeInst, GlassInst, ImageId, MaskInst, ShapeInst};
 use crate::text::{ATLAS_SIZE, SPRITE_ATLAS_SIZE, TextEngine};
 
@@ -45,6 +46,8 @@ pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// Set when the device is gone (driver update or reset, adapter removed).
+    pub(crate) lost: Arc<AtomicBool>,
 }
 
 impl Gpu {
@@ -85,10 +88,13 @@ impl Gpu {
         device.on_uncaptured_error(Arc::new(|err: wgpu::Error| {
             log::error!("wgpu uncaptured error: {err}");
         }));
-        device.set_device_lost_callback(|reason, msg| {
+        let lost = Arc::new(AtomicBool::new(false));
+        let flag = lost.clone();
+        device.set_device_lost_callback(move |reason, msg| {
             log::error!("wgpu device lost ({reason:?}): {msg}");
+            flag.store(true, Ordering::Relaxed);
         });
-        Ok(Self { instance, adapter, device, queue })
+        Ok(Self { instance, adapter, device, queue, lost })
     }
 
     pub fn describe(&self) -> String {
@@ -1190,6 +1196,20 @@ impl Renderer {
         self.next_image += 1;
         self.images.insert(id, (t, group));
         ImageId(id)
+    }
+
+    /// The id the next image will get.
+    pub(crate) fn next_image(&self) -> u32 {
+        self.next_image
+    }
+
+    /// Puts `kept` back under their old ids, after the device was recreated.
+    pub(crate) fn restore_images(&mut self, kept: &[ImageUpload], next: u32) {
+        for u in kept {
+            self.next_image = u.id.0;
+            self.add_image(u.w, u.h, &u.rgba);
+        }
+        self.next_image = next;
     }
 
     pub fn remove_image(&mut self, id: ImageId) {

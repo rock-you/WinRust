@@ -534,7 +534,7 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
                         } else if others.last() != Some(&i) {
                             fill(dc, RECT { left: rc.left + sc(48), top: rc.bottom - 1, right: rc.right - sc(14), bottom: rc.bottom }, mix(card, pal().text, 0.08), 0);
                         }
-                        let open = hot(Act::Net(i)) || (n.connected && hot(Act::NetOff));
+                        let open = hot(Act::Net(i)) || (n.connected && hot(Act::NetOff(i)));
                         g(Act::Net(i), RECT { left: rc.left + sc(4), top: rc.top + sc(4), right: rc.right - sc(4), bottom: rc.bottom - sc(4) }, card, mix(card, pal().text, 0.045), sc(10));
                         // signal arcs; while joining they sweep up one after another
                         let lit = if busy { BUSY.set(true); (now / 230 % 4) as i32 } else { arcs_lit(n.q) };
@@ -582,10 +582,10 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
                         }
                         if n.connected {
                             if open {
-                                if let Some(&(ob, _)) = rs.iter().find(|(_, a)| *a == Act::NetOff) {
-                                    g(Act::NetOff, ob, card, mix(card, BAD, 0.14), ob.bottom - ob.top);
+                                if let Some(&(ob, Act::NetOff(k))) = rs.iter().find(|(_, a)| matches!(a, Act::NetOff(_))) {
+                                    g(Act::NetOff(k), ob, card, mix(card, BAD, 0.14), ob.bottom - ob.top);
                                     SelectObject(dc, f_semi);
-                                    text(dc, t!("Отключиться", "Disconnect", ja: "切断", pt: "Desconectar", zh: "断开连接", es: "Desconectar", de: "Trennen", fr: "Déconnecter", tr: "Bağlantıyı kes", tw: "中斷連線"), ob, if hot(Act::NetOff) { BAD } else { pal().dim }, DT_CENTER);
+                                    text(dc, t!("Отключиться", "Disconnect", ja: "切断", pt: "Desconectar", zh: "断开连接", es: "Desconectar", de: "Trennen", fr: "Déconnecter", tr: "Bağlantıyı kes", tw: "中斷連線"), ob, if hot(Act::NetOff(k)) { BAD } else { pal().dim }, DT_CENTER);
                                 }
                             } else {
                                 SelectObject(dc, f_glyph);

@@ -551,11 +551,19 @@
     }
 
     if (v === "C") {
-      if (id === "explorer") return wrapC(u, `<polygon points="10,13 26,13 31,18.5 54,18.5 57.5,22 57.5,49 52.5,54 11.5,54 6.5,49 6.5,16.5" fill="{{accLo}}"/>
-        <polygon points="12.5,21 51.5,21 51.5,31 12.5,31" fill="{{paper}}" stroke="{{rim}}" stroke-width="0.9"/>
-        <polygon points="6.5,27 25.5,27 29.5,23 57.5,23 57.5,49 52.5,54 11.5,54 6.5,49" fill="url(#c1_${u})"/>
-        <polygon points="6.5,47 57.5,47 52.5,54 11.5,54" fill="{{accLo}}" opacity="0.42"/>
-        <rect x="13" y="34" width="15" height="2.8" fill="{{onAcc}}" opacity="0.8"/>`);
+      if (id === "explorer") return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <defs>
+          <linearGradient id="ce1_${u}" x1="32" y1="8" x2="32" y2="27.5" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#E2930E"/><stop offset="100%" stop-color="#C67206"/></linearGradient>
+          <linearGradient id="ce2_${u}" x1="15" y1="14.5" x2="49" y2="56" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#FFE15C"/><stop offset="55%" stop-color="#FFC62A"/><stop offset="100%" stop-color="#F5A80A"/></linearGradient>
+          <linearGradient id="ce3_${u}" x1="32" y1="14.5" x2="32" y2="20.5" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#FFF4B0" stop-opacity="0.7"/><stop offset="100%" stop-color="#FFE15C" stop-opacity="0"/></linearGradient>
+          <linearGradient id="ce4_${u}" x1="32" y1="38.5" x2="32" y2="56" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#DC5E22"/><stop offset="100%" stop-color="#B64210"/></linearGradient>
+          <clipPath id="cec_${u}"><path d="M4 22.5Q4 19 7.5 19H19Q22 19 24.32 17.1L25.18 16.4Q27.5 14.5 30.5 14.5H56.5Q60 14.5 60 18V52Q60 56 56 56H8Q4 56 4 52Z"/></clipPath>
+        </defs>
+        <path d="M4 12Q4 8 8 8H20.5Q23.5 8 25.62 10.12L26.38 10.88Q28.5 13 31.5 13H56Q60 13 60 17V52Q60 56 56 56H8Q4 56 4 52Z" fill="url(#ce1_${u})"/>
+        <path d="M4 22.5Q4 19 7.5 19H19Q22 19 24.32 17.1L25.18 16.4Q27.5 14.5 30.5 14.5H56.5Q60 14.5 60 18V52Q60 56 56 56H8Q4 56 4 52Z" fill="url(#ce2_${u})"/>
+        <path d="M4 22.5Q4 19 7.5 19H19Q22 19 24.32 17.1L25.18 16.4Q27.5 14.5 30.5 14.5H56.5Q60 14.5 60 18V52Q60 56 56 56H8Q4 56 4 52Z" fill="none" stroke="url(#ce3_${u})" stroke-width="0.5" clip-path="url(#cec_${u})"/>
+        <path d="M16.12 56Q15.25 56 15.19 55.13L15.12 53.98Q15.04 52.86 16.15 52.7L18.8 52.31Q19.84 52.16 20.25 51.2L20.34 50.98Q20.74 50.02 20.14 49.15L18.59 46.91Q17.96 45.98 18.75 45.19L21.19 42.75Q21.98 41.96 22.91 42.59L25.11 44.12Q26.02 44.74 27.03 44.32L27.25 44.23Q28.27 43.81 28.47 42.73L28.95 40.09Q29.15 38.99 30.28 38.99H33.72Q34.85 38.99 35.05 40.09L35.53 42.73Q35.73 43.81 36.74 44.23L36.97 44.32Q37.98 44.74 38.89 44.12L41.09 42.59Q42.02 41.96 42.81 42.75L45.25 45.19Q46.04 45.98 45.41 46.91L43.85 49.15Q43.26 50.02 43.66 50.98L43.76 51.2Q44.16 52.16 45.2 52.31L47.85 52.7Q48.96 52.86 48.88 53.98L48.81 55.13Q48.75 56 47.88 56Z" fill="url(#ce4_${u})"/>
+        <rect x="24.5" y="50" width="15" height="2.125" rx="1.06" fill="#7A2907"/></svg>`;
       if (id === "settings") return wrapC(u, `<path d="${G_C}" fill="url(#c1_${u})" stroke="{{accLo}}" stroke-width="1"/>
         <polygon points="32,16 45.8,24 45.8,40 32,48 18.2,40 18.2,24" fill="{{paper}}" stroke="{{rim}}" stroke-width="1.1"/>
         <polygon points="32,22 40.7,27 40.7,37 32,42 23.3,37 23.3,27" fill="url(#c1_${u})"/>

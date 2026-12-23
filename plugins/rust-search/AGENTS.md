@@ -21,7 +21,7 @@ The client side of the pipe is in `common/src/search.rs`; topbar uses it too.
 | `common.rs` | NTFS drive list and helpers shared by both programs |
 | `quick.rs` | instant rows above file results: calculator, Windows tools and settings by name |
 | `recent.rs` | search history |
-| `run.rs` | Run mode (Win+R through topbar) and its history |
+| `run.rs` | Run mode (Win+R through topbar) and its history; a missing command may stand in an installed app's display name |
 | `regsweep.rs` | registry traces of a deleted file: scan, back up to a `.reg`, then delete |
 | `mods_rt.rs` | the runtime: `every` / `at` timers, `on` events, text expansion |
 | `script.rs`, `script_host.rs` | the Rhai mod language and its sandbox; the Win32 side of what a mod may do |
@@ -32,3 +32,4 @@ The client side of the pipe is in `common/src/search.rs`; topbar uses it too.
 
 `.rhai` mods run in a sandbox (`script.rs` decides what they may do); `.txt` mods (`common/src/mods.rs`) can run any command.
 `mods/index.txt` must list every mod. Files in `mods/` are signed by the owner only after review: do not edit `verified.*` or run `scripts\sign-mods.ps1`.
+`rs-launcher --check mods/<mod>.rhai` loads a mod in a do-nothing sandbox and prints what it registers (exit code 0 = fine).

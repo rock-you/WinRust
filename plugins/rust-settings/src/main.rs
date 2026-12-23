@@ -1,9 +1,11 @@
 #![windows_subsystem = "windows"]
 // rust-settings [page]   A small Settings window that does not need Explorer or the Store Settings app.
 // Pages: Display (resolution, refresh rate, scale, orientation, HDR, night light, arrangement of several displays by dragging), Sound (output/input
-// device, volume, mute, volume per app), Power & storage (battery, power plan, drives, disk cleanup), Network (adapters, Wi-Fi on every adapter:
+// device, volume, mute, volume per app), Power & storage (battery, power plan, drives with the disk model and SSD/HDD, disk cleanup), Network (adapters, Wi-Fi on every adapter:
 // radio, connect with a password or 802.1X user name/password, hidden networks, disconnect/forget on right click; mobile hotspot; VPN; proxy), Bluetooth (radio,
-// airplane mode, paired and nearby devices), Apps (installed programs, uninstall), Windows Update (check, install), Personalization, Right-click menu, About.
+// airplane mode, paired and nearby devices), Apps (installed programs, uninstall), Default apps (WinRust Notepad, WinRust
+// Player, Photo Viewer and the wintools redirects: which file types and programs already open with them, links to Windows'
+// Default apps page), Windows Update (check, install), Personalization, Right-click menu, Security, Shortcuts, About.
 // Without `page` (or with a bare ms-settings:, Win+I) it opens the home grid of pages. `page` is a name or an ms-settings: address;
 // anything unknown opens the first page. Esc goes back to the grid and closes from it, Up/Down change the page.
 // A new resolution or refresh rate is temporary until confirmed: Enter keeps it, Esc or 15 s without a key goes back.
@@ -23,6 +25,8 @@ mod home;
 mod audio;
 mod backup;
 mod bt;
+mod default_apps;
+mod disk;
 mod display;
 mod ext;
 mod hotspot;
@@ -91,6 +95,8 @@ enum Row {
     /// A visible Wi-Fi network and its status text: a click connects (asking for a password when it has no profile),
     /// a right click disconnects or forgets a saved one.
     Wifi(wifi::Net, String),
+    /// A non-clickable status row of the Default apps page: label, status text, colour (green check: done).
+    State(String, String, Tone),
     /// A right-click menu extension: its switch blocks or unblocks the CLSID.
     Menu(menu::Entry),
     /// An optional Windows update (id, title, picked): its switch picks it for "Install selected".
@@ -101,6 +107,14 @@ enum Row {
     Swatches(u8),
     /// One of the four slots of the wallpaper's picture, drawn like `Arrange`.
     Preview(u8),
+}
+
+/// How a `Row::State` shows its value: good (green with a check), needs setup (accent), or not installed / inactive (dim).
+#[derive(Clone, Copy)]
+enum Tone {
+    Good,
+    Todo,
+    Off,
 }
 
 // upstream's bar/look/live/security switches, which the pages this fork's `pages()` lists do not build yet
@@ -186,13 +200,18 @@ enum Cmd {
     CopySpecs(String),
     ProductivityCenter,
     OpenShortcuts(Option<&'static str>),
-    /// A video from the Workshop: a click plays it.
+    /// A live wallpaper (a video of the user's own, or one of Wallpaper Engine's): a click plays it.
     Video(live::Video),
     LiveOff,
+    /// Wallpaper Engine's own window.
+    Engine,
     /// Asks for a video of the user's own and plays it.
     AddVideo,
     ResetColors,
-    DefaultApps,
+    UiFont,
+    ResetUiFont,
+    /// Opens Windows Settings > Default apps on the page of this registered app; `true`: it is already the default.
+    DefaultApps(String, bool),
     /// Defender's command line tool with these arguments.
     Defender(&'static [&'static str]),
     /// Opens a Windows Security (`windowsdefender://`) page directly.
@@ -302,11 +321,15 @@ fn gb(bytes: u64) -> String {
 }
 
 /// Words that select each page, in the order of `pages()`.
-const PAGE_KEYS: [&[&str]; 10] = [&["display"], &["sound"], &["power", "battery", "storage"], &["network", "wifi", "ethernet"], &["bluetooth", "airplane"], &["apps"], &["update"], &["personal", "color", "theme"], &["contextmenu", "rightclick"], &["about"]];
+const PAGE_KEYS: [&[&str]; 11] = [&["display"], &["sound"], &["power", "battery", "storage"], &["network", "wifi", "ethernet"], &["bluetooth", "airplane"], &["apps"], &["defaultapps", "default"], &["update"], &["personal", "color", "theme"], &["contextmenu", "rightclick"], &["about"]];
 
 /// The page a name or an ms-settings: address points at; the first page when nothing matches.
 fn page_for(arg: &str) -> usize {
     let a = arg.to_ascii_lowercase();
+    // "ms-settings:defaultapps" also contains another page's word "apps"
+    if a.contains("defaultapps") {
+        return DEFAULT_APPS_PAGE;
+    }
     PAGE_KEYS.iter().position(|ks| ks.iter().any(|k| a.contains(k))).unwrap_or(0)
 }
 
@@ -564,11 +587,12 @@ fn sleep_text() -> String {
 const NET_PAGE: usize = 3;
 const BT_PAGE: usize = 4;
 const APPS_PAGE: usize = 5;
-const WU_PAGE: usize = 6;
-const MENU_PAGE: usize = 8;
+const DEFAULT_APPS_PAGE: usize = 6;
+const WU_PAGE: usize = 7;
+const MENU_PAGE: usize = 9;
 #[allow(dead_code)] // the security page of the refactor, which this fork's `pages()` does not list yet
-const SECURITY_PAGE: usize = 9;
-const SHORTCUTS_PAGE: usize = 10;
+const SECURITY_PAGE: usize = 11;
+const SHORTCUTS_PAGE: usize = 12;
 
 thread_local! { static EXPANDED: RefCell<Option<String>> = const { RefCell::new(None) } } // the adapter whose details show
 thread_local! { static RADIO: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) } }
@@ -847,6 +871,7 @@ fn dynamic(page: usize, apps: &mut Option<Vec<ext::App>>) -> Option<Vec<Row>> {
             Some(APP.with_borrow(|a| apps_rows(list, &a.app_query, BY_DATE.load(std::sync::atomic::Ordering::Relaxed))))
         }
         WU_PAGE => Some(wu_rows()),
+        DEFAULT_APPS_PAGE => Some(default_apps::rows()),
         MENU_PAGE => Some(menu_rows()),
         _ => None,
     }
@@ -866,6 +891,7 @@ fn pages() -> Vec<Page> {
         Page { title: t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络", es: "Red", de: "Netzwerk", fr: "Réseau", tr: "Ağ", tw: "網路", ko: "네트워크").into(), rows: network_rows() },
         Page { title: "Bluetooth".into(), rows: bt_rows() },
         Page { title: t!("Приложения", "Apps", ja: "アプリ", pt: "Apps", zh: "应用", es: "Aplicaciones", fr: "Applications", tr: "Uygulamalar", tw: "應用程式", ko: "앱").into(), rows: vec![] }, // read when the page opens
+        Page { title: t!("Приложения по умолчанию", "Default apps", ja: "既定のアプリ", pt: "Aplicativos padrão", zh: "默认应用", es: "Aplicaciones predeterminadas", de: "Standard-Apps", fr: "Applications par défaut", tr: "Varsayılan uygulamalar", tw: "預設應用程式", ko: "기본 앱").into(), rows: vec![] }, // read live
         Page { title: t!("Центр обновления", "Windows Update", ja: "Windows Update", pt: "Windows Update", zh: "Windows 更新", ko: "Windows 업데이트").into(), rows: wu_rows() },
         Page {
             title: t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化", es: "Personalización", de: "Personalisierung", fr: "Personnalisation", tr: "Kişiselleştirme", tw: "個人化", ko: "개인 설정").into(),
@@ -1002,13 +1028,14 @@ fn theme() -> Theme {
 use winrust_common::style::rgb;
 
 /// Icon and tile colour of each page, in the order of `pages()` (the coloured squares of macOS' System Settings).
-const ICONS: [(&str, u32); 12] = [
+const ICONS: [(&str, u32); 13] = [
     ("\u{E7F4}", rgb(10, 132, 255)),
     ("\u{E767}", rgb(255, 55, 95)),
     ("\u{E7E8}", rgb(48, 209, 88)),
     ("\u{E774}", rgb(50, 173, 230)),
     ("\u{E702}", rgb(0, 122, 255)),
     ("\u{E71D}", rgb(255, 159, 10)),
+    ("\u{E8FB}", rgb(88, 86, 214)),
     ("\u{E895}", rgb(52, 199, 89)),
     ("\u{E771}", rgb(191, 90, 242)),
     ("\u{E8FD}", rgb(255, 159, 10)),
@@ -1286,6 +1313,19 @@ unsafe fn paint(hwnd: HWND) {
                         text(mem, body, label, RECT { right: inner.left + lw, ..inner }, t.fg, DT_LEFT);
                         text(mem, body, value, RECT { left: inner.left + lw + p(16), ..inner }, t.dim, DT_RIGHT);
                     }
+                    Row::State(label, value, tone) => {
+                        let (ink, check) = match tone {
+                            Tone::Good => (winrust_common::style::GOOD, true),
+                            Tone::Todo => (t.accent, false),
+                            Tone::Off => (t.dim, false),
+                        };
+                        let lw = text_width(mem, body, label).min((inner.right - inner.left) / 2);
+                        text(mem, body, label, RECT { right: inner.left + lw, ..inner }, t.fg, DT_LEFT);
+                        text(mem, body, value, RECT { left: inner.left + lw + p(16), right: inner.right - if check { p(22) } else { 0 }, ..inner }, ink, DT_RIGHT);
+                        if check {
+                            text(mem, icon_s, "\u{E73E}", inner, ink, DT_RIGHT);
+                        }
+                    }
                     Row::Cycle(label, value, op) => {
                         text(mem, body, label, inner, if matches!(op, Op::Hidden) { t.accent } else { t.fg }, DT_LEFT);
                         let chev = !matches!(op, Op::Nop | Op::Hidden) && (listed(*op) || !matches!(op, Op::Topology));
@@ -1520,16 +1560,6 @@ enum Act {
     SecCard(usize),
 }
 
-/// The row under client y (device px), None above the rows or past the last one.
-fn row_at_scrolled(a: &App, y: i32) -> Option<usize> {
-    let p = |v: i32| (v as f64 * (a.dpi as f64 / 96.0)) as i32;
-    if y < p(ROWS_TOP - 8) {
-        return None;
-    }
-    let rows = &a.pages.get(a.page)?.rows;
-    row_at(y + p(a.scroll), p(ROWS_TOP), p(ROW_H), rows.len())
-}
-
 fn click(x: i32, y: i32, cw: i32) -> Option<Act> {
     APP.with_borrow(|a| {
         let p = |v: i32| (v as f64 * (a.dpi as f64 / 96.0)) as i32;
@@ -1537,8 +1567,8 @@ fn click(x: i32, y: i32, cw: i32) -> Option<Act> {
             return row_at(y, p(NAV_TOP), p(NAV_H), a.pages.len()).map(Act::Page);
         }
         let rows = &a.pages.get(a.page)?.rows;
-        match rows.get(row_at_scrolled(a, y)?)? {
-            Row::Cycle(_, _, op) if listed(*op) => Some(Act::Pick(*op, row_at_scrolled(a, y)?)),
+        match rows.get(row_at_scrolled(a, cw, x, y)?)? {
+            Row::Cycle(_, _, op) if listed(*op) => Some(Act::Pick(*op, row_at_scrolled(a, cw, x, y)?)),
             Row::Cycle(_, _, op) => Some(Act::Do(*op)),
             Row::Slider(_, src) => {
                 let (l, r) = track(cw, a.dpi);
@@ -1558,7 +1588,7 @@ fn click(x: i32, y: i32, cw: i32) -> Option<Act> {
             Row::Optional(id, ..) => Some(Act::Cmd(Cmd::PickUpdate(id.clone()))),
             Row::Adapter(ad, _) => Some(Act::Adapter(ad.name.clone())),
             Row::Switch(_, _, op) => Some(Act::Do(*op)),
-            Row::Info(..) | Row::Header(_) => None,
+            Row::Info(..) | Row::Header(_) | Row::State(..) => None,
         }
     })
 }
@@ -1832,11 +1862,28 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         look::reset_colors();
                         InvalidateRect(hwnd, null(), 0);
                     }
-                    Cmd::DefaultApps => {
-                        use windows_sys::Win32::UI::Shell::ShellExecuteW;
-                        let (op, page) = (wide("open"), wide("ms-settings:defaultapps"));
-                        ShellExecuteW(null_mut(), op.as_ptr(), page.as_ptr(), null(), null(), SW_SHOWNORMAL);
+                    Cmd::Engine => live::open_engine(),
+                    Cmd::UiFont => {
+                        if let Some(name) = pick_ui_font(hwnd, winrust_common::style::ui_face()) {
+                            match winrust_common::style::set_custom_ui_font(&name) {
+                                Ok(()) => {
+                                    sync_ui_font_row(hwnd);
+                                    say(tf!("Шрифт изменён: {}", "UI font changed: {}", tw: "介面字型已變更：{}", name));
+                                }
+                                Err(e) => say(e),
+                            }
+                        }
                     }
+                    Cmd::ResetUiFont => {
+                        match winrust_common::style::set_custom_ui_font("") {
+                            Ok(()) => {
+                                sync_ui_font_row(hwnd);
+                                say(t!("Шрифт интерфейса сброшен", "UI font reset to default", tw: "介面字型已重設為預設值").into());
+                            }
+                            Err(e) => say(e),
+                        }
+                    }
+                    Cmd::DefaultApps(app, _) => default_apps::open(hwnd, &app),
                     Cmd::OpenShortcuts(tool) => {
                         if !winrust_common::shortcuts::open_tool(tool) {
                             if winrust_common::shortcuts::open_file_in_notepad() {
@@ -2083,8 +2130,10 @@ unsafe fn wifi_click(hwnd: HWND, n: wifi::Net) {
 /// Right click on a saved network: disconnect / connect, forget.
 unsafe fn wifi_menu(hwnd: HWND, x: i32, y: i32) {
     unsafe {
+        let mut rc: RECT = std::mem::zeroed();
+        GetClientRect(hwnd, &mut rc);
         let hit = APP.with_borrow(|a| {
-            (x >= a.dpi * SIDE / 96).then(|| row_at_scrolled(a, y)).flatten().and_then(|i| match a.pages.get(a.page)?.rows.get(i)? {
+            (x >= a.dpi * SIDE / 96).then(|| row_at_scrolled(a, rc.right, x, y)).flatten().and_then(|i| match a.pages.get(a.page)?.rows.get(i)? {
                 Row::Wifi(n, _) if n.profile.is_some() => Some(n.clone()),
                 _ => None,
             })
@@ -2113,10 +2162,10 @@ unsafe fn wifi_menu(hwnd: HWND, x: i32, y: i32) {
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if msg == winrust_common::style::msg() {
-            winrust_common::style::reload(); // the style changed in the topbar menu: repaint in it
+            winrust_common::style::reload(); // the style or UI font changed: repaint in it
             frame(hwnd);
             winrust_common::icons::apply(hwnd, 1);
-            InvalidateRect(hwnd, null(), 0);
+            sync_ui_font_row(hwnd);
             return 0;
         }
         if msg == winrust_common::shortcuts::msg() {
@@ -2248,6 +2297,44 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 InvalidateRect(hwnd, null(), 0);
                 0
             }
+            winrust_common::touch::WM_GESTURENOTIFY => {
+                winrust_common::touch::allow_vertical_pan(hwnd);
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            winrust_common::touch::WM_GESTURE if APP.with_borrow(|a| a.pick.is_some()) => {
+                let step = (28 * APP.with_borrow(|a| a.dpi.max(96)) / 96).max(1);
+                if let Some(steps) = winrust_common::touch::vertical_pan_steps(hwnd, lp, step) {
+                    if steps != 0 {
+                        APP.with_borrow_mut(|a| {
+                            if let Some(pk) = a.pick.as_mut() {
+                                let max = pk.items.len().saturating_sub(PICK_MAX);
+                                pk.top = if steps < 0 {
+                                    pk.top.saturating_sub(steps.unsigned_abs() as usize)
+                                } else {
+                                    (pk.top + steps as usize).min(max)
+                                };
+                            }
+                        });
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    0
+                } else {
+                    DefWindowProcW(hwnd, msg, wp, lp)
+                }
+            }
+            winrust_common::touch::WM_GESTURE => {
+                let dpi = APP.with_borrow(|a| a.dpi.max(96) as u32);
+                if let Some(dy) = winrust_common::touch::vertical_pan_logical(hwnd, lp, dpi) {
+                    if dy != 0 {
+                        APP.with_borrow_mut(|a| a.hover = None);
+                        clamp_scroll(hwnd, dy);
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    0
+                } else {
+                    DefWindowProcW(hwnd, msg, wp, lp)
+                }
+            }
             WM_TIMER if wp == 2 => {
                 let (page, n) = APP.with_borrow_mut(|a| {
                     a.ticks += 1;
@@ -2318,7 +2405,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 let changed = APP.with_borrow_mut(|a| {
                     let side = a.dpi * SIDE / 96;
-                    let now = a.pages.get(a.page).and_then(|pg| (x >= side).then(|| row_at_scrolled(a, y)).flatten().filter(|&i| !matches!(pg.rows[i], Row::Info(..) | Row::Header(_) | Row::Arrange(_))));
+                    let now = a.pages.get(a.page).and_then(|pg| (x >= side).then(|| row_at_scrolled(a, rc.right, x, y)).flatten().filter(|&i| !matches!(pg.rows[i], Row::Info(..) | Row::Header(_) | Row::Arrange(_))));
                     std::mem::replace(&mut a.hover, now) != now
                 });
                 if changed {
@@ -2392,7 +2479,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         APP.with_borrow_mut(|a| a.drag = Some(src));
                     }
                     Some(Act::Cmd(cmd)) => {
-                        let label = APP.with_borrow(|a| row_at_scrolled(a, (lp >> 16) as i16 as i32).and_then(|i| match a.pages.get(a.page)?.rows.get(i)? {
+                        let label = APP.with_borrow(|a| row_at_scrolled(a, rc.right, (lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32).and_then(|i| match a.pages.get(a.page)?.rows.get(i)? {
                             Row::Item(l, ..) => Some(l.clone()),
                             _ => None,
                         }));
@@ -2504,6 +2591,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_DESTROY => {
+                // closed during the countdown: nobody confirmed the new display settings
+                if APP.with_borrow(|a| a.pending > 0) {
+                    display::revert();
+                }
                 PostQuitMessage(0);
                 0
             }
@@ -2531,8 +2622,10 @@ fn main() {
         return ext::night_helper(); // the colour filter's background process, see ext.rs
     }
     // the bar's quick settings tile switches the same filter as the Display page
-    if let [_, cmd, k] = &args[..] && cmd == "--nightset" {
-        return ext::set_night(k.parse().unwrap_or(0));
+    if let [_, cmd, k] = &args[..] {
+        if cmd == "--nightset" {
+            return ext::set_night(k.parse().unwrap_or(0));
+        }
     }
     // headless backup center: .wrbak export/import (passphrase AES-GCM) and the redacted diagnostics zip;
     // the exit code and the produced file are the report, a GUI process has no console
@@ -2597,18 +2690,18 @@ mod tests {
         assert_eq!((a.scroll, a.armed, a.hover), (0, None, None));
         for (by_date, first) in [(false, "Alpha Éditeur"), (true, "Éditeur Pro")] {
             let rows = apps_rows(&apps, &a.app_query, by_date);
-            assert_eq!(rows.len(), 5);
+            assert_eq!(rows.len(), 4);
             assert!(matches!(&rows[0], Row::Header(s) if s.contains("2 / 3")));
-            assert!(matches!(&rows[3], Row::Item(name, _, Cmd::Uninstall(cmd, _)) if name == first && cmd == &format!("remove {first}")));
+            assert!(matches!(&rows[2], Row::Item(name, _, Cmd::Uninstall(cmd, _)) if name == first && cmd == &format!("remove {first}")));
         }
     }
 
     #[test]
     fn search_includes_late_entries_and_no_match_is_inert() {
         let apps: Vec<_> = (0..501).map(|i| program(&format!("Tool {i:03}"), "")).collect();
-        assert_eq!(apps_rows(&apps, "", false).len(), 504);
-        assert!(matches!(&apps_rows(&apps, "500", false)[3], Row::Item(name, _, _) if name == "Tool 500"));
-        assert!(matches!(&apps_rows(&apps, "missing", false)[..], [Row::Header(_), Row::Item(_, _, Cmd::DefaultApps), Row::Item(_, _, Cmd::AppsSort), Row::Info(_, _)]));
+        assert_eq!(apps_rows(&apps, "", false).len(), 503);
+        assert!(matches!(&apps_rows(&apps, "500", false)[2], Row::Item(name, _, _) if name == "Tool 500"));
+        assert!(matches!(&apps_rows(&apps, "missing", false)[..], [Row::Header(_), Row::Item(_, _, Cmd::AppsSort), Row::Info(_, _)]));
     }
 
     #[test]
@@ -2676,10 +2769,11 @@ mod tests {
         assert_eq!(os_name("Windows 10 Pro", 26100), "Windows 11 Pro");
         assert_eq!(os_name("Windows 10 Pro", 19045), "Windows 10 Pro");
         assert_eq!(gb(16 << 30), "16.0 GB");
-        assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (9, 0, 0, 0));
+        assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (10, 0, 0, 0));
         // no security/shortcuts pages in this fork yet: the addresses fall back to the first one
         assert_eq!((page_for("ms-settings:windowsdefender"), page_for("ms-settings:shortcuts")), (0, 0));
-        assert_eq!((page_for("ms-settings:sound"), page_for("ms-settings:personalization-colors")), (1, 7));
+        assert_eq!(page_for("ms-settings:defaultapps"), DEFAULT_APPS_PAGE);
+        assert_eq!((page_for("ms-settings:sound"), page_for("ms-settings:personalization-colors")), (1, 8));
         assert_eq!((page_for("bluetooth"), page_for("apps"), page_for("update"), page_for("network")), (BT_PAGE, APPS_PAGE, WU_PAGE, NET_PAGE));
         assert_eq!((page_for("ms-settings:powersleep"), page_for("ms-settings:storagesense")), (2, 2));
         assert_eq!((start_page(None), start_page(Some("")), start_page(Some("  ")), start_page(Some("ms-settings:")), start_page(Some(" MS-Settings: "))), (None, None, None, None, None));

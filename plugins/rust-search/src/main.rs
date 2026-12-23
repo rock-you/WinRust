@@ -1,4 +1,5 @@
 // rs [-d X] <term>...   search file names on an NTFS volume (reads the MFT; needs an admin shell).
+// rs [-d X] page:2 <term>...   next 100 filename matches per drive (also accepted by the service).
 // rs [-d X] --serve     keep the index in memory, follow the USN journal, answer queries over a named pipe.
 // `rs text:<phrase> [*.ext] [C:\folder]` searches inside files (needs the server).
 // With a server running, `rs <term>` answers in milliseconds; without one it scans the volume itself.
@@ -7,7 +8,7 @@ use std::{
     collections::{BinaryHeap, HashMap},
     env,
     fs::{self, File},
-    io::{self, BufWriter, Read, Write},
+    io::{self, Read, Write},
     mem::{size_of, ManuallyDrop},
     os::windows::io::FromRawHandle,
     path::PathBuf,
@@ -24,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 // up_content: the upstream service-free content search (common/src/content.rs); the plugin's own
 // paths-based one is the local `mod content` below, and both are used.
 use winrust_common::content::{self as up_content, LIST};
-use winrust_common::search::{Exclude, REQUEST_MAX, ask_excluding, excludes, parse_excludes};
+use winrust_common::search::{Exclude, REQUEST_MAX, ask_excluding, excludes, is_launchable_ext, parse_excludes, path_tier, strip_app_ext};
 use windows_sys::Win32::{
     Foundation::*,
     Security::{Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES},
@@ -252,8 +253,10 @@ fn open_volume(drive: char) -> Result<HANDLE, String> {
         CreateFileW(path.as_ptr(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, ptr::null(), OPEN_EXISTING, 0, ptr::null_mut())
     };
     if h == INVALID_HANDLE_VALUE {
-        return Err(format!(
+        return Err(winrust_common::tf!(
             "cannot open {drive}: (error {}). Run from an elevated (admin) shell; volume must be NTFS.",
+            "cannot open {drive}: (error {}). Run from an elevated (admin) shell; volume must be NTFS.",
+            tw: "無法開啟 {drive}:（錯誤 {}）。請以系統管理員身分執行，並確認磁碟區使用 NTFS。",
             unsafe { GetLastError() }
         ));
     }
@@ -303,7 +306,7 @@ fn scan(h: HANDLE) -> Result<Index, String> {
             return if e == ERROR_HANDLE_EOF {
                 idx.shrink();
                 Ok(idx)
-            } else { Err(format!("FSCTL_ENUM_USN_DATA failed (error {e})")) };
+            } else { Err(winrust_common::tf!("FSCTL_ENUM_USN_DATA failed (error {e})", "FSCTL_ENUM_USN_DATA failed (error {e})", tw: "FSCTL_ENUM_USN_DATA 失敗（錯誤 {e}）")) };
         }
         let b = &buf[..n as usize];
         med.StartFileReferenceNumber = u64::from_le_bytes(b[..8].try_into().unwrap());
@@ -324,14 +327,14 @@ fn journal(h: HANDLE) -> Result<USN_JOURNAL_DATA_V0, String> {
     }
     let err = unsafe { GetLastError() };
     if err != ERROR_JOURNAL_NOT_ACTIVE {
-        return Err(format!("USN journal not available (error {err})"));
+        return Err(winrust_common::tf!("USN journal not available (error {err})", "USN journal not available (error {err})", tw: "無法使用 USN 變更日誌（錯誤 {err}）"));
     }
     // A drive nobody asked for one yet (a games or data disk) has none and the search used to give up on it. Made with
     // Windows' own default size (32 MB, grown 8 MB at a time), as its indexer would; nothing else on the drive changes.
     let create = CREATE_USN_JOURNAL_DATA { MaximumSize: 32 << 20, AllocationDelta: 8 << 20 };
     let made = unsafe { DeviceIoControl(h, FSCTL_CREATE_USN_JOURNAL, &create as *const _ as _, size_of::<CREATE_USN_JOURNAL_DATA>() as u32, ptr::null_mut(), 0, &mut n, ptr::null_mut()) != 0 };
     if !made || !query(&mut j, &mut n) {
-        return Err(format!("USN journal not available and could not be made (error {})", unsafe { GetLastError() }));
+        return Err(winrust_common::tf!("USN journal not available and could not be made (error {})", "USN journal not available and could not be made (error {})", tw: "無法使用或建立 USN 變更日誌（錯誤 {}）", unsafe { GetLastError() }));
     }
     Ok(j)
 }
@@ -371,7 +374,7 @@ fn tail(drive: char, sh: &Mutex<Shared>) {
             DeviceIoControl(h, FSCTL_READ_USN_JOURNAL, &rd as *const _ as _, size_of::<READ_USN_JOURNAL_DATA_V0>() as u32, buf.as_mut_ptr() as _, buf.len() as u32, &mut n, ptr::null_mut())
         };
         if ok == 0 {
-            eprintln!("journal read failed (error {}); rebuilding the index", unsafe { GetLastError() });
+            eprintln!("{}", winrust_common::tf!("journal read failed (error {}); rebuilding the index", "journal read failed (error {}); rebuilding the index", tw: "無法讀取變更日誌（錯誤 {}），正在重建索引", unsafe { GetLastError() }));
             unsafe { CloseHandle(h) };
             return;
         }
@@ -414,12 +417,12 @@ fn maintain(drive: char, sh: Arc<Mutex<Shared>>) {
             }) {
                 Ok((idx, j)) => {
                     *sh.lock().unwrap() = Shared { idx, jid: j.UsnJournalID, usn: j.NextUsn, dirty: true, sleeping: false };
-                    eprintln!("index rebuilt");
+                    eprintln!("{}", winrust_common::t!("index rebuilt", "index rebuilt", tw: "已重建索引"));
                     break;
                 }
                 Err(e) => {
                     backoff = (backoff * 2).min(120);
-                    eprintln!("rebuild failed: {e}; retrying in {backoff}s");
+                    eprintln!("{}", winrust_common::tf!("rebuild failed: {e}; retrying in {backoff}s", "rebuild failed: {e}; retrying in {backoff}s", tw: "重建失敗：{e}。將於 {backoff} 秒後重試。"));
                     thread::sleep(Duration::from_secs(backoff));
                 }
             }
@@ -439,23 +442,37 @@ fn load_saved(drive: char, j: &USN_JOURNAL_DATA_V0) -> Option<(Index, i64)> {
     (jid == j.UsnJournalID && usn >= j.FirstUsn && usn <= j.NextUsn).then_some((idx, usn))
 }
 
-/// Writes the snapshot (temp file + rename, so a crash never leaves a torn file) if anything changed.
+/// Only the periodic writer calls this. Consume the dirty flag while the journal position and
+/// names are consistent. A newer journal event sets it again, even if the older save succeeds.
+fn save_with(sh: &Mutex<Shared>, persist: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    {
+        let mut g = sh.lock().unwrap();
+        if !g.dirty {
+            return Ok(());
+        }
+        // Reserve exactly one snapshot, transiently. A failed allocation leaves the index dirty.
+        bytes.try_reserve_exact(48 + 12 * g.idx.ents.len() + g.idx.arena.len()).map_err(io::Error::other)?;
+        g.idx.write_to(&mut bytes, g.jid, g.usn)?;
+        g.dirty = false;
+    }
+    persist(&bytes).inspect_err(|_| sh.lock().unwrap().dirty = true)
+}
+
+/// Queries and journal updates can run while the filesystem writes and renames the snapshot.
 fn save(drive: char, sh: &Mutex<Shared>) {
     let Some(path) = index_path(drive) else { return };
-    let mut g = sh.lock().unwrap();
-    if !g.dirty || g.sleeping {
-        return;
+    if sh.lock().unwrap().sleeping {
+        return; // the idle threshold put the drive to sleep: no snapshot writes
     }
-    let tmp = path.with_extension("tmp");
-    let r = fs::create_dir_all(path.parent().unwrap()).and_then(|_| {
-        let mut w = BufWriter::new(File::create(&tmp)?);
-        g.idx.write_to(&mut w, g.jid, g.usn)?;
-        w.flush()?;
+    let r = save_with(sh, |bytes| {
+        let tmp = path.with_extension("tmp");
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(&tmp, bytes)?;
         fs::rename(&tmp, &path)
     });
-    match r {
-        Ok(()) => g.dirty = false,
-        Err(e) => eprintln!("cannot save index to {}: {e}", path.display()),
+    if let Err(e) = r {
+        eprintln!("{}", winrust_common::tf!("cannot save index to {}: {e}", "cannot save index to {}: {e}", tw: "無法將索引儲存至 {}：{e}", path.display()));
     }
 }
 
@@ -523,7 +540,8 @@ fn name_hit(name: &str, rec: u32, terms: &[String], ascii_terms: bool, pinyin_on
     let first = &terms[0];
     let prefix = n.get(..first.len()).is_some_and(|s| s.eq_ignore_ascii_case(first));
     let rank = if !prefix { 2 } else if n.len() == first.len() { 0 } else { 1 };
-    let app = n.as_bytes().last_chunk::<4>().is_some_and(|ext| ext.eq_ignore_ascii_case(b".lnk") || ext.eq_ignore_ascii_case(b".exe"));
+    // .url shortcuts and .bat/.cmd scripts launch too (#1195): the bounded candidate heap must keep them.
+    let app = is_launchable_ext(n);
     Some((!app, rank, n.len(), rec))
 }
 
@@ -569,14 +587,63 @@ fn query(idx: &Index, drive: char, terms: &[String], rules: &[Exclude]) -> (Vec<
     (paths, total)
 }
 
+/// Rank one fixed-size candidate block at a time. The record number breaks ties, so a stable index
+/// gives disjoint pages even when the parallel scan returns the same candidates in a different order.
+fn query_page(idx: &Index, drive: char, terms: &[String], rules: &[Exclude], offset: usize) -> (Vec<String>, usize) {
+    // Launchable entries are candidates first so a name-length cut cannot drop them behind data files or folders.
+    let mut hits: Vec<(u8, u8, usize, u32)> = idx.par_filter_map(|rec, n| {
+        if !terms.iter().all(|t| term_matches(n, t)) || (!rules.is_empty() && excluded(idx, drive, rec, rules)) {
+            return None;
+        }
+        let n = n.to_lowercase(); // only for the few hits
+        let stem = strip_app_ext(&n);
+        let rank = if stem == terms[0] || n == terms[0] { 0 } else if n.starts_with(&terms[0]) { 1 } else { 2 };
+        Some((!is_launchable_ext(&n) as u8, rank, stem.len(), rec))
+    });
+    let total = hits.len();
+    if offset >= total { return (Vec::new(), total); }
+    // Preserve the original first 1,000 candidates and their ordering. Deep pages need only
+    // one more partition, never the full paths of all earlier matches.
+    const CAND: usize = 10 * SHOW;
+    let start = offset / CAND * CAND;
+    if start != 0 { hits.select_nth_unstable(start); }
+    let block = &mut hits[start..];
+    if block.len() > CAND { block.select_nth_unstable(CAND - 1); }
+    // Ties: OS component stores (WinSxS, WindowsApps) last, then shorter paths first.
+    let mut paths: Vec<(u8, u8, u8, usize, String)> = block.iter().take(CAND).copied()
+        .map(|(_, rank, _, f)| {
+            let p = full_path(idx, drive, f);
+            let l = p.to_lowercase();
+            let tier = path_tier(&l);
+            let junk = JUNK.iter().any(|j| l.contains(j)) as u8;
+            (tier, rank, junk, p.len(), p)
+        })
+        .collect();
+    paths.sort_unstable();
+    (paths.into_iter().skip(offset - start).take(SHOW).map(|t| t.4).collect(), total)
+}
+
+const JUNK: [&str; 2] = ["\\winsxs\\", "\\windowsapps\\"];
+
 fn render(idx: &Index, drive: char, terms: &[String], rules: &[Exclude]) -> String {
-    let (paths, total) = query(idx, drive, terms, rules);
+    // A colon cannot occur in a Windows file name. Keep the existing line protocol and exclusions.
+    let (offset, terms) = match terms.first().and_then(|t| t.strip_prefix("page:")) {
+        Some(n) => {
+            let Some(offset) = n.parse::<usize>().ok().and_then(|p| p.checked_sub(1)).and_then(|p| p.checked_mul(SHOW))
+                else { return String::new() };
+            (offset, &terms[1..])
+        }
+        None => (0, terms),
+    };
+    if terms.is_empty() { return String::new(); }
+    let (paths, total) = query_page(idx, drive, terms, rules, offset);
     let mut out = paths.join("\n");
     if !out.is_empty() {
         out.push('\n');
     }
-    if total > SHOW {
-        out += &format!("... {} more\n", total - SHOW);
+    let remaining = total.saturating_sub(offset + paths.len());
+    if remaining > 0 {
+        out += &format!("... {remaining} more (page:{})\n", offset / SHOW + 2);
     }
     out
 }
@@ -712,7 +779,7 @@ fn pipe_security(allow: Option<&str>) -> Result<Option<SECURITY_ATTRIBUTES>, Str
     let mut sd = ptr::null_mut();
     let ok = unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut sd, ptr::null_mut()) };
     if ok == 0 {
-        return Err(format!("bad --allow SID (error {})", unsafe { GetLastError() }));
+        return Err(winrust_common::tf!("bad --allow SID (error {})", "bad --allow SID (error {})", tw: "--allow 指定的 SID 無效（錯誤 {}）", unsafe { GetLastError() }));
     }
     // sd is intentionally never freed: it lives as long as the pipe, i.e. the process
     Ok(Some(SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 }))
@@ -779,12 +846,30 @@ fn serve_walk(drive: char, allow: Option<String>) -> Result<(), String> {
 
     let name: Vec<u16> = pipe_name(drive).encode_utf16().chain([0]).collect();
     // the index names every file on the drive, other users' too: it is answered on this PC only, never over the network
-    let pipe = unsafe {
-        CreateNamedPipeW(name.as_ptr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 1 << 16, 1 << 16, 0, sa.as_ref().map_or(ptr::null(), |s| s as *const _))
-    };
-    if pipe == INVALID_HANDLE_VALUE {
-        return Err(format!("cannot create pipe (error {}); is a server already running?", unsafe { GetLastError() }));
+    // All instances are made at once and never closed: with the maximum reached, nobody who may write to the pipe (which
+    // includes making instances) can add one of their own. Several, so a client that connects and says nothing holds up only one.
+    const INSTANCES: u32 = 8;
+    let mut pipes = Vec::new();
+    for i in 0..INSTANCES {
+        let first = if i == 0 { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
+        let pipe = unsafe {
+            CreateNamedPipeW(name.as_ptr(), PIPE_ACCESS_DUPLEX | first, PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, INSTANCES, 1 << 16, 1 << 16, 0, sa.as_ref().map_or(ptr::null(), |s| s as *const _))
+        };
+        if pipe == INVALID_HANDLE_VALUE {
+            return Err(winrust_common::tf!("cannot create pipe (error {}); is a server already running?", "cannot create pipe (error {}); is a server already running?", tw: "無法建立管道（錯誤 {}）。服務可能已在執行。", unsafe { GetLastError() }));
+        }
+        pipes.push(pipe as usize);
     }
+    let own = pipes.pop().unwrap_or_default();
+    for pipe in pipes {
+        let idx = idx.clone();
+        thread::spawn(move || answer(pipe as HANDLE, drive, &idx));
+    }
+    answer(own as HANDLE, drive, &idx)
+}
+
+/// One pipe instance: a client at a time, for ever.
+fn answer(pipe: HANDLE, drive: char, idx: &Mutex<Shared>) -> ! {
     loop {
         let ok = unsafe { ConnectNamedPipe(pipe, ptr::null_mut()) };
         if ok != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED {
@@ -828,7 +913,7 @@ fn serve_walk(drive: char, allow: Option<String>) -> Result<(), String> {
                 } else if let Some(cq_raw) = req_trim.strip_prefix("CONTENT ") {
                     // content search does not care where the index came from: the paths are real files
                     // on this volume either way
-                    handle_content_query(drive, &idx, cq_raw)
+                    handle_content_query(drive, idx, cq_raw)
                 } else {
                     // the typed text, then the client's exclusions, one per line (common/src/search.rs, request)
                     let (q, rest) = req_trim.split_once('\n').unwrap_or((req_trim, ""));
@@ -847,12 +932,9 @@ fn serve_walk(drive: char, allow: Option<String>) -> Result<(), String> {
                 let _ = f.write_all(out.as_bytes());
                 let _ = f.sync_all();
             }
-        } else {
-            break;
         }
         unsafe { DisconnectNamedPipe(pipe) }; // the client's read_to_string ends at the disconnect
     }
-    Ok(())
 }
 
 fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
@@ -1060,13 +1142,13 @@ fn handle_content_query(drive: char, sh: &Mutex<Shared>, raw: &str) -> String {
 fn bench(drive: char, args: &[String]) -> Result<(), String> {
     let terms = split_terms(&args.join(" "));
     if terms.is_empty() {
-        return Err("usage: rs --bench <term>".into());
+        return Err(winrust_common::t!("usage: rs --bench <term>", "usage: rs --bench <term>", tw: "用法：rs --bench <關鍵字>").into());
     }
     let idx = scan(open_volume(drive)?)?;
     for _ in 0..5 {
         let t = Instant::now();
         let (_, total) = query(&idx, drive, &terms, &[]);
-        println!("query {:?} -> {total} hits in {:?}", terms, t.elapsed());
+        println!("{}", winrust_common::tf!("query {:?} -> {total} hits in {:?}", "query {:?} -> {total} hits in {:?}", tw: "查詢 {:?}，找到 {total} 筆結果，耗時 {:?}", terms, t.elapsed()));
     }
     Ok(())
 }
@@ -1078,7 +1160,7 @@ fn ps(script: &str) -> Result<String, String> {
     let o = std::process::Command::new(winrust_common::sys_exe("powershell"))
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()
-        .map_err(|e| format!("cannot run powershell: {e}"))?;
+        .map_err(|e| winrust_common::tf!("cannot run powershell: {e}", "cannot run powershell: {e}", tw: "無法執行 PowerShell：{e}"))?;
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).into_owned())
     } else {
@@ -1128,7 +1210,7 @@ fn install() -> Result<(), String> {
         }
     };
     if !winrust_common::reg::valid_sid(&sid) {
-        return Err(format!("cannot determine your SID from: {who}"));
+        return Err(winrust_common::tf!("cannot determine your SID from: {who}", "cannot determine your SID from: {who}", tw: "無法從以下內容判斷你的 SID：{who}"));
     }
     // every fixed drive gets a server: NTFS ones through the MFT, the rest (exFAT/FAT32 externals) through
     // the walk, which serve() picks per filesystem
@@ -1138,21 +1220,21 @@ fn install() -> Result<(), String> {
         v
     };
     if drives.is_empty() {
-        return Err("no fixed drives found".into());
+        return Err(winrust_common::t!("no fixed drives found", "no fixed drives found", tw: "找不到固定式磁碟機").into());
     }
     let _ = ps(&format!("Get-ScheduledTask -TaskName '{TASK}*' -ErrorAction SilentlyContinue | Stop-ScheduledTask; Start-Sleep 1"));
     let dir = install_dir();
     let dst = dir.join("rs.exe");
     let me = env::current_exe().map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e} (run as admin)", dir.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| winrust_common::tf!("{}: {e} (run as admin)", "{}: {e} (run as admin)", tw: "{}：{e}（請以系統管理員身分執行）", dir.display()))?;
     if me.canonicalize().ok() != dst.canonicalize().ok() {
-        std::fs::copy(&me, &dst).map_err(|e| format!("copy to {}: {e}", dst.display()))?;
+        std::fs::copy(&me, &dst).map_err(|e| winrust_common::tf!("copy to {}: {e}", "copy to {}: {e}", tw: "無法複製到 {}：{e}", dst.display()))?;
     }
     let off: Vec<String> = ps(&task_script(&drives, &dst.display().to_string(), &sid))?.lines().filter_map(|l| l.trim().strip_prefix("off ")).map(|d| format!("{d}:")).collect();
     let names: Vec<String> = drives.iter().map(|d| format!("{d}:")).filter(|d| !off.contains(d)).collect();
-    println!("installed to {} for {} and started; runs at every boot. Query with: rs <term>", dst.display(), names.join(" "));
+    println!("{}", winrust_common::tf!("installed to {} for {} and started; runs at every boot. Query with: rs <term>", "installed to {} for {} and started; runs at every boot. Query with: rs <term>", tw: "已安裝至 {}，並啟動 {} 的搜尋服務。服務會在每次開機時啟動。查詢方式：rs <關鍵字>", dst.display(), names.join(" ")));
     if !off.is_empty() {
-        println!("kept disabled: {}", off.join(" "));
+        println!("{}", winrust_common::tf!("kept disabled: {}", "kept disabled: {}", tw: "維持停用：{}", off.join(" ")));
     }
     Ok(())
 }
@@ -1162,7 +1244,7 @@ fn uninstall() -> Result<(), String> {
     let _ = std::fs::remove_dir_all(install_dir());
     // the service's saved indexes live in SYSTEM's profile
     let _ = std::fs::remove_dir_all(PathBuf::from(env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\config\systemprofile\AppData\Local\rs-search"));
-    println!("uninstalled");
+    println!("{}", winrust_common::t!("uninstalled", "uninstalled", tw: "已解除安裝"));
     Ok(())
 }
 
@@ -1185,7 +1267,7 @@ fn serve_log(drive: char) {
     let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) else { return };
     unsafe { SetStdHandle(STD_ERROR_HANDLE, f.into_raw_handle() as _) };
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    eprintln!("[{t}] serve {drive}: start"); // unix seconds, like the launcher's install.log
+    eprintln!("{}", winrust_common::tf!("[{t}] serve {drive}: start", "[{t}] serve {drive}: start", tw: "[{t}] 正在啟動 {drive}: 的搜尋服務")); // unix seconds, like the launcher's install.log
 }
 
 fn main() {
@@ -1243,7 +1325,7 @@ fn main() {
         match up_content::search(&query, || true, |_| ()) {
             Some(paths) => paths.iter().for_each(|p| println!("{p}")),
             None => {
-                eprintln!("searching inside files needs the running rust-search service (update it if it is old)");
+                eprintln!("{}", winrust_common::t!("searching inside files needs the running rust-search service (update it if it is old)", "searching inside files needs the running rust-search service (update it if it is old)", tw: "搜尋檔案內容需要執行 rust-search 服務。如果版本過舊，請先更新。"));
                 std::process::exit(1);
             }
         }
@@ -1251,7 +1333,7 @@ fn main() {
     }
     let terms = split_terms(&q);
     if terms.is_empty() {
-        eprintln!("usage: rs [-d X] <term>...   |   rs [-d X] --serve");
+        eprintln!("{}", winrust_common::t!("usage: rs [-d X] <term>...   |   rs [-d X] --serve", "usage: rs [-d X] <term>...   |   rs [-d X] --serve", tw: "用法：rs [-d X] <關鍵字>...   |   rs [-d X] --serve"));
         std::process::exit(2);
     }
 
@@ -1266,7 +1348,7 @@ fn main() {
                 if json_out { json_paths.extend(out.lines().filter(|l| !l.is_empty()).map(str::to_string)); } else { print!("{out}"); }
             }
             Some(Err(e)) => {
-                eprintln!("cannot reach the {d}: service: {e}");
+                eprintln!("{}", winrust_common::tf!("cannot reach the {d}: service: {e}", "cannot reach the {d}: service: {e}", tw: "無法連線至 {d}: 的搜尋服務：{e}"));
                 std::process::exit(1);
             }
             None => {}
@@ -1289,12 +1371,13 @@ fn main() {
     };
     for d in targets {
         let t = Instant::now();
+        let rules: Vec<Exclude> = rules.iter().filter(|r| r.drive.is_none_or(|x| x == d)).cloned().collect();
         if is_ntfs(d) {
             let idx = open_volume(d).and_then(scan).unwrap_or_else(|e| {
                 eprintln!("{e}");
                 std::process::exit(1);
             });
-            eprintln!("no server running; indexed {} entries on {d}: in {:?}", idx.len(), t.elapsed());
+            eprintln!("{}", winrust_common::tf!("no server running; indexed {} entries on {d}: in {:?}", "no server running; indexed {} entries on {d}: in {:?}", tw: "搜尋服務未啟動，已為 {d}: 的 {} 個項目建立索引，耗時 {:?}", idx.len(), t.elapsed()));
             print!("{}", render(&idx, d, &terms, &rules));
         } else {
             match scan_dir_tree(d, &terms, &rules) {
@@ -1331,6 +1414,27 @@ mod tests {
         assert_eq!(full_path(&idx, 'C', 13), "C:\\Users\\Docs\\renamed.txt");
         assert_eq!(query(&idx, 'C', &["report".into()], &[]).1, 1); // "Report Final.TXT" is gone
         assert_eq!(idx.len(), 7);
+    }
+
+    #[test]
+    fn saving_does_not_hold_index_lock_or_lose_journal_changes() {
+        let sh = Mutex::new(Shared { idx: sample(), jid: 42, usn: 100, dirty: true, sleeping: false });
+        save_with(&sh, |bytes| {
+            let (_, jid, usn) = Index::read_from(bytes).unwrap();
+            assert_eq!((jid, usn), (42, 100));
+            let mut g = sh.try_lock().expect("queries must run during disk I/O");
+            g.usn += 1;
+            g.dirty = true;
+            Ok(())
+        }).unwrap();
+        assert!(sh.lock().unwrap().dirty);
+        assert!(save_with(&sh, |_| Err(io::Error::other("disk full"))).is_err());
+        assert!(sh.lock().unwrap().dirty);
+        save_with(&sh, |bytes| {
+            assert_eq!(Index::read_from(bytes).unwrap().2, 101);
+            Ok(())
+        }).unwrap();
+        save_with(&sh, |_| panic!("clean index was written twice")).unwrap();
     }
 
     fn snapshot(idx: &Index) -> Vec<u8> {
@@ -1429,7 +1533,7 @@ mod tests {
         idx.insert(32, 31, "Programs");
         idx.insert(33, 32, "My Editor.lnk");
         idx.insert(34, 6, "editor"); // exact name match, but not an app shortcut
-        idx.insert(35, 6, "My Editor.lnk"); // .lnk outside the Start Menu (e.g. Recent): second tier, after the apps
+        idx.insert(35, 6, "My Editor.lnk"); // .lnk outside the Start Menu (not Recent): second tier, after the apps
         let (p, _) = query(&idx, 'C', &["editor".into()], &[]);
         assert_eq!(p[0], "C:\\ProgramData\\Start Menu\\Programs\\My Editor.lnk");
         assert!(p[1].ends_with("My Editor.lnk") && !p[1].contains("Start Menu"), "other shortcuts come right after the apps");
@@ -1482,7 +1586,7 @@ mod tests {
         let reply = render(&idx, 'C', &split_terms("CODE"), &[]);
         assert_eq!(reply.lines().next(), Some(r"C:\Code.EXE"));
         assert_eq!(reply.lines().count(), SHOW + 1);
-        assert!(reply.ends_with("... 1 more\n"));
+        assert!(reply.ends_with("... 1 more (page:2)\n"));
     }
 
     #[test]
@@ -1597,6 +1701,26 @@ mod tests {
     }
 
     #[test]
+    fn url_and_bat_files_survive_caps_and_outrank_folders() {
+        let mut idx = Index::new();
+        idx.insert(1, 0, "Users");
+        idx.insert(2, 1, "Desktop");
+        idx.insert(6000, 2, "Marvel Rivals.url");
+        idx.insert(6001, 2, "Grammar Correct.bat");
+        idx.insert(6002, 2, "grammar.cmd");
+        for i in 0..1050u64 {
+            idx.insert(10 + i, 0, &format!("d{i}"));
+            idx.insert(2000 + i, 10 + i, "grammar");
+            idx.insert(4000 + i, 10 + i, "Marvel Rivals");
+        }
+        let (p, _) = query(&idx, 'C', &["grammar".into()], &[]);
+        assert_eq!(p[0], "C:\\Users\\Desktop\\grammar.cmd");
+        assert_eq!(p[1], "C:\\Users\\Desktop\\Grammar Correct.bat");
+        let (p, _) = query(&idx, 'C', &["marvel".into(), "rivals".into()], &[]);
+        assert_eq!(p[0], "C:\\Users\\Desktop\\Marvel Rivals.url");
+    }
+
+    #[test]
     fn content_search_lists_files_under_the_folder_by_extension() {
         let out = list_files(&sample(), 'C', "c:\\users\u{2}txt", &[]);
         assert_eq!(out, "\u{2}ok\nC:\\Users\\Docs\\Report Final.TXT");
@@ -1630,6 +1754,45 @@ mod tests {
         let b = next_backoff(b, Duration::from_secs(5));
         assert_eq!(b, 120);
         assert_eq!(next_backoff(b, Duration::from_secs(60)), 15);
+    }
+
+    #[test]
+    fn filename_pages_reach_every_match_across_candidate_blocks() {
+        let mut idx = sample();
+        for i in 0..3939 {
+            idx.insert(100 + i, 6, &format!("photo-{i:04}.jpg"));
+        }
+        let search = |q: &str| render(&idx, 'C', &split_terms(q), &[]);
+        let first = search("photo *.jpg");
+        assert_eq!(first, search("page:1 photo *.jpg"));
+        assert!(first.ends_with("... 3839 more (page:2)\n"));
+        let mut all = std::collections::HashSet::new();
+        for page in 1..=40 {
+            let reply = search(&format!("page:{page} photo *.jpg"));
+            let paths: Vec<_> = reply.lines().filter(|l| !l.starts_with("... ")).collect();
+            assert_eq!(paths.len(), if page == 40 { 39 } else { SHOW });
+            for path in paths { assert!(all.insert(path.to_string()), "{path} listed twice"); }
+        }
+        assert_eq!(all.len(), 3939);
+        assert!(search("page:41 photo").is_empty());
+        assert_eq!(search("page:11 photo"), search("page:11 photo"));
+    }
+
+    #[test]
+    fn pages_validate_offsets_and_exclude_before_counting() {
+        let mut idx = sample();
+        idx.insert(40, 0, "Tmp");
+        for i in 0..202 {
+            idx.insert(100 + i, if i % 2 == 0 { 40 } else { 6 }, &format!("photo-{i}.jpg"));
+        }
+        let search = |q: &str| render(&idx, 'C', &split_terms(q), &parse_excludes(r"C:\Tmp"));
+        for bad in ["page:0 photo", "page:-1 photo", "page:no photo", "page:2", "page:18446744073709551615 photo"] {
+            assert!(search(bad).is_empty());
+        }
+        let second = search("PAGE:2 photo");
+        assert_eq!(second.lines().count(), 1);
+        assert!(second.starts_with(r"C:\Users\Docs\photo-"));
+        assert!(search("page:3 photo").is_empty());
     }
 
     #[test]

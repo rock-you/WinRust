@@ -67,8 +67,10 @@ impl Fx {
         self.moving = false;
         self.still = !animations();
         self.shown.get_or_insert(now);
-        if std::mem::take(&mut self.morph_start) && let Some(m) = self.morph.as_mut() {
-            m.0 = now;
+        if std::mem::take(&mut self.morph_start) {
+            if let Some(m) = self.morph.as_mut() {
+                m.0 = now;
+            }
         }
     }
     pub(super) fn moving(&self) -> bool {

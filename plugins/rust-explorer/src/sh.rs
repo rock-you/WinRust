@@ -120,13 +120,77 @@ fn item(p: &PathBuf) -> Result<IShellItem> {
 }
 
 /// Pastes what is on the clipboard but has no path: files copied from a phone (#160).
-pub fn paste_items(h: *mut c_void, to: &PathBuf) -> Result<()> {
+fn has_format(data: &IDataObject, name: PCWSTR) -> bool {
     unsafe {
+        let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(name) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        data.QueryGetData(&fmt) == S_OK
+    }
+}
+
+fn has_virtual_files(data: &IDataObject) -> bool {
+    has_format(data, w!("FileGroupDescriptorW")) || has_format(data, w!("FileGroupDescriptor"))
+}
+
+/// Pastes clipboard items without filesystem paths: shell items from portable devices (#160)
+/// and virtual files such as RDP clipboard transfers (`FileGroupDescriptorW` + `FileContents`, #617).
+pub fn paste_items(h: *mut c_void, to: &PathBuf) -> Outcome {
+    unsafe {
+        let data = match OleGetClipboard() { Ok(d) => d, Err(e) => return Outcome::Failed(e.message()) };
+        match paste_data_object(HWND(h), &data, to) {
+            Ok(true) => Outcome::Done,
+            Ok(false) => Outcome::Cancelled,
+            Err(e) => Outcome::Failed(e.message()),
+        }
+    }
+}
+
+/// Ok(true) = done, Ok(false) = cancelled in a Shell prompt.
+fn paste_data_object(h: HWND, data: &IDataObject, to: &PathBuf) -> Result<bool> {
+    unsafe {
+        let dest = item(to)?;
         let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-        fo.SetOwnerWindow(HWND(h))?;
+        fo.SetOwnerWindow(h)?;
         fo.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR)?; // a taken name is asked about, like Explorer (#433)
-        fo.CopyItems(&OleGetClipboard()?, &item(to)?)?;
-        fo.PerformOperations()
+        if fo.CopyItems(data, &dest).is_ok() {
+            fo.PerformOperations()?;
+            return Ok(!fo.GetAnyOperationsAborted()?.as_bool());
+        }
+        if has_virtual_files(data) {
+            drop_onto_folder(h, data, &dest)?;
+            return Ok(true);
+        }
+        Err(DV_E_FORMATETC.into())
+    }
+}
+
+/// Delegates a virtual clipboard data object (e.g. `FileGroupDescriptorW` + `FileContents` from RDP)
+/// to the destination folder's own shell `IDropTarget`, matching Explorer's Paste path.
+fn drop_onto_folder(h: HWND, data: &IDataObject, dest: &IShellItem) -> Result<()> {
+    unsafe {
+        let folder: IShellFolder = dest.BindToHandler(None, &BHID_SFObject)?;
+        let target: IDropTarget = folder.CreateViewObject(h)?;
+        let mut eff = preferred_drop_effect(data)
+            .map(|v| DROPEFFECT(v & (DROPEFFECT_COPY.0 | DROPEFFECT_MOVE.0)))
+            .filter(|&e| e != DROPEFFECT_NONE)
+            .unwrap_or(DROPEFFECT_COPY | DROPEFFECT_MOVE);
+        target.DragEnter(data, MODIFIERKEYS_FLAGS(0), POINTL::default(), &mut eff)?;
+        if eff == DROPEFFECT_NONE {
+            let _ = target.DragLeave();
+            return Err(E_FAIL.into());
+        }
+        target.Drop(data, MODIFIERKEYS_FLAGS(0), POINTL::default(), &mut eff)
+    }
+}
+
+fn preferred_drop_effect(o: &IDataObject) -> Option<u32> {
+    unsafe {
+        let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let mut m = o.GetData(&fmt).ok()?;
+        let p = GlobalLock(m.u.hGlobal) as *const u32;
+        let v = (!p.is_null()).then(|| *p);
+        let _ = GlobalUnlock(m.u.hGlobal);
+        ReleaseStgMedium(&mut m);
+        v
     }
 }
 
@@ -216,7 +280,6 @@ struct DeleteSink {
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, // set by the dialog's Cancel button
     pause: std::sync::Arc<std::sync::atomic::AtomicBool>, // set by the dialog's Pause button
     files: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    total_files: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// A sink callback that returns an error stops the shell operation: E_ABORT when Cancel was pressed; while Pause is
@@ -246,7 +309,10 @@ impl IFileOperationProgressSink_Impl for DeleteSink_Impl {
     fn PostDeleteItem(&self, _: u32, psiitem: Ref<IShellItem>, hrdelete: HRESULT, psinewlycreated: Ref<IShellItem>) -> Result<()> {
         if hrdelete.is_ok() {
             if let Ok(it) = psiitem.ok() {
-                if let Some(p) = unsafe { name_of(it, SIGDN_DESKTOPABSOLUTEPARSING) } { self.deleted.lock().unwrap().push(PathBuf::from(p)); }
+                if let Some(p) = unsafe { name_of(it, SIGDN_DESKTOPABSOLUTEPARSING) } {
+                    self.deleted.lock().unwrap().push(PathBuf::from(p));
+                    self.files.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
             }
             if let Ok(it) = psinewlycreated.ok() {
                 if let Some(p) = unsafe { name_of(it, SIGDN_DESKTOPABSOLUTEPARSING) } { self.new_items.lock().unwrap().push(PathBuf::from(p)); }
@@ -256,11 +322,9 @@ impl IFileOperationProgressSink_Impl for DeleteSink_Impl {
     }
     fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
     fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
-    fn UpdateProgress(&self, total: u32, done: u32) -> Result<()> {
-        if total > 0 {
-            self.total_files.store(total as u64, std::sync::atomic::Ordering::Relaxed);
-            self.files.store(done as u64, std::sync::atomic::Ordering::Relaxed);
-        }
+    fn UpdateProgress(&self, _total: u32, _done: u32) -> Result<()> {
+        // The shell counts copy units here (two per recycled item), not items; the item count comes from
+        // PostDeleteItem. Keep only the pause/cancel responsiveness.
         wait_abort(&self.cancel, &self.pause)
     }
     fn ResetTimer(&self) -> Result<()> { Ok(()) }
@@ -311,7 +375,7 @@ pub fn copy_as(h: *mut c_void, from: &Path, to: &Path) -> Outcome {
 
 /// Delete to the Recycle Bin with a progress sink, so the undo record knows exactly which items succeeded and
 /// where the shell put them without scanning every drive twice.
-pub fn delete_recycle(h: *mut c_void, from: &[PathBuf], cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, pause: std::sync::Arc<std::sync::atomic::AtomicBool>, files: std::sync::Arc<std::sync::atomic::AtomicU64>, total_files: std::sync::Arc<std::sync::atomic::AtomicU64>) -> DeleteResult {
+pub fn delete_recycle(h: *mut c_void, from: &[PathBuf], cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, pause: std::sync::Arc<std::sync::atomic::AtomicBool>, files: std::sync::Arc<std::sync::atomic::AtomicU64>) -> DeleteResult {
     let new_items = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let deleted = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     unsafe {
@@ -322,7 +386,7 @@ pub fn delete_recycle(h: *mut c_void, from: &[PathBuf], cancel: std::sync::Arc<s
             for p in from {
                 fo.DeleteItem(&item(p)?, None)?;
             }
-            let sink: IFileOperationProgressSink = DeleteSink { new_items: new_items.clone(), deleted: deleted.clone(), cancel, pause, files, total_files }.into();
+            let sink: IFileOperationProgressSink = DeleteSink { new_items: new_items.clone(), deleted: deleted.clone(), cancel, pause, files }.into();
             let cookie = fo.Advise(&sink)?;
             let outcome = perform(fo.clone());
             let _ = fo.Unadvise(cookie);
@@ -422,9 +486,25 @@ pub fn clip_set(h: *mut c_void, paths: &[PathBuf], cut: bool) -> Result<()> {
 }
 
 /// What is on the system clipboard as files: (paths, cut?). None = no files there.
-/// Something Paste can take: files, or shell items such as a phone's (#160). Without either it is greyed out (#438).
+/// Something Paste can take: files, shell items such as a phone's (#160), or virtual files such as RDP's (#617).
+/// Without any of them it is greyed out (#438).
 pub fn can_paste() -> bool {
-    unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() || IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("Shell IDList Array"))).is_ok() }
+    unsafe {
+        IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok()
+            || IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("Shell IDList Array"))).is_ok()
+            || has_clipboard_format(w!("FileGroupDescriptorW"))
+            || has_clipboard_format(w!("FileGroupDescriptor"))
+    }
+}
+
+fn has_clipboard_format(name: PCWSTR) -> bool {
+    unsafe { IsClipboardFormatAvailable(RegisterClipboardFormatW(name)).is_ok() }
+}
+
+/// Files or folders with paths on the clipboard: what "Paste shortcut" can point shortcuts at. Shell items and virtual
+/// files (a phone's, RDP's) have no path for a `.lnk`, so they leave it greyed out.
+pub fn can_paste_link() -> bool {
+    unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() }
 }
 
 pub fn clip_get() -> Option<(Vec<PathBuf>, bool)> {
@@ -444,6 +524,25 @@ pub fn clip_get() -> Option<(Vec<PathBuf>, bool)> {
 }
 
 pub fn clip_clear() { unsafe { let _ = OleSetClipboard(None); } }
+
+/// Creates a `.lnk` shortcut to `src` in folder `dest` and returns the file it made (#1017).
+pub fn create_shortcut(src: &Path, dest: &Path) -> std::result::Result<PathBuf, String> {
+    let name = src.file_name().ok_or_else(|| "no file name".to_string())?.to_string_lossy();
+    let lnk = super::jobs::free_name(dest, &format!("{name} - Shortcut.lnk"), false);
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    let src_w = wide(src);
+    let dir_w = src.parent().map(wide);
+    let lnk_w = wide(&lnk);
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| e.message())?;
+        link.SetPath(PCWSTR(src_w.as_ptr())).map_err(|e| e.message())?;
+        if let Some(d) = dir_w.as_ref() {
+            let _ = link.SetWorkingDirectory(PCWSTR(d.as_ptr()));
+        }
+        link.cast::<IPersistFile>().map_err(|e| e.message())?.Save(PCWSTR(lnk_w.as_ptr()), true).map_err(|e| e.message())?;
+    }
+    Ok(lnk)
+}
 
 struct Pidls(Vec<*mut ITEMIDLIST>);
 impl Drop for Pidls { fn drop(&mut self) { for p in &self.0 { unsafe { CoTaskMemFree(Some(*p as *const c_void)) }; } } }

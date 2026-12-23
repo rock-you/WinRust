@@ -27,14 +27,42 @@ pub(crate) unsafe fn tray() -> Vec<HWND> {
     }
 }
 
-/// Tells every app to re-register its tray icon with whichever Shell_TrayWnd is found first.
+/// Some apps allocate a fresh icon ID on every TaskbarCreated. Retry only missing windows (#552, #799).
+unsafe extern "system" fn ask_missing(h: HWND, msg: LPARAM) -> i32 {
+    if !TAPPS.with_borrow(|t| t.iter().any(|x| x.hwnd == h && x.pid == window_pid(h))) {
+        PostMessageW(h, msg as u32, 0, 0);
+    }
+    1
+}
+
 pub(crate) unsafe fn announce() {
-    PostMessageW(HWND_BROADCAST, RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), 0, 0);
+    let msg = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
+    if HOST.get().is_null() || TAPPS.with_borrow(|t| t.is_empty()) {
+        PostMessageW(HWND_BROADCAST, msg, 0, 0); // handing back to Explorer, or starting fresh
+    } else {
+        EnumWindows(Some(ask_missing), msg as LPARAM);
+    }
 }
 
 pub(crate) fn hide_onedrive() -> bool {
     // topbar.cfg sits next to the exe (the launcher writes it); no file or no line = OneDrive hidden
     std::env::current_exe().ok().and_then(|e| std::fs::read_to_string(e.with_file_name("topbar.cfg")).ok()).is_none_or(|c| !c.contains("hide_onedrive=0"))
+}
+
+/// Tray icons the user chose to hide, from topbar-hide-tray-icons.txt (in %APPDATA%, like the other settings): one icon
+/// per line, either the owner's exe name ("steam.exe") or the icon's GUID as 32 hex digits; "#" starts a comment.
+/// Most apps register with a zero GUID, so those are matched by exe name only.
+pub(crate) fn hidden_by_user(guid: &[u8; 16], exe: &str) -> bool {
+    std::fs::read_to_string(appdata_file("topbar-hide-tray-icons.txt")).is_ok_and(|c| hidden_line(&c, guid, exe))
+}
+
+fn hidden_line(content: &str, guid: &[u8; 16], exe: &str) -> bool {
+    let hex: String = guid.iter().map(|b| format!("{b:02x}")).collect();
+    content
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+        .filter(|l| !l.is_empty())
+        .any(|l| l.eq_ignore_ascii_case(exe) || (*guid != [0; 16] && l.eq_ignore_ascii_case(&hex)))
 }
 
 /// Explorer's volume, network and power icons ({7820AE73/74/75-23E3-4229-82C1-E41CB67D5B9C}): the bar draws those itself.
@@ -47,61 +75,142 @@ fn own_icon(guid: &[u8; 16]) -> bool {
 /// (32-bit handles): hWnd@12 uID@16 uFlags@20 callback@24 hIcon@28 dwState@288 mask@292 version@808 guid@944.
 pub(crate) const TRAY_DATA: usize = 964;
 
+unsafe fn window_pid(h: HWND) -> u32 {
+    let mut pid = 0;
+    GetWindowThreadProcessId(h, &mut pid);
+    pid
+}
+
+/// A GUID icon belongs to the process that registered it, as in Explorer: another process may not re-bind it while the
+/// owner is alive. Shell_NotifyIcon puts nid.hWnd in WM_COPYDATA wParam, which is 0 for GUID-only updates (H.NotifyIcon),
+/// so ownership can only be checked when the message names a window. A GUID whose owner window is gone is free again.
+unsafe fn owns_guid(x: &TIcon, h: HWND) -> bool {
+    if h.is_null() {
+        return true; // GUID-only update: no window to check
+    }
+    let pid = window_pid(h);
+    pid != 0 && (x.pid == pid || (!x.hwnd.is_null() && window_pid(x.hwnd) == 0))
+}
+
 /// Any process may send this (the bar lets WM_COPYDATA through UIPI), so a short payload is dropped here as well as by the
-/// caller: with panic = "abort" one bad slice would end the bar (#423).
-pub(crate) unsafe fn tray_msg(d: &[u8]) {
+/// caller: with panic = "abort" one bad slice would end the bar (#423). Tells `(accepted, changed)`: what Shell_NotifyIcon
+/// answers its caller, and whether what the bar draws changed (an icon added, removed or replaced, or its visibility), so
+/// the caller repaints at once: apps flash their tray icon by toggling NIM_MODIFY, which a one-second tick cannot
+/// show (#545). Accepted is false for a request the bar cannot carry out, above all NIM_MODIFY of an icon that was never
+/// added: a tray library that first tries to modify and only then adds trusts Shell_NotifyIcon's answer and would
+/// otherwise never add its icon.
+pub(crate) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
     if d.len() < TRAY_DATA {
-        return;
+        return (false, false);
     }
     let u = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
     let (op, flags, uid) = (u(4), u(20), u(16));
     let h = u(12) as i32 as isize as HWND;
     let guid: [u8; 16] = if flags & 0x20 != 0 { d[944..960].try_into().unwrap() } else { [0; 16] };
-    TAPPS.with_borrow_mut(|t| {
-        let pos = t.iter().position(|x| x.hwnd == h && x.uid == uid && x.guid == guid);
+    if op == 0 && h.is_null() {
+        return (false, false); // NIM_ADD without a callback window: a click would post to topbar's own message queue
+    }
+    let mut changed = false;
+    let ok = TAPPS.with_borrow_mut(|t| {
+        // A GUID icon is identified by its GUID alone: H.NotifyIcon (Wave Link) sends modify, set version and delete
+        // with hWnd = 0 and uID = 0. Without a GUID, window and id identify the icon.
+        let pos = if guid != [0; 16] {
+            t.iter().position(|x| x.guid == guid)
+        } else {
+            t.iter().position(|x| x.hwnd == h && x.uid == uid && x.guid == guid)
+        };
+        if guid != [0; 16] && pos.is_some_and(|i| !owns_guid(&t[i], h)) {
+            return false; // another process's GUID icon: refuse instead of pretending it worked
+        }
         match (op, pos) {
             (2, Some(i)) => {
                 DestroyIcon(t.remove(i).icon);
+                changed = true;
+                true
             }
-            (4, Some(i)) => t[i].ver = u(808),
+            (2, None) => true, // deleting an icon that is not there: nothing to do, nothing to report
+            (4, Some(i)) => {
+                t[i].ver = u(808);
+                true
+            }
             (0 | 1, _) => {
                 let i = match pos {
                     Some(i) => i,
-                    None if op == 1 => return, // modify of an icon we never saw
+                    None if op == 1 => return false, // modify of an icon we never saw: fail so the app adds it
                     None => {
                         let exe = exe_of(h);
                         let n = exe.rsplit('\\').next().unwrap_or("");
                         if (n == "explorer.exe" && own_icon(&guid)) || n == "topbar.exe" || (n == "onedrive.exe" && hide_onedrive()) {
-                            return; // the system's own icons are drawn by the bar itself
+                            return true; // the system's own icons are drawn by the bar itself; report success so they don't retry
                         }
-                        t.push(TIcon { hwnd: h, uid, guid, icon: null_mut(), cb: 0, ver: 0, hidden: false, tip: String::new(), key: n.to_string() });
-                        t.len() - 1
+                        if hidden_by_user(&guid, n) {
+                            return true; // the user hid this icon (topbar-hide-tray-icons.txt, #1214)
+                        }
+                        // TaskbarCreated can change the window (#799). Intel Graphics Software also
+                        // re-registers its single icon with a new uid on the same window.
+                        let pid = window_pid(h);
+                        if let Some(j) = t.iter().position(|x| {
+                            let intel = n == "intelgraphicssoftware.exe" && x.hwnd == h && x.pid == pid;
+                            pid != 0 && x.guid == guid && (x.uid == uid || intel) && window_pid(x.hwnd) == pid
+                        }) {
+                            j
+                        } else {
+                            t.push(TIcon { hwnd: h, uid, guid, pid, icon: null_mut(), cb: 0, ver: 0, hidden: false, tip: String::new(), key: n.to_string() });
+                            changed = true;
+                            t.len() - 1
+                        }
                     }
                 };
                 let x = &mut t[i];
+                if !h.is_null() {
+                    // the owner recreated its window: NIM_ADD or NIM_MODIFY carries the new handle
+                    x.hwnd = h;
+                    x.uid = uid;
+                }
                 if flags & 1 != 0 {
                     x.cb = u(24);
                 }
                 if flags & 2 != 0 {
-                    let ic = CopyIcon(u(28) as i32 as isize as HICON);
-                    if !ic.is_null() {
-                        if !x.icon.is_null() {
+                    // hIcon = 0 is the off half of a blink, not a no-op (#622)
+                    let raw = u(28) as i32 as isize as HICON;
+                    let ic = if raw.is_null() { null_mut() } else { CopyIcon(raw) };
+                    match tray_icon::icon_frame(!x.icon.is_null(), raw.is_null(), !ic.is_null()) {
+                        tray_icon::IconFrame::Clear => {
                             DestroyIcon(x.icon);
+                            x.icon = null_mut();
+                            changed = true;
                         }
-                        x.icon = ic;
+                        tray_icon::IconFrame::Show => {
+                            if !x.icon.is_null() {
+                                DestroyIcon(x.icon);
+                            }
+                            x.icon = ic;
+                            changed = true;
+                        }
+                        tray_icon::IconFrame::Keep => {}
                     }
                 }
                 if flags & 4 != 0 {
                     let w: Vec<u16> = d[32..288].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
-                    x.tip = String::from_utf16_lossy(&w);
+                    let tip = String::from_utf16_lossy(&w);
+                    if x.tip != tip {
+                        x.tip = tip;
+                        changed = true;
+                    }
                 }
                 if flags & 8 != 0 && u(292) & 1 != 0 {
-                    x.hidden = u(288) & 1 != 0; // NIS_HIDDEN
+                    let hidden = u(288) & 1 != 0; // NIS_HIDDEN
+                    if x.hidden != hidden {
+                        x.hidden = hidden;
+                        changed = true;
+                    }
                 }
+                true
             }
-            _ => {}
+            _ => true,
         }
     });
+    (ok, changed)
 }
 
 /// WM_COPYDATA (dwData 3) from Shell_NotifyIconGetRect: u32 magic, u32 op, size, pad, hWnd@16 uID@20 guid@24.
@@ -226,9 +335,18 @@ unsafe fn tray_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_COPYDATA {
         let c = &*(lp as *const Cds);
         if c.dw == 1 && c.cb as usize >= TRAY_DATA && !c.p.is_null() {
-            tray_msg(std::slice::from_raw_parts(c.p, c.cb as usize));
+            let (ok, changed) = tray_msg(std::slice::from_raw_parts(c.p, c.cb as usize));
             second::invalidate(); // the icons kept on the other monitors' bars
-            return 1;
+            if changed {
+                icon_contrast::clear_cache(); // replaced or removed icons may free handles the next icon reuses
+                let bar = BAR.load(Relaxed) as HWND;
+                if IsWindowVisible(TRAYFLY.get()) != 0 {
+                    fly_refresh(); // startup apps can add another row while the overflow is open
+                } else if !bar.is_null() {
+                    repaint_if_changed(bar, false); // what apps flash by toggling NIM_MODIFY shows at once (#545)
+                }
+            }
+            return ok as LRESULT;
         }
         if c.dw == 3 && c.cb >= 40 && !c.p.is_null() {
             if let Some(r) = icon_rect(std::slice::from_raw_parts(c.p, c.cb as usize)) {
@@ -381,6 +499,63 @@ mod tests {
     }
 
     #[test]
+    fn an_icon_update_is_reported_so_the_bar_can_repaint() {
+        unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{IDI_APPLICATION, LoadIconW};
+            let mut d = vec![0u8; TRAY_DATA];
+            d[16..20].copy_from_slice(&7u32.to_le_bytes());
+            let message = |op: u8, flags: u8, icon: isize| {
+                let mut m = d.clone();
+                m[4] = op;
+                m[20] = flags;
+                m[28..32].copy_from_slice(&(icon as i32).to_le_bytes());
+                m
+            };
+            TAPPS.set(vec![TIcon { hwnd: null_mut(), uid: 7, guid: [0; 16], pid: 0, icon: null_mut(), cb: 0, ver: 0,
+                hidden: false, tip: String::new(), key: "fixture".into() }]);
+            assert_eq!(tray_msg(&message(1, 1, 0)), (true, false), "a callback-only modify changes nothing drawn");
+            let icon = LoadIconW(null_mut(), IDI_APPLICATION) as isize;
+            assert_eq!(tray_msg(&message(1, 2, icon)), (true, true), "a new icon must reach the bar at once");
+            assert!(!TAPPS.with_borrow(|t| t[0].icon).is_null());
+            let mut hidden = message(1, 9, 0);
+            hidden[288..292].copy_from_slice(&1u32.to_le_bytes()); // NIS_HIDDEN
+            hidden[292..296].copy_from_slice(&1u32.to_le_bytes()); // NIF_STATE
+            assert_eq!(tray_msg(&hidden), (true, true), "showing or hiding an icon must reach the bar at once");
+            assert!(TAPPS.with_borrow(|t| t[0].hidden));
+            assert_eq!(tray_msg(&message(2, 0, 0)), (true, true), "removing an icon must reach the bar at once");
+            assert!(TAPPS.with_borrow(|t| t.is_empty()));
+            assert_eq!(tray_msg(&message(1, 2, icon)), (false, false), "modify of an icon we never saw must fail so the app adds it");
+            TAPPS.set(Vec::new());
+        }
+    }
+
+    #[test]
+    fn a_modify_before_add_fails_and_delete_of_a_missing_icon_succeeds() {
+        unsafe {
+            let w = CreateWindowExW(WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), null(),
+                WS_POPUP, -28000, -24700, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            assert!(!w.is_null());
+            let mut d = vec![0u8; TRAY_DATA];
+            d[12..16].copy_from_slice(&(w as isize as i32).to_le_bytes());
+            d[16..20].copy_from_slice(&5u32.to_le_bytes());
+            TAPPS.set(Vec::new());
+            // an app may modify first, add only when that fails
+            let send = |op: u8, uid: u32| {
+                let mut m = d.clone();
+                m[4] = op;
+                m[16..20].copy_from_slice(&uid.to_le_bytes());
+                tray_msg(&m)
+            };
+            assert_eq!(send(1, 5), (false, false), "an unknown icon cannot be modified");
+            assert_eq!(send(0, 5), (true, true));
+            assert_eq!(send(1, 5), (true, false), "now the icon exists");
+            assert_eq!(send(2, 6), (true, false), "deleting an icon that is not there is not an error");
+            TAPPS.set(Vec::new());
+            DestroyWindow(w);
+        }
+    }
+
+    #[test]
     fn icon_query_uses_the_drawn_slot_in_the_bar_or_overflow() {
         unsafe {
             let make_window = |x, y| {
@@ -392,7 +567,7 @@ mod tests {
             assert!(!bar.is_null() && !overflow.is_null());
             let prior_bar = BAR.swap(bar as isize, Relaxed);
             let prior_fly = TRAYFLY.replace(overflow);
-            TAPPS.set(vec![TIcon { hwnd: bar, uid: 7, guid: [0; 16], icon: null_mut(), cb: 0, ver: 0,
+            TAPPS.set(vec![TIcon { hwnd: bar, uid: 7, guid: [0; 16], pid: 0, icon: null_mut(), cb: 0, ver: 0,
                 hidden: false, tip: String::new(), key: "fixture".into() }]);
             let query = |op: u32| {
                 let mut data = [0; 40];

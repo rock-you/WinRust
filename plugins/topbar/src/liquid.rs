@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
-use std::sync::mpsc::{Sender, SyncSender, channel, sync_channel};
+use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -49,7 +49,7 @@ struct Job {
     light: bool,
 }
 
-static TX: OnceLock<Mutex<Sender<(Job, SyncSender<Vec<u8>>)>>> = OnceLock::new();
+static TX: OnceLock<Mutex<SyncSender<(Job, SyncSender<Vec<u8>>)>>> = OnceLock::new();
 static READY: AtomicBool = AtomicBool::new(false);
 /// 0 = not tried, 1 = starting, 2 = running, 3 = no GPU (or it stopped answering).
 static STATE: AtomicU8 = AtomicU8::new(0);
@@ -61,11 +61,18 @@ pub(crate) fn warm() {
     if STATE.compare_exchange(0, 1, Relaxed, Relaxed).is_err() {
         return;
     }
-    let (tx, rx) = channel::<(Job, SyncSender<Vec<u8>>)>();
+    let (tx, rx) = sync_channel::<(Job, SyncSender<Vec<u8>>)>(4);
     let _ = TX.set(Mutex::new(tx));
     std::thread::spawn(move || {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                READY.store(false, Relaxed);
+                STATE.store(3, Relaxed);
+            }
+        }
+        let _reset = Reset;
         let Ok(mut hl) = Headless::new(64, 64, 1.0) else {
-            STATE.store(3, Relaxed);
             return;
         };
         hl.set_full_redraw(true);
@@ -242,7 +249,10 @@ unsafe extern "system" fn fade_step(hwnd: HWND, _msg: u32, id: usize, _time: u32
     let step = CACHE.with_borrow_mut(|c| {
         let e = c.get_mut(&(hwnd as isize))?;
         let f = e.fade.as_ref()?;
-        let k = f.k();
+        // Animation effects turned off mid-fade: jump to the final frame instead of
+        // freezing on the half-blended one. `mix(.., 256)` writes exactly `e.last`,
+        // which the tail below presents once before ending the way.
+        let k = if winrust_common::motion::enabled() { f.k() } else { 256 };
         // lying down, or of another size by now (its next paint shows it as it is): the way ends here
         if leans || (f.w, f.h) != (wr.right - wr.left, wr.bottom - wr.top) || e.last.len() != f.from.len() {
             e.fade = None;
@@ -272,10 +282,23 @@ unsafe extern "system" fn fade_step(hwnd: HWND, _msg: u32, id: usize, _time: u32
 /// frame on screen is put into `frame`, to be shown once more); painted again on the way, it is shown as far as the
 /// way is. Returns whether a way is under way.
 unsafe fn fade_frame(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, lean: bool) -> bool {
+    fade_frame_with(hwnd, frame, w, h, lean, winrust_common::motion::enabled())
+}
+
+unsafe fn fade_frame_with(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, lean: bool, animate: bool) -> bool {
     let look = winrust_common::style::glass_cfg().look;
     CACHE.with_borrow_mut(|c| {
         let Some(e) = c.get_mut(&(hwnd as isize)) else { return false };
         if !e.live {
+            return false;
+        }
+        if !animate {
+            e.was.clear();
+            if e.fade.take().is_some() {
+                KillTimer(hwnd, FADE_TIMER);
+            }
+            e.last.clear();
+            e.last.extend_from_slice(frame);
             return false;
         }
         let was = std::mem::take(&mut e.was);
@@ -361,6 +384,11 @@ pub(crate) fn home(at: Option<(i32, i32)>) {
 /// Forgets a window that closed.
 pub(crate) fn forget(hwnd: HWND) {
     CACHE.with_borrow_mut(|c| c.remove(&(hwnd as isize)));
+    unsafe {
+        if IsWindow(hwnd) != 0 {
+            KillTimer(hwnd, FADE_TIMER);
+        }
+    }
 }
 
 unsafe fn grab(r: Area) -> Vec<u32> {
@@ -604,8 +632,19 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
                 }
                 let k = 1.0 / f as f32;
                 let (reply, got) = sync_channel(1);
-                let job = Job { w: lw as u32, h: lh as u32, ppp: crate::SCALE.get() * k, bg, shape: [m as f32 * k, m as f32 * k, w as f32 * k, h as f32 * k, radius as f32 * k], mat, tint: cfg.tint as f32 / 100.0, clarity: cfg.clarity as f32 / 100.0, light };
-                let sent = TX.get().and_then(|t| t.lock().ok()).is_some_and(|t| t.send((job, reply)).is_ok());
+                let job = Job { w: lw as u32, h: lh as u32, ppp: crate::SCALE.get().max(0.5) * k, bg, shape: [m as f32 * k, m as f32 * k, w as f32 * k, h as f32 * k, radius as f32 * k], mat, tint: cfg.tint as f32 / 100.0, clarity: cfg.clarity as f32 / 100.0, light };
+                let sent = match TX.get().and_then(|t| t.lock().ok()) {
+                    Some(t) => match t.try_send((job, reply)) {
+                        Ok(()) => true,
+                        Err(TrySendError::Disconnected(_)) => {
+                            READY.store(false, Relaxed);
+                            STATE.store(3, Relaxed);
+                            false
+                        }
+                        Err(TrySendError::Full(_)) => false,
+                    },
+                    None => false,
+                };
                 glass = if sent { got.recv_timeout(Duration::from_millis(400)).ok().filter(|px| px.len() == (lw * lh * 4) as usize) } else { None };
                 // a busy GPU (4K, capture overlays) misses a few frames: pause and try again, never give up for good (#928)
                 if glass.is_some() {
@@ -753,9 +792,10 @@ thread_local! {
 /// The dock lies down (`k` towards 1) or stands up (towards 0), turning on its lower edge. The frame on screen is
 /// shown again leaning that far, without a paint; frames painted meanwhile lean as well. One window at a time.
 pub(crate) unsafe fn tilt(hwnd: HWND, k: f32) {
+    let on = winrust_common::motion::enabled();
     let again = TILT.with_borrow_mut(|t| {
         let k = k.clamp(0.0, 1.0);
-        let changed = t.hwnd == hwnd as isize && (t.k - k).abs() > 0.0005;
+        let changed = if on { t.hwnd == hwnd as isize && (t.k - k).abs() > 0.0005 } else { t.hwnd == hwnd as isize && t.k != k };
         if t.hwnd != hwnd as isize {
             t.frame.clear();
         }
@@ -969,7 +1009,7 @@ mod tests {
         });
         let mut frame = new.clone();
         unsafe {
-            assert!(fade_frame(hwnd, &mut frame, w, h, false));
+            assert!(fade_frame_with(hwnd, &mut frame, w, h, false, true));
             assert_eq!(frame, old, "no jump: the way starts at what is on screen");
             // half a second later the dock is painted again (the same picture)
             let back = |ms| CACHE.with_borrow_mut(|c| {
@@ -978,23 +1018,32 @@ mod tests {
             });
             back(500);
             frame.copy_from_slice(&new);
-            assert!(fade_frame(hwnd, &mut frame, w, h, false));
+            assert!(fade_frame_with(hwnd, &mut frame, w, h, false, true));
             let grey = frame[0] & 255;
             assert!((0x38..=0x48).contains(&grey), "half way after half the time: {grey:#x}");
             back(600);
             frame.copy_from_slice(&new);
-            fade_frame(hwnd, &mut frame, w, h, false);
+            fade_frame_with(hwnd, &mut frame, w, h, false, true);
             assert_eq!(frame, new, "there after a second");
             // the same glass again: nothing to go over to
             CACHE.with_borrow_mut(|c| {
                 let e = c.get_mut(&(hwnd as isize)).unwrap();
                 (e.fade, e.was) = (None, new.clone());
             });
-            assert!(!fade_frame(hwnd, &mut frame, w, h, false));
+            assert!(!fade_frame_with(hwnd, &mut frame, w, h, false, true));
             // a dock that lies down is shown as it is
             CACHE.with_borrow_mut(|c| c.get_mut(&(hwnd as isize)).unwrap().was = old.clone());
-            assert!(!fade_frame(hwnd, &mut frame, w, h, true));
+            assert!(!fade_frame_with(hwnd, &mut frame, w, h, true, true));
             assert_eq!(frame, new);
+            // with Windows' animation effects off the new glass is there at once, nothing kept for a way
+            CACHE.with_borrow_mut(|c| {
+                let e = c.get_mut(&(hwnd as isize)).unwrap();
+                (e.fade, e.was) = (None, old.clone());
+            });
+            frame.copy_from_slice(&new);
+            assert!(!fade_frame_with(hwnd, &mut frame, w, h, false, false));
+            assert_eq!(frame, new);
+            assert!(CACHE.with_borrow(|c| c.get(&(hwnd as isize)).is_some_and(|e| e.fade.is_none() && e.was.is_empty())));
         }
         forget(hwnd);
     }

@@ -74,7 +74,20 @@ pub(super) fn protected(p: &str) -> bool {
     }
     let profile = var("USERPROFILE");
     let users = profile.as_ref().and_then(|p| p.rsplit_once('\\').map(|(d, _)| d.to_string()));
-    ["ProgramFiles", "ProgramFiles(x86)", "ProgramData"].iter().filter_map(|k| var(k)).chain(profile).chain(users).any(|x| l == x)
+    // any user's profile, Public and Default included
+    if users.as_ref().is_some_and(|u| l.rsplit_once('\\').is_some_and(|(d, _)| d == u.as_str())) {
+        return true;
+    }
+    // the folders themselves, not what is in them
+    const OWN: [&str; 13] = ["appdata", r"appdata\local", r"appdata\local\programs", r"appdata\locallow", r"appdata\roaming", "desktop", "documents", "downloads", "pictures", "music", "videos", "favorites", "onedrive"];
+    let homes = [profile.clone(), var("OneDrive"), var("PUBLIC")];
+    if homes.iter().flatten().any(|h| l.strip_prefix(h.as_str()).and_then(|r| r.strip_prefix('\\')).is_some_and(|r| OWN.contains(&r))) {
+        return true;
+    }
+    if var("ProgramFiles").is_some_and(|p| l == format!("{p}\\windowsapps")) {
+        return true;
+    }
+    ["ProgramFiles", "ProgramFiles(x86)", "ProgramData", "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432", "OneDrive", "PUBLIC"].iter().filter_map(|k| var(k)).chain(profile).chain(users).any(|x| l == x)
 }
 
 // The menu is drawn inside the card (no system popup: that one is light-themed and its modal loop
@@ -150,7 +163,7 @@ pub(super) unsafe fn run_menu(h: HWND, i: usize) {
                 refresh(h); // re-rank now: the pinned row moves to the top (an unpinned one back to its place)
             }
             Err(e) => {
-                ask_box(h, &format!("Cannot save the pin:\n{e}"), MB_OK | MB_ICONERROR);
+                ask_box(h, &winrust_common::tf!("Не удалось сохранить закрепление:\n{}", "Cannot save the pin:\n{}", ja: "ピン留めを保存できません:\n{}", pt: "Não foi possível salvar o item fixado:\n{}", zh: "无法保存固定项：\n{}", es: "No se puede guardar el anclaje:\n{}", de: "Anheften kann nicht gespeichert werden:\n{}", fr: "Impossible d’enregistrer l’épingle :\n{}", tr: "Sabitleme kaydedilemedi:\n{}", tw: "無法儲存釘選項目：\n{}", e), MB_OK | MB_ICONERROR);
             }
         },
         6 => begin_rename(h, &p),
@@ -169,6 +182,7 @@ pub(super) unsafe fn begin_rename(h: HWND, p: &str) {
         let name = p.rsplit('\\').next().unwrap_or(p);
         s.saved = std::mem::replace(&mut s.text, name.encode_utf16().collect());
         s.rename = Some(p.to_string());
+        s.pending_input = None;
         s.all = false;
         s.caret = true;
     });
@@ -183,6 +197,7 @@ pub(super) unsafe fn end_rename(h: HWND, renamed_to: Option<String>) {
             }
         }
         s.text = std::mem::take(&mut s.saved);
+        s.pending_input = None;
         s.all = false;
     });
     InvalidateRect(h, null(), 0);
@@ -198,7 +213,10 @@ pub(super) unsafe fn finish_rename(h: HWND) {
     }
     let dst = format!("{dir}\\{new}");
     if new != cur {
-        if let Err(e) = fs::rename(&old, &dst) {
+        // fs::rename replaces an existing file without a word; a change of letter case names the same one
+        let taken = new.to_lowercase() != cur.to_lowercase() && fs::symlink_metadata(&dst).is_ok();
+        let renamed = if taken { Err(std::io::ErrorKind::AlreadyExists.into()) } else { fs::rename(&old, &dst) };
+        if let Err(e) = renamed {
             ask_box(h, &format!("Cannot rename:\n{e}"), MB_OK | MB_ICONERROR);
             return;
         }

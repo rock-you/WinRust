@@ -528,10 +528,24 @@ fn wmi_mp_exclusion(add: bool, path: &str) -> bool {
     }
 }
 
+/// Turning it back on restores the level it had: "RequireAdmin" or "Block" are stricter than "Warn".
+fn set_smartscreen(on: bool) -> bool {
+    const SAVED: &str = r"SOFTWARE\WinRust\rust-settings";
+    let level = if on {
+        sys::string(HKEY_LOCAL_MACHINE, SAVED, "SmartScreenBefore").filter(|v| !v.is_empty() && v != "Off").unwrap_or_else(|| "Warn".into())
+    } else {
+        if let Some(now) = sys::string(HKEY_LOCAL_MACHINE, EXPLORER_KEY, "SmartScreenEnabled").filter(|v| v != "Off") {
+            sys::set_hklm_string(SAVED, "SmartScreenBefore", &now);
+        }
+        "Off".into()
+    };
+    sys::set_hklm_string(EXPLORER_KEY, "SmartScreenEnabled", &level)
+}
+
 fn apply_op(op: &SecOp) -> bool {
     match op {
         SecOp::Firewall { profile, on } => set_firewall_profile(*profile, *on),
-        SecOp::SmartScreen(on) => sys::set_hklm_string(EXPLORER_KEY, "SmartScreenEnabled", if *on { "Warn" } else { "Off" }),
+        SecOp::SmartScreen(on) => set_smartscreen(*on),
         SecOp::MemoryIntegrity(on) => sys::set_hklm_dword(HVCI_KEY, "Enabled", u32::from(*on)),
         SecOp::MpBool { prop, value } => wmi_set_mp_bool(prop, *value),
         SecOp::MpU8 { prop, value } => wmi_set_mp_u8(prop, *value),

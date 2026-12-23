@@ -5,7 +5,7 @@ use super::*;
 
 thread_local! {
     pub(super) static BAR_WORK: Cell<(i32, i32, i32, i32)> = const { Cell::new((-1, -1, -1, -1)) }; // last work area reserved by place()
-    pub(super) static BAR_SCREEN: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // primary screen (cx, cy) when BAR_WORK was computed
+    pub(super) static BAR_SCREEN: Cell<[i32; 4]> = const { Cell::new([0, 0, 0, 0]) }; // bar monitor when BAR_WORK was computed
     pub(super) static LAST_APPBAR: Cell<(u32, i32, i32, i32, i32)> = const { Cell::new((u32::MAX, 0, 0, 0, 0)) }; // last (edge, rect) sent via ABM_SETPOS
     pub(super) static DISPLAY_AT: Cell<u64> = const { Cell::new(0) }; // timestamp of last WM_DISPLAYCHANGE
     pub(super) static DRIFT_GATE: Cell<(u64, u32)> = const { Cell::new((0, 0)) }; // work-area drift correction budget (#312)
@@ -14,7 +14,13 @@ thread_local! {
 /// Reserves a strip on the bar's screen edge so maximized windows stay clear of it.
 pub(super) unsafe fn place(hwnd: HWND) {
     apply_opacity(hwnd);
-    let (cx, cy) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+    let [mx, my, mr, mb] = barmon::rect();
+    let (cx, cy) = (mr - mx, mb - my);
+    // the bar has left another monitor: that monitor gets its whole work area back before the new one is reserved
+    let old = BAR_SCREEN.get();
+    if old[2] > old[0] && old != [mx, my, mr, mb] {
+        set_work_area(RECT { left: old[0], top: old[1], right: old[2], bottom: old[3] });
+    }
     let mut ab: APPBARDATA = zeroed();
     ab.cbSize = size_of::<APPBARDATA>() as u32;
     ab.hWnd = hwnd;
@@ -26,21 +32,21 @@ pub(super) unsafe fn place(hwnd: HWND) {
     if vert() {
         let left = i18n::style::side() == i18n::style::Side::Left;
         ab.uEdge = if left { ABE_LEFT } else { ABE_RIGHT };
-        ab.rc = if left { RECT { left: 0, top: 0, right: strip, bottom: cy } } else { RECT { left: cx - strip, top: 0, right: cx, bottom: cy } };
+        ab.rc = if left { RECT { left: mx, top: my, right: mx + strip, bottom: my + cy } } else { RECT { left: mx + cx - strip, top: my, right: mx + cx, bottom: my + cy } };
         SHAppBarMessage(ABM_QUERYPOS, &mut ab);
-        if left { ab.rc.left = sane_edge(ab.rc.left, cx) } else { ab.rc.right = cx - sane_edge(cx - ab.rc.right, cx) }
+        if left { ab.rc.left = mx + sane_edge(ab.rc.left - mx, cx) } else { ab.rc.right = mx + cx - sane_edge(mx + cx - ab.rc.right, cx) }
         if left { ab.rc.right = ab.rc.left + strip } else { ab.rc.left = ab.rc.right - strip }
     } else if at_top() {
         ab.uEdge = ABE_TOP;
-        ab.rc = RECT { left: 0, top: 0, right: cx, bottom: strip };
+        ab.rc = RECT { left: mx, top: my, right: mx + cx, bottom: my + strip };
         SHAppBarMessage(ABM_QUERYPOS, &mut ab);
-        ab.rc.top = sane_edge(ab.rc.top, cy);
+        ab.rc.top = my + sane_edge(ab.rc.top - my, cy);
         ab.rc.bottom = ab.rc.top + strip;
     } else {
         ab.uEdge = ABE_BOTTOM;
-        ab.rc = RECT { left: 0, top: cy - strip, right: cx, bottom: cy };
+        ab.rc = RECT { left: mx, top: my + cy - strip, right: mx + cx, bottom: my + cy };
         SHAppBarMessage(ABM_QUERYPOS, &mut ab);
-        ab.rc.bottom = cy - sane_edge(cy - ab.rc.bottom, cy);
+        ab.rc.bottom = my + cy - sane_edge(my + cy - ab.rc.bottom, cy);
         ab.rc.top = ab.rc.bottom - strip;
     }
     let ab_key = (ab.uEdge, ab.rc.left, ab.rc.top, ab.rc.right, ab.rc.bottom);
@@ -50,8 +56,8 @@ pub(super) unsafe fn place(hwnd: HWND) {
     // No explorer (rs-shell / rust-explorer): nobody handles appbars, so set the work area ourselves. Without it maximized
     // windows slide under the bar and, covering the whole monitor, count as "fullscreen" and hide the bar.
     // Also with Explorer: it does not always honour the appbar when its own taskbar is hidden (#89).
-    let work = if vert() { if ab.uEdge == ABE_LEFT { RECT { left: ab.rc.right, top: 0, right: cx, bottom: cy } } else { RECT { left: 0, top: 0, right: ab.rc.left, bottom: cy } } } else if at_top() { RECT { left: 0, top: ab.rc.bottom, right: cx, bottom: cy } } else { RECT { left: 0, top: 0, right: cx, bottom: ab.rc.top } };
-    BAR_SCREEN.set((cx, cy));
+    let work = if vert() { if ab.uEdge == ABE_LEFT { RECT { left: ab.rc.right, top: my, right: mx + cx, bottom: my + cy } } else { RECT { left: mx, top: my, right: ab.rc.left, bottom: my + cy } } } else if at_top() { RECT { left: mx, top: ab.rc.bottom, right: mx + cx, bottom: my + cy } } else { RECT { left: mx, top: my, right: mx + cx, bottom: ab.rc.top } };
+    BAR_SCREEN.set([mx, my, mr, mb]);
     BAR_WORK.set((work.left, work.top, work.right, work.bottom));
     set_work_area(work);
     let (x, w) = bar_x_w();
@@ -64,7 +70,7 @@ pub(super) unsafe fn place(hwnd: HWND) {
     mac_glass(hwnd);
     SetWindowRgn(hwnd, if dock() && !style().square() && !dwm { CreateRoundRectRgn(0, 0, w + 1, bar_h() + 1, bar_h(), bar_h()) } else { null_mut() }, 1);
     if vert() {
-        SetWindowPos(hwnd, HWND_TOPMOST, bar_x(), 0, bar_h(), cy, SWP_NOACTIVATE | SWP_NOZORDER);
+        SetWindowPos(hwnd, HWND_TOPMOST, bar_x(), my, bar_h(), cy, SWP_NOACTIVATE | SWP_NOZORDER);
     } else {
         // SWP_NOZORDER: the bar is topmost from its creation on. Raising it again here (this runs on every display change, which
         // a game switching into fullscreen causes) put it over the game and knocked that out of fullscreen, in a loop.
@@ -118,6 +124,9 @@ pub(super) unsafe fn set_work_area(mut want: RECT) {
         SystemParametersInfoW(SPI_SETWORKAREA, 0, &mut want as *mut _ as *mut _, 0);
         SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA as usize, 0);
     }
+    // the desktop icon list too: with the bar on the top edge Explorer only keeps new icons (a file saved to the
+    // Desktop) inside the work area when it knows it, otherwise they land behind the bar
+    desk_icons::apply(want);
     let refit_all = DISPLAY_AT.get() != 0 && now_ms().saturating_sub(DISPLAY_AT.get()) < 2500;
     if changed || refit_all {
         let wf = WorkFit { mon, screen: mi.rcMonitor, old: cur, want, refit_all };
@@ -125,12 +134,11 @@ pub(super) unsafe fn set_work_area(mut want: RECT) {
     }
 }
 
-/// Restores the primary work area after Explorer overwrites it. If the screen size changed, re-places the bar;
+/// Restores the main bar's work area after Explorer overwrites it. If the bar's monitor changed, re-places the bar;
 /// otherwise only re-asserts SPI_SETWORKAREA without re-sending ABM_SETPOS to Explorer (which can make Explorer
 /// carve out its hidden taskbar edge again).
 pub(super) unsafe fn fix_work_area_drift(hwnd: HWND) {
-    let (cx, cy) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-    if BAR_SCREEN.get() != (cx, cy) {
+    if BAR_SCREEN.get() != barmon::rect() {
         place(hwnd);
         return;
     }
@@ -147,10 +155,12 @@ pub(super) unsafe fn fix_work_area_drift(hwnd: HWND) {
 pub(super) unsafe fn work_area_drifted() -> bool {
     let want = BAR_WORK.get();
     if want.0 < 0 { return false; }
-    let mut current: RECT = zeroed();
-    let primary = (SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut current as *mut _ as *mut _, 0) != 0)
-        .then_some(([want.0, want.1, want.2, want.3], [current.left, current.top, current.right, current.bottom]));
-    second::drifted(primary) // and every other monitor: a fullscreen app can reset one without touching the primary's (#601)
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    let hmon = MonitorFromRect(&RECT { left: want.0, top: want.1, right: want.2, bottom: want.3 }, MONITOR_DEFAULTTONEAREST);
+    let main = (GetMonitorInfoW(hmon, &mut mi) != 0)
+        .then_some(([want.0, want.1, want.2, want.3], [mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom]));
+    second::drifted(main) // and every other monitor: a fullscreen app can reset one without touching the bar's (#601)
 }
 
 /// Explorer can insist on its own work area and answer every correction with another change: maximized windows then
@@ -206,7 +216,7 @@ pub(super) unsafe extern "system" fn fit_maximized(h: HWND, lp: isize) -> i32 {
         return 1;
     }
     let style = GetWindowLongW(h, GWL_STYLE) as u32;
-    if covers_monitor(r, wf.screen, style & WS_CAPTION == WS_CAPTION, true) {
+    if covers_monitor(r, wf.screen, style & WS_CAPTION == WS_CAPTION, true, || None) {
         return 1; // borderless fullscreen window with WS_MAXIMIZE set: leave it alone
     }
     let pad = GetSystemMetrics(SM_CXPADDEDBORDER);

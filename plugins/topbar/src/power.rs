@@ -63,42 +63,54 @@ pub(crate) fn set_power_shown(on: bool) {
 /// 3 shut down, 4 hibernate.
 pub(crate) fn power_question(p: u8) -> &'static str {
     match p {
-        0 => t!("Заблокировать компьютер?", "Lock the computer?", ja: "コンピューターをロックしますか?", pt: "Bloquear o computador?", zh: "要锁定计算机吗？", es: "¿Bloquear el equipo?", de: "Computer sperren?", fr: "Verrouiller l’ordinateur ?", tr: "Bilgisayar kilitlensin mi?", tw: "要鎖定電腦嗎？"),
-        1 => t!("Перевести компьютер в спящий режим?", "Put the computer to sleep?", ja: "コンピューターをスリープにしますか?", pt: "Suspender o computador?", zh: "要让计算机睡眠吗？", es: "¿Suspender el equipo?", de: "Computer in den Energiesparmodus versetzen?", fr: "Mettre l’ordinateur en veille ?", tr: "Bilgisayar uyku moduna alınsın mı?", tw: "要讓電腦進入睡眠嗎？"),
-        2 => t!("Перезагрузить компьютер?", "Restart the computer?", ja: "コンピューターを再起動しますか?", pt: "Reiniciar o computador?", zh: "要重启计算机吗？", es: "¿Reiniciar el equipo?", de: "Computer neu starten?", fr: "Redémarrer l’ordinateur ?", tr: "Bilgisayar yeniden başlatılsın mı?", tw: "要重新啟動電腦嗎？"),
-        3 => t!("Выключить компьютер?", "Shut down the computer?", ja: "コンピューターをシャットダウンしますか?", pt: "Desligar o computador?", zh: "要关闭计算机吗？", es: "¿Apagar el equipo?", de: "Computer herunterfahren?", fr: "Arrêter l’ordinateur ?", tr: "Bilgisayar kapatılsın mı?", tw: "要關閉電腦嗎？"),
-        _ => t!("Перевести компьютер в режим гибернации?", "Hibernate the computer?", ja: "コンピューターを休止状態にしますか?", pt: "Hibernar o computador?", zh: "要让计算机休眠吗？", es: "¿Hibernar el equipo?", de: "Computer in den Ruhezustand versetzen?", fr: "Mettre l’ordinateur en veille prolongée ?", tr: "Bilgisayar hazırda bekletilsin mi?", tw: "要讓電腦休眠嗎？"),
+        0 => t!("Заблокировать компьютер?", "Lock the computer?", ja: "コンピューターをロックしますか?", pt: "Bloquear o computador?", zh: "要锁定计算机吗？", es: "¿Bloquear el equipo?", de: "Computer sperren?", fr: "Verrouiller l’ordinateur ?", tr: "Bilgisayar kilitlensin mi?", tw: "要鎖定電腦嗎？", cs: "Zamknout počítač?", ko: "컴퓨터를 잠그시겠습니까?"),
+        1 => t!("Перевести компьютер в спящий режим?", "Put the computer to sleep?", ja: "コンピューターをスリープにしますか?", pt: "Suspender o computador?", zh: "要让计算机睡眠吗？", es: "¿Suspender el equipo?", de: "Computer in den Energiesparmodus versetzen?", fr: "Mettre l’ordinateur en veille ?", tr: "Bilgisayar uyku moduna alınsın mı?", tw: "要讓電腦進入睡眠嗎？", cs: "Přepnout počítač do režimu spánku?", ko: "컴퓨터를 절전 모드로 전환하시겠습니까?"),
+        2 => t!("Перезагрузить компьютер?", "Restart the computer?", ja: "コンピューターを再起動しますか?", pt: "Reiniciar o computador?", zh: "要重启计算机吗？", es: "¿Reiniciar el equipo?", de: "Computer neu starten?", fr: "Redémarrer l’ordinateur ?", tr: "Bilgisayar yeniden başlatılsın mı?", tw: "要重新啟動電腦嗎？", cs: "Restartovat počítač?", ko: "컴퓨터를 다시 시작하시겠습니까?"),
+        3 => t!("Выключить компьютер?", "Shut down the computer?", ja: "コンピューターをシャットダウンしますか?", pt: "Desligar o computador?", zh: "要关闭计算机吗？", es: "¿Apagar el equipo?", de: "Computer herunterfahren?", fr: "Arrêter l’ordinateur ?", tr: "Bilgisayar kapatılsın mı?", tw: "要關閉電腦嗎？", cs: "Vypnout počítač?", ko: "컴퓨터를 종료하시겠습니까?"),
+        _ => t!("Перевести компьютер в режим гибернации?", "Hibernate the computer?", ja: "コンピューターを休止状態にしますか?", pt: "Hibernar o computador?", zh: "要让计算机休眠吗？", es: "¿Hibernar el equipo?", de: "Computer in den Ruhezustand versetzen?", fr: "Mettre l’ordinateur en veille prolongée ?", tr: "Bilgisayar hazırda bekletilsin mi?", tw: "要讓電腦休眠嗎？", cs: "Přepnout počítač do režimu hibernace?", ko: "컴퓨터를 최대 절전 모드로 전환하시겠습니까?"),
     }
 }
 
-/// The question as a Yes / No box on top of everything: for the ways to the power actions that have no question of their
-/// own (Win+X and its letter keys, the right-click menus of Restart and Sleep).
-pub(crate) unsafe fn ask_power(p: u8) -> bool {
-    MessageBoxW(BAR.load(Relaxed) as HWND, wide(power_question(p)).as_ptr(), wide("WinRust").as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES
+/// Action labels shared with the Start menu confirmation.
+pub(crate) fn power_verb(p: u8) -> &'static str {
+    match p {
+        0 => t!("Заблокировать", "Lock", ja: "ロック", pt: "Bloquear", zh: "锁屏", es: "Bloquear", de: "Sperren", fr: "Verrouiller", tr: "Kilitle", tw: "鎖定", cs: "Zamknout", ko: "잠금"),
+        1 => t!("Сон", "Sleep", ja: "スリープ", pt: "Suspender", zh: "睡眠", es: "Suspender", de: "Energie sparen", fr: "Veille", tr: "Uyku", tw: "睡眠", cs: "Uspat", ko: "절전"),
+        2 => t!("Перезагрузить", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启", es: "Reiniciar", de: "Neu starten", fr: "Redémarrer", tr: "Yeniden başlat", tw: "重新啟動", cs: "Restartovat", ko: "다시 시작"),
+        3 => t!("Выключить", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机", es: "Apagar", de: "Herunterfahren", fr: "Arrêter", tr: "Kapat", tw: "關機", cs: "Vypnout", ko: "종료"),
+        _ => t!("Гибернация", "Hibernate", ja: "休止状態", pt: "Hibernar", zh: "休眠", es: "Hibernar", de: "Ruhezustand", fr: "Veille prolongée", tr: "Hazırda beklet", tw: "休眠", cs: "Hibernovat", ko: "최대 절전 모드"),
+    }
 }
 
-/// Restart, shut down or hibernate after a confirmation, so a stray click does not end the session.
+pub(crate) fn power_cancel() -> &'static str {
+    t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消", es: "Cancelar", de: "Abbrechen", fr: "Annuler", tr: "İptal", tw: "取消", cs: "Zrušit", ko: "취소")
+}
+
+mod dialog;
+
+/// Topbar, Win+X and the secondary power menus share the same modal prompt.
+pub(crate) unsafe fn ask_power(p: u8) -> bool {
+    dialog::confirm(p)
+}
+
+/// Restart, shut down or hibernate only when the selected key is still available.
 pub(super) unsafe fn power_click(key: i32) {
     if !power_keys().contains(&key) {
         return;
     }
     if key == POW_H {
-        if !winrust_common::power::can_hibernate() {
-            return;
-        }
-        // No pre-selected: Enter must not hibernate by accident
-        if MessageBoxW(BAR.load(Relaxed) as HWND, wide(power_question(4)).as_ptr(), wide("WinRust").as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND | MB_DEFBUTTON2) == IDYES {
+        if winrust_common::power::can_hibernate() && ask_power(4) {
             let _ = Command::new("shutdown.exe").arg("/h").creation_flags(NO_WINDOW).spawn();
         }
         return;
     }
-    let (q, arg) = if key == POW_R {
-        (t!("Перезагрузить компьютер?", "Restart the computer?", ja: "コンピューターを再起動しますか?", pt: "Reiniciar o computador?", zh: "要重启计算机吗？", es: "¿Reiniciar el equipo?", de: "Computer neu starten?", fr: "Redémarrer l’ordinateur ?", tr: "Bilgisayar yeniden başlatılsın mı?", tw: "要重新啟動電腦嗎？"), "/r")
-    } else {
-        (t!("Выключить компьютер?", "Shut down the computer?", ja: "コンピューターをシャットダウンしますか?", pt: "Desligar o computador?", zh: "要关闭计算机吗？", es: "¿Apagar el equipo?", de: "Computer herunterfahren?", fr: "Arrêter l’ordinateur ?", tr: "Bilgisayar kapatılsın mı?", tw: "要關閉電腦嗎？"), "/s")
+    let (p, action) = match key {
+        POW_R => (2, winrust_common::power::Action::Restart),
+        POW_S => (3, winrust_common::power::Action::ShutDown),
+        _ => return,
     };
-    if MessageBoxW(BAR.load(Relaxed) as HWND, wide(q).as_ptr(), wide("WinRust").as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES {
-        let _ = Command::new("shutdown.exe").args([arg, "/t", "0"]).creation_flags(NO_WINDOW).spawn();
+    if ask_power(p) {
+        let _ = action.run();
     }
 }
 
@@ -301,13 +313,27 @@ pub(crate) fn close_bar() {
 /// Draws the power buttons; `cell(start, len)` is the button's rectangle along the bar.
 pub(super) unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl Fn(i32, i32) -> RECT) {
     let pill = cell(l.power.0, l.power.1 - l.power.0);
+    let button_font = if mac_dock() { f_glyph } else { navigation_font(cell(0, sc(32)), f_glyph) };
+    if style().glass() {
+        // the Oxid bar is glass: a solid pill hides the blur, so use the same soft hover wash as the other dock buttons (#1074)
+        SelectObject(dc, button_font);
+        for (i, &k) in power_keys().iter().enumerate() {
+            let rc = cell(l.power.0 + i as i32 * sc(32), sc(32));
+            let lit = hv(k, hot == k) * 0.1 + press_t(k) * 0.07;
+            crate::mac::wash(dc, rc, lit, sc(8));
+            text(dc, match k { POW_R => "\u{E777}", POW_S => "\u{E7E8}", POW_H => hibernate_glyph(), _ => "\u{E765}" }, rc, pal().text, DT_CENTER);
+        }
+        SelectObject(dc, f_glyph);
+        return;
+    }
     fill(dc, pill, mix(pal().bg, pal().hover, 0.6), sc(8));
-    SelectObject(dc, f_glyph);
+    SelectObject(dc, button_font);
     for (i, &k) in power_keys().iter().enumerate() {
         let rc = cell(l.power.0 + i as i32 * sc(32), sc(32));
         glow(dc, k, hot == k, rc, mix(pal().bg, pal().hover, 0.6), mix(pal().hover, pal().accent, 0.35), sc(8));
         text(dc, match k { POW_R => "\u{E777}", POW_S => "\u{E7E8}", POW_H => hibernate_glyph(), _ => "\u{E765}" }, rc, pal().text, DT_CENTER);
     }
+    SelectObject(dc, f_glyph);
 }
 
 /// The buttons that share the row with Start and the apps, without the hidden ones (#277).
@@ -334,9 +360,27 @@ fn lead_row(search: usize, taskview: bool, trash: bool) -> &'static [i32] {
     }
 }
 
-/// The gear, search and Task View; `cell(start, len)` is a button's rectangle along the bar.
+/// The gear, compressed buttons and power group can have three different slot sizes.
+/// Each caller restores the original font before the next lookup.
+unsafe fn navigation_font(cell: RECT, fallback: HFONT) -> HFONT {
+    let Some(px) = crate::paint::navigation_px(cell) else { return fallback };
+    thread_local! {
+        static NAV_FONTS: Cell<[(u64, HFONT); 3]> = const { Cell::new([(0, null_mut()); 3]) };
+    }
+    let face = winrust_common::style::icon_face();
+    let key = key_of((px, face));
+    let cache = NAV_FONTS.get();
+    if let Some((_, font)) = cache.iter().find(|(k, _)| *k == key) { return *font; }
+    let font = CreateFontW(-px, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
+    if font.is_null() { return fallback; }
+    let [first, second, (_, old)] = cache;
+    NAV_FONTS.set([(key, font), first, second]);
+    if !old.is_null() { DeleteObject(old); }
+    font
+}
+
+/// The gear, Search, Task View and Recycle Bin; `cell(start, len)` is a button's rectangle along the bar.
 pub(super) unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl Fn(i32, i32) -> RECT) {
-    SelectObject(dc, f_glyph);
     let all = [
         (GEAR, (opt(Opt::NoGear) == 0).then_some(l.gear_x), sc(GEAR_X.1), "\u{E713}"),
         (SEARCH, l.lead_pos(SEARCH), l.bw, "\u{E721}"),
@@ -346,10 +390,12 @@ pub(super) unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, c
     for (k, at, len, glyph) in all {
         let Some(at) = at else { continue };
         let slots = lead_keys().iter().filter(|&&x| x == k).count() as i32;
+        let icon_cell = cell(at, if slots > 1 { sc(36) } else { len });
+        SelectObject(dc, navigation_font(icon_cell, f_glyph));
         if slots > 1 {
             let rc = cell(at, slots * (l.bw + l.gap) - l.gap);
             glow(dc, k, hot == k, rc, mix(pal().bg, pal().hover, 0.7), pal().hover, sc(16));
-            text(dc, glyph, RECT { right: rc.left + sc(36), ..rc }, pal().dim, DT_CENTER);
+            text(dc, glyph, icon_cell, pal().dim, DT_CENTER);
             SelectObject(dc, bar_fonts()[0]);
             let at = RECT { left: rc.left + sc(38), right: rc.right - sc(8), ..rc };
             match fly::typed().filter(|q| !q.is_empty()) {
@@ -359,15 +405,88 @@ pub(super) unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, c
             SelectObject(dc, f_glyph);
             continue;
         }
-        let rc = cell(at, len);
-        glow(dc, k, hot == k, rc, pal().bg, pal().hover, sc(8));
-        text(dc, glyph, rc, if hot == k { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
+        glow(dc, k, hot == k, icon_cell, pal().bg, pal().hover, sc(8));
+        text(dc, glyph, icon_cell, if hot == k { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
+        SelectObject(dc, f_glyph);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taskbar_icon_sizes_reach_every_button_and_tray() {
+        // Settings are cached process-wide. Exercise the real drawing path without
+        // overwriting any user preference or racing other tests.
+        const CHILD: &str = "WINRUST_ICON_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let profile = std::env::temp_dir().join(format!("winrust-icon-test-{}", std::process::id()));
+            let result = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "power::tests::taskbar_icon_sizes_reach_every_button_and_tray", "--nocapture"])
+                .env(CHILD, "1").env("APPDATA", &profile).env("ProgramData", &profile)
+                .env("WINRUST_STYLE", "win11-light").output().unwrap();
+            assert!(result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{}\n{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+            return;
+        }
+        let set = |k: Opt, v| opt_vals()[k as usize].store(v, Relaxed);
+        set(Opt::RecycleBin, 1);
+        set(Opt::NavigationIconPx, 24);
+        set(Opt::TrayIconPx, 22);
+        let client = RECT { left: 0, top: 0, right: 512, bottom: 56 };
+        let width = |r: RECT| r.right - r.left;
+        let tray = [width(tray::main_icon_bounds(client, 48)), width(tray::overflow_icon_bounds(0, 1))];
+        unsafe {
+            use windows_sys::Win32::Graphics::Gdi::GetPixel;
+            let screen = GetDC(null_mut());
+            let dc = CreateCompatibleDC(screen);
+            let bitmap = CreateCompatibleBitmap(screen, 512, 56);
+            ReleaseDC(null_mut(), screen);
+            assert!(!bitmap.is_null() && !dc.is_null());
+            let old = SelectObject(dc, bitmap);
+            let mut l = layout(1920);
+            l.power = (304, 400);
+            l.x0 = 80;
+            l.bw = 48;
+            l.gap = 4;
+            let cell = |x, w| RECT { left: x, right: x + w, top: 4, bottom: 52 };
+            let f = bar_fonts()[2];
+            let prev = SelectObject(dc, f);
+            let draw = |px| {
+                set(Opt::NavigationIconPx, px);
+                fill(dc, client, pal().bg, 0);
+                paint_lead(dc, &l, NONE, f, cell);
+                paint_power(dc, &l, NONE, f, cell);
+                let span = |r: RECT| {
+                    let bg = GetPixel(dc, r.left, 6);
+                    let mut cols = (r.left..r.right).filter(|&x| (6..50).any(|y| GetPixel(dc, x, y) != bg));
+                    let first = cols.next().expect("missing taskbar icon");
+                    cols.next_back().unwrap_or(first) - first + 1
+                };
+                [span(cell(l.gear_x, GEAR_X.1)), span(cell(l.lead_pos(SEARCH).unwrap(), l.bw)),
+                    span(cell(l.lead_pos(TASKVIEW).unwrap(), l.bw)), span(cell(l.lead_pos(TRASH).unwrap(), l.bw)),
+                    span(cell(l.power.0 + 3, 26))]
+            };
+            let auto = draw(0);
+            let fixed = draw(24);
+            let reset = draw(0);
+            SelectObject(dc, prev);
+            SelectObject(dc, old);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            eprintln!("gear/search/task view/recycle bin/power: {auto:?} -> {fixed:?}, tray: {tray:?}");
+            assert_eq!(auto, reset);
+            assert!(fixed.into_iter().zip(auto).all(|(new, old)| new > old));
+            assert_eq!(tray, [22, 22]);
+
+            // The flyout has its own scale (1 here), independently of a 150% bar.
+            SCALE.set(1.5);
+            assert_eq!(tray::tray_px(), 22);
+            assert_eq!(width(tray::main_icon_bounds(client, 48)), 33);
+            assert_eq!(width(tray::overflow_icon_bounds(0, 1)), 22);
+        }
+    }
 
     struct FakeCloseEnv {
         ready_seq: Vec<bool>,

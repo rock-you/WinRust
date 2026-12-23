@@ -10,6 +10,7 @@ mod taskmgr;
 mod tools;
 mod topbar;
 mod trial;
+mod wintools_links;
 pub(crate) use {explorer::*, journal::*, put::*, search::*, session::*, taskmgr::*, tools::*, topbar::*, trial::*};
 
 pub(crate) fn out(prog: &str, args: &[&str]) -> Result<String, String> {
@@ -40,7 +41,7 @@ pub(crate) fn soft(what: &str, r: Result<(), String>) {
 }
 
 pub(crate) fn program_data() -> PathBuf {
-    PathBuf::from(env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into()))
+    PathBuf::from(winrust_common::launch::program_data_dir())
 }
 
 /// Start Menu shortcut: search and the bar's Start panel list Start Menu shortcuts only.
@@ -54,9 +55,18 @@ pub(crate) fn shortcut(lnk: &Path, target: &Path, args: &str) -> Result<(), Stri
 
 pub(crate) fn log(s: &str) {
     let d = program_data().join("plugin-launcher");
+    // SYSTEM and admins append here: a folder another user made first must not stay theirs (a link in place of the log
+    // would send the lines anywhere). A junction is removed, not followed: its target is somebody else's folder.
+    if fs::symlink_metadata(&d).is_ok_and(|m| m.file_type().is_symlink()) {
+        let _ = fs::remove_dir(&d);
+    }
     let _ = fs::create_dir_all(&d);
     harden_log_dir(&d);
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(d.join("install.log")) {
+    let file = d.join("install.log");
+    if fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink()) {
+        let _ = fs::remove_file(&file);
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(file) {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let _ = writeln!(f, "[{t}] {s}"); // shortcut: unix seconds, no date formatting; upgrade if the log gets read by humans a lot
     }
@@ -68,8 +78,10 @@ pub(crate) fn log(s: &str) {
 fn harden_log_dir(d: &Path) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let icacls = winrust_common::sys_exe("icacls");
-        let _ = run(&icacls.to_string_lossy(), &[&d.to_string_lossy(), "/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX"]);
+        let icacls = winrust_common::sys_exe("icacls").to_string_lossy().into_owned();
+        let dir = d.to_string_lossy().into_owned();
+        let _ = run(&icacls, &[&dir, "/setowner", "*S-1-5-32-544", "/Q"]);
+        let _ = run(&icacls, &[&dir, "/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX", "/Q"]);
     });
 }
 
@@ -142,10 +154,10 @@ pub(crate) fn wer_dumps_clear(exes: &[&str]) {
 
 include!(concat!(env!("OUT_DIR"), "/payload.rs")); // PAYLOAD: the exes listed in payload.txt, embedded by build.rs
 
-/// Update without rebuilding the launcher: an exe in `payload\` next to this one (or two levels up, the cargo
-/// target\release layout) wins over the embedded copy — only with `--local-payload`. The folder trust is explicit
-/// now: an exe a user downloaded to a writable folder must not pick up a payload\ a same-user process planted
-/// there (with_payload installs and runs those elevated), while scripts\update-plugin.ps1 passes the flag for the
+/// Update without rebuilding the launcher: an exe in the `payload\` two levels up (the cargo target\release layout)
+/// wins over the embedded copy — only with `--local-payload`. The folder trust is explicit: an exe a user downloaded
+/// to a writable folder must not pick up a payload\ a same-user process planted there (with_payload installs and runs
+/// those elevated; #1381 dropped that path altogether), while scripts\update-plugin.ps1 passes the flag for the
 /// rebuild-and-swap flow. Two levels up only from target\release: from C:\Program Files\WinRust it would be
 /// C:\payload, which any user may create.
 pub(crate) fn disk_payload() -> Option<PathBuf> {
@@ -154,7 +166,7 @@ pub(crate) fn disk_payload() -> Option<PathBuf> {
     }
     let exe = env::current_exe().ok()?;
     let d = exe.parent()?;
-    [Some(d.join("payload")), d.ends_with(r"target\release").then(|| d.join(r"..\..\payload"))].into_iter().flatten().find(|p| p.is_dir())
+    d.ends_with(r"target\release").then(|| d.join(r"..\..\payload")).filter(|p| p.is_dir())
 }
 
 /// `--local-payload` on the command line (cli.rs sets this): the dev flow's consent to the launcher's own folder.
@@ -210,7 +222,11 @@ pub(crate) fn install_plugin(i: usize) -> Result<String, String> {
     init().inspect_err(|e| log(&tf!("{}: ОШИБКА {e}", "{}: ERROR {e}", ja: "{}: エラー {e}", pt: "{}: ERRO {e}", zh: "{}：错误 {e}", de: "{}: FEHLER {e}", fr: "{} : ERREUR {e}", tr: "{}: HATA {e}", tw: "{}：錯誤 {e}", p.name)))?; // before anything is written: no user, no install
     let was = (p.installed)(); // already installed = an update: a failure must not remove the working copy
     WARN.lock().unwrap().clear();
-    soft(t!("точка восстановления не создана", "restore point was not created", ja: "復元ポイントを作成できませんでした", pt: "o ponto de restauração não foi criado", zh: "未创建还原点", es: "no se creó el punto de restauración", de: "Wiederherstellungspunkt wurde nicht erstellt", fr: "le point de restauration n’a pas été créé", tr: "geri yükleme noktası oluşturulmadı", tw: "未建立還原點"), checkpoint());
+    // one per run is enough: Windows keeps at most one a day, and each try starts PowerShell
+    static POINT: AtomicBool = AtomicBool::new(false);
+    if !POINT.swap(true, Relaxed) {
+        soft(t!("точка восстановления не создана", "restore point was not created", ja: "復元ポイントを作成できませんでした", pt: "o ponto de restauração não foi criado", zh: "未创建还原点", es: "no se creó el punto de restauración", de: "Wiederherstellungspunkt wurde nicht erstellt", fr: "le point de restauration n’a pas été créé", tr: "geri yükleme noktası oluşturulmadı", tw: "未建立還原點"), checkpoint());
+    }
     if let Err(e) = inst() {
         log(&tf!("{}: ОШИБКА {e}", "{}: ERROR {e}", ja: "{}: エラー {e}", pt: "{}: ERRO {e}", zh: "{}：错误 {e}", de: "{}: FEHLER {e}", fr: "{} : ERREUR {e}", tr: "{}: HATA {e}", tw: "{}：錯誤 {e}", p.name));
         if was {
@@ -242,11 +258,29 @@ pub(crate) fn uninstall_plugin(i: usize) -> Result<String, String> {
     Ok(tf!("{} удалён.{note}", "{} removed.{note}", ja: "{} を削除しました。{note}", pt: "{} removido.{note}", zh: "{} 已移除。{note}", es: "{} quitado.{note}", de: "{} entfernt.{note}", fr: "{} supprimé.{note}", tr: "{} kaldırıldı.{note}", tw: "{} 已移除。{note}", p.name))
 }
 
+/// Something of the plugin is still there although its main exe is gone (an antivirus took it): it must stay removable.
+pub(crate) fn leftovers(name: &str) -> bool {
+    let dir = match name {
+        // its uninstall replays the journal; a folder alone proves nothing
+        "rust-search" => return program_files().join(r"WinRust\journal\rust-search.txt").is_file(),
+        "topbar" => bar_dir(),
+        "wiztree" => wz_dir(),
+        "photoview" => pv_dir(),
+        "rust-settings" => st_dir(),
+        "rust-shortcuts" => ks_dir(),
+        "rust-explorer-app" => files_dir(),
+        "wintools" => wt_dir(), // Notepad and the rest are still redirected to the exe that is gone
+        "purge" => pu_dir(),
+        _ => return false,
+    };
+    dir.is_dir()
+}
+
 pub(crate) fn rollback() -> Result<String, String> {
     WARN.lock().unwrap().clear();
     init_soft();
     // reverse install order: rust-explorer (which switched Explorer off) goes before topbar, else the session is left with no panel and no shell
-    let errs: Vec<String> = PLUGINS.iter().rev().filter(|p| (p.installed)()).filter_map(|p| p.actions.and_then(|a| a.1().err().map(|e| format!("{}: {e}", p.name)))).collect();
+    let errs: Vec<String> = PLUGINS.iter().rev().filter(|p| (p.installed)() || leftovers(p.name)).filter_map(|p| p.actions.and_then(|a| a.1().err().map(|e| format!("{}: {e}", p.name)))).collect();
     let warnings = WARN.lock().unwrap().join(" | ");
     let note = if warnings.is_empty() { "" } else {
         log(&format!("rollback: {warnings}"));

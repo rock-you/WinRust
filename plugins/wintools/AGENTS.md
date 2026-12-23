@@ -14,11 +14,11 @@ registry. Do not run those paths to try a change; test pure logic only. Every re
 | `main.rs` | argument dispatch; tool order = icon resource ids in `app.rc` |
 | `gui.rs` | the Win32 wrappers every tool uses: window, controls, list, tree, dialogs |
 | `theme.rs`, `anim.rs`, `draw.rs`, `look_order.rs` | painting in the style from `common::style`; motion; hand-painted surfaces; RichEdit look order |
-| `notepad.rs`, `richedit.rs` | tabbed RichEdit editor and the declarations `windows-sys` lacks |
+| `notepad.rs`, `richedit.rs` | tabbed RichEdit editor (checks for external changes before saving, `.txt` as the default save extension, read-only preview for UTF-8 text with embedded NULs) and the declarations `windows-sys` lacks |
 | `calc.rs` | standard, scientific, programmer, converter |
 | `regedit.rs`, `regsearch.rs`, `regperm.rs` | registry editor, search, permissions |
 | `events.rs` | event log viewer |
 | `devices.rs`, `disks.rs` | Device Manager, Disk Management |
-| `player.rs` | audio and video through Media Foundation (MFPlay) |
+| `player.rs` | audio and video through Media Foundation (mfplay.dll resolved on first use; without it only the player is unavailable, the other tools still start) |
 | `notify.rs` | `notify <title> <text> [--open <file or link>]` card and history |
 | `redirect.rs` | standing in for Windows programs (IFEO) |

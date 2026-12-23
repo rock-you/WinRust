@@ -56,10 +56,11 @@ unsafe fn variant(icon: HICON, size: i32, bg: u32, text: u32) -> Variant {
         let n = (size * size) as usize;
         bits.write_bytes(0, n);
         let old = SelectObject(dc, bmp);
-        let ok = DrawIconEx(dc, 0, 0, icon, size, size, 0, null_mut(), DI_NORMAL);
+        // smooth GDI+ scaling: DrawIconEx resamples with GDI's nearest-ish filter and blurs an icon at any size but its own
+        let ok = crate::mac::draw_icon_temp(dc, icon, 0.0, 0.0, size as f32);
         GdiFlush();
         SelectObject(dc, old);
-        if ok != 0 && adapt(std::slice::from_raw_parts_mut(bits, n), bg, text) {
+        if ok && adapt(std::slice::from_raw_parts_mut(bits, n), bg, text) {
             let zeros = vec![0u16; ((size + 15) / 16 * size) as usize];
             let mask = CreateBitmap(size, size, 1, 1, zeros.as_ptr().cast());
             if !mask.is_null() {
@@ -74,10 +75,18 @@ unsafe fn variant(icon: HICON, size: i32, bg: u32, text: u32) -> Variant {
     Variant(result)
 }
 
+/// Drops every cached contrast variant: tray icons are replaced and their handles reused, so an old bitmap keyed by a
+/// stale handle would otherwise be drawn for a new icon.
+pub(super) fn clear_cache() {
+    ICONS.with_borrow_mut(|c| c.clear());
+}
+
 pub(super) unsafe fn draw(dc: HDC, x: i32, y: i32, icon: HICON, size: i32) {
     if icon.is_null() || size <= 0 { return; }
     if opt(Opt::NoIconContrast) != 0 {
-        DrawIconEx(dc, x, y, icon, size, size, 0, null_mut(), DI_NORMAL);
+        if !crate::mac::draw_icon_temp(dc, icon, x as f32, y as f32, size as f32) {
+            DrawIconEx(dc, x, y, icon, size, size, 0, null_mut(), DI_NORMAL);
+        }
         return;
     }
     let p = pal();

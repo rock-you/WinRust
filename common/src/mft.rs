@@ -32,26 +32,19 @@ pub fn fixup(b: &mut [u8]) -> Option<()> {
 /// Data runs (lcn, clusters) of the first unnamed non-resident $DATA of a fixed-up record. Sparse runs have lcn 0.
 pub fn data_runs(b: &[u8]) -> Option<Vec<(u64, u64)>> {
     let mut o = rd(b, 0x14, 2)? as usize;
-    loop {
-        let (ty, len) = (rd(b, o, 4)?, rd(b, o + 4, 4)? as usize);
-        if ty == 0xFFFF_FFFF || len == 0 { return None; }
-        if ty == 0x80 && rd(b, o + 8, 1)? != 0 && rd(b, o + 9, 1)? == 0 { break; }
-        o += len;
-    }
-    let (mut p, mut lcn, mut runs) = (o + rd(b, o + 0x20, 2)? as usize, 0i64, vec![]);
-    while let Some(&h) = b.get(p) {
-        if h == 0 { break; }
-        let (ln, on) = ((h & 15) as usize, (h >> 4) as usize);
-        if ln > 8 || on > 8 { return None; } // a damaged run list: the fields are at most 8 bytes
-        let clusters = rd(b, p + 1, ln)?;
-        let off = rd(b, p + 1 + ln, on)?;
-        let shift = 64 - 8 * on as u32;
-        let delta = if on == 0 { 0 } else { ((off << shift) as i64) >> shift };
-        lcn = lcn.checked_add(delta)?;
-        runs.push((if on == 0 { 0 } else { lcn as u64 }, clusters));
-        p += 1 + ln + on;
-    }
-    Some(runs)
+    let attr_end = loop {
+        let ty = rd(b, o, 4)?;
+        if ty == 0xFFFF_FFFF { return None; }
+        let len = rd(b, o.checked_add(4)?, 4)? as usize;
+        let end = o.checked_add(len)?;
+        if len == 0 || end > b.len() { return None; }
+        if ty == 0x80 && end >= o.checked_add(10)? && rd(b, o.checked_add(8)?, 1)? != 0 && rd(b, o.checked_add(9)?, 1)? == 0 { break end; }
+        o = end;
+    };
+    if o.checked_add(0x22)? > attr_end { return None; }
+    let p = o.checked_add(rd(b, o.checked_add(0x20)?, 2)? as usize)?;
+    if p >= attr_end { return None; }
+    crate::mft_runs::decode(b.get(p..attr_end)?)
 }
 
 /// Parses one raw MFT record into (base record ref, what it holds). Extension records (base != 0) carry attributes
@@ -68,17 +61,24 @@ pub fn parse(b: &mut [u8]) -> Option<(u64, Rec)> {
     while o + 8 <= used {
         let ty = rd(b, o, 4)?;
         let len = rd(b, o + 4, 4)? as usize;
-        if ty == 0xFFFF_FFFF || len == 0 || o + len > used { break; }
+        let attr_end = o.checked_add(len)?;
+        if ty == 0xFFFF_FFFF || len == 0 || attr_end > used { break; }
         let nonres = rd(b, o + 8, 1)? != 0;
         if ty == 0x30 && !nonres {
-            let c = o + rd(b, o + 0x14, 2)? as usize;
-            let n = rd(b, c + 0x41, 1)?;
-            if name.is_none() || (ns == 2 && n != 2) { // prefer a non-DOS name
-                let nl = rd(b, c + 0x40, 1)? as usize;
-                let u16s: Vec<u16> = (0..nl).map(|i| rd(b, c + 0x42 + 2 * i, 2).unwrap_or(0) as u16).collect();
-                name = Some(String::from_utf16_lossy(&u16s));
-                parent = (rd(b, c, 8)? & MASK) as u32;
-                ns = n;
+            if let (Some(co), Some(cl)) = (rd(b, o + 0x14, 2), rd(b, o + 0x10, 4)) {
+                if let (Some(c), Some(val_end)) = (o.checked_add(co as usize), o.checked_add(co as usize).and_then(|c| c.checked_add(cl as usize))) {
+                    let bound = val_end.min(attr_end);
+                    if c.checked_add(0x42).is_some_and(|hdr_end| hdr_end <= bound) {
+                        let n = rd(b, c + 0x41, 1)?;
+                        let nl = rd(b, c + 0x40, 1)? as usize;
+                        if (name.is_none() || (ns == 2 && n != 2)) && c.checked_add(0x42 + 2 * nl).is_some_and(|end| end <= bound) { // prefer a non-DOS name
+                            let u16s: Vec<u16> = (0..nl).map(|i| rd(b, c + 0x42 + 2 * i, 2).unwrap_or(0) as u16).collect();
+                            name = Some(String::from_utf16_lossy(&u16s));
+                            parent = (rd(b, c, 8)? & MASK) as u32;
+                            ns = n;
+                        }
+                    }
+                }
             }
         } else if ty == 0x80 {
             if !nonres { logical += rd(b, o + 0x10, 4)?; }
@@ -184,4 +184,86 @@ pub fn totals(recs: &HashMap<u32, Rec>, logical: bool) -> HashMap<u32, u64> {
         }
     }
     tot
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{data_runs, parse};
+
+    fn make_record_with_filename(name_len_units: u8, actual_utf16: &str, attr_value_len: u32, extra_after: &[u8]) -> Vec<u8> {
+        let mut rec = vec![0u8; 512];
+        rec[..4].copy_from_slice(b"FILE");
+        rec[4..6].copy_from_slice(&48u16.to_le_bytes()); // update seq offset
+        rec[6..8].copy_from_slice(&1u16.to_le_bytes()); // seq count (header only, no sector fixup)
+        rec[0x14..0x16].copy_from_slice(&56u16.to_le_bytes()); // first attribute offset
+        rec[0x16..0x18].copy_from_slice(&1u16.to_le_bytes()); // in-use flag
+
+        let o = 56usize;
+        let c = o + 24;
+        let mut payload = vec![0u8; 0x42];
+        payload[..8].copy_from_slice(&5u64.to_le_bytes()); // parent = ROOT
+        payload[0x40] = name_len_units;
+        payload[0x41] = 1; // Win32 namespace
+        for u in actual_utf16.encode_utf16() {
+            payload.extend_from_slice(&u.to_le_bytes());
+        }
+        let attr_len = (24 + payload.len() + 7) & !7;
+        rec[o..o + 4].copy_from_slice(&0x30u32.to_le_bytes());
+        rec[o + 4..o + 8].copy_from_slice(&(attr_len as u32).to_le_bytes());
+        rec[o + 8] = 0; // resident
+        rec[o + 0x10..o + 0x14].copy_from_slice(&attr_value_len.to_le_bytes());
+        rec[o + 0x14..o + 0x16].copy_from_slice(&24u16.to_le_bytes());
+        rec[c..c + payload.len()].copy_from_slice(&payload);
+
+        let next = o + attr_len;
+        rec[next..next + extra_after.len()].copy_from_slice(extra_after);
+        let end = next + extra_after.len();
+        rec[end..end + 4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        let used = (end + 8) as u32;
+        rec[0x18..0x1C].copy_from_slice(&used.to_le_bytes());
+        rec
+    }
+
+    #[test]
+    fn parse_reads_valid_filename_and_ignores_truncated_filename_attr() {
+        let valid_value_len = (0x42 + 4 * 2) as u32;
+        let mut ok = make_record_with_filename(4, "test", valid_value_len, &[]);
+        let (_, r) = parse(&mut ok).expect("valid record should parse");
+        assert_eq!(r.name, "test");
+        assert_eq!(r.parent, 5);
+
+        // Claim 10 UTF-16 code units while only 4 fit in the attribute value; must not read into trailing bytes.
+        let mut bad = make_record_with_filename(10, "test", valid_value_len, b"ABCD1234EFGH");
+        let (_, r) = parse(&mut bad).expect("record with truncated filename should still parse without garbage");
+        assert_eq!(r.name, "");
+    }
+
+    #[test]
+    fn data_runs_stays_within_attribute_and_record_bounds() {
+        let mut rec = vec![0u8; 256];
+        rec[0x14..0x16].copy_from_slice(&0x38u16.to_le_bytes());
+        let o = 0x38usize;
+        rec[o..o + 4].copy_from_slice(&0x80u32.to_le_bytes());
+        rec[o + 4..o + 8].copy_from_slice(&0x48u32.to_le_bytes());
+        rec[o + 8] = 1; // non-resident, unnamed (rec[o + 9] == 0)
+        // Valid runlist of 6 bytes (no 0x00 terminator) ending right at attr_end (0x80),
+        // followed by a third valid-looking run at 0x80 that must not be read.
+        rec[o + 0x20..o + 0x22].copy_from_slice(&0x42u16.to_le_bytes());
+        rec[0x7A..0x80].copy_from_slice(&[0x11, 0x05, 0x10, 0x11, 0x02, 0x01]);
+        rec[0x80..0x84].copy_from_slice(&[0x11, 0x03, 0x02, 0x00]);
+        assert_eq!(data_runs(&rec), Some(vec![(0x10, 5), (0x11, 2)]));
+
+        // run_offset pointing at/past attr_end (0x48 == attr_len) must be rejected.
+        rec[o + 0x20..o + 0x22].copy_from_slice(&0x48u16.to_le_bytes());
+        assert_eq!(data_runs(&rec), None);
+
+        // Attribute length past record end must be rejected.
+        rec[o + 0x20..o + 0x22].copy_from_slice(&0x42u16.to_le_bytes());
+        rec[o + 4..o + 8].copy_from_slice(&0x200u32.to_le_bytes());
+        assert_eq!(data_runs(&rec), None);
+
+        // Attribute shorter than the non-resident run_offset field (0x22 bytes) must be rejected.
+        rec[o + 4..o + 8].copy_from_slice(&0x20u32.to_le_bytes());
+        assert_eq!(data_runs(&rec), None);
+    }
 }

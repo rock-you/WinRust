@@ -47,6 +47,20 @@ pub(crate) fn close_rect(r: &RECT) -> RECT {
     RECT { left: r.right - s - sc(4), top: r.top + sc(4), right: r.right - sc(4), bottom: r.top + sc(4) + s }
 }
 
+/// The close box glyph: U+E711 (ChromeClose) from the icon font, see `close_glyph`.
+const CLOSE_GLYPH: &str = "\u{E711}";
+
+/// The × of a card's close box. It is drawn from the icon font (Segoe Fluent Icons / MDL2), like every other close
+/// button in the bar: the UI font does not carry the glyph on every system and then shows a hollow box (#1314).
+/// The caller's font is restored before returning.
+unsafe fn close_glyph(mem: HDC, x: RECT, color: u32) {
+    let f = CreateFontW(-sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(winrust_common::style::icon_face()).as_ptr());
+    let old = SelectObject(mem, f);
+    text(mem, CLOSE_GLYPH, x, color, DT_CENTER);
+    SelectObject(mem, old);
+    DeleteObject(f);
+}
+
 /// Where the preview goes inside a card: under the title row.
 fn preview_area(r: &RECT) -> RECT {
     RECT { left: r.left + sc(8), top: r.top + sc(TITLE), right: r.right - sc(8), bottom: r.bottom - sc(8) }
@@ -189,8 +203,7 @@ pub(crate) unsafe fn paint_ext(host: HWND, wins: &[HWND], rects: &[RECT], ids: &
                 fill(mem, br, pal().bg, sc(4));
                 text(mem, &format!("{}", k + 1), br, pal().accent, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
-            text(mem, "\u{2715}", x, pal().text, DT_CENTER);
-            text(mem, "\u{2715}", x, pal().text, DT_CENTER);
+            close_glyph(mem, x, pal().text);
         }
         // Some windows register a thumbnail without supplying pixels. Paint the large icon anyway,
         // entirely under the destination so a frame, when available, covers it without a second icon showing.

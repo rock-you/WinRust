@@ -233,7 +233,7 @@ fn hits() -> Vec<((i32, i32, i32, i32), Hit)> {
             continue; // a local mod has nothing to install, remove or update from the store
         }
         v.push((button_rect(r), Hit::Button(k)));
-        if let Some(c) = tools_of(k) {
+        if let Some(c) = tools_of(rows[k]) {
             v.push((tool_rect(r, 0), Hit::Logs(k)));
             if c.settings_file().exists() {
                 v.push((tool_rect(r, 1), Hit::Settings(k)));
@@ -246,9 +246,9 @@ fn hits() -> Vec<((i32, i32, i32, i32), Hit)> {
     v
 }
 
-/// The installed script mod of visible card `k`, if it is one: it gets the log / settings buttons.
-fn tools_of(k: usize) -> Option<script::Ctx> {
-    let Row::Mod(i) = *shown().get(k)? else { return None };
+/// The installed script mod of a visible card, if it is one: it gets the log / settings buttons.
+fn tools_of(row: Row) -> Option<script::Ctx> {
+    let Row::Mod(i) = row else { return None };
     let file = ss(|s| s.list.as_ref()?.as_ref()?.get(i).map(|e| e.0.file.clone()))?;
     mods::installed(&file).then(|| ctx_of(&file)).flatten()
 }
@@ -381,6 +381,23 @@ unsafe fn proc_body(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             InvalidateRect(h, null(), 0);
             0
         }
+        winrust_common::touch::WM_GESTURENOTIFY => {
+            winrust_common::touch::allow_vertical_pan(h);
+            DefWindowProcW(h, m, wp, lp)
+        }
+        winrust_common::touch::WM_GESTURE => {
+            let dpi = (ss(|s| s.scale) * 96.0).round() as u32;
+            if let Some(dy) = winrust_common::touch::vertical_pan_logical(h, lp, dpi) {
+                if dy != 0 {
+                    let n = shown().len();
+                    ss(|s| s.scroll = s.scroll.saturating_add(dy).clamp(0, max_scroll(n)));
+                    InvalidateRect(h, null(), 0);
+                }
+                0
+            } else {
+                DefWindowProcW(h, m, wp, lp)
+            }
+        }
         WM_CHAR => {
             let c = wp as u32;
             let close = ss(|s| {
@@ -445,12 +462,12 @@ unsafe fn click(h: HWND, hit: Option<Hit>) {
             }
         }
         Some(Hit::Logs(k)) => {
-            if let Some(c) = tools_of(k) {
+            if let Some(c) = shown().get(k).copied().and_then(tools_of) {
                 edit(&c.log_file(), "");
             }
         }
         Some(Hit::Settings(k)) => {
-            if let Some(c) = tools_of(k) {
+            if let Some(c) = shown().get(k).copied().and_then(tools_of) {
                 edit(&c.settings_file(), "");
             }
         }
@@ -583,10 +600,10 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
         text(dc, fonts[F_BUTTON], lc, rect(b), label, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
         text(dc, fonts[F_NAME], txt, rect((r.0 + 86, r.1 + 18, badge.0 - 10, r.1 + 44)), &e.name, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
         let kind = if script { t!("Скрипт", "Script", ja: "スクリプト", pt: "Script", zh: "脚本", de: "Skript", tr: "Betik", tw: "指令碼") } else { t!("Команды", "Commands", ja: "コマンド", pt: "Comandos", zh: "命令", es: "Comandos", de: "Befehle", fr: "Commandes", tr: "Komutlar", tw: "命令") };
-        let by = if e.author.is_empty() { kind.to_string() } else { tf!("{kind}  ·  {}", "{kind}  ·  {}", ja: "{kind}  ·  {}", pt: "{kind}  ·  {}", zh: "{kind}  ·  {}", tr: "{kind} · {}", e.author) };
+        let by = if e.author.is_empty() { kind.to_string() } else { tf!("{kind}  ·  {}", "{kind}  ·  {}", ja: "{kind}  ·  {}", pt: "{kind}  ·  {}", zh: "{kind}  ·  {}", tr: "{kind} · {}", tw: "{kind}  ·  {}", e.author) };
         text(dc, fonts[F_SMALL], dim, rect((r.0 + 86, r.1 + 46, r.2 - 18, r.1 + 68)), &by, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
         text(dc, fonts[F_BODY], mix(dim, txt, 0.25), rect((r.0 + 18, r.1 + 82, r.2 - 18, b.1 - 6)), &e.desc, DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
-        let tools = if inst { tools_of(k) } else { None };
+        let tools = if inst { tools_of(*row) } else { None };
         let mut free = b.0 - 10;
         if let Some(c) = &tools {
             for (n, (glyph, hit, show)) in [("\u{E9D9}", Hit::Logs(k), true), ("\u{E713}", Hit::Settings(k), c.settings_file().exists())].into_iter().enumerate() {

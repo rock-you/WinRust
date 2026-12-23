@@ -48,10 +48,20 @@ pub(super) fn fix_alpha(px: &mut [u32]) {
 
 /// The icon at `loc` (path and index) as a small 32-bit bitmap for a menu item; null when there is none. The caller deletes it.
 pub(super) unsafe fn icon_bitmap(file: &str, index: i32) -> HBITMAP {
-    use windows_sys::Win32::{Graphics::Gdi::GetDC, UI::{Shell::ExtractIconExW, WindowsAndMessaging::{DI_NORMAL, DestroyIcon, DrawIconEx, GetSystemMetrics, SM_CXSMICON}}};
+    use windows_sys::Win32::UI::{Shell::ExtractIconExW, WindowsAndMessaging::DestroyIcon};
     let (mut large, mut small) = (ptr::null_mut(), ptr::null_mut());
     if ExtractIconExW(w(file).as_ptr(), index, &mut large, &mut small, 1) == 0 { return ptr::null_mut(); }
     let icon = if small.is_null() { large } else { small };
+    let bitmap = hicon_bitmap(icon);
+    if !large.is_null() { DestroyIcon(large); }
+    if !small.is_null() && small != large { DestroyIcon(small); }
+    bitmap
+}
+
+/// An HICON drawn onto an empty 32-bit bitmap for a menu item; null when it cannot be created. The caller deletes it.
+pub(super) unsafe fn hicon_bitmap(icon: windows_sys::Win32::UI::WindowsAndMessaging::HICON) -> HBITMAP {
+    use windows_sys::Win32::{Graphics::Gdi::GetDC, UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx, GetSystemMetrics, SM_CXSMICON}};
+    if icon.is_null() { return ptr::null_mut(); }
     let size = GetSystemMetrics(SM_CXSMICON).max(16);
     let mut bi: BITMAPINFO = std::mem::zeroed();
     bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: size, biHeight: -size, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
@@ -66,8 +76,6 @@ pub(super) unsafe fn icon_bitmap(file: &str, index: i32) -> HBITMAP {
         fix_alpha(std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize));
     }
     DeleteDC(dc);
-    if !large.is_null() { DestroyIcon(large); }
-    if !small.is_null() { DestroyIcon(small); }
     bitmap
 }
 
@@ -155,7 +163,7 @@ pub(super) unsafe fn run_exe(h: HWND, exe: &str, file: &Path) {
 }
 
 pub(super) fn cant_start(h: HWND, what: &str) {
-    warn(h, &tf!("Не удалось запустить {}", "Couldn't start {}", ja: "{} を起動できませんでした", pt: "Não foi possível iniciar {}", zh: "无法启动 {}", what));
+    warn(h, &tf!("Не удалось запустить {}", "Couldn't start {}", ja: "{} を起動できませんでした", pt: "Não foi possível iniciar {}", zh: "无法启动 {}", tw: "無法啟動 {}", what));
 }
 
 /// "Open with…" for one file. Windows' picker first (it works when Explorer is the shell); without Explorer our own list at the pointer.

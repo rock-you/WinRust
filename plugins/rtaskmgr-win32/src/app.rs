@@ -286,7 +286,8 @@ pub struct App {
 
 fn layout_log_path() -> Option<&'static std::ffi::OsString> {
     static P: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
-    P.get_or_init(|| std::env::var_os("RTASKMGR_LAYOUT_LOG")).as_ref()
+    // only for autotests, and never elevated: the variable names a file to overwrite
+    P.get_or_init(|| std::env::var_os("RTASKMGR_LAYOUT_LOG").filter(|_| !sys::is_admin())).as_ref()
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -648,7 +649,7 @@ impl App {
             return;
         }
         if !sys::run_task(&cmd) {
-            self.toast(&tf!("Не удалось запустить: {cmd}", "Could not start: {cmd}", ja: "起動できませんでした: {cmd}", pt: "Não foi possível iniciar: {cmd}", zh: "无法启动：{cmd}"));
+            self.toast(&tf!("Не удалось запустить: {cmd}", "Could not start: {cmd}", ja: "起動できませんでした: {cmd}", pt: "Não foi possível iniciar: {cmd}", zh: "无法启动：{cmd}", tw: "無法啟動：{cmd}"));
         }
     }
 
@@ -1361,6 +1362,7 @@ impl App {
         if let Some(h) = self.win.handle.hwnd() {
             unsafe {
                 ShowWindow(h, SW_RESTORE);
+                crate::single::ensure_on_screen(h);
                 winrust_common::fg::force(h as _);
             }
         }
@@ -1402,6 +1404,15 @@ impl App {
         self.tray.set_visibility(false);
         nwg::stop_thread_dispatch();
     }
+}
+
+/// pid -> родитель только для настоящих и не критичных потомков: Windows переиспользует PID, поэтому «родитель»,
+/// стартовавший позже процесса (или с неизвестным временем), ему не родитель. Завершать csrss и т.п. нельзя (BSOD).
+fn tree_parents<'a>(procs: impl Iterator<Item = (u32, u32, &'a str)>, start: impl Fn(u32) -> u64) -> HashMap<u32, u32> {
+    procs
+        .filter(|&(pid, ppid, name)| start(ppid) != 0 && start(pid) >= start(ppid) && !CRITICAL.contains(&name.to_lowercase().as_str()))
+        .map(|(pid, ppid, _)| (pid, ppid))
+        .collect()
 }
 
 /// pid + все его потомки (по таблице pid -> родитель).
@@ -1566,6 +1577,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn end_tree_skips_critical_and_reused_parent_pids() {
+        // 2 настоящий ребёнок 1; 3 старше «родителя» (PID переиспользован); 4 критичный, 5 под ним
+        let procs = [(2, 1, "a.exe"), (3, 1, "old.exe"), (4, 1, "CSRSS.EXE"), (5, 4, "b.exe")];
+        let start = |p: u32| match p { 1 => 100, 3 => 50, _ => 200 + p as u64 };
+        let mut got = descendants(&tree_parents(procs.into_iter(), start), &[1]);
+        got.sort();
+        assert_eq!(got, vec![1, 2]);
+    }
 
     #[test]
     fn descendants_collects_all_once() {

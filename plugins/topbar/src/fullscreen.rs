@@ -36,10 +36,10 @@ unsafe fn front_of_another_program(w: HWND, fg: HWND) -> Option<u64> {
     (!fg.is_null() && IsWindowVisible(fg) != 0 && IsIconic(fg) == 0 && theirs != mine).then(|| now.saturating_sub(since))
 }
 
-/// True when the foreground window covers the whole primary monitor (game, F11 video, presentation).
+/// True when the foreground window covers whole the monitor of the bar (game, F11 video, presentation).
 /// A maximized window does not: the bar's reserved strip keeps it below the bar.
 pub(super) unsafe fn fullscreen_now(bar: HWND) -> bool {
-    fullscreen_monitors(bar).iter().any(|m| (m[0], m[1]) == (0, 0))
+    fullscreen_monitors(bar).iter().any(|&m| m == crate::barmon::rect())
 }
 
 fn quns_is_fullscreen(state: i32) -> bool {
@@ -82,12 +82,9 @@ pub(crate) unsafe fn fullscreen_monitors(bar: HWND) -> Vec<[i32; 4]> {
             let mon = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
             let mut mi: MONITORINFO = zeroed();
             mi.cbSize = size_of::<MONITORINFO>() as u32;
-            GetMonitorInfoW(mon, &mut mi);
-            let mut r: RECT = zeroed();
-            GetWindowRect(w, &mut r);
-            let caption = GetWindowLongW(w, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
+            if GetMonitorInfoW(mon, &mut mi) == 0 { return false; }
             let m = mi.rcMonitor;
-            let keep = cloaked == 0 && covers_monitor(r, m, caption, IsZoomed(w) != 0) && keeps_fullscreen(w == fg, desktop, mon == fg_mon);
+            let keep = cloaked == 0 && window_covers_monitor(w, m, GetWindowLongW(w, GWL_STYLE) as u32, IsZoomed(w) != 0) && keeps_fullscreen(w == fg, desktop, mon == fg_mon);
             if keep {
                 found.push([m.left, m.top, m.right, m.bottom]);
             }
@@ -105,7 +102,7 @@ pub(super) unsafe fn fg_covers(bar: HWND) -> Option<RECT> {
     }
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
-    GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &mut mi);
+    if GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 { return None; }
     let m = mi.rcMonitor;
     // A fullscreen game brought back with Alt+Tab gets the foreground while still minimized and only then switches the screen
     // over: if the bar stayed on top then, the game lost fullscreen again. The window that was fullscreen counts as such
@@ -122,13 +119,11 @@ pub(super) unsafe fn fg_covers(bar: HWND) -> Option<RECT> {
     if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "WinRustClip" | "WinRustBarSettings") {
         return None; // the desktop itself is full size (rs-shell's desktop is a rust-explorer window; a file manager is never "fullscreen")
     }
-    let mut r: RECT = zeroed();
-    GetWindowRect(fg, &mut r);
-    let caption = GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
     // a maximized window that fills the screen under the macOS dock is an app, not a game: the dock decides for itself.
     // Not one that dropped its whole frame, though: that is a browser's video or a player gone full screen
     let style = GetWindowLongW(fg, GWL_STYLE) as u32;
-    let fs = covers_monitor(r, m, caption, IsZoomed(fg) != 0) && !(IsZoomed(fg) != 0 && mac_dock() && mac::floats() && !bare(style));
+    let zoomed = IsZoomed(fg) != 0;
+    let fs = window_covers_monitor(fg, m, style, zoomed) && !(zoomed && mac_dock() && mac::floats() && !bare(style));
     // Screen-capture tools keep their own full-screen overlay (topmost, borderless, usually a tool window) up while
     // the selection is made: the bar sliding away under it flickered (#224) and, for overlays held for the whole
     // capture, the bar sat the capture out and only came back ~1.5 s after it. Keep the bar in place for them.
@@ -201,17 +196,32 @@ pub(crate) fn bare(style: u32) -> bool {
     style & WS_CAPTION != WS_CAPTION && style & WS_THICKFRAME == 0
 }
 
-/// A framed maximized window overhangs the monitor by its border and is not fullscreen (#88); but a game in "borderless
-/// window" mode that keeps its caption style while sized to the monitor (SDL, GLFW, Dota 2 and others) is. Such a window
-/// can sit a pixel past the monitor edge (Minecraft: 1921 wide on a 1920 monitor), so it has to "cover", not "equal".
-pub(super) fn covers_monitor(r: RECT, m: RECT, caption: bool, zoomed: bool) -> bool {
-    if caption && zoomed {
-        return false; // a framed maximized window: not a game (#88)
+unsafe fn window_covers_monitor(w: HWND, monitor: RECT, style: u32, zoomed: bool) -> bool {
+    let mut outer: RECT = zeroed();
+    if GetWindowRect(w, &mut outer) == 0 {
+        return false;
     }
-    if caption && (r.left < m.left - 1 || r.top < m.top - 1) {
-        return false; // its border overhangs: a framed window sized like a maximized one (Firefox after restore, #237)
+    covers_monitor(outer, monitor, style & WS_CAPTION == WS_CAPTION, zoomed, || {
+        let mut client: RECT = zeroed();
+        let mut origin = POINT { x: 0, y: 0 };
+        if GetClientRect(w, &mut client) == 0 || ClientToScreen(w, &mut origin) == 0 {
+            return None;
+        }
+        Some(RECT { left: origin.x, top: origin.y, right: origin.x + client.right, bottom: origin.y + client.bottom })
+    })
+}
+
+/// A framed maximized window overhangs the monitor (#88). A windowed game can also place its
+/// title bar above the screen, but in that case the client area itself covers the monitor.
+pub(super) fn covers_monitor(outer: RECT, monitor: RECT, caption: bool, zoomed: bool, client: impl FnOnce() -> Option<RECT>) -> bool {
+    let covers = |r: RECT| r.left <= monitor.left && r.top <= monitor.top && r.right >= monitor.right && r.bottom >= monitor.bottom;
+    if !covers(outer) || (caption && zoomed) {
+        return false;
     }
-    r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+    if caption && (outer.left < monitor.left - 1 || outer.top < monitor.top - 1) {
+        return client().is_some_and(covers);
+    }
+    true
 }
 
 /// The hidden icons are open, or a menu (a tray app's) is: auto-hide waits (#345).
@@ -232,7 +242,7 @@ pub(super) fn in_the_way(class: &str, zoomed: bool, win: [i32; 4], bar: [i32; 4]
 pub(crate) unsafe fn front_covers(bar_wnd: HWND, bar: [i32; 4]) -> bool {
     let fg = GetForegroundWindow();
     if fg.is_null() || fg == bar_wnd || IsIconic(fg) != 0 || IsWindowVisible(fg) == 0
-        || MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) != MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTONEAREST) {
+        || MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) != crate::barmon::hmon() {
         return false;
     }
     let mut cls = [0u16; 64];
@@ -242,11 +252,12 @@ pub(crate) unsafe fn front_covers(bar_wnd: HWND, bar: [i32; 4]) -> bool {
     in_the_way(&String::from_utf16_lossy(&cls[..n]), IsZoomed(fg) != 0, [r.left, r.top, r.right, r.bottom], bar)
 }
 
-/// Where the shown primary bar is.
+/// Where the shown main bar is.
 pub(super) unsafe fn bar_area() -> [i32; 4] {
     if vert() {
-        let x = if i18n::style::side() == i18n::style::Side::Left { 0 } else { GetSystemMetrics(SM_CXSCREEN) - bar_h() };
-        [x, 0, x + bar_h(), GetSystemMetrics(SM_CYSCREEN)]
+        let left = crate::barmon::left();
+        let x = if i18n::style::side() == i18n::style::Side::Left { left } else { left + crate::barmon::width() - bar_h() };
+        [x, crate::barmon::top(), x + bar_h(), crate::barmon::top() + crate::barmon::height()]
     } else {
         let (x, w) = bar_x_w();
         [x, bar_top(), x + w, bar_top() + bar_h()]
@@ -256,6 +267,21 @@ pub(super) unsafe fn bar_area() -> [i32; 4] {
 // Start is an explicit request to see the bar, even during the fullscreen settling delay.
 pub(super) fn hide_for_fullscreen(fullscreen: bool, start_open: bool) -> bool {
     fullscreen && !start_open
+}
+
+/// The pointer is on the primary screen. `sw` / `sh` themselves count: when Windows scales coordinates for this process,
+/// the last pixel at the right or bottom edge rounds up to them, and auto-hide never came back there (#1036).
+fn on_primary(x: i32, y: i32, sw: i32, sh: i32) -> bool {
+    x >= 0 && x <= sw && y >= 0 && y <= sh
+}
+
+#[cfg(test)]
+#[test]
+fn a_pointer_rounded_to_the_far_edge_is_still_on_the_screen() {
+    assert!(on_primary(1365, 300, 1365, 768)); // 2047 of 2048 pixels seen at 150 %
+    assert!(on_primary(600, 768, 1365, 768));
+    assert!(!on_primary(1366, 300, 1365, 768));
+    assert!(!on_primary(-1, 300, 1365, 768));
 }
 
 pub(super) unsafe fn fs_update(hwnd: HWND) {
@@ -268,12 +294,13 @@ pub(super) unsafe fn fs_update(hwnd: HWND) {
     GetCursorPos(&mut pt);
     // auto-hide: the bar leaves 2 s after the pointer does and comes back at the bottom edge (an open flyout keeps it)
     let now = now_ms();
-    let sh = GetSystemMetrics(SM_CYSCREEN);
-    let sw = GetSystemMetrics(SM_CXSCREEN);
-    let on_primary = pt.x >= 0 && pt.x < sw && pt.y >= 0 && pt.y < sh;
-    let over = (on_primary && if vert() {
-        if i18n::style::side() == i18n::style::Side::Left { pt.x <= 0 || (pt.x < bar_h() && BAR_P.get() > 0.0) } else { pt.x >= sw - 1 || (pt.x >= sw - bar_h() && BAR_P.get() > 0.0) }
-    } else if at_top() { pt.y <= 0 || (pt.y < bar_h() && BAR_P.get() > 0.0) } else { pt.y >= sh - 1 || (pt.y >= sh - bar_h() - dock_gap() && BAR_P.get() > 0.0) }) || shelf::under(pt);
+    let [ml, mt, mr, mb] = crate::barmon::rect();
+    let (sw, sh) = (mr - ml, mb - mt);
+    let (left, top) = (ml, mt);
+    let on_main = on_primary(pt.x - ml, pt.y - mt, sw, sh);
+    let over = (on_main && if vert() {
+        if i18n::style::side() == i18n::style::Side::Left { pt.x <= left || (pt.x < left + bar_h() && BAR_P.get() > 0.0) } else { pt.x >= left + sw - 1 || (pt.x >= left + sw - bar_h() && BAR_P.get() > 0.0) }
+    } else if at_top() { pt.y <= top || (pt.y < top + bar_h() && BAR_P.get() > 0.0) } else { pt.y >= top + sh - 1 || (pt.y >= top + sh - bar_h() - dock_gap() && BAR_P.get() > 0.0) }) || shelf::under(pt);
     if mac_dock() {
         mac::fit_app(GetForegroundWindow()); // a window just maximized gets its app's height without waiting for the 1 s tick
     }
@@ -292,8 +319,13 @@ pub(super) unsafe fn fs_update(hwnd: HWND) {
         let watch = !fs && hides;
         if watch && !EDGE.get().0 {
             SetTimer(hwnd, 44, 20, None);
+        } else if !watch && EDGE.get().0 {
+            KillTimer(hwnd, 44);
         }
         EDGE.set((watch, delay));
+    } else if EDGE.get().0 {
+        KillTimer(hwnd, 44);
+        EDGE.set((false, 0));
     }
     let desk = !fs && hides && now.saturating_sub(DESK_T.get()) >= delay;
     if DESK_HIDE.swap(desk, Relaxed) != desk {
@@ -306,6 +338,14 @@ pub(super) unsafe fn fs_update(hwnd: HWND) {
             fly::close_now();
             hide_tip(hwnd);
             thumbs::hide_preview();
+        } else {
+            // coming back: re-assert the appbar strip and the work area at once. A fullscreen app can leave the
+            // work area reset on the way out (#601), and Explorer's answer to our last correction is then the
+            // only word — with the drift gate quiet, maximized windows sat under the bar for up to a minute
+            // (the "windows under the taskbar after a fullscreen video" report). One place() now, and the gate
+            // is fresh for whatever Explorer answers with.
+            reset_drift_gate();
+            place(hwnd);
         }
         bar_anim(hwnd);
     }
@@ -335,7 +375,7 @@ pub(super) unsafe fn dock_covered() -> bool {
     let mut r: RECT = zeroed();
     GetWindowRect(fg, &mut r);
     let (x, w) = bar_x_w();
-    let top = GetSystemMetrics(SM_CYSCREEN) - bar_h() - dock_gap();
+    let top = crate::barmon::top() + crate::barmon::height() - bar_h() - dock_gap();
     r.bottom > top && r.right > x && r.left < x + w
 }
 
@@ -346,7 +386,7 @@ pub(super) unsafe fn keep_in_place(hwnd: HWND) {
     // A content-fit bar has to take its new width even while it is slid away: with auto-hide "always" the bar is off
     // screen most of the time and no window event would re-place it, so it kept the width of an earlier content and
     // the row ran over the tray and the widget pills (#540). Never touch it over a fullscreen game.
-    let wrong_height = vert() && r.bottom - r.top != GetSystemMetrics(SM_CYSCREEN);
+    let wrong_height = vert() && r.bottom - r.top != crate::barmon::height();
     let wrong_width = !vert() && r.right - r.left != bar_x_w().1;
     if !FULLSCREEN.load(Relaxed) && (wrong_height || wrong_width) {
         place(hwnd);

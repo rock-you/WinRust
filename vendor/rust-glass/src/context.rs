@@ -413,6 +413,11 @@ impl Context {
     pub fn begin_frame(&mut self, size: Vec2, ppp: f32, time: f64, events: &[Event]) {
         // A long idle gap must not turn into one huge animation step.
         self.dt = ((time - self.time) as f32).clamp(0.0, 1.0 / 24.0);
+        if self.theme.reduce_motion {
+            // Every spring is far past its rest within this step: values jump to their targets at once. The bar sets
+            // this from Windows' "Animation effects" (its own switch is much faster than any response a widget uses).
+            self.dt = 10.0;
+        }
         self.time = time;
         self.frame += 1;
         self.pixels_per_point = ppp;

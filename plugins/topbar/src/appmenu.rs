@@ -150,10 +150,11 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
     }
     if let Some(p) = pin.filter(|_| !lnk.is_empty()) {
         let n = PINS.with_borrow(|p| p.len());
-        if p > 0 {
+        let movable = !crate::arrange::locked(); // locked: the pins stand where they stand
+        if p > 0 && movable {
             items.push((fly::MItem::new(if vert() { t!("Выше", "Move up", ja: "上へ移動", pt: "Mover para cima", zh: "上移", es: "Mover arriba", de: "Nach oben", fr: "Déplacer vers le haut", tr: "Yukarı taşı", tw: "上移") } else { t!("Сдвинуть влево", "Move left", ja: "左へ移動", pt: "Mover para a esquerda", zh: "左移", es: "Mover a la izquierda", de: "Nach links verschieben", fr: "Déplacer vers la gauche", tr: "Sola taşı", tw: "左移") }), A::Left));
         }
-        if p + 1 < n {
+        if p + 1 < n && movable {
             items.push((fly::MItem::new(if vert() { t!("Ниже", "Move down", ja: "下へ移動", pt: "Mover para baixo", zh: "下移", es: "Mover abajo", de: "Nach unten", fr: "Déplacer vers le bas", tr: "Aşağı taşı", tw: "下移") } else { t!("Сдвинуть вправо", "Move right", ja: "右へ移動", pt: "Mover para a direita", zh: "右移", es: "Mover a la derecha", de: "Nach rechts verschieben", fr: "Déplacer vers la droite", tr: "Sağa taşı", tw: "右移") }), A::Right));
         }
     }
@@ -162,9 +163,9 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
         items.push((fly::MItem::new(if s { t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除", es: "Quitar de Inicio", de: "Aus Start entfernen", fr: "Retirer de Démarrer", tr: "Başlat'tan kaldır", tw: "從開始功能表移除") } else { t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单", es: "Agregar a Inicio", de: "Zu Start hinzufügen", fr: "Ajouter à Démarrer", tr: "Başlat'a ekle", tw: "新增至開始功能表", ko: "시작 메뉴에 추가") }), A::Start));
     }
     if !exe.is_empty() && opt(Opt::IndicatorStyle) < 3 {
-        items.push((fly::MItem::new(t!("Цвет метки…", "Mark colour…", ja: "印の色…", pt: "Cor da marca…", zh: "标记颜色…")), A::Color));
+        items.push((fly::MItem::new(t!("Цвет метки…", "Mark colour…", ja: "印の色…", pt: "Cor da marca…", zh: "标记颜色…", tw: "標記色彩…")), A::Color));
         if mark_colors(|m| m.contains_key(&exe)) {
-            items.push((fly::MItem::new(t!("Обычный цвет метки", "Default mark colour", ja: "印の色を既定に戻す", pt: "Cor padrão da marca", zh: "默认标记颜色")), A::NoColor));
+            items.push((fly::MItem::new(t!("Обычный цвет метки", "Default mark colour", ja: "印の色を既定に戻す", pt: "Cor padrão da marca", zh: "默认标记颜色", tw: "預設標記色彩")), A::NoColor));
         }
     }
     if !wins.is_empty() {
@@ -288,7 +289,7 @@ pub(super) fn same_spot(r: RECT, from: [i32; 4], to: [i32; 4]) -> (i32, i32) {
 /// Every monitor (l, t, r, b), left to right.
 pub(super) unsafe fn monitors() -> Vec<[i32; 4]> {
     let mut v = second::others();
-    v.push([0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)]);
+    v.push(crate::barmon::rect());
     v.sort_unstable();
     v
 }
@@ -327,6 +328,9 @@ pub(super) unsafe fn drag_watch(on: bool) {
 
 /// Moves a window to the next monitor, left to right and round again (#314); a maximized one stays maximized.
 pub(super) unsafe fn next_monitor(w: HWND) {
+    if IsHungAppWindow(w) != 0 {
+        return; // moving it would wait for its thread and freeze the bar
+    }
     let mons = monitors();
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;

@@ -137,15 +137,27 @@ pub fn kill(pid: u32) {
 /// An explorer.exe started with no path: the one that runs as the shell. Folder windows (started with a path) and the COM host
 /// (`/factory ... -Embedding`) are other explorer.exe processes and must stay.
 fn is_shell_cmdline(c: &str) -> bool {
-    let mut s = c.trim_end().to_ascii_lowercase();
-    // Switches Windows adds to the shell's own start (#512: /LOADSAVEDWINDOWS after a restart).
-    while let Some(r) = ["/nouaccheck", "/loadsavedwindows"].iter().find_map(|f| s.strip_suffix(f)) {
-        if !r.ends_with(char::is_whitespace) {
-            return false;
+    let c = c.trim();
+    // Extract the executable token (possibly quoted).
+    let (exe, rest) = if let Some(stripped) = c.strip_prefix('"') {
+        match stripped.find('"') {
+            Some(i) => (&stripped[..i], stripped[i + 1..].trim()),
+            None => return false,
         }
-        s = r.trim_end().to_string();
+    } else {
+        match c.find(char::is_whitespace) {
+            Some(i) => (&c[..i], c[i..].trim()),
+            None => (c, ""),
+        }
+    };
+    if !exe.to_ascii_lowercase().ends_with("explorer.exe") {
+        return false;
     }
-    s.strip_suffix('"').unwrap_or(&s).ends_with("explorer.exe")
+    // The remainder must be empty or consist solely of simple switches. Switches with a comma or a path
+    // (`/e,C:\Users`, `/select,...`, `/root,...`, `/factory,{...}`) start folder windows or the COM host.
+    rest.split_whitespace().all(|tok| {
+        tok.strip_prefix('/').is_some_and(|name| !name.is_empty() && !name.contains([',', '\\', '/', ':', '"']))
+    })
 }
 
 /// Pids of the explorer.exe processes that are a shell.
@@ -194,8 +206,13 @@ mod tests {
         assert!(is_shell_cmdline(r#""C:\Windows\EXPLORER.EXE" /NoUACCheck "#));
         assert!(is_shell_cmdline(r"C:\Windows\explorer.exe /LOADSAVEDWINDOWS"));
         assert!(is_shell_cmdline(r"C:\Windows\explorer.exe /NoUACCheck /LOADSAVEDWINDOWS"));
+        assert!(is_shell_cmdline(r"C:\Windows\explorer.exe /SomeNewSwitch"));
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe C:\Users"));
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe /factory,{5BD95610-9434-43C2-886C-57852CC8A120} -Embedding"));
+        assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe /e,C:\Users"));
+        assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe /root,C:\Users"));
+        assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe /select,C:\Users\a.txt"));
+        assert!(!is_shell_cmdline(r#"C:\Windows\explorer.exe /select,"C:\Users\a b.txt""#));
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe ms-settings:"));
     }
 

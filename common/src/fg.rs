@@ -81,6 +81,22 @@ pub unsafe fn force_restore(h: HWND) {
     }
 }
 
+/// `force_restore` without the wait: the restore and the activation are left to land on their own, and `force` only
+/// steps in at once when the window stayed behind. For a caller that cannot put its thread to sleep for up to
+/// ~120 ms — the bar while a drag rests on one of its buttons (#265): the app has to come up that instant.
+pub fn force_restore_async(h: HWND) {
+    if h.is_null() {
+        return;
+    }
+    unsafe {
+        ShowWindow(h, SW_RESTORE);
+        SwitchToThisWindow(h, 1);
+        if GetForegroundWindow() != h {
+            force(h);
+        }
+    }
+}
+
 /// The receiving side of `WM_FORCE`, for a window proc: take the foreground, then let the caller continue.
 ///
 /// # Safety

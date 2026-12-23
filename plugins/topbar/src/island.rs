@@ -637,8 +637,8 @@ unsafe fn island_body(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_RBUTTONUP => {
             let menu = CreatePopupMenu();
             if menu.is_null() { return 0; }
-            let settings = t!("Настройки острова", "Island settings", ja: "アイランドの設定", pt: "Configurações da ilha", zh: "灵动岛设置");
-            let fold = t!("Свернуть", "Fold", ja: "たたむ", pt: "Recolher", zh: "收起");
+            let settings = t!("Настройки острова", "Island settings", ja: "アイランドの設定", pt: "Configurações da ilha", zh: "灵动岛设置", tw: "靈動島設定");
+            let fold = t!("Свернуть", "Fold", ja: "たたむ", pt: "Recolher", zh: "收起", tw: "收合");
             AppendMenuW(menu, MF_STRING, 1, wide(settings).as_ptr());
             AppendMenuW(menu, MF_STRING, 2, wide(fold).as_ptr());
             let mut pt = POINT { x: 0, y: 0 };

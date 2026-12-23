@@ -125,7 +125,7 @@ pub fn check(done: impl FnOnce() + Send + 'static) {
             let note = if t.is_empty() {
                 t!("Обновлений нет: установлены все", "You're up to date", ja: "最新の状態です", pt: "Você está atualizado", zh: "已安装所有更新", es: "Estás al día", de: "Sie sind auf dem neuesten Stand", fr: "Votre système est à jour", tr: "Her şey güncel", tw: "您的裝置已是最新狀態").into()
             } else {
-                tf!("Найдено обновлений: {}", "Updates found: {}", ja: "見つかった更新プログラム: {}", pt: "Atualizações encontradas: {}", zh: "找到更新：{}", es: "Actualizaciones encontradas: {}", de: "Gefundene Updates: {}", fr: "Mises à jour trouvées : {}", tr: "Bulunan güncellemeler: {}", tw: "找到更新：{}", n) + &if n < t.len() { tf!(", необязательных: {}", ", optional: {}", ja: "、オプション: {}", pt: ", opcionais: {}", zh: "，可选：{}", t.len() - n) } else { String::new() }
+                tf!("Найдено обновлений: {}", "Updates found: {}", ja: "見つかった更新プログラム: {}", pt: "Atualizações encontradas: {}", zh: "找到更新：{}", es: "Actualizaciones encontradas: {}", de: "Gefundene Updates: {}", fr: "Mises à jour trouvées : {}", tr: "Bulunan güncellemeler: {}", tw: "找到更新：{}", n) + &if n < t.len() { tf!(", необязательных: {}", ", optional: {}", ja: "、オプション: {}", pt: ", opcionais: {}", zh: "，可选：{}", tw: "，選用：{}", t.len() - n) } else { String::new() }
             };
             with(|s| {
                 s.picked.retain(|p| t.iter().any(|f| f.optional && &f.id == p)); // a pick survives a new search
@@ -135,6 +135,17 @@ pub fn check(done: impl FnOnce() + Send + 'static) {
         }
         Err(e) => tf!("Не удалось проверить: {}", "Could not check: {}", ja: "確認できませんでした: {}", pt: "Não foi possível verificar: {}", zh: "无法检查：{}", es: "No se pudo comprobar: {}", de: "Prüfung nicht möglich: {}", fr: "Impossible de rechercher les mises à jour : {}", tr: "Denetlenemedi: {}", tw: "無法檢查：{}", err_text(&e)),
     });
+}
+
+/// Shows an update's licence terms; they are accepted only by the user's "Yes".
+fn agrees(title: &str, terms: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_DEFBUTTON2, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW};
+    // shortcut: a message box cannot scroll, long terms are cut; a scrolling dialog if real updates need it
+    let cut: String = terms.chars().take(2000).collect();
+    let text = tf!("{cut}\n\nПринять условия лицензии и установить?", "{cut}\n\nAccept the licence terms and install?", ja: "{cut}\n\nライセンス条項に同意してインストールしますか?", pt: "{cut}\n\nAceitar os termos de licença e instalar?", zh: "{cut}\n\n接受许可条款并安装吗？", es: "{cut}\n\n¿Aceptar los términos de licencia e instalar?", de: "{cut}\n\nLizenzbedingungen akzeptieren und installieren?", fr: "{cut}\n\nAccepter les termes de la licence et installer ?", tr: "{cut}\n\nLisans koşulları kabul edilip yüklensin mi?", tw: "{cut}\n\n接受授權條款並安裝嗎？");
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let flags = MB_YESNO | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST;
+    unsafe { MessageBoxW(std::ptr::null_mut(), wide(&text).as_ptr(), wide(title).as_ptr(), flags) == IDYES }
 }
 
 /// Downloads and installs the updates Windows would install by itself (`picked` false), or the optional ones picked.
@@ -152,6 +163,9 @@ pub fn install(picked: bool, done: impl FnOnce() + Send + 'static) {
                     let u = all.get_Item(i)?;
                     if let Some(f) = describe(&u).filter(|f| wanted(f)) {
                         if !u.EulaAccepted()?.as_bool() {
+                            if !agrees(&f.title, &u.EulaText()?.to_string()) {
+                                continue;
+                            }
                             u.AcceptEula()?;
                         }
                         found.Add(&u)?;
@@ -159,7 +173,7 @@ pub fn install(picked: bool, done: impl FnOnce() + Send + 'static) {
                     }
                 }
                 if found.Count()? == 0 {
-                    return Ok(t!("Нечего устанавливать", "Nothing to install", ja: "インストールするものはありません", pt: "Nada para instalar", zh: "没有要安装的内容").into());
+                    return Ok(t!("Нечего устанавливать", "Nothing to install", ja: "インストールするものはありません", pt: "Nada para instalar", zh: "没有要安装的内容", tw: "沒有可安裝的項目").into());
                 }
                 let d = s.CreateUpdateDownloader()?;
                 d.SetUpdates(&found)?;
@@ -167,6 +181,17 @@ pub fn install(picked: bool, done: impl FnOnce() + Send + 'static) {
                 let inst = s.CreateUpdateInstaller()?;
                 inst.SetUpdates(&found)?;
                 let r = inst.Install()?;
+                // `done_ids` is in the order of `found`: keep only what really got installed
+                let asked = done_ids.len();
+                let mut i = 0;
+                done_ids.retain(|_| {
+                    let ok = r.GetUpdateResult(i).and_then(|u| u.ResultCode()).is_ok_and(|c| c == orcSucceeded);
+                    i += 1;
+                    ok
+                });
+                if done_ids.len() < asked {
+                    return Ok(tf!("Не установлено обновлений: {} из {}", "{} of {} updates were not installed", ja: "{} / {} 件の更新プログラムをインストールできませんでした", pt: "{} de {} atualizações não foram instaladas", zh: "有 {} 个更新未安装（共 {} 个）", es: "No se instalaron {} de {} actualizaciones", de: "{} von {} Updates wurden nicht installiert", fr: "{} mises à jour sur {} n’ont pas été installées", tr: "{}/{} güncelleme yüklenemedi", tw: "有 {} 個更新未安裝（共 {} 個）", asked - done_ids.len(), asked));
+                }
                 Ok(if r.RebootRequired()?.as_bool() { t!("Установлено. Нужна перезагрузка", "Installed. Restart to finish", ja: "インストールしました。完了するには再起動してください", pt: "Instalado. Reinicie para concluir", zh: "安装完成，需要重启", es: "Instaladas. Reinicia para terminar", de: "Installiert. Neustart zum Abschließen", fr: "Installation terminée. Redémarrez pour terminer", tr: "Yüklendi. Tamamlamak için yeniden başlat", tw: "已安裝。請重新啟動以完成更新").into() } else { t!("Обновления установлены", "Updates installed", ja: "更新プログラムをインストールしました", pt: "Atualizações instaladas", zh: "更新已安装", es: "Actualizaciones instaladas", de: "Updates installiert", fr: "Mises à jour installées", tr: "Güncellemeler yüklendi", tw: "更新已安裝").into() })
             }
         };

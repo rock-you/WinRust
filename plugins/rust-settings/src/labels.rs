@@ -33,6 +33,10 @@ pub(super) fn gb(bytes: u64) -> String {
 /// The page a name or an ms-settings: address points at; the first page when nothing matches.
 pub(super) fn page_for(arg: &str) -> usize {
     let a = arg.to_ascii_lowercase();
+    // "ms-settings:defaultapps" also contains another page's word "apps"
+    if a.contains("defaultapps") {
+        return DEFAULT_APPS_PAGE;
+    }
     PAGE_KEYS.iter().position(|ks| ks.iter().any(|k| a.contains(k))).unwrap_or(0)
 }
 
@@ -117,7 +121,7 @@ pub(super) fn orient_names() -> [&'static str; 4] {
 
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 pub(super) fn listed(op: Op) -> bool {
-    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::Look(_))
+    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::Look(_) | Op::LiveScreen)
         || (matches!(op, Op::Topology) && display::connected() > 1)
 }
 
@@ -126,6 +130,7 @@ pub(super) fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
     let list = match op {
         Op::UiLang => (LANGS.iter().map(|l| l.name().to_string()).collect(), LANGS.iter().position(|l| *l == lang!())),
         Op::Look(id) => look::choices(id),
+        Op::LiveScreen => live::screen_choices(),
         Op::Res => {
             let (modes, c) = (display::modes(), display::current()?);
             let r = display::resolutions(&modes);
@@ -190,6 +195,7 @@ pub(super) unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
         }
         (Op::Monitor, _) => display::select_monitor(i),
         (Op::Look(id), _) => look::choose(id, i),
+        (Op::LiveScreen, _) => live::pick_screen(i),
         (Op::UiLang, _) => {
             if let Some(&l) = LANGS.get(i) {
                 if l != lang!() {
@@ -239,7 +245,9 @@ pub(super) unsafe fn open_pick(hwnd: HWND, op: Op, row: usize) {
     let Some((items, cur)) = choices(op) else { return };
     let top = cur.unwrap_or(0).saturating_sub(PICK_MAX / 2).min(items.len().saturating_sub(PICK_MAX));
     APP.with_borrow_mut(|a| a.pick = Some(Pick { op, row, items, cur, hover: cur, top, t0: std::time::Instant::now() }));
-    unsafe { SetTimer(hwnd, 4, 15, None) }; // animation frames
+    if winrust_common::motion::enabled() {
+        unsafe { SetTimer(hwnd, 4, 15, None) }; // animation frames
+    }
 }
 
 /// Where the open list sits (device px), how many items show, and whether it opens downward from its row.

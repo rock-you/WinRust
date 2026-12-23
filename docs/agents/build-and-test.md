@@ -34,7 +34,7 @@ Every workspace exe lands in `target\release`. Close a running `plugin-launcher.
 
 ## Tests
 
-- `cargo test --workspace` for the workspace, `cargo test` inside `plugins\rust-search` and `plugins\chrome-rs`.
+- `cargo test --workspace` for the workspace, `cargo test` inside `plugins\rust-search`.
 - Plain `cargo test` at the root runs only the installer's extra test targets (see `docs/agents/gotchas.md`).
 - Put logic that needs no Windows call in small pure modules with tests (examples: `plugins/topbar/src/pinmatch.rs`, `fit.rs`).
 - Tests expect Russian texts: use `lang!()` / `en!()`.
@@ -48,6 +48,8 @@ powershell -ExecutionPolicy Bypass -File scripts\shot-window.ps1 rust-explorer o
 ```
 
 Supports `rust-settings`, `rust-explorer`, `wintools`, `photoview`, `wiztree`, `rust-shortcuts`, `oxid-settings` (native `--shot`), and `rtaskmgr-win32`. With `-Json`, returns dimensions, sampled distinct color count, `is_blank`, and `crash_detected`.
+
+All of them in light and dark at once, into `target\shots`: `scripts\shot-all.ps1`. The QA checklist is in `qa.md`.
 
 ## Machine-readable JSON interfaces
 

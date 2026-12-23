@@ -4,7 +4,7 @@ User shell launcher and overlay supervisor (`rs-shell.exe`). Installed alongside
 
 ## Entry & Key Modules
 
-- `src/main.rs` — Single-file crate handling normal shell mode, `--overlay` (runs next to `explorer.exe`), `--enable` / `--disable` (writes/deletes `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell`), `--dry-run`, startup Run/Startup folder launching, `topbar` watchdog/fallback, and `Win+D`/`Win+E` hotkeys.
+- `src/main.rs` — Single-file crate handling normal shell mode, `--overlay` (runs next to `explorer.exe`), `--enable` / `--disable` (writes/deletes `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell`), `--dry-run`, startup Run/Startup folder launching (waiting out Explorer's own autostart pass so entries Explorer swallowed are still launched), stray shell Explorer detection and hand-off on Windows 11 26H2, the colour filter's Run entry at sign-in, `topbar` watchdog/fallback (restarts `reshell`, respawns the rust-explorer desktop), and `Win+D`/`Win+E` hotkeys.
 
 ## Pure / Testable Logic
 

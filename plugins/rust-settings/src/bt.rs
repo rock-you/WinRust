@@ -139,16 +139,33 @@ fn pairing_text(code: i32) -> String {
     }
 }
 
-/// Pairs a device from `nearby`: confirmation and a displayed PIN are accepted here (the PIN is shown in the note so it can be
-/// compared with the device); a device that wants a PIN typed in is reported.
+/// Asks whether the code the device shows is this one. Without the answer anyone's device in range could pose as it.
+fn pin_matches(pin: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW};
+    let text = tf!("PIN: {}\n\nТот же код показан на устройстве?", "PIN: {}\n\nDoes the device show the same code?", ja: "PIN: {}\n\nデバイスに同じコードが表示されていますか?", pt: "PIN: {}\n\nO dispositivo mostra o mesmo código?", zh: "PIN：{}\n\n设备上显示的是同一个代码吗？", es: "PIN: {}\n\n¿El dispositivo muestra el mismo código?", de: "PIN: {}\n\nZeigt das Gerät denselben Code?", fr: "PIN : {}\n\nL’appareil affiche-t-il le même code ?", tr: "PIN: {}\n\nCihaz aynı kodu gösteriyor mu?", tw: "PIN 碼：{}\n\n裝置上顯示的是同一組代碼嗎？", pin);
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let flags = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST;
+    unsafe { MessageBoxW(std::ptr::null_mut(), wide(&text).as_ptr(), wide("Bluetooth").as_ptr(), flags) == IDYES }
+}
+
+/// Pairs a device from `nearby`: a matching code is confirmed by the user, a PIN to type on the device is shown in the note;
+/// a device that wants a PIN typed in here is reported.
 pub fn pair(id: String, done: impl FnOnce() + Send + 'static) {
     std::thread::spawn(move || {
         let msg = (|| -> windows::core::Result<String> {
             let info = DeviceInformation::CreateFromIdAsync(&HSTRING::from(&id))?.join()?;
             let custom = info.Pairing()?.Custom()?;
-            custom.PairingRequested(&TypedEventHandler::new(|_, args: windows::core::Ref<windows::Devices::Enumeration::DevicePairingRequestedEventArgs>| {
+            let declined = std::sync::Arc::new(AtomicBool::new(false));
+            let no = declined.clone();
+            custom.PairingRequested(&TypedEventHandler::new(move |_, args: windows::core::Ref<windows::Devices::Enumeration::DevicePairingRequestedEventArgs>| {
                 if let Some(a) = args.as_ref() {
-                    if a.PairingKind().is_ok_and(|k| k == DevicePairingKinds::ConfirmPinMatch || k == DevicePairingKinds::DisplayPin) {
+                    let kind = a.PairingKind()?;
+                    if kind == DevicePairingKinds::ConfirmPinMatch {
+                        if !pin_matches(&a.Pin().map(|p| p.to_string()).unwrap_or_default()) {
+                            no.store(true, Relaxed);
+                            return Ok(()); // not accepted: the pairing fails
+                        }
+                    } else if kind == DevicePairingKinds::DisplayPin {
                         let pin = a.Pin().map(|p| p.to_string()).unwrap_or_default();
                         with(|s| s.note = tf!("PIN: {}  (сравните с устройством)", "PIN: {}  (compare with the device)", ja: "PIN: {}  (デバイスと照合してください)", pt: "PIN: {}  (compare com o dispositivo)", zh: "PIN：{}（与设备比对）", es: "PIN: {}  (compáralo con el del dispositivo)", de: "PIN: {}  (mit dem Gerät vergleichen)", fr: "PIN : {}  (à comparer avec l’appareil)", tr: "PIN: {}  (cihazdakini karşılaştır)", tw: "PIN 碼：{}（請與裝置端比對）", pin));
                     }
@@ -158,6 +175,9 @@ pub fn pair(id: String, done: impl FnOnce() + Send + 'static) {
             }))?;
             let kinds = DevicePairingKinds::ConfirmOnly | DevicePairingKinds::DisplayPin | DevicePairingKinds::ConfirmPinMatch;
             let r = custom.PairAsync(kinds)?.join()?;
+            if declined.load(Relaxed) {
+                return Ok(t!("Сопряжение отменено", "Pairing cancelled", ja: "ペアリングをキャンセルしました", pt: "Pareamento cancelado", zh: "已取消配对", es: "Emparejamiento cancelado", de: "Koppeln abgebrochen", fr: "Association annulée", tr: "Eşleştirme iptal edildi", tw: "已取消配對").into());
+            }
             Ok(pairing_text(r.Status()?.0))
         })()
         .unwrap_or_else(|e| tf!("Не удалось сопрячь: {}", "Could not pair: {}", ja: "ペアリングできませんでした: {}", pt: "Não foi possível parear: {}", zh: "无法配对：{}", es: "No se pudo emparejar: {}", de: "Koppeln nicht möglich: {}", fr: "Impossible d’associer : {}", tr: "Eşleştirilemedi: {}", tw: "無法配對：{}", e.message()));

@@ -23,8 +23,10 @@ pub(crate) fn set_od_hidden(v: bool) -> Result<(), String> {
 // PowerShell profile block (profile.ps1 next to this file: zoxide, grep->rg, ll->eza, cat->bat) that lives exactly as long as topbar is installed.
 // Written to Windows PowerShell 5.1 and, if installed, pwsh 7 (each has its own $PROFILE).
 // The profile is the signed-in user's (session.rs), also when UAC was answered with another administrator.
+// $o = the profile as it is, $t = without our block, $c = the encoding to write it back with. PowerShell 5.1's Get-Content takes
+// UTF-8 without a BOM for ANSI, so the file is read through .NET: UTF-8 or a BOM; anything else byte for byte as Latin-1.
 pub(crate) fn ps_strip() -> String {
-    format!(r"{} $t=[string]$(if(Test-Path $p){{Get-Content $p -Raw}}); $t=[regex]::Replace($t,'(?s)# >>> topbar >>>.*?# <<< topbar <<<\r?\n?','');", profile_path())
+    format!(r"$ErrorActionPreference='Stop'; {} $c=New-Object Text.UTF8Encoding($true,$true); $o=''; if(Test-Path -LiteralPath $p){{try{{$r=New-Object IO.StreamReader($p,$c,$true); try{{$o=$r.ReadToEnd(); $c=$r.CurrentEncoding}}finally{{$r.Close()}}}}catch{{$c=[Text.Encoding]::GetEncoding(28591); $o=[IO.File]::ReadAllText($p,$c)}}}}; $t=[regex]::Replace($o,'(?s)# >>> topbar >>>.*?# <<< topbar <<<\r?\n?','');", profile_path())
 }
 pub(crate) const PS_BLOCK: &str = include_str!("profile.ps1");
 pub(crate) const SHELLS: [&str; 2] = ["powershell", "pwsh"];
@@ -32,18 +34,19 @@ pub(crate) const SHELLS: [&str; 2] = ["powershell", "pwsh"];
 // Where scripts are not allowed (the Windows default is Restricted) a profile only prints an error in every new window, so
 // there the block is not written and an earlier one is taken out. Process scope is ours, not the user's: skipped.
 pub(crate) fn profile_install() -> Result<(), String> {
-    let add = "New-Item -Force -ItemType Directory (Split-Path $p) | Out-Null; Set-Content $p ($t.TrimEnd() + [Environment]::NewLine + $b) -Encoding utf8";
-    let remove = "if($t.Trim()){Set-Content $p $t -Encoding utf8}else{Remove-Item $p}";
-    shells_run(&format!("{}$b=@'\n{PS_BLOCK}'@; $e=Get-ExecutionPolicy -List | Where-Object {{$_.Scope -ne 'Process' -and $_.ExecutionPolicy -ne 'Undefined'}} | Select-Object -First 1; if([string]$e.ExecutionPolicy -match '^(RemoteSigned|Unrestricted|Bypass)$'){{{add}}}elseif((Test-Path $p) -and ([string](Get-Content $p -Raw)).Contains('# >>> topbar >>>')){{{remove}}}", ps_strip()))
+    let add = "New-Item -Force -ItemType Directory (Split-Path $p) | Out-Null; [IO.File]::WriteAllText($p, $t.TrimEnd() + [Environment]::NewLine + $b + [Environment]::NewLine, $c)";
+    let remove = "if($t.Trim()){[IO.File]::WriteAllText($p, $t, $c)}else{Remove-Item -LiteralPath $p}";
+    shells_run(&format!("{}$b=@'\n{PS_BLOCK}'@; $e=Get-ExecutionPolicy -List | Where-Object {{$_.Scope -ne 'Process' -and $_.ExecutionPolicy -ne 'Undefined'}} | Select-Object -First 1; if([string]$e.ExecutionPolicy -match '^(RemoteSigned|Unrestricted|Bypass)$'){{{add}}}elseif($o.Contains('# >>> topbar >>>')){{{remove}}}", ps_strip()))
 }
 
 pub(crate) fn profile_uninstall() -> Result<(), String> {
-    // delete the file if nothing but our block was in it
-    shells_run(&format!("{} if($t.Trim()){{Set-Content $p $t -Encoding utf8}}elseif(Test-Path $p){{Remove-Item $p}}", ps_strip()))
+    // a profile without our block is left as it is; one with nothing but the block is deleted
+    shells_run(&format!("{} if($t -ne $o){{if($t.Trim()){{[IO.File]::WriteAllText($p, $t, $c)}}else{{Remove-Item -LiteralPath $p}}}}", ps_strip()))
 }
 
 /// Runs `script` in every shell. Only the first (always present) can fail the call: a missing pwsh is not an error.
 pub(crate) fn shells_run(script: &str) -> Result<(), String> {
+    // out() starts "powershell" from an absolute system path, never from the current directory
     let r = run(SHELLS[0], &["-NoProfile", "-Command", script]);
     let _ = run(SHELLS[1], &["-NoProfile", "-Command", script]);
     r
@@ -98,11 +101,14 @@ pub(crate) fn bar_uninstall() -> Result<(), String> {
     let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);
     let _ = run("taskkill", &["/f", "/im", "oxid-settings.exe"]);
     let _ = profile_uninstall();
-    let r = run(bar_dir().join("topbar.exe").to_str().unwrap(), &["--restore"]); // a killed bar cannot restore the taskbar itself
+    let exe = bar_dir().join("topbar.exe"); // a killed bar cannot restore the taskbar itself
+    let r = if exe.is_file() { run(exe.to_str().unwrap(), &["--restore"]) } else { Ok(()) };
     if !rx_dir().join("rust-explorer.exe").is_file() {
         winrust_common::settings::ensure_explorer_shell(); // with rust-explorer still there, rs-shell keeps the session
     }
-    let _ = fs::remove_dir_all(bar_dir());
+    if r.is_ok() {
+        let _ = fs::remove_dir_all(bar_dir()); // a failed restore keeps the exe, so the uninstall can be repeated
+    }
     cleaner_release(tm_dir().join("rtaskmgr-win32.exe").is_file());
     r
 }

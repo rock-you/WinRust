@@ -148,7 +148,7 @@ unsafe extern "system" fn hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         }
         // with the topbar running Win+1..9 belong to its app buttons (like the Windows taskbar): desktops are Win+Ctrl+1..3 then
         let digit = win && (0x31..=0x33).contains(&k.vkCode); // the window search only for Win+digit, not for every key
-        let bar = digit && unsafe { !FindWindowW("topbar ".encode_utf16().collect::<Vec<u16>>().as_ptr(), std::ptr::null()).is_null() };
+        let bar = digit && unsafe { !FindWindowW("topbar\0".encode_utf16().collect::<Vec<u16>>().as_ptr(), std::ptr::null()).is_null() };
         let id = match k.vkCode { 0x31..=0x33 if !bar || ctrl => Some(k.vkCode as usize - 0x31), 0xC0 => Some(usize::MAX), _ => None };
         if let (Some(id), true, false) = (id, win, k.flags & LLKHF_INJECTED != 0) {
             if w == WM_KEYDOWN as usize {

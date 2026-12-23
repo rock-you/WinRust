@@ -83,7 +83,84 @@ fn cpl_target(target: &str) -> String {
     if target.contains(['\\', '/', ':']) {
         target.to_string()
     } else {
-        format!("{}\\System32\\{}", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()), target)
+        format!("{}\\{}", system32_dir(), target)
+    }
+}
+
+/// A bare program name resolves to System32 when it exists there (`taskmgr.exe` from the Win+X menu):
+/// CreateProcessWithTokenW and runas need a real file path (#1000).
+fn exe_target(target: &str) -> String {
+    if target.contains(['\\', '/', ':']) {
+        return target.to_string();
+    }
+    let full = system_program(target);
+    if Path::new(&full).is_file() { full } else { target.to_string() }
+}
+
+/// The Windows folder as Windows itself reports it: the environment of an elevated process comes from whoever
+/// started it, so %SystemRoot% / %ProgramFiles% cannot be trusted to name the system folders.
+fn windows_dir() -> String {
+    let mut buf = [0u16; 260];
+    let n = unsafe { windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 || n >= buf.len() { return r"C:\Windows".into(); }
+    String::from_utf16_lossy(&buf[..n])
+}
+
+fn system32_dir() -> String {
+    let mut buf = [0u16; 260];
+    let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 || n >= buf.len() { return format!(r"{}\System32", windows_dir()); }
+    String::from_utf16_lossy(&buf[..n])
+}
+
+pub fn program_files_dir() -> String {
+    use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath}};
+    let mut p: *mut u16 = std::ptr::null_mut();
+    if unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut p) } != 0 || p.is_null() {
+        return r"C:\Program Files".into();
+    }
+    let n = unsafe { (0..).take_while(|&i| *p.add(i) != 0).count() };
+    let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) });
+    unsafe { CoTaskMemFree(p as *mut _) };
+    s
+}
+
+/// `%ProgramData%` as Windows reports it, not as the launcher environment says.
+pub fn program_data_dir() -> String {
+    use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath}};
+    let mut p: *mut u16 = std::ptr::null_mut();
+    if unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, std::ptr::null_mut(), &mut p) } != 0 || p.is_null() {
+        return r"C:\ProgramData".into();
+    }
+    let n = unsafe { (0..).take_while(|&i| *p.add(i) != 0).count() };
+    let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) });
+    unsafe { CoTaskMemFree(p as *mut _) };
+    s
+}
+
+/// The full path of a Windows tool for a caller that may run elevated: CreateProcess searches the caller's own
+/// folder first, so a `reg.exe` dropped next to the installer or the bar would run instead of the real one.
+/// A name that already carries a path is left alone.
+pub fn system_program(prog: &str) -> String {
+    system_program_with(prog, windows_dir, system32_dir, program_files_dir)
+}
+
+/// The folders are passed in (and only asked for when a name needs them) so the rule can be tested without Windows.
+fn system_program_with(prog: &str, windows: impl FnOnce() -> String, system32: impl FnOnce() -> String, programs: impl FnOnce() -> String) -> String {
+    if prog.contains(['\\', '/', ':']) {
+        return prog.to_string();
+    }
+    let name = if Path::new(prog).extension().is_some() { prog.to_string() } else { format!("{prog}.exe") };
+    if name.eq_ignore_ascii_case("explorer.exe") {
+        // the shell itself sits in the Windows folder, not in System32
+        format!(r"{}\explorer.exe", windows())
+    } else if name.eq_ignore_ascii_case("powershell.exe") {
+        format!(r"{}\WindowsPowerShell\v1.0\powershell.exe", system32())
+    } else if name.eq_ignore_ascii_case("pwsh.exe") {
+        // PowerShell 7 has its own folder; there is no System32 copy
+        format!(r"{}\PowerShell\7\pwsh.exe", programs())
+    } else {
+        format!(r"{}\{name}", system32())
     }
 }
 
@@ -109,25 +186,35 @@ pub fn program_args(exe: &str, args: &str) -> bool {
     if ext_of(exe) == "cpl" {
         // keep the applet path as the argument: `control.exe "C:\\Windows\\System32\\appwiz.cpl"` works for a full path too
         let cpl = cpl_target(exe);
-        if elevated() && as_session_user(&format!("\"control.exe\" \"{cpl}\"")) {
+        let control = system_program("control.exe");
+        if elevated() && as_session_user(&format!("\"{control}\" \"{cpl}\"")) {
             return true;
         }
-        if shell_execute_args("control.exe", &cpl) {
+        if shell_execute_args(&control, &cpl) {
             return true;
         }
     }
+    // a bare program name is looked up in the Windows folders first: CreateProcessWithTokenW and runas need a real
+    // file path (#1000)
+    let exe = exe_target(exe);
     let cmdline = if args.is_empty() {
         format!("\"{exe}\"")
     } else {
         format!("\"{exe}\" {args}")
     };
-    if matches!(ext_of(exe).as_str(), "exe" | "com" | "scr") {
+    let ext = ext_of(&exe);
+    if matches!(ext.as_str(), "exe" | "com" | "scr") {
         if elevated() && as_session_user(&cmdline) {
             return true;
         }
+        // Task Manager asks an admin for elevation ("highestAvailable"): a limited token cannot start it, and runas
+        // fails after it has started, so nothing happened without rtaskmgr-win32 (#1000)
+        if args.is_empty() && Path::new(&exe).file_name().is_some_and(|n| n.eq_ignore_ascii_case("taskmgr.exe")) {
+            return shell_execute_args(&exe, "");
+        }
         if args.is_empty()
-            && Command::new(crate::sys_exe("runas"))
-                .args(["/trustlevel:0x20000", exe])
+            && Command::new(system_program("runas"))
+                .args(["/trustlevel:0x20000", exe.as_str()])
                 .creation_flags(NO_WINDOW)
                 .spawn()
                 .is_ok()
@@ -135,17 +222,27 @@ pub fn program_args(exe: &str, args: &str) -> bool {
             return true;
         }
     }
-    if shell_execute_args(exe, args) {
+    if matches!(ext.as_str(), "bat" | "cmd" | "msc") && elevated() {
+        // never with the caller's admin rights: no ShellExecute fallback here
+        let line = script_line(&exe_target("cmd.exe"), &exe, ext == "msc");
+        return as_session_user(&line) || Command::new(system_program("runas")).args(["/trustlevel:0x20000", &line]).creation_flags(NO_WINDOW).spawn().is_ok();
+    }
+    if shell_execute_args(&exe, args) {
         return true;
     }
-    if matches!(ext_of(exe).as_str(), "exe" | "com" | "scr") {
-        let mut cmd = Command::new(exe);
+    if matches!(ext.as_str(), "exe" | "com" | "scr") {
+        let mut cmd = Command::new(&exe);
         if !args.is_empty() {
             cmd.args(args.split_whitespace());
         }
         return cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok();
     }
     false
+}
+
+/// cmd.exe runs a batch file; a console file goes through `start`, the shell, which asks UAC for mmc as usual.
+fn script_line(cmd: &str, file: &str, console_file: bool) -> String {
+    if console_file { format!("\"{cmd}\" /d /c start \"\" \"{file}\"") } else { format!("\"{cmd}\" /d /s /c \"\"{file}\"\"") }
 }
 
 /// Starts an executable with arguments using the desktop user's normal token.
@@ -158,7 +255,7 @@ pub fn executable_args(exe: &Path, args: &[&str]) -> bool {
             cmdline.push_str(&quoted_arg(arg));
         }
         return as_session_user(&cmdline)
-            || Command::new("runas").args(["/trustlevel:0x20000", &cmdline]).creation_flags(NO_WINDOW).spawn().is_ok();
+            || Command::new(system_program("runas")).args(["/trustlevel:0x20000", &cmdline]).creation_flags(NO_WINDOW).spawn().is_ok();
     }
     Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
 }
@@ -186,7 +283,8 @@ pub fn new_instance(exe: &str, args: &str, shortcut: &str) -> bool {
     if !exe.is_empty() && start_line(&shortcut_line(exe, args), exe, args) {
         return true;
     }
-    !shortcut.is_empty() && executable_args(Path::new("explorer.exe"), &[shortcut])
+    let explorer = system_program("explorer.exe");
+    !shortcut.is_empty() && executable_args(Path::new(explorer.as_str()), &[shortcut])
 }
 
 /// The command lines that start `exe` with `args` (what its shortcut passes, as the shortcut has it) on each of `files`,
@@ -233,7 +331,7 @@ fn start_line(line: &str, exe: &str, params: &str) -> bool {
     use std::os::windows::process::CommandExt;
     if elevated() {
         // never the bar's own rights, and no ShellExecute fallback (it would start an app that wants admin silently elevated)
-        return as_session_user(line) || Command::new("runas").args(["/trustlevel:0x20000", line]).creation_flags(NO_WINDOW).spawn().is_ok();
+        return as_session_user(line) || Command::new(system_program("runas")).args(["/trustlevel:0x20000", line]).creation_flags(NO_WINDOW).spawn().is_ok();
     }
     // an app that asks for admin rights cannot be created with CreateProcessW; the shell starts it (and asks UAC)
     create_process(line) || shell_execute_args(exe, params)
@@ -269,7 +367,7 @@ pub fn executable_cmdline(exe: &Path, args: &str) -> bool {
     if elevated() {
         let cmdline = format!("{} {args}", quoted_arg(&exe.to_string_lossy()));
         return as_session_user(&cmdline)
-            || Command::new("runas").args(["/trustlevel:0x20000", &cmdline]).creation_flags(NO_WINDOW).spawn().is_ok();
+            || Command::new(system_program("runas")).args(["/trustlevel:0x20000", &cmdline]).creation_flags(NO_WINDOW).spawn().is_ok();
     }
     Command::new(exe).raw_arg(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
 }
@@ -389,7 +487,7 @@ fn shell_execute_args(target: &str, args: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{cpl_target, file_command_lines, is_program, line_params, shortcut_line, split_command};
+    use super::{cpl_target, exe_target, file_command_lines, is_program, line_params, shortcut_line, split_command, system_program, system_program_with};
 
     #[test]
     fn new_instance_keeps_shortcut_arguments_without_an_empty_file() {
@@ -397,6 +495,36 @@ mod tests {
         assert_eq!(shortcut_line(exe, ""), r#""C:\Program Files\App\App.exe""#);
         let args = r#"--profile-directory="Profile 1" --new-window"#;
         assert_eq!(shortcut_line(exe, args), r#""C:\Program Files\App\App.exe" --profile-directory="Profile 1" --new-window"#);
+    }
+
+    #[test]
+    fn scripts_are_quoted_for_cmd() {
+        assert_eq!(super::script_line("c.exe", r"C:\a b\x.bat", false), r#""c.exe" /d /s /c ""C:\a b\x.bat"""#);
+        assert_eq!(super::script_line("c.exe", "x.msc", true), r#""c.exe" /d /c start "" "x.msc""#);
+    }
+
+    #[test]
+    fn system_programs_come_from_windows_folders() {
+        let f = |prog: &str| system_program_with(prog, || r"C:\Windows".into(), || r"C:\Windows\System32".into(), || r"C:\Program Files".into());
+        assert_eq!(f("reg"), r"C:\Windows\System32\reg.exe");
+        assert_eq!(f("sc.exe"), r"C:\Windows\System32\sc.exe");
+        assert_eq!(f("taskkill"), r"C:\Windows\System32\taskkill.exe");
+        // the shell is in the Windows folder, PowerShell 5.1 and 7 in their own ones
+        assert_eq!(f("explorer.exe"), r"C:\Windows\explorer.exe");
+        assert_eq!(f("powershell"), r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+        assert_eq!(f("pwsh"), r"C:\Program Files\PowerShell\7\pwsh.exe");
+        // a folder is only asked for when the name needs it
+        let never = || -> String { panic!("not asked") };
+        assert_eq!(system_program_with("reg", never, || r"C:\Win\Sys32".into(), never), r"C:\Win\Sys32\reg.exe");
+        // anything that already carries a path is not rewritten
+        for p in [r"C:\Tools\reg.exe", r"sub\reg.exe", "/usr/bin/reg"] {
+            assert_eq!(f(p), p);
+        }
+        // the real folders come from Windows: the tools are found where it says
+        assert!(std::path::Path::new(&system_program("reg")).is_file(), "{}", system_program("reg"));
+        assert!(std::path::Path::new(&system_program("explorer.exe")).is_file());
+        assert!(std::path::Path::new(&super::program_files_dir()).is_dir(), "{}", super::program_files_dir());
+        assert!(std::path::Path::new(&super::program_data_dir()).is_dir(), "{}", super::program_data_dir());
     }
 
     #[test]
@@ -427,10 +555,21 @@ mod tests {
     }
 
     #[test]
+    fn bare_program_names_resolve_to_windows_folders() {
+        let p = exe_target("taskmgr.exe");
+        assert!(p.to_lowercase().ends_with(r"\system32\taskmgr.exe"), "{p}");
+        let e = exe_target("explorer.exe");
+        assert!(std::path::Path::new(&e).is_file(), "{e}");
+        assert_eq!(std::path::Path::new(&e).parent().and_then(|p| p.to_str()).map(str::to_lowercase), Some(super::windows_dir().to_lowercase()), "{e}");
+        assert_eq!(exe_target(r"C:\Windows\System32\taskmgr.exe"), r"C:\Windows\System32\taskmgr.exe");
+        assert_eq!(exe_target("no-such-winrust-tool.exe"), "no-such-winrust-tool.exe");
+    }
+
+    #[test]
     fn cpl_targets_become_control_args() {
         // the Start list holds C:\Windows\System32\appwiz.cpl; the shell has no "open" verb for a raw .cpl, so it
         // must go to control.exe (see program()): a full path stays as it is, a bare name gets System32
-        assert_eq!(cpl_target("appwiz.cpl").to_lowercase(), r"C:\Windows\System32\appwiz.cpl".to_lowercase());
+        assert_eq!(cpl_target("appwiz.cpl").to_lowercase(), format!("{}\\appwiz.cpl", super::system32_dir()).to_lowercase());
         assert_eq!(cpl_target(r"C:\Windows\System32\appwiz.cpl"), r"C:\Windows\System32\appwiz.cpl");
         assert_eq!(cpl_target(r"D:\tools\test.cpl"), r"D:\tools\test.cpl");
     }

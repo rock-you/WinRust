@@ -70,16 +70,25 @@ pub fn count(name: &str) -> u32 {
     with(|m| m.get(name).copied().unwrap_or(0))
 }
 
+fn write_at(path: &std::path::Path, counts: &HashMap<String, u32>) -> bool {
+    let tmp = path.with_extension(format!("txt.{}.tmp", std::process::id()));
+    let ok = std::fs::write(&tmp, format(counts)).is_ok() && std::fs::rename(&tmp, path).is_ok();
+    if !ok {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    ok
+}
+
 /// Counts one launch of the app called `name`: on top of the file as it is now (the other program may have counted
-/// since), written to a side file and moved over the old one, so a reader never sees half a file.
+/// since), written to a per-process side file and moved over the old one, so a reader never sees half a file.
 pub fn bump(name: &str) {
     let name = name.to_lowercase();
     let mut g = CACHE.lock().unwrap();
     let c = g.get_or_insert_with(Cache::default);
     c.reload();
-    *c.counts.entry(name).or_insert(0) += 1;
-    let (path, tmp) = (file(), file().with_extension("txt.new"));
-    if std::fs::write(&tmp, format(&c.counts)).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+    let entry = c.counts.entry(name).or_insert(0);
+    *entry = entry.saturating_add(1);
+    if write_at(&file(), &c.counts) {
         c.modified = Cache::modified();
     }
 }
@@ -100,5 +109,27 @@ mod tests {
     #[test]
     fn a_name_may_contain_tabs_the_count_is_after_the_last() {
         assert_eq!(parse("odd\tname\t4\n")["odd\tname"], 4);
+    }
+
+    #[test]
+    fn write_at_replaces_file_without_leaving_temp_file() {
+        let dir = std::env::temp_dir().join(format!("winrust-usage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("topbar-usage.txt");
+        let tmp = path.with_extension(format!("txt.{}.tmp", std::process::id()));
+        let counts = HashMap::from([("app".to_string(), 3)]);
+        assert!(write_at(&path, &counts));
+        assert_eq!(parse(&std::fs::read_to_string(&path).unwrap()), counts);
+        assert!(!tmp.exists());
+
+        // When target path is a directory, rename fails and the temp file must be removed.
+        let bad_dir = dir.join("target-is-dir");
+        std::fs::create_dir_all(&bad_dir).unwrap();
+        let bad_tmp = bad_dir.with_extension(format!("txt.{}.tmp", std::process::id()));
+        assert!(!write_at(&bad_dir, &counts));
+        assert!(!bad_tmp.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

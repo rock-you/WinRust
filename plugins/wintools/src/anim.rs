@@ -12,10 +12,9 @@ thread_local! {
     static HOVER: RefCell<HashMap<isize, (f32, f32, Instant)>> = RefCell::new(HashMap::new()); // level, target, last step
 }
 
+/// The shared switch (windows' "animation effects"), cache included.
 pub fn enabled() -> bool {
-    let mut on = 1i32;
-    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut on as *mut i32).cast(), 0) };
-    on != 0
+    winrust_common::motion::enabled()
 }
 
 /// Fast start, soft landing.

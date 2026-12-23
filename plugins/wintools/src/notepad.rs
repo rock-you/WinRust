@@ -72,6 +72,20 @@ pub fn decode(b: &[u8]) -> Option<(String, Enc)> {
     (!r.0.contains('\0')).then_some(r)
 }
 
+/// Some text logs carry embedded NULs. Be conservative: only preview UTF-8 with a text
+/// header, text after the last NUL, sparse NULs and no other binary controls.
+fn nul_preview(bytes: &[u8]) -> Option<String> {
+    let s = std::str::from_utf8(bytes).ok()?;
+    let s = s.strip_prefix('\u{feff}').unwrap_or(s);
+    let (head, _) = s.split_once('\0')?;
+    let tail = s.rsplit_once('\0')?.1;
+    if !head.contains('\n') || head.trim().is_empty() || tail.trim().is_empty()
+        || s.as_bytes().iter().filter(|&&b| b == 0).count() > s.len() / 8
+        || s.chars().any(|c| c.is_control() && !matches!(c, '\0' | '\r' | '\n' | '\t'))
+    { return None; }
+    Some(s.replace('\0', "\u{2400}"))
+}
+
 pub fn encode(s: &str, e: Enc) -> Option<Vec<u8>> {
     Some(match e {
         Enc::Utf8 => s.as_bytes().to_vec(),
@@ -101,11 +115,20 @@ pub fn replace_all(text: &str, needle: &str, with: &str) -> (String, usize) {
     (out, count)
 }
 
-/// Writes beside the target and renames over it: a failed write leaves the old file whole.
+/// Writes beside the target and swaps it in: a failed write leaves the old file whole. An existing file keeps its
+/// permissions, encryption and streams (ReplaceFileW), a symlink stays a link.
 pub fn write_atomic(p: &Path, b: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use windows_sys::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
+    let p = &std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let mut tmp = p.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id()));
-    let r = std::fs::write(&tmp, b).and_then(|_| std::fs::rename(&tmp, p));
+    let wide = |s: &std::ffi::OsStr| std::os::windows::ffi::OsStrExt::encode_wide(s).chain([0]).collect::<Vec<u16>>();
+    let r = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(b).and_then(|_| f.sync_all())).and_then(|_| {
+        let swapped = unsafe { ReplaceFileW(wide(p.as_os_str()).as_ptr(), wide(&tmp).as_ptr(), std::ptr::null(), REPLACEFILE_IGNORE_MERGE_ERRORS, std::ptr::null(), std::ptr::null()) } != 0;
+        // a new file, or a file system without ReplaceFileW
+        if swapped { Ok(()) } else { std::fs::rename(&tmp, p) }
+    });
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -119,6 +142,7 @@ struct Doc {
     path: Option<PathBuf>,
     enc: Enc,
     lf: bool, // the file used bare \n
+    disk: Option<Vec<u8>>, // the file's bytes when it was last opened or saved here
 }
 
 thread_local! {
@@ -148,7 +172,7 @@ fn modified(e: HWND) -> bool {
 }
 
 fn name(d: &Doc) -> String {
-    d.path.as_ref().and_then(|p| p.file_name()).map_or_else(|| t!("Без имени", "Untitled").into(), |n| n.to_string_lossy().into_owned())
+    d.path.as_ref().and_then(|p| p.file_name()).map_or_else(|| t!("Без имени", "Untitled", tw: "未命名").into(), |n| n.to_string_lossy().into_owned())
 }
 
 fn titles() {
@@ -160,7 +184,7 @@ fn titles() {
         }
     }
     let d = doc();
-    let title = format!("{}{} — {}", if modified(d.edit as HWND) { "*" } else { "" }, name(&d), t!("Блокнот", "Notepad"));
+    let title = format!("{}{} — {}", if modified(d.edit as HWND) { "*" } else { "" }, name(&d), t!("Блокнот", "Notepad", tw: "記事本"));
     set_text(main_h(), &title);
     status_redraw();
 }
@@ -234,7 +258,7 @@ fn status_parts() -> Option<[String; 5]> {
         Enc::Ansi => "ANSI",
     };
     let eol = if d.lf { "Unix (LF)" } else { "Windows (CRLF)" };
-    Some([tf!("Стр {}, стлб {}", "Ln {}, Col {}", line + 1, col + 1), tf!("Символов: {n}", "{n} characters"), format!("{}%", ZOOM.get()), eol.into(), enc.into()])
+    Some([tf!("Стр {}, стлб {}", "Ln {}, Col {}", tw: "第 {} 行，第 {} 欄", line + 1, col + 1), tf!("Символов: {n}", "{n} characters", tw: "{n} 個字元"), format!("{}%", ZOOM.get()), eol.into(), enc.into()])
 }
 
 fn status_redraw() {
@@ -300,7 +324,7 @@ fn new_tab() {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(200);
     let tab = ctl(h, "BUTTON", "", BS_PUSHBUTTON as u32, 0, NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     set_kind(tab, KIND_TAB);
-    DOCS.with_borrow_mut(|d| d.push(Doc { edit: e as isize, tab: tab as isize, path: None, enc: Enc::Utf8, lf: false }));
+    DOCS.with_borrow_mut(|d| d.push(Doc { edit: e as isize, tab: tab as isize, path: None, enc: Enc::Utf8, lf: false, disk: None }));
     layout();
     switch(DOCS.with_borrow(Vec::len) - 1);
 }
@@ -310,7 +334,7 @@ fn may_discard() -> bool {
     if !modified(edit()) {
         return true;
     }
-    let ask = tf!("Сохранить изменения в «{}»?", "Save changes to '{}'?", name(&doc()));
+    let ask = tf!("Сохранить изменения в «{}»?", "Save changes to '{}'?", tw: "要儲存對「{}」所做的變更嗎？", name(&doc()));
     match msg_box(main_h(), &ask, MB_YESNOCANCEL | MB_ICONQUESTION) {
         IDYES => save(false),
         IDNO => true,
@@ -327,13 +351,15 @@ fn close_tab() {
         return;
     }
     let d = DOCS.with_borrow_mut(|d| d.remove(CUR.get()));
+    // before the windows go: destroying the focused one sends messages that look the current tab up
+    let cur = CUR.get().min(DOCS.with_borrow(Vec::len) - 1);
+    CUR.set(cur);
     unsafe {
         DestroyWindow(d.edit as HWND);
         DestroyWindow(d.tab as HWND);
     }
-    let last = DOCS.with_borrow(Vec::len) - 1;
     layout();
-    switch(CUR.get().min(last));
+    switch(cur);
 }
 
 fn close_all() {
@@ -348,13 +374,280 @@ fn close_all() {
     unsafe { DestroyWindow(main_h()) };
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Choice {
+    Reload,
+    Compare,
+    SaveAs,
+    Cancel,
+}
+
+thread_local! {
+    static ASK: Cell<i32> = const { Cell::new(0) }; // 0 open, else the picked button id
+    static ASK_TEXT: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// The file changed outside Notepad: a themed window with the four choices. Esc = cancel, Enter = reload.
+const ASK_COMPARE: i32 = 100;
+const ASK_SAVE_AS: i32 = 101;
+
+unsafe extern "system" fn ask_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND if lp != 0 && ((wp >> 16) as u32) == BN_CLICKED => {
+            let id = (wp & 0xffff) as i32;
+            if id == IDOK || id == IDCANCEL || id == ASK_COMPARE || id == ASK_SAVE_AS {
+                ASK.set(id);
+            }
+            0
+        }
+        WM_CLOSE => {
+            ASK.set(IDCANCEL);
+            0
+        }
+        WM_PAINT => {
+            let p = pal();
+            let content = ASK_TEXT.with_borrow(Clone::clone);
+            draw::paint(h, |dc, r| {
+                draw::fill(dc, &r, p.bg);
+                let heading_font = draw::Font::new(theme::ui_face(), 12, 600);
+                let body_font = draw::Font::new(theme::ui_face(), 9, 400);
+                let heading = t!("Файл изменён вне Блокнота", "The file changed outside Notepad", tw: "檔案已在記事本外變更");
+                draw::text(dc, heading, RECT { left: px(20), top: px(18), right: r.right - px(20), bottom: px(44) }, p.text, &heading_font, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+                draw::text(dc, &content, RECT { left: px(20), top: px(52), right: r.right - px(20), bottom: r.bottom - px(64) }, p.dim, &body_font, DT_LEFT | DT_WORDBREAK);
+            });
+            0
+        }
+        _ => unsafe { DefWindowProcW(h, msg, wp, lp) },
+    }
+}
+
+/// The file changed on disk: ask what to do with the open tab.
+fn external_choice(owner: HWND, name: &str) -> Choice {
+    let title = t!("Блокнот", "Notepad", tw: "記事本");
+    let content = tf!(
+        "«{name}» изменён на диске. Загрузить его, сравнить или сохранить в другой файл?",
+        "'{name}' changed on disk. Reload it, compare, or save to another file?",
+        tw: "「{name}」已在磁碟上變更。要重新載入、比較，或另存到其他檔案嗎？"
+    );
+    ASK_TEXT.with_borrow_mut(|c| *c = content);
+    let h = window("wintools-ask", title, 540, 210, ask_proc, WS_POPUP | WS_CAPTION | WS_SYSMENU, WS_EX_DLGMODALFRAME);
+    let reload = ctl(h, "BUTTON", t!("Загрузить с диска", "Reload from disk", tw: "從磁碟重新載入"), WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, IDOK as usize);
+    let compare = ctl(h, "BUTTON", t!("Сравнить", "Compare", tw: "比較"), WS_TABSTOP, 0, ASK_COMPARE as usize);
+    let save_as = ctl(h, "BUTTON", t!("Сохранить как…", "Save as…", tw: "另存新檔…"), WS_TABSTOP, 0, ASK_SAVE_AS as usize);
+    let cancel = ctl(h, "BUTTON", t!("Отмена", "Cancel", tw: "取消"), WS_TABSTOP, 0, IDCANCEL as usize);
+    set_kind(reload, KIND_ACCENT);
+    let (cx, cy) = client(h);
+    let (y, bh) = (cy - px(42), px(30));
+    let mut right = cx - px(16);
+    for (b, w) in [(cancel, 92), (save_as, 108), (compare, 96), (reload, 148)] {
+        place(b, right - px(w), y, px(w), bh);
+        right -= px(w + 8);
+    }
+    theme::attach(h);
+    ASK.set(0);
+    unsafe {
+        let mut r: RECT = std::mem::zeroed();
+        GetWindowRect(owner, &mut r);
+        SetWindowPos(h, std::ptr::null_mut(), r.left + px(100), r.top + px(120), 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+        EnableWindow(owner, 0);
+        crate::anim::open(h);
+        ShowWindow(h, SW_SHOW);
+        SetFocus(reload);
+        let mut m: MSG = std::mem::zeroed();
+        while ASK.get() == 0 && GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
+            if IsDialogMessageW(h, &m) == 0 {
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        }
+        let picked = ASK.get();
+        EnableWindow(owner, 1);
+        DestroyWindow(h);
+        SetForegroundWindow(owner);
+        match picked {
+            id if id == IDOK => Choice::Reload,
+            ASK_COMPARE => Choice::Compare,
+            ASK_SAVE_AS => Choice::SaveAs,
+            _ => Choice::Cancel,
+        }
+    }
+}
+
+/// Puts the file's current bytes into the tab and clears the edited state. true = the tab matches the disk again.
+fn reload(d: &mut Doc, bytes: Vec<u8>) -> bool {
+    let Some((s, enc)) = decode(&bytes) else {
+        info(main_h(), &tf!("{}: это не текстовый файл", "{}: not a text file", tw: "{}: 這不是文字檔案", name(d)));
+        return false;
+    };
+    let e = d.edit as HWND;
+    let lf = s.contains('\n') && !s.contains("\r\n");
+    set_text(e, &s);
+    send(e, EM_EMPTYUNDOBUFFER, 0, 0);
+    send(e, EM_SETMODIFY, 0, 0);
+    (d.enc, d.lf, d.disk) = (enc, lf, Some(bytes));
+    let updated = d.clone();
+    DOCS.with_borrow_mut(|all| all[CUR.get()] = updated);
+    titles();
+    true
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Change {
+    Same,
+    Disk,
+    Editor,
+}
+
+/// Line diff for the compare view: disk lines that differ come before the editor's replacement lines.
+/// None when the two sides are too large for a line-by-line table.
+fn diff(disk: &str, editor: &str) -> Option<Vec<(Change, String)>> {
+    let a: Vec<&str> = disk.split('\n').collect();
+    let b: Vec<&str> = editor.split('\n').collect();
+    let (mut start, mut end_a, mut end_b) = (0, a.len(), b.len());
+    while start < end_a && start < end_b && a[start] == b[start] {
+        start += 1;
+    }
+    while end_a > start && end_b > start && a[end_a - 1] == b[end_b - 1] {
+        end_a -= 1;
+        end_b -= 1;
+    }
+    let (mid_a, mid_b) = (&a[start..end_a], &b[start..end_b]);
+    let (n, m) = (mid_a.len(), mid_b.len());
+    if n.saturating_mul(m) > 4_000_000 {
+        return None;
+    }
+    let mut out: Vec<(Change, String)> = a[..start].iter().map(|l| (Change::Same, (*l).to_string())).collect();
+    let mut dp = vec![0u32; (n + 1) * (m + 1)];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i * (m + 1) + j] = if mid_a[i] == mid_b[j] {
+                dp[(i + 1) * (m + 1) + j + 1] + 1
+            } else {
+                dp[(i + 1) * (m + 1) + j].max(dp[i * (m + 1) + j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if mid_a[i] == mid_b[j] {
+            out.push((Change::Same, mid_a[i].to_string()));
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * (m + 1) + j] >= dp[i * (m + 1) + j + 1] {
+            out.push((Change::Disk, mid_a[i].to_string()));
+            i += 1;
+        } else {
+            out.push((Change::Editor, mid_b[j].to_string()));
+            j += 1;
+        }
+    }
+    out.extend(mid_a[i..].iter().map(|l| (Change::Disk, (*l).to_string())));
+    out.extend(mid_b[j..].iter().map(|l| (Change::Editor, (*l).to_string())));
+    out.extend(a[end_a..].iter().map(|l| (Change::Same, (*l).to_string())));
+    Some(out)
+}
+
+unsafe extern "system" fn read_only_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_CLOSE || (msg == WM_COMMAND && matches!((wp & 0xffff) as i32, IDOK | IDCANCEL)) {
+        unsafe { SetWindowLongPtrW(h, GWLP_USERDATA, 1) }; // let the modal loop re-enable its owner before destroying this window
+        return 0;
+    }
+    unsafe { DefWindowProcW(h, msg, wp, lp) }
+}
+
+/// Side window with the line diff: `-` lines are only on disk, `+` lines only in Notepad.
+fn compare_view(owner: HWND, file: &str, disk: &str, editor: &str) {
+    let Some(lines) = diff(disk, editor) else {
+        info(owner, t!("Файл слишком велик для построчного сравнения.", "The file is too large to compare line by line.", tw: "檔案太大，無法逐行比較。"));
+        return;
+    };
+    let mut body = format!("{}\r\n", t!("- только на диске, + только в Блокноте", "- only on disk, + only in Notepad", tw: "- 僅在磁碟上，+ 僅在記事本中"));
+    for (kind, line) in &lines {
+        let sign = match kind {
+            Change::Same => ' ',
+            Change::Disk => '-',
+            Change::Editor => '+',
+        };
+        body.push_str(&format!("{sign} {line}\r\n"));
+    }
+    let title = tf!("Сравнение — {file}", "Compare — {file}", tw: "比較 — {file}");
+    read_only_view(owner, &title, &body);
+}
+
+/// A scrollable view, deliberately outside DOCS and with no save or edit commands.
+fn read_only_view(owner: HWND, title: &str, body: &str) {
+    let h = window("wintools-read-only", title, 760, 540, read_only_proc, WS_POPUP | WS_CAPTION | WS_SYSMENU, WS_EX_DLGMODALFRAME);
+    let e = ctl(h, "RICHEDIT50W", "", WS_VSCROLL | WS_HSCROLL | WS_TABSTOP | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL) as u32, WS_EX_CLIENTEDGE, 100);
+    send(e, EM_SETTEXTMODE, TM_PLAINTEXT as usize, 0);
+    let font = Font(crate::gui::font("Consolas", 10));
+    send(e, WM_SETFONT, font.0 as usize, 1);
+    crate::theme::colour(e);
+    set_text(e, body);
+    let close = ctl(h, "BUTTON", t!("Закрыть", "Close", tw: "關閉"), WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, IDOK as usize);
+    let (cx, cy) = client(h);
+    place(e, px(10), px(10), cx - px(20), cy - px(56));
+    place(close, cx - px(110), cy - px(40), px(96), px(28));
+    theme::attach(h);
+    unsafe {
+        let mut r: RECT = std::mem::zeroed();
+        GetWindowRect(owner, &mut r);
+        SetWindowPos(h, std::ptr::null_mut(), r.left + px(60), r.top + px(60), 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+        let was_enabled = EnableWindow(owner, 0) == 0;
+        crate::anim::open(h);
+        ShowWindow(h, SW_SHOW);
+        SetFocus(close);
+        let mut m: MSG = std::mem::zeroed();
+        while IsWindow(h) != 0 && GetWindowLongPtrW(h, GWLP_USERDATA) == 0 {
+            let got = GetMessageW(&mut m, std::ptr::null_mut(), 0, 0);
+            if got <= 0 {
+                if got == 0 { PostQuitMessage(m.wParam as i32); }
+                break;
+            }
+            if IsDialogMessageW(h, &m) == 0 {
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        }
+        if was_enabled && IsWindow(owner) != 0 { EnableWindow(owner, 1); }
+        if IsWindow(h) != 0 { DestroyWindow(h); }
+        if was_enabled && IsWindow(owner) != 0 { SetForegroundWindow(owner); }
+    }
+}
+
 fn save(ask: bool) -> bool {
     let main = main_h();
     let mut d = doc();
-    if ask || d.path.is_none() {
+    let picked = ask || d.path.is_none();
+    if picked {
         let initial = d.path.as_ref().map_or(String::new(), |p| p.display().to_string());
         let Some(p) = save_file(main, &initial, "*.txt|*.txt|*.*|*.*|") else { return false };
         d.path = Some(p);
+        d.disk = None;
+    } else if let Some(p) = d.path.clone() {
+        // the file may have changed on disk since it was opened or saved here
+        if let Ok(on_disk) = std::fs::read(&p) {
+            if d.disk.as_deref() != Some(on_disk.as_slice()) {
+                match external_choice(main, &name(&d)) {
+                    Choice::Cancel => return false,
+                    Choice::Reload => return reload(&mut d, on_disk),
+                    Choice::Compare => {
+                        if let Some((old, _)) = decode(&on_disk) {
+                            let norm = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+                            compare_view(main, &name(&d), &norm(&old), &norm(&text(d.edit as HWND)));
+                        } else {
+                            info(main, &tf!("{}: это не текстовый файл", "{}: not a text file", tw: "{}: 這不是文字檔案", name(&d)));
+                        }
+                        return false;
+                    }
+                    Choice::SaveAs => {
+                        let initial = p.display().to_string();
+                        let Some(np) = save_file(main, &initial, "*.txt|*.txt|*.*|*.*|") else { return false };
+                        d.path = Some(np);
+                        d.disk = None;
+                    }
+                }
+            }
+        }
     }
     let mut s = text(d.edit as HWND).replace("\r\n", "\n").replace('\r', "\n");
     if !d.lf {
@@ -363,7 +656,7 @@ fn save(ask: bool) -> bool {
     let bytes = match encode(&s, d.enc) {
         Some(b) => b,
         None => {
-            if !confirm(main, t!("Часть символов не помещается в кодировку ANSI. Сохранить в UTF-8?", "Some characters do not fit the ANSI code page. Save as UTF-8?")) {
+            if !confirm(main, t!("Часть символов не помещается в кодировку ANSI. Сохранить в UTF-8?", "Some characters do not fit the ANSI code page. Save as UTF-8?", tw: "部分字元無法以 ANSI 編碼儲存。要改存為 UTF-8 嗎？")) {
                 return false;
             }
             d.enc = Enc::Utf8;
@@ -375,6 +668,7 @@ fn save(ask: bool) -> bool {
         info(main, &format!("{}: {e}", p.display()));
         return false;
     }
+    d.disk = Some(bytes);
     let e = d.edit as HWND;
     DOCS.with_borrow_mut(|all| all[CUR.get()] = d);
     send(e, EM_SETMODIFY, 0, 0);
@@ -457,7 +751,12 @@ fn open(p: PathBuf) {
         Err(e) => return info(main, &format!("{}: {e}", p.display())),
     };
     let Some((s, enc)) = decode(&bytes) else {
-        return info(main, &tf!("{}: это не текстовый файл", "{}: not a text file", p.display()));
+        if let Some(preview) = nul_preview(&bytes) {
+            let file = p.file_name().unwrap_or(p.as_os_str()).to_string_lossy();
+            let title = tf!("Только чтение (␀ = NUL) - {file}", "Read-only preview (␀ = NUL) - {file}", tw: "唯讀預覽（␀ = NUL） - {file}");
+            return read_only_view(main, &title, &preview);
+        }
+        return info(main, &tf!("{}: это не текстовый файл", "{}: not a text file", tw: "{}: 這不是文字檔案", p.display()));
     };
     let d = doc();
     if d.path.is_some() || modified(d.edit as HWND) || !text(d.edit as HWND).is_empty() {
@@ -470,7 +769,7 @@ fn open(p: PathBuf) {
     send(e, EM_SETMODIFY, 0, 0);
     DOCS.with_borrow_mut(|all| {
         let d = &mut all[CUR.get()];
-        (d.path, d.enc, d.lf) = (Some(p), enc, lf);
+        (d.path, d.enc, d.lf, d.disk) = (Some(p), enc, lf, Some(bytes));
     });
     titles();
 }
@@ -500,7 +799,7 @@ fn find_next() -> bool {
 
 fn ask_find() -> bool {
     let last = FIND.with_borrow(|f| f.0.clone());
-    let Some(s) = prompt(main_h(), t!("Найти", "Find"), &last) else { return false };
+    let Some(s) = prompt(main_h(), t!("Найти", "Find", tw: "尋找"), &last) else { return false };
     FIND.with_borrow_mut(|f| f.0 = s);
     true
 }
@@ -510,15 +809,15 @@ fn replace() {
         return;
     }
     let last = FIND.with_borrow(|f| f.1.clone());
-    let Some(with) = prompt(main_h(), t!("Заменить на", "Replace with"), &last) else { return };
+    let Some(with) = prompt(main_h(), t!("Заменить на", "Replace with", tw: "取代為"), &last) else { return };
     FIND.with_borrow_mut(|f| f.1 = with.clone());
     let e = edit();
     let old = text(e).replace("\r\n", "\n").replace('\r', "\n");
     let (new, n) = replace_all(&old, &FIND.with_borrow(|f| f.0.clone()), &with);
     if n == 0 {
-        return info(main_h(), t!("Не найдено", "Not found"));
+        return info(main_h(), t!("Не найдено", "Not found", tw: "找不到"));
     }
-    if confirm(main_h(), &tf!("Заменить совпадений: {n}?", "Replace {n} matches?")) {
+    if confirm(main_h(), &tf!("Заменить совпадений: {n}?", "Replace {n} matches?", tw: "要取代 {n} 個符合項目嗎？")) {
         // one replacement of everything, so one Ctrl+Z takes it all back
         send(e, EM_SETSEL, 0, -1);
         send(e, EM_REPLACESEL, 1, w(&new).as_ptr() as isize);
@@ -614,12 +913,12 @@ fn command(id: usize) {
         5 => close_all(),
         6 => {
             if ask_find() && !find_next() {
-                info(main_h(), t!("Не найдено", "Not found"));
+                info(main_h(), t!("Не найдено", "Not found", tw: "找不到"));
             }
         }
         7 => {
             if !find_next() {
-                info(main_h(), t!("Не найдено", "Not found"));
+                info(main_h(), t!("Не найдено", "Not found", tw: "找不到"));
             }
         }
         8 => {
@@ -653,16 +952,16 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             set_kind(ctl(h, "BUTTON", "+", BS_PUSHBUTTON as u32, 0, 90), KIND_FLAT_STRIP);
             unsafe { SetPropW(h, w("wr-strip").as_ptr(), 1 as HANDLE) };
             menu(h, &[
-                (t!("Файл", "File"), &[(1, t!("Новая вкладка\tCtrl+N", "New tab\tCtrl+N")), (2, t!("Открыть…\tCtrl+O", "Open…\tCtrl+O")), (3, t!("Сохранить\tCtrl+S", "Save\tCtrl+S")), (4, t!("Сохранить как…", "Save as…")), (9, t!("Печать…\tCtrl+P", "Print…\tCtrl+P")), (0, ""), (10, t!("Закрыть вкладку\tCtrl+W", "Close tab\tCtrl+W")), (5, t!("Выход", "Exit"))]),
-                (t!("Правка", "Edit"), &[(11, t!("Отменить\tCtrl+Z", "Undo\tCtrl+Z")), (12, t!("Повторить\tCtrl+Y", "Redo\tCtrl+Y")), (0, ""), (6, t!("Найти…\tCtrl+F", "Find…\tCtrl+F")), (7, t!("Найти далее\tF3", "Find next\tF3")), (13, t!("Заменить…\tCtrl+H", "Replace…\tCtrl+H")), (8, t!("Выделить всё\tCtrl+A", "Select all\tCtrl+A"))]),
-                (t!("Вид", "View"), &[(14, t!("Шрифт…", "Font…")), (15, t!("Крупнее\tCtrl++", "Zoom in\tCtrl++")), (16, t!("Мельче\tCtrl+-", "Zoom out\tCtrl+-")), (17, t!("Обычный размер\tCtrl+0", "Reset zoom\tCtrl+0"))]),
+                (t!("Файл", "File", tw: "檔案"), &[(1, t!("Новая вкладка\tCtrl+N", "New tab\tCtrl+N", tw: "新增索引標籤\tCtrl+N")), (2, t!("Открыть…\tCtrl+O", "Open…\tCtrl+O", tw: "開啟…\tCtrl+O")), (3, t!("Сохранить\tCtrl+S", "Save\tCtrl+S", tw: "儲存\tCtrl+S")), (4, t!("Сохранить как…", "Save as…", tw: "另存新檔…")), (9, t!("Печать…\tCtrl+P", "Print…\tCtrl+P", tw: "列印…\tCtrl+P")), (0, ""), (10, t!("Закрыть вкладку\tCtrl+W", "Close tab\tCtrl+W", tw: "關閉索引標籤\tCtrl+W")), (5, t!("Выход", "Exit", tw: "結束"))]),
+                (t!("Правка", "Edit", tw: "編輯"), &[(11, t!("Отменить\tCtrl+Z", "Undo\tCtrl+Z", tw: "復原\tCtrl+Z")), (12, t!("Повторить\tCtrl+Y", "Redo\tCtrl+Y", tw: "重做\tCtrl+Y")), (0, ""), (6, t!("Найти…\tCtrl+F", "Find…\tCtrl+F", tw: "尋找…\tCtrl+F")), (7, t!("Найти далее\tF3", "Find next\tF3", tw: "找下一個\tF3")), (13, t!("Заменить…\tCtrl+H", "Replace…\tCtrl+H", tw: "取代…\tCtrl+H")), (8, t!("Выделить всё\tCtrl+A", "Select all\tCtrl+A", tw: "全選\tCtrl+A"))]),
+                (t!("Вид", "View", tw: "檢視"), &[(14, t!("Шрифт…", "Font…", tw: "字型…")), (15, t!("Крупнее\tCtrl++", "Zoom in\tCtrl++", tw: "放大\tCtrl++")), (16, t!("Мельче\tCtrl+-", "Zoom out\tCtrl+-", tw: "縮小\tCtrl+-")), (17, t!("Обычный размер\tCtrl+0", "Reset zoom\tCtrl+0", tw: "重設縮放\tCtrl+0"))]),
             ]);
             // the menus open from buttons under the tabs, not from a bar above them
             unsafe {
                 BAR.set(GetMenu(h) as isize);
                 SetMenu(h, std::ptr::null_mut());
             }
-            for (i, name) in [t!("Файл", "File"), t!("Правка", "Edit"), t!("Вид", "View")].into_iter().enumerate() {
+            for (i, name) in [t!("Файл", "File", tw: "檔案"), t!("Правка", "Edit", tw: "編輯"), t!("Вид", "View", tw: "檢視")].into_iter().enumerate() {
                 set_kind(ctl(h, "BUTTON", name, BS_PUSHBUTTON as u32, 0, MENUS + i), KIND_FLAT);
             }
             unsafe { DragAcceptFiles(h, 1) };
@@ -755,6 +1054,16 @@ mod tests {
     }
 
     #[test]
+    fn nul_preview_accepts_text_but_not_binary() {
+        for text in [b"Header.\n\0\0tail!\n".as_slice(), b"\xEF\xBB\xBFHeader.\n\0\0tail!\n"] {
+            assert_eq!(nul_preview(text).as_deref(), Some("Header.\n\u{2400}\u{2400}tail!\n"));
+        }
+        for rejected in [b"normal text\n".as_slice(), b"MZ\0\0", b"header\nbad \0\xFF payload", b"header\nbad \0\x01 payload", b"header\nbefore trailing \0", b"Header.\n\0\0tail\n"] {
+            assert_eq!(nul_preview(rejected), None);
+        }
+    }
+
+    #[test]
     fn paths_compare_without_case_slash_prefix_and_trailing_slash() {
         assert_eq!(norm_key(r"C:\Users\Bob\Notes.TXT"), norm_key("c:/users/bob/notes.txt"));
         assert_eq!(norm_key(r"\\?\C:\a\b.txt"), norm_key(r"c:\A\B.txt"));
@@ -771,6 +1080,28 @@ mod tests {
         assert_eq!(same_key(&p), same_key(&p.parent().unwrap().join(".").join(p.file_name().unwrap())));
         let _ = std::fs::remove_file(&p);
         assert_ne!(same_key(&p), same_key(&p.with_extension("md")));
+    }
+
+    #[test]
+    fn diff_marks_lines_from_each_side() {
+        let show = |a: &str, b: &str| -> Vec<String> {
+            diff(a, b)
+                .unwrap()
+                .iter()
+                .map(|(k, l)| {
+                    let sign = match k {
+                        Change::Same => ' ',
+                        Change::Disk => '-',
+                        Change::Editor => '+',
+                    };
+                    format!("{sign} {l}")
+                })
+                .collect()
+        };
+        assert_eq!(show("a\nb\nc", "a\nB\nc\nd"), ["  a", "- b", "+ B", "  c", "+ d"]);
+        assert_eq!(show("same", "same"), ["  same"]);
+        assert_eq!(show("a\nb", "a"), ["  a", "- b"]);
+        assert_eq!(diff(&"x\n".repeat(3000), &"y\n".repeat(3000)), None);
     }
 
     #[test]

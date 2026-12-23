@@ -66,7 +66,9 @@ impl Headless {
     /// Changes the size of the frame and the pixels per point. Added for WinRust, which renders one
     /// glass surface after another, each at its own size, with one GPU device.
     pub fn resize(&mut self, width: u32, height: u32, pixels_per_point: f32) {
-        self.ppp = pixels_per_point;
+        let max = self.gpu.device.limits().max_texture_dimension_2d.max(1);
+        let (width, height) = (width.clamp(1, max), height.clamp(1, max));
+        self.ppp = if pixels_per_point.is_finite() { pixels_per_point.max(0.5) } else { 1.0 };
         if (width, height) == self.size {
             return;
         }

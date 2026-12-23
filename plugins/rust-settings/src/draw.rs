@@ -133,18 +133,27 @@ pub(super) unsafe fn frame(hwnd: HWND) {
 /// (Re)creates the fonts when the style's face (Segoe UI Variable / Consolas) differs from the one in use.
 /// 0 body, 1 page title, 2 icons, 3 small text, 4 section headers, 5 small icons.
 pub(super) fn refresh_fonts() {
+    thread_local! {
+        static LAST_FACE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
     let mono = winrust_common::style::style().mono();
+    let face = winrust_common::style::ui_face();
     APP.with_borrow_mut(|a| {
-        if a.fonts[0] != 0 && a.mono == mono {
+        let same_face = LAST_FACE.with_borrow(|f| f.as_str() == face);
+        if a.fonts[0] != 0 && a.mono == mono && same_face {
             return;
         }
         let font = |h: f32, w: i32, face: &str| unsafe { CreateFontW(-((h * a.dpi as f32 / 96.0).round() as i32), 0, 0, 0, w, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr()) as isize };
-        let (face, icons) = (winrust_common::style::ui_face(), winrust_common::style::icon_face());
+        let icons = winrust_common::style::icon_face();
         let new = [font(14.5, 400, face), font(28.0, 600, face), font(16.0, 400, icons), font(12.0, 400, face), font(12.5, 600, face), font(13.0, 400, icons)];
         for f in a.fonts.into_iter().filter(|&f| f != 0) {
             unsafe { DeleteObject(f as _) };
         }
         (a.fonts, a.mono) = (new, mono);
+        LAST_FACE.with_borrow_mut(|f| {
+            f.clear();
+            f.push_str(face);
+        });
     });
 }
 
@@ -425,6 +434,19 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                         text(mem, body, label, RECT { right: inner.left + lw, ..inner }, t.fg, DT_LEFT);
                         text(mem, body, value, RECT { left: inner.left + lw + p(16), ..inner }, t.dim, DT_RIGHT);
                     }
+                    Row::State(label, value, tone) => {
+                        let (ink, check) = match tone {
+                            Tone::Good => (winrust_common::style::GOOD, true),
+                            Tone::Todo => (t.accent, false),
+                            Tone::Off => (t.dim, false),
+                        };
+                        let lw = text_width(mem, body, label).min((inner.right - inner.left) / 2);
+                        text(mem, body, label, RECT { right: inner.left + lw, ..inner }, t.fg, DT_LEFT);
+                        text(mem, body, value, RECT { left: inner.left + lw + p(16), right: inner.right - if check { p(22) } else { 0 }, ..inner }, ink, DT_RIGHT);
+                        if check {
+                            text(mem, icon_s, "\u{E73E}", inner, ink, DT_RIGHT);
+                        }
+                    }
                     Row::Cycle(label, value, op) => {
                         text(mem, body, label, inner, if matches!(op, Op::Hidden) { t.accent } else { t.fg }, DT_LEFT);
                         let chev = !matches!(op, Op::Nop | Op::Hidden) && (listed(*op) || !matches!(op, Op::Topology));
@@ -505,9 +527,19 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                         let lw = text_width(mem, body, label).min((inner.right - inner.left) * 3 / 5);
                         text(mem, body, label, RECT { right: inner.left + lw, ..inner }, if armed { winrust_common::style::BAD } else { t.fg }, DT_LEFT);
                         let value = if armed { t!("Нажмите ещё раз", "Click again", ja: "もう一度クリック", pt: "Clique de novo", zh: "再次点击", es: "Haz clic de nuevo", de: "Erneut klicken", fr: "Cliquez à nouveau", tr: "Tekrar tıkla", tw: "再按一下").to_string() } else { value.clone() };
-                        let ink = if armed { winrust_common::style::BAD } else if matches!(cmd, Cmd::Vpn(v) if v.on) || value == t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線") { t.accent } else { t.dim };
+                        let default = match cmd {
+                            Cmd::DefaultApps(_, done) => Some(*done),
+                            _ => None,
+                        };
+                        let ink = if armed { winrust_common::style::BAD } else if default == Some(true) { winrust_common::style::GOOD } else if default == Some(false) || matches!(cmd, Cmd::Vpn(v) if v.on) || value == t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線") { t.accent } else { t.dim };
                         text(mem, body, &value, RECT { left: inner.left + lw + p(16), right: inner.right - p(22), ..inner }, ink, DT_RIGHT);
-                        text(mem, icon_s, "\u{E76C}", inner, t.dim, DT_RIGHT);
+                        // a finished default shows a check; a row that still needs setup keeps the arrow
+                        let (glyph, icon_ink) = match default {
+                            Some(true) => ("\u{E73E}", ink),
+                            Some(false) => ("\u{E76C}", ink),
+                            None => ("\u{E76C}", t.dim),
+                        };
+                        text(mem, icon_s, glyph, inner, icon_ink, DT_RIGHT);
                         }
                     }
                     Row::Preview(k) => {
@@ -617,8 +649,12 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             }
             // the open drop-down list: unfolds away from its row, items fade in, the current value has a check mark
             if let (Some((pr, n, down)), Some(pk)) = (pick_geom(a, cw, ch), a.pick.as_ref()) {
-                let k = (pk.t0.elapsed().as_secs_f32() / 0.18).min(1.0);
-                let k = k * k * (3.0 - 2.0 * k);
+                let k = if winrust_common::motion::enabled() {
+                    let k = (pk.t0.elapsed().as_secs_f32() / 0.18).min(1.0);
+                    k * k * (3.0 - 2.0 * k)
+                } else {
+                    1.0 // animation effects off: the list is open whole from its first frame
+                };
                 let hh = ((pr.bottom - pr.top) as f32 * (0.35 + 0.65 * k)) as i32;
                 let r = if down { RECT { bottom: pr.top + hh, ..pr } } else { RECT { top: pr.bottom - hh, ..pr } };
                 let rad = rd(12) * 2;
@@ -652,15 +688,15 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 RestoreDC(mem, saved);
             }
             // the cube of the tile breaks apart over its page, or flies back together on the grid
-            if let Some((i, k, opening)) = home::FX.with_borrow_mut(|f| f.morph())
-                && let Some(&from) = home::tiles(a.pages.len(), cw, a.dpi).get(i)
-            {
-                let (cx, cy) = ((from.left + from.right) as f32 / 2.0, (from.top + p(48)) as f32);
-                let apart = home::burst(if opening { k } else { 1.0 - k });
-                if opening {
-                    home::veil(mem, rc, t.bg, 1.0 - home::ease_out((k - 0.15) / 0.6), 0);
+            if let Some((i, k, opening)) = home::FX.with_borrow_mut(|f| f.morph()) {
+                if let Some(&from) = home::tiles(a.pages.len(), cw, a.dpi).get(i) {
+                    let (cx, cy) = ((from.left + from.right) as f32 / 2.0, (from.top + p(48)) as f32);
+                    let apart = home::burst(if opening { k } else { 1.0 - k });
+                    if opening {
+                        home::veil(mem, rc, t.bg, 1.0 - home::ease_out((k - 0.15) / 0.6), 0);
+                    }
+                    home::shatter(mem, i, cx, cy, p(54) as f32 * (1.0 + 1.6 * apart), apart);
                 }
-                home::shatter(mem, i, cx, cy, p(54) as f32 * (1.0 + 1.6 * apart), apart);
             }
         });
         BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);

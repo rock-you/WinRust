@@ -70,13 +70,20 @@ impl Live {
         file().and_then(|f| std::fs::read_to_string(f).ok()).map(|s| Live::parse(&s)).unwrap_or_default()
     }
 
+    fn save_to(&self, f: &std::path::Path) -> std::io::Result<()> {
+        if let Some(parent) = f.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        // the player reads it twice a second: never a half-written one
+        let tmp = f.with_extension(format!("{}.tmp", std::process::id()));
+        std::fs::write(&tmp, self.text()).and_then(|()| std::fs::rename(&tmp, f)).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+    }
+
     pub fn save(&self) -> std::io::Result<()> {
         let f = file().ok_or(std::io::ErrorKind::NotFound)?;
-        std::fs::create_dir_all(f.parent().unwrap_or(&f))?;
-        // the player reads it twice a second: never a half-written one
-        let tmp = f.with_extension("tmp");
-        std::fs::write(&tmp, self.text())?;
-        std::fs::rename(tmp, f)
+        self.save_to(&f)
     }
 }
 
@@ -149,5 +156,26 @@ mod tests {
     fn crop_keeps_the_middle() {
         assert_eq!(fill_crop(400, 100, 16, 9), (111, 0, 177, 100)); // wider than the box: the sides go
         assert_eq!(fill_crop(100, 400, 100, 100), (0, 150, 100, 100)); // taller: top and bottom go
+    }
+
+    #[test]
+    fn save_to_uses_pid_temp_and_cleans_up_on_error() {
+        let dir = std::env::temp_dir().join(format!("winrust-live-wp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let f = dir.join("wallpaper.txt");
+        let tmp = f.with_extension(format!("{}.tmp", std::process::id()));
+        let live = Live { volume: 25, video: r"C:\v.mp4".into(), ..Live::default() };
+        live.save_to(&f).unwrap();
+        assert_eq!(Live::parse(&std::fs::read_to_string(&f).unwrap()), live);
+        assert!(!tmp.exists());
+
+        // Renaming onto an existing directory must fail and remove the temp file.
+        let bad = dir.join("is-a-dir");
+        std::fs::create_dir_all(&bad).unwrap();
+        let bad_tmp = bad.with_extension(format!("{}.tmp", std::process::id()));
+        assert!(live.save_to(&bad).is_err());
+        assert!(!bad_tmp.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

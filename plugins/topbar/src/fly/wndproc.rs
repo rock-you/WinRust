@@ -31,10 +31,7 @@ pub(super) unsafe fn fly_panel_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WIFI_CHANGED if matches!(k, Kind::Quick | Kind::Wifi) => networks_changed(),
         BT_CHANGED if k == Kind::Bt => bt_devices_changed(),
         BRIGHTNESS_CHANGED if k == Kind::Quick => {
-            BRIGHT_READ.with_borrow_mut(|slot| {
-                slot.invalidate();
-                slot.requested = true;
-            });
+            BRIGHT_READ.with_borrow_mut(|slot| slot.refresh());
             deliver_reads(hw, k);
         }
         WM_PAINT => {
@@ -127,13 +124,13 @@ pub(super) unsafe fn fly_panel_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             }
             if k == Kind::Quick {
-                QUICK_READ.with_borrow_mut(|slot| slot.requested = true);
+                QUICK_READ.with_borrow_mut(|slot| slot.request());
             }
             if k == Kind::Wifi && PASS.with_borrow(|p| p.is_none()) {
-                NET_READ.with_borrow_mut(|slot| slot.requested = true);
+                NET_READ.with_borrow_mut(|slot| slot.request());
             }
             if k == Kind::Bt {
-                BT_READ.with_borrow_mut(|slot| slot.requested = true);
+                BT_READ.with_borrow_mut(|slot| slot.request());
             }
             if matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt) {
                 deliver_reads(hw, k);
@@ -179,8 +176,8 @@ pub(super) unsafe fn fly_panel_body(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_RBUTTONUP => {
             match (k, act_at(k, x, y)) {
                 (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
-                (Kind::Wifi, Some((_, Act::Net(_) | Act::NetOff))) if PASS.with_borrow(|p| p.is_none()) => {
-                    let i = if let Some((_, Act::Net(i))) = act_at(k, x, y) { i } else { NETS.with_borrow(|n| n.iter().position(|n| n.connected)).unwrap_or(0) };
+                (Kind::Wifi, Some((_, Act::Net(_) | Act::NetOff(_)))) if PASS.with_borrow(|p| p.is_none()) => {
+                    let i = if let Some((_, Act::Net(i) | Act::NetOff(i))) = act_at(k, x, y) { i } else { NETS.with_borrow(|n| n.iter().position(|n| n.connected)).unwrap_or(0) };
                     if let Some(ssid) = NETS.with_borrow(|n| n.get(i).map(|n| n.ssid.clone())) {
                         // keep the menu inside the panel
                         let (pw, ph) = (sc(size(k).0), sc(size(k).1));

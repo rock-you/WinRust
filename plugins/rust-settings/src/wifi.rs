@@ -282,19 +282,30 @@ fn profile_xml(name: &str, raw: &[u8], sec: Sec, key: &str, key_type: &str, hidd
 /// fails, so a wrong password is not kept). Err: a text for the user.
 pub fn add_and_connect(ssid: &str, raw: &[u8], sec: Sec, key: &str, hidden: bool, iface: Option<&GUID>) -> Result<String, String> {
     let kt = sec.key_type(key)?;
-    let Some((c, guid)) = pick(iface) else { return Err(t!("Нет адаптера Wi-Fi", "No Wi-Fi adapter", ja: "Wi-Fi アダプターがありません", pt: "Sem adaptador Wi-Fi", zh: "没有 Wi-Fi 适配器", es: "No hay adaptador Wi-Fi", de: "Kein Wi-Fi-Adapter", fr: "Aucun adaptateur Wi-Fi", tr: "Wi-Fi bağdaştırıcısı yok").into()) };
+    let Some((c, guid)) = pick(iface) else { return Err(t!("Нет адаптера Wi-Fi", "No Wi-Fi adapter", ja: "Wi-Fi アダプターがありません", pt: "Sem adaptador Wi-Fi", zh: "没有 Wi-Fi 适配器", es: "No hay adaptador Wi-Fi", de: "Kein Wi-Fi-Adapter", fr: "Aucun adaptateur Wi-Fi", tr: "Wi-Fi bağdaştırıcısı yok", tw: "沒有 Wi-Fi 介面卡").into()) };
     let mut xml = wide(&profile_xml(ssid, raw, sec, key, kt, hidden));
     let mut reason = 0u32;
     let rc = unsafe { WlanSetProfile(c.0, &guid, 0, xml.as_ptr(), null(), 1, null(), &mut reason) };
     xml.iter_mut().for_each(|w| *w = 0); // the password is in there: not left in freed memory
     if rc != 0 {
-        return Err(if rc == ERROR_ACCESS_DENIED { t!("Windows запретила сохранять сети (политика)", "Windows refused to save networks (policy)", ja: "Windows がネットワークの保存を拒否しました (ポリシー)", pt: "O Windows recusou salvar redes (política)", zh: "Windows 拒绝保存网络（策略限制）", es: "Windows se negó a guardar redes (directiva)", de: "Windows verweigert das Speichern von Netzwerken (Richtlinie)", fr: "Windows a refusé d’enregistrer les réseaux (stratégie)", tr: "Windows ağları kaydetmeyi reddetti (ilke)").into() } else { tf!("Профиль не принят: {}", "Profile rejected: {}", ja: "プロファイルが受け付けられませんでした: {}", pt: "Perfil rejeitado: {}", zh: "配置文件被拒绝：{}", es: "Perfil rechazado: {}", de: "Profil abgelehnt: {}", fr: "Profil refusé : {}", tr: "Profil reddedildi: {}", reason_text(reason)) });
+        return Err(if rc == ERROR_ACCESS_DENIED { t!("Windows запретила сохранять сети (политика)", "Windows refused to save networks (policy)", ja: "Windows がネットワークの保存を拒否しました (ポリシー)", pt: "O Windows recusou salvar redes (política)", zh: "Windows 拒绝保存网络（策略限制）", es: "Windows se negó a guardar redes (directiva)", de: "Windows verweigert das Speichern von Netzwerken (Richtlinie)", fr: "Windows a refusé d’enregistrer les réseaux (stratégie)", tr: "Windows ağları kaydetmeyi reddetti (ilke)", tw: "Windows 拒絕儲存網路（原則）").into() } else { tf!("Профиль не принят: {}", "Profile rejected: {}", ja: "プロファイルが受け付けられませんでした: {}", pt: "Perfil rejeitado: {}", zh: "配置文件被拒绝：{}", es: "Perfil rechazado: {}", de: "Profil abgelehnt: {}", fr: "Profil refusé : {}", tr: "Profil reddedildi: {}", tw: "設定檔遭到拒絕：{}", reason_text(reason)) });
     }
     if !connect(ssid, &guid) {
         forget(ssid);
-        return Err(t!("Не удалось начать подключение", "Could not start connecting", ja: "接続を開始できませんでした", pt: "Não foi possível iniciar a conexão", zh: "无法开始连接", es: "No se pudo iniciar la conexión", de: "Verbindungsaufbau konnte nicht gestartet werden", fr: "Impossible de démarrer la connexion", tr: "Bağlantı başlatılamadı").into());
+        return Err(t!("Не удалось начать подключение", "Could not start connecting", ja: "接続を開始できませんでした", pt: "Não foi possível iniciar a conexão", zh: "无法开始连接", es: "No se pudo iniciar la conexión", de: "Verbindungsaufbau konnte nicht gestartet werden", fr: "Impossible de démarrer la connexion", tr: "Bağlantı başlatılamadı", tw: "無法開始連線").into());
     }
     Ok(ssid.to_string())
+}
+
+/// The adapter that has a saved profile of this name, if there is one.
+pub fn saved(profile: &str, iface: Option<&GUID>) -> Option<GUID> {
+    let (c, guid) = pick(iface)?;
+    let mut xml = null_mut();
+    if unsafe { WlanGetProfile(c.0, &guid, wide(profile).as_ptr(), null(), &mut xml, null_mut(), null_mut()) } != 0 {
+        return None;
+    }
+    unsafe { WlanFreeMemory(xml as _) };
+    Some(guid)
 }
 
 /// The handle and the adapter to use: `iface` when it is still there, else the first one.
@@ -330,23 +341,23 @@ fn eap_user_xml(user: &str, pass: &str) -> String {
 /// Saves an 802.1X profile with the user's credentials and starts connecting. Ok: the profile's name (deleted again if the
 /// connection fails, so wrong credentials are not kept).
 pub fn add_eap_and_connect(ssid: &str, raw: &[u8], auth: &str, user: &str, pass: &str, hidden: bool, iface: Option<&GUID>) -> Result<String, String> {
-    let Some((c, guid)) = pick(iface) else { return Err(t!("Нет адаптера Wi-Fi", "No Wi-Fi adapter", ja: "Wi-Fi アダプターがありません", pt: "Sem adaptador Wi-Fi", zh: "没有 Wi-Fi 适配器", es: "No hay adaptador Wi-Fi", de: "Kein Wi-Fi-Adapter", fr: "Aucun adaptateur Wi-Fi", tr: "Wi-Fi bağdaştırıcısı yok").into()) };
+    let Some((c, guid)) = pick(iface) else { return Err(t!("Нет адаптера Wi-Fi", "No Wi-Fi adapter", ja: "Wi-Fi アダプターがありません", pt: "Sem adaptador Wi-Fi", zh: "没有 Wi-Fi 适配器", es: "No hay adaptador Wi-Fi", de: "Kein Wi-Fi-Adapter", fr: "Aucun adaptateur Wi-Fi", tr: "Wi-Fi bağdaştırıcısı yok", tw: "沒有 Wi-Fi 介面卡").into()) };
     let xml = wide(&eap_profile_xml(ssid, raw, auth, hidden));
     let mut reason = 0u32;
     let rc = unsafe { WlanSetProfile(c.0, &guid, 0, xml.as_ptr(), null(), 1, null(), &mut reason) };
     if rc != 0 {
-        return Err(if rc == ERROR_ACCESS_DENIED { t!("Windows запретила сохранять сети (политика)", "Windows refused to save networks (policy)", ja: "Windows がネットワークの保存を拒否しました (ポリシー)", pt: "O Windows recusou salvar redes (política)", zh: "Windows 拒绝保存网络（策略限制）", es: "Windows se negó a guardar redes (directiva)", de: "Windows verweigert das Speichern von Netzwerken (Richtlinie)", fr: "Windows a refusé d’enregistrer les réseaux (stratégie)", tr: "Windows ağları kaydetmeyi reddetti (ilke)").into() } else { tf!("Профиль не принят: {}", "Profile rejected: {}", ja: "プロファイルが受け付けられませんでした: {}", pt: "Perfil rejeitado: {}", zh: "配置文件被拒绝：{}", es: "Perfil rechazado: {}", de: "Profil abgelehnt: {}", fr: "Profil refusé : {}", tr: "Profil reddedildi: {}", reason_text(reason)) });
+        return Err(if rc == ERROR_ACCESS_DENIED { t!("Windows запретила сохранять сети (политика)", "Windows refused to save networks (policy)", ja: "Windows がネットワークの保存を拒否しました (ポリシー)", pt: "O Windows recusou salvar redes (política)", zh: "Windows 拒绝保存网络（策略限制）", es: "Windows se negó a guardar redes (directiva)", de: "Windows verweigert das Speichern von Netzwerken (Richtlinie)", fr: "Windows a refusé d’enregistrer les réseaux (stratégie)", tr: "Windows ağları kaydetmeyi reddetti (ilke)", tw: "Windows 拒絕儲存網路（原則）").into() } else { tf!("Профиль не принят: {}", "Profile rejected: {}", ja: "プロファイルが受け付けられませんでした: {}", pt: "Perfil rejeitado: {}", zh: "配置文件被拒绝：{}", es: "Perfil rechazado: {}", de: "Profil abgelehnt: {}", fr: "Profil refusé : {}", tr: "Profil reddedildi: {}", tw: "設定檔遭到拒絕：{}", reason_text(reason)) });
     }
     let mut creds = wide(&eap_user_xml(user, pass));
     let rc = unsafe { WlanSetProfileEapXmlUserData(c.0, &guid, wide(ssid).as_ptr(), 0, creds.as_ptr(), null()) };
     creds.fill(0); // the password is in there: not left in freed memory
     if rc != 0 {
         forget(ssid);
-        return Err(tf!("Не удалось сохранить учётные данные: {}", "Could not save the credentials: {}", ja: "資格情報を保存できませんでした: {}", pt: "Não foi possível salvar as credenciais: {}", zh: "无法保存凭据：{}", es: "No se pudieron guardar las credenciales: {}", de: "Die Anmeldeinformationen konnten nicht gespeichert werden: {}", fr: "Impossible d’enregistrer les identifiants : {}", tr: "Kimlik bilgileri kaydedilemedi: {}", reason_text(rc)));
+        return Err(tf!("Не удалось сохранить учётные данные: {}", "Could not save the credentials: {}", ja: "資格情報を保存できませんでした: {}", pt: "Não foi possível salvar as credenciais: {}", zh: "无法保存凭据：{}", es: "No se pudieron guardar las credenciales: {}", de: "Die Anmeldeinformationen konnten nicht gespeichert werden: {}", fr: "Impossible d’enregistrer les identifiants : {}", tr: "Kimlik bilgileri kaydedilemedi: {}", tw: "無法儲存認證：{}", reason_text(rc)));
     }
     if !connect(ssid, &guid) {
         forget(ssid);
-        return Err(t!("Не удалось начать подключение", "Could not start connecting", ja: "接続を開始できませんでした", pt: "Não foi possível iniciar a conexão", zh: "无法开始连接", es: "No se pudo iniciar la conexión", de: "Verbindungsaufbau konnte nicht gestartet werden", fr: "Impossible de démarrer la connexion", tr: "Bağlantı başlatılamadı").into());
+        return Err(t!("Не удалось начать подключение", "Could not start connecting", ja: "接続を開始できませんでした", pt: "Não foi possível iniciar a conexão", zh: "无法开始连接", es: "No se pudo iniciar la conexión", de: "Verbindungsaufbau konnte nicht gestartet werden", fr: "Impossible de démarrer la connexion", tr: "Bağlantı başlatılamadı", tw: "無法開始連線").into());
     }
     Ok(ssid.to_string())
 }

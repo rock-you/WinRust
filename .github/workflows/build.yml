@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: windows-latest
@@ -17,8 +20,15 @@ jobs:
             plugins/rust-search
             plugins/chrome-rs
             vendor/rust-glass
+      # scripts/check-zh-tw.py (upstream's Traditional Chinese label check) is not run here: it anchors on upstream's
+      # module layout, which this fork does not share.
       - name: Build all (plugins, payload, installer)
         run: powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
+      - name: Test localized WinTools shortcuts
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-wintools-links.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/test-wintools-links.ps1
       - name: Clippy and tests
         run: powershell -ExecutionPolicy Bypass -File scripts\check.ps1
       - uses: actions/upload-artifact@v4

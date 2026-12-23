@@ -87,3 +87,27 @@ pub(super) fn rem_commit() {
         None => REM_TEXT.set(text),
     }
 }
+
+/// The lunar label locale: Some(false) for Simplified Chinese, Some(true) for
+/// Traditional Chinese, None when the UI language should not show lunar dates.
+pub(super) fn lunar_ui() -> Option<bool> {
+    match winrust_common::lang!() {
+        winrust_common::Lang::Zh => Some(false),
+        winrust_common::Lang::ZhTw => Some(true),
+        _ => None,
+    }
+}
+
+/// The lunar label under solar day d of month (y, m): "十三", or "闰六月" on a lunar month's 1st.
+pub(super) fn lunar_day(y: i32, m: i32, d: i32, traditional: bool) -> Option<String> {
+    let l = crate::lunar::from_solar(y, m as u32, d as u32)?;
+    Some(crate::lunar::cell_label(&l, traditional))
+}
+
+/// Today's full lunar date, shown in the header while the current month is open.
+pub(super) fn lunar_today(y: i32, m: i32, traditional: bool) -> Option<String> {
+    let n = crate::rem::now();
+    if (n.0, n.1) != (y, m) { return None; }
+    let l = crate::lunar::from_solar(n.0, n.1 as u32, n.2 as u32)?;
+    Some(crate::lunar::full_label(&l, traditional))
+}

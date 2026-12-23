@@ -617,7 +617,9 @@ impl App {
             }
             Act::EndTree => {
                 let d = self.data.borrow();
-                let parents: HashMap<u32, u32> = d.procs.iter().map(|p| (p.pid, p.ppid)).collect();
+                // a "parent" that started after its child is a reused pid, and csrss and its like are never part of a tree
+                let start = |p: u32| d.sys.process(sysinfo::Pid::from_u32(p)).map_or(0, |x| x.start_time());
+                let parents = tree_parents(d.procs.iter().map(|p| (p.pid, p.ppid, p.name.as_str())), start);
                 let all = descendants(&parents, &pids);
                 let tree_births: Vec<(u32, Option<u64>)> = all.iter().map(|&p| (p, d.birth_of(p))).collect();
                 drop(d);

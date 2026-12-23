@@ -348,10 +348,23 @@ pub fn set_efficiency_verified(pid: u32, birth: Option<u64>, on: bool) -> bool {
         control: u32,
         state: u32,
     }
-    with_verified_proc(pid, birth, PROCESS_SET_INFORMATION, |h| unsafe {
-        let t = Throttle { version: 1, control: 1 /*EXECUTION_SPEED*/, state: on as u32 };
+    // приоритет до включения режима: его и возвращаем
+    static BEFORE: std::sync::Mutex<Vec<(u32, u32)>> = std::sync::Mutex::new(Vec::new());
+    with_verified_proc(pid, birth, PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, |h| unsafe {
+        // control = 0 при выключении: троттлинг снова решает Windows (control = 1, state = 0 запретил бы его)
+        let t = Throttle { version: 1, control: on as u32 /*EXECUTION_SPEED*/, state: on as u32 };
         let a = SetProcessInformation(h, 4 /*ProcessPowerThrottling*/, &t as *const _ as *const _, std::mem::size_of::<Throttle>() as u32) != 0;
-        let b = SetPriorityClass(h, if on { IDLE_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS }) != 0;
+        let mut before = BEFORE.lock().unwrap();
+        let found = before.iter().position(|b| b.0 == pid);
+        let old = found.map(|i| before.swap_remove(i).1);
+        let class = if on {
+            let now = old.unwrap_or_else(|| GetPriorityClass(h));
+            before.push((pid, now));
+            IDLE_PRIORITY_CLASS
+        } else {
+            old.filter(|&c| c != 0).unwrap_or(NORMAL_PRIORITY_CLASS)
+        };
+        let b = SetPriorityClass(h, class) != 0;
         a || b
     })
     .unwrap_or(false)
@@ -555,8 +568,8 @@ pub fn hung_windows() -> Vec<(u32, String)> {
 /// Диалог выбора файла (тот же, что у кнопки «Обзор…» в «Выполнить»). None — отменили.
 pub fn pick_file(owner: HWND, initial: &str) -> Option<String> {
     let spec = format!("{}|*.exe;*.bat;*.cmd;*.com;*.lnk|{}|*.*|",
-        t!("Программы", "Programs", ja: "プログラム", pt: "Programas", zh: "程序"),
-        t!("Все файлы", "All files", ja: "すべてのファイル", pt: "Todos os arquivos", zh: "所有文件"));
+        t!("Программы", "Programs", ja: "プログラム", pt: "Programas", zh: "程序", tw: "程式"),
+        t!("Все файлы", "All files", ja: "すべてのファイル", pt: "Todos os arquivos", zh: "所有文件", tw: "所有檔案"));
     if !initial.trim().is_empty() { return native_pick_file(owner, initial, &spec); }
     winrust_picker::choose(owner as _, &spec, || native_pick_file(owner, initial, &spec).map(Into::into))
         .map(|p| p.to_string_lossy().into_owned())
@@ -568,7 +581,7 @@ fn native_pick_file(owner: HWND, initial: &str, spec: &str) -> Option<String> {
     let start: Vec<u16> = initial.trim().trim_matches('"').encode_utf16().take(1023).collect();
     buf[..start.len()].copy_from_slice(&start);
     let filter = wide(&spec.replace('|', "\0"));
-    let title = wide(t!("Обзор", "Browse", ja: "参照", pt: "Procurar", zh: "浏览"));
+    let title = wide(t!("Обзор", "Browse", ja: "参照", pt: "Procurar", zh: "浏览", tw: "瀏覽"));
     let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
     ofn.hwndOwner = owner;

@@ -301,6 +301,21 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             CH.with_borrow_mut(|c| if let Some(c) = c { c.top = (c.top as i32 - steps).clamp(0, c.shown.len().saturating_sub(vis) as i32) as usize; });
             InvalidateRect(h, ptr::null(), 0);
         }
+        winrust_common::touch::WM_GESTURENOTIFY => {
+            winrust_common::touch::allow_vertical_pan(h);
+            return DefWindowProcW(h, m, wp, lp);
+        }
+        winrust_common::touch::WM_GESTURE => {
+            if let Some(steps) = winrust_common::touch::vertical_pan_steps(h, lp, 32) {
+                if steps != 0 {
+                    let vis = vis_of(h);
+                    CH.with_borrow_mut(|c| if let Some(c) = c { c.top = (c.top as i32 + steps).clamp(0, c.shown.len().saturating_sub(vis) as i32) as usize; });
+                    InvalidateRect(h, ptr::null(), 0);
+                }
+                return 0;
+            }
+            return DefWindowProcW(h, m, wp, lp);
+        }
         WM_CLOSE => CH.with_borrow_mut(|c| if let Some(c) = c { c.done = true; }),
         _ => return DefWindowProcW(h, m, wp, lp),
     }

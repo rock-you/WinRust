@@ -124,10 +124,23 @@ fn ids(t: Timeout) -> (&'static GUID, &'static GUID) {
     }
 }
 
+/// The timeouts shown and set are those of the current power source: the other one keeps its own value.
+fn on_battery() -> bool {
+    let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    unsafe { GetSystemPowerStatus(&mut s) != 0 && s.ACLineStatus == 0 }
+}
+
 pub fn timeout(t: Timeout) -> Option<u32> {
     let (g, (sub, set)) = (active()?, ids(t));
     let mut v = 0u32;
-    (unsafe { PowerReadACValueIndex(null_mut(), &g, sub, set, &mut v) } == ERROR_SUCCESS).then_some(v)
+    let rc = unsafe {
+        if on_battery() {
+            PowerReadDCValueIndex(null_mut(), &g, sub, set, &mut v)
+        } else {
+            PowerReadACValueIndex(null_mut(), &g, sub, set, &mut v)
+        }
+    };
+    (rc == ERROR_SUCCESS).then_some(v)
 }
 
 pub fn timeout_text(t: Timeout) -> String {
@@ -148,13 +161,16 @@ pub fn timeouts(t: Timeout) -> (Vec<String>, Option<usize>) {
     (STEPS.iter().map(|&s| secs_text(s)).collect(), STEPS.iter().position(|&s| Some(s) == cur))
 }
 
-/// Sets the timeout to entry `i` of `timeouts()`, for mains and battery alike.
+/// Sets the timeout to entry `i` of `timeouts()`, for the current power source.
 pub fn set_timeout(t: Timeout, i: usize) {
     let (Some(g), Some(&v)) = (active(), STEPS.get(i)) else { return };
     let (sub, set) = ids(t);
     unsafe {
-        PowerWriteACValueIndex(null_mut(), &g, sub, set, v);
-        PowerWriteDCValueIndex(null_mut(), &g, sub, set, v);
+        if on_battery() {
+            PowerWriteDCValueIndex(null_mut(), &g, sub, set, v);
+        } else {
+            PowerWriteACValueIndex(null_mut(), &g, sub, set, v);
+        }
         PowerSetActiveScheme(null_mut(), &g); // applies the change
     }
 }

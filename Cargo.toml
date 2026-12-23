@@ -10,6 +10,10 @@ path = "src/main.rs"
 test = false # the embedded manifest demands admin: a test exe could not start from a normal shell
 
 [[test]]
+name = "wintools-links"
+path = "src/install/wintools_links.rs"
+
+[[test]]
 name = "install-selection"
 path = "src/selection.rs"
 
@@ -77,6 +81,7 @@ members = [
 # Stay separate projects with their own target\ and Cargo.lock: they predate the workspace, run their own build
 # scripts and keep their own dependency history. The profile below defaults to unwind since the panic nets in the
 # resident shell processes (rust-explorer/topbar) depend on it — catch_unwind cannot catch under panic = "abort".
+# chrome-rs stays a separate project of this fork although upstream dropped the experiment (d10eede).
 exclude = ["plugins/rust-search", "plugins/chrome-rs", "vendor/rust-glass"]
 
 [profile.release]

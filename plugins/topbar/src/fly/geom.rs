@@ -546,7 +546,7 @@ pub(super) fn act_label(act: &Act, _k: Kind) -> String {
         Act::CalToday => t!("今天", "Today", zh: "今天", tw: "今天").to_string(),
         Act::CalDay(d) => format!("{} {d}", t!("日", "Day", zh: "日", tw: "日")),
         Act::Net(i) => NETS.with_borrow(|n| n.get(*i).map(|n| n.ssid.clone()).unwrap_or_default()),
-        Act::NetOff => t!("断开连接", "Disconnect", zh: "断开连接", tw: "中斷連線").to_string(),
+        Act::NetOff(_) => t!("断开连接", "Disconnect", zh: "断开连接", tw: "中斷連線").to_string(),
         Act::WifiMore => t!("Wi-Fi 设置", "Wi-Fi settings", zh: "Wi-Fi 设置", tw: "Wi-Fi 設定").to_string(),
         Act::NoteClear => t!("清除通知", "Clear notifications", zh: "清除通知", tw: "清除通知").to_string(),
         Act::NoteOpen(id) => crate::notif::text_of(*id).unwrap_or_else(|| t!("通知", "Notification", zh: "通知", tw: "通知").to_string()),
@@ -644,7 +644,7 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
             let mut v: Vec<_> = rows.iter().enumerate().map(|(i, &(t, b))| (r(12, t, w - 12, b), Act::Net(i))).collect();
             if let Some(i) = NETS.with_borrow(|n| n.iter().position(|n| n.connected)) {
                 let (t, b) = rows[i];
-                v.push((r(w - 12 - 108, t + 14, w - 24, b - 14), Act::NetOff));
+                v.push((r(w - 12 - 108, t + 14, w - 24, b - 14), Act::NetOff(i)));
             }
             v.push((r(w - 58, 18, w - 16, 42), Act::WifiSwitch));
             if NETS.with_borrow(|n| !n.is_empty()) || WIFI.get() >= 0 {

@@ -78,13 +78,13 @@ fn rules() -> Vec<Item> {
 }
 
 /// Project build dirs: target next to Cargo.toml, node_modules next to package.json (outermost only, never inside apps).
-fn projects(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char) -> (Vec<PathBuf>, u64) {
+fn projects(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char) -> Vec<(PathBuf, u64)> {
     let is_cand = |r: &Rec| r.dir && (r.name.eq_ignore_ascii_case("target") || r.name.eq_ignore_ascii_case("node_modules"));
     let parents: HashSet<u32> = recs.values().filter(|r| is_cand(r)).map(|r| r.parent).collect();
     let marks: HashSet<(u32, String)> = recs.values().filter(|r| !r.dir && parents.contains(&r.parent) && (r.name.eq_ignore_ascii_case("Cargo.toml") || r.name.eq_ignore_ascii_case("package.json"))).map(|r| (r.parent, r.name.to_ascii_lowercase())).collect();
     let ok = |r: &Rec| marks.contains(&(r.parent, if r.name.eq_ignore_ascii_case("target") { "cargo.toml" } else { "package.json" }.into()));
     let cands: HashSet<u32> = recs.iter().filter(|(_, r)| is_cand(r) && ok(r)).map(|(&i, _)| i).collect();
-    let (mut out, mut bytes) = (vec![], 0);
+    let mut out = vec![];
     for &id in &cands {
         let (mut p, mut nested) = (recs[&id].parent, false);
         for _ in 0..128 { if cands.contains(&p) { nested = true; break; }
@@ -96,10 +96,9 @@ fn projects(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char) -> (
         if low.contains("\\appdata\\") || low[3..].starts_with("program files") || low[3..].starts_with("windows") { continue; }
         let p = PathBuf::from(path);
         if !idle(&p, 30) { continue; } // still being built or installed into: somebody is working here
-        bytes += tot.get(&id).copied().unwrap_or(0);
-        out.push(p);
+        out.push((p, tot.get(&id).copied().unwrap_or(0)));
     }
-    (out, bytes)
+    out
 }
 
 /// Old installers and archives lying in Downloads (top level only).
@@ -175,11 +174,10 @@ fn quarantine(p: &Path, stamp: u64, n: usize) -> bool {
     let to = dir.join(format!("{n}_{}", p.file_name().unwrap_or_default().to_string_lossy()));
     let made = fs::create_dir_all(&dir).is_ok();
     if made { lock(&root); }
-    let ok = made && fs::rename(p, &to).is_ok();
-    if ok && let Ok(mut f) = fs::OpenOptions::new().append(true).create(true).open(mpath(drive)) {
-        let _ = writeln!(f, "{stamp}\t{}\t{}", p.display(), to.display());
-    }
-    ok
+    // the row goes down before the move: a moved file with no row could never be restored. A row whose move failed is
+    // dropped by the next purge or restore, its quarantined path does not exist.
+    made && fs::OpenOptions::new().append(true).create(true).open(mpath(drive)).and_then(|mut f| writeln!(f, "{stamp}\t{}\t{}", p.display(), to.display()).and_then(|_| f.sync_all())).is_ok()
+        && fs::rename(p, &to).is_ok()
 }
 
 type Row = (u64, PathBuf, PathBuf); // (when, original path, quarantined path)
@@ -203,7 +201,8 @@ fn manifest(drive: char) -> (PathBuf, Vec<Row>) {
 }
 
 fn save(m: &Path, rows: &[Row]) {
-    let _ = fs::write(m, rows.iter().map(|(t, a, b)| format!("{t}\t{}\t{}\n", a.display(), b.display())).collect::<String>());
+    let tmp = m.with_extension("tmp"); // a cut-off write must not lose the list
+    let _ = fs::write(&tmp, rows.iter().map(|(t, a, b)| format!("{t}\t{}\t{}\n", a.display(), b.display())).collect::<String>()).and_then(|_| fs::rename(&tmp, m));
 }
 
 fn remove(p: &Path) { let _ = if p.is_dir() { fs::remove_dir_all(p) } else { fs::remove_file(p) }; }
@@ -242,8 +241,14 @@ pub fn restore(drive: char) {
 
 pub fn clean(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char, apply: bool, ask: bool, all: bool, safe_only: bool) {
     let mut items = rules();
-    let (proj, pb) = projects(recs, tot, drive);
-    items.push(Item { risk: Risk::Rebuild, how: How::Remove, label: t!("Папки сборки проектов (target, node_modules)", "Project build folders (target, node_modules)", ja: "プロジェクトのビルド フォルダー (target、node_modules)", pt: "Pastas de compilação de projetos (target, node_modules)", zh: "项目构建文件夹（target、node_modules）", es: "Carpetas de compilación de proyectos (target, node_modules)", de: "Build-Ordner von Projekten (target, node_modules)", fr: "Dossiers de compilation des projets (target, node_modules)", tr: "Proje derleme klasörleri (target, node_modules)", tw: "專案建置資料夾（target、node_modules）").into(), note: t!("Пересоберутся при следующей сборке или npm install.", "They are rebuilt on the next build or npm install.", ja: "次回のビルドまたは npm install で再作成されます。", pt: "São recriadas na próxima compilação ou npm install.", zh: "会在下次构建或 npm install 时重新生成。", es: "Se regeneran en la próxima compilación o con npm install.", de: "Sie werden beim nächsten Build oder npm install neu erstellt.", fr: "Ils seront recréés à la prochaine compilation ou à la prochaine exécution de npm install.", tr: "Sonraki derlemede veya npm install sırasında yeniden oluşturulur.", tw: "會在下次建置或執行 npm install 時重新產生。"), paths: proj, bytes: pb });
+    // Portable programs ship node_modules next to package.json too and cannot be told from a project: never picked by default.
+    let (node, target): (Vec<_>, Vec<_>) = projects(recs, tot, drive).into_iter().partition(|(p, _)| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("node_modules")));
+    for (risk, list, label, note) in [
+        (Risk::Rebuild, target, t!("Папки сборки Rust (target)", "Rust build folders (target)", tw: "Rust 建置資料夾 (target)"), t!("Пересоберутся при следующей сборке.", "They are rebuilt on the next build.", tw: "下次建置時會自動重新產生。")),
+        (Risk::Ask, node, t!("Папки node_modules", "node_modules folders", tw: "node_modules 資料夾"), t!("Проекты восстановят их через npm install, а переносные программы с такими папками перестанут работать.", "Projects get them back with npm install, portable programs that carry such folders stop working.", tw: "專案可透過 npm install 還原，但內含此資料夾的可攜式程式將會無法運作。")),
+    ] {
+        items.push(Item { risk, how: How::Remove, label: label.into(), note, bytes: list.iter().map(|x| x.1).sum(), paths: list.into_iter().map(|x| x.0).collect() });
+    }
     items.push(Item { risk: Risk::Ask, how: How::Wipe, label: t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera de reciclaje", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통").into(), note: t!("Файлы, которые вы уже удалили.", "Files you have already deleted.", ja: "すでに削除したファイルです。", pt: "Arquivos que você já excluiu.", zh: "你已经删除的文件。", es: "Archivos que ya eliminaste.", de: "Dateien, die Sie bereits gelöscht haben.", fr: "Fichiers que vous avez déjà supprimés.", tr: "Zaten silmiş olduğun dosyalar.", tw: "您已經刪除的檔案。"), paths: vec![PathBuf::from(format!("{drive}:\\$Recycle.Bin"))], bytes: 0 }); // per-user subfolders need admin
     let dl = old_downloads();
     let skip = dl.as_ref().map(|d| d.paths.clone()).unwrap_or_default();

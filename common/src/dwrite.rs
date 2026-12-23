@@ -266,13 +266,24 @@ impl Engine {
     }
 }
 
+/// A thread that drew text keeps its Direct2D objects when it ends. Thread-local values are dropped under the loader lock, and
+/// some display drivers (AMD's) stop their own threads while the last Direct3D device goes: each waits for the other for ever.
+struct Kept(Option<Engine>);
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        std::mem::forget(self.0.take());
+    }
+}
+
 thread_local! {
-    static ENGINE: RefCell<Option<Engine>> = const { RefCell::new(None) };
+    static ENGINE: RefCell<Kept> = const { RefCell::new(Kept(None)) };
     static PREMULTIPLIED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn with_engine<R>(f: impl FnOnce(&mut Option<Engine>) -> R) -> R {
-    ENGINE.with_borrow_mut(|slot| {
+    ENGINE.with_borrow_mut(|kept| {
+        let slot = &mut kept.0;
         if slot.is_none() {
             *slot = unsafe { Engine::new() };
         }

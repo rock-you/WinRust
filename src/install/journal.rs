@@ -10,8 +10,15 @@ pub(crate) fn svc_key(name: &str) -> String {
 }
 
 /// A value as the journal stores it: (type, data), DWORD data in decimal. None = no such value.
-pub(crate) fn reg_get(key: &str, name: &str) -> Option<(String, String)> {
-    i18n::reg::get_typed(&i18n::reg::user_path(key), name)
+/// Err = the value may be there but could not be read: taken for absent, uninstall would delete it.
+pub(crate) fn reg_get(key: &str, name: &str) -> Result<Option<(String, String)>, String> {
+    let path = i18n::reg::user_path(key);
+    match i18n::reg::get_typed(&path, name) {
+        Some(v) => Ok(Some(v)),
+        // the value exists (raw read sees it) but the type or text cannot be decoded: never take it for absent
+        None if i18n::reg::exists(&path, Some(name)) => Err(format!("the value cannot be read: {key}\\{name}")),
+        None => Ok(None),
+    }
 }
 
 impl Journal {
@@ -53,9 +60,9 @@ impl Journal {
     }
 
     pub(crate) fn set_reg(&self, key: &str, name: &str, ty: &str, data: &str) -> Result<(), String> {
-        self.record(Entry::Reg { key: key.into(), name: name.into(), old: reg_get(key, name) })?;
+        self.record(Entry::Reg { key: key.into(), name: name.into(), old: reg_get(key, name)? })?;
         i18n::reg::set_typed(&i18n::reg::user_path(key), name, ty, data)
-    }
+}
 
     pub(crate) fn set_svc(&self, name: &str, mode: &str) -> Result<(), String> {
         let old = i18n::svc::start_mode(name).ok_or(tf!("служба {name}: неизвестный тип запуска", "service {name}: unknown start type", ja: "サービス {name}: 開始の種類が不明です", pt: "serviço {name}: tipo de início desconhecido", zh: "服务 {name}：未知的启动类型", es: "servicio {name}: tipo de inicio desconocido", de: "Dienst {name}: unbekannter Starttyp", fr: "service {name} : type de démarrage inconnu", tr: "servis {name}: bilinemeyen başlangıç tipi", tw: "服務 {name}：未知的啟動類型"))?;
@@ -82,7 +89,8 @@ impl Journal {
 fn restore(e: &Entry) -> Result<(), String> {
     match e {
         // the change itself may have failed: a value that is not there is already restored
-        Entry::Reg { key, name, old: None } => reg_del_val(key, name),
+        // the delete itself may have failed for another reason: the value truly gone is success
+        Entry::Reg { key, name, old: None } => reg_del_val(key, name).or_else(|e| if matches!(reg_get(key, name), Ok(None)) { Ok(()) } else { Err(e) }),
         Entry::Reg { key, name, old: Some((ty, d)) } => i18n::reg::set_typed(&i18n::reg::user_path(key), name, ty, d).or_else(|e| {
             // UCPD denies this cosmetic value: never block uninstall (#299)
             if name != "SearchboxTaskbarMode" { return Err(e); }

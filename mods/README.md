@@ -63,7 +63,7 @@ The head comment (`name`, `author`, `description`, `permissions`) is shown in th
 | Function | | Permission |
 |---|---|---|
 | `say(text)`, `say(title, text)` | a message box | |
-| `open(target)` | a web page (`https://...`), a Settings page (`ms-settings:...`), a shell folder (`shell:...`), a folder or a document. Never a program or a script: returns `false` | |
+| `open(target)` | a web page (`https://...`), a Settings page (`ms-settings:...`), a shell folder (`shell:Downloads`, a name only), a folder or a document. Never a program or a script: returns `false` | |
 | `now()`, `today()`, `time()` | `"2026-11-29 12:34:56"`, `"2026-11-29"`, `"12:34"` | |
 | `setting(key, default)` | a value the user can change: the store's settings button opens the mod's settings file | |
 | `save(key, value)`, `load(key, default)` | the mod's own memory, kept between restarts | |
@@ -77,7 +77,7 @@ The head comment (`name`, `author`, `description`, `permissions`) is shown in th
 | `play_pause()`, `next_track()`, `previous_track()`, `volume_up()`, `volume_down()`, `mute()` | | `system` |
 | `keys("Ctrl+V")` | presses a combo | `keyboard` |
 | `type(text)` | types text into the window in front | `keyboard` |
-| `fetch(url)` | the text of an https page, only from hosts in the permission; `parse_json(text)` turns JSON into a map | `net:host` |
+| `fetch(url)` | the text of an https page, only from hosts in the permission (redirects are not followed); `parse_json(text)` turns JSON into a map | `net:host` |
 
 Everything else is plain Rhai: `let`, `if`, `for`, `while`, functions (`fn name(x) { ... }`), strings (`` `text ${expr}` ``), numbers, arrays, maps.
 

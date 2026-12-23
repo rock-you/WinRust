@@ -23,7 +23,7 @@ pub(super) unsafe fn hide_taskbar() {
 /// counts as one), and on a display without a taskbar always.
 pub(super) unsafe fn ours_to_hide() -> Vec<HWND> {
     let all = second::enabled();
-    tray().into_iter().enumerate().filter(|&(i, t)| !t.is_null() && (i == 0 || all || second::hidden_at(t))).map(|(_, t)| t).collect()
+    tray().into_iter().enumerate().filter(|&(i, t)| !t.is_null() && (i == 0 || all || second::hidden_at(t) || second::on_bar_monitor(t))).map(|(_, t)| t).collect()
 }
 
 pub(super) fn taskbar_state_file() -> PathBuf {

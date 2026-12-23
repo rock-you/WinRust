@@ -120,16 +120,18 @@ pub fn parse(text: &str) -> Settings {
             "speed" => s.speed = v.parse().unwrap_or(1).min(3),
             "colw" => {
                 // «страница:ширина,ширина,...»
-                if let Some((p, ws)) = v.split_once(':')
-                    && let Ok(p) = p.parse::<usize>() {
+                if let Some((p, ws)) = v.split_once(':') {
+                    if let Ok(p) = p.parse::<usize>() {
                         let w: Vec<f64> = ws.split(',').filter_map(|x| x.parse::<f64>().ok()).collect();
                         if w.iter().any(|w| *w > 0.0) {
                             s.colw.insert(p, w);
                         }
                     }
+                }
             }
             "rule" => {
                 let p: Vec<&str> = v.split('|').collect();
+                // the fork's rule format (no trailing enable flag): upstream's "disable a rule" switch is not ported
                 if let [name, cpu, secs, act, hits] = p[..]
                     && let (Ok(cpu), Ok(secs)) = (cpu.parse(), secs.parse()) {
                         let parsed_act = match act {

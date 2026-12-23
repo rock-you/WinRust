@@ -11,6 +11,8 @@ pub struct Img {
     pub bgra: Vec<u8>,
 }
 
+const MAX_PIXELS: u64 = 250_000_000; // 1 GB of pixels, past any camera; also keeps w * 4 and i32 sizes from overflowing
+
 /// Call once on every thread that decodes.
 pub fn com_init() {
     unsafe {
@@ -56,6 +58,10 @@ pub fn decode(path: &str, bg: [u8; 3]) -> Result<Img> {
         }
         let (mut w, mut h) = (0u32, 0u32);
         src.GetSize(&mut w, &mut h)?;
+        if w as u64 * h as u64 > MAX_PIXELS {
+            // the release build aborts on a failed allocation: refuse instead
+            return Err(Error::from_hresult(windows::Win32::Foundation::E_OUTOFMEMORY));
+        }
         let mut bgra = vec![0u8; w as usize * h as usize * 4];
         src.CopyPixels(std::ptr::null(), w * 4, &mut bgra)?;
         for p in bgra.as_chunks_mut::<4>().0 {
@@ -69,20 +75,51 @@ pub fn decode(path: &str, bg: [u8; 3]) -> Result<Img> {
     }
 }
 
-/// `img` scaled to `w` x `h` with WIC's high-quality cubic filter (Fant on a Windows without it): a big photo shown
-/// small stays sharp and smooth, where GDI's halftone left it soft and jagged.
-pub fn scaled(img: &Img, w: i32, h: i32) -> Option<Vec<u8>> {
+/// Copies a top-down `rw` x `rh` BGRA rectangle starting at `(rx, ry)` from a `sw`-wide image into `out`.
+pub fn crop_bgra(src: &[u8], sw: i32, rx: i32, ry: i32, rw: i32, rh: i32, out: &mut Vec<u8>) {
+    let row_bytes = rw as usize * 4;
+    let total = row_bytes * rh as usize;
+    out.resize(total, 0);
+    let src_stride = sw as usize * 4;
+    let x_off = rx as usize * 4;
+    for y in 0..rh as usize {
+        let s = (ry as usize + y) * src_stride + x_off;
+        let d = y * row_bytes;
+        out[d..d + row_bytes].copy_from_slice(&src[s..s + row_bytes]);
+    }
+}
+
+/// Scales the rectangle `(rx, ry, rw, rh)` of `img` to `dw` x `dh` with WIC's high-quality cubic filter
+/// (Fant on a Windows without it): keeps wide/large pictures crisp without copying or scaling off-screen pixels.
+pub fn scaled_rect(img: &Img, rx: i32, ry: i32, rw: i32, rh: i32, dw: i32, dh: i32) -> Option<Vec<u8>> {
+    if rw <= 0 || rh <= 0 || dw <= 0 || dh <= 0 || rx < 0 || ry < 0 || rx + rw > img.w || ry + rh > img.h {
+        return None;
+    }
+    let mut crop = Vec::new();
+    let src_px = if rx == 0 && ry == 0 && rw == img.w && rh == img.h {
+        img.bgra.as_slice()
+    } else {
+        crop_bgra(&img.bgra, img.w, rx, ry, rw, rh, &mut crop);
+        crop.as_slice()
+    };
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let bmp = f.CreateBitmapFromMemory(img.w as u32, img.h as u32, &GUID_WICPixelFormat32bppBGRA, img.w as u32 * 4, &img.bgra).ok()?;
+        let bmp = f.CreateBitmapFromMemory(rw as u32, rh as u32, &GUID_WICPixelFormat32bppBGRA, rw as u32 * 4, src_px).ok()?;
         let sc = f.CreateBitmapScaler().ok()?;
-        if sc.Initialize(&bmp, w as u32, h as u32, WICBitmapInterpolationModeHighQualityCubic).is_err() {
-            sc.Initialize(&bmp, w as u32, h as u32, WICBitmapInterpolationModeFant).ok()?;
+        if sc.Initialize(&bmp, dw as u32, dh as u32, WICBitmapInterpolationModeHighQualityCubic).is_err() {
+            sc.Initialize(&bmp, dw as u32, dh as u32, WICBitmapInterpolationModeFant).ok()?;
         }
-        let mut out = vec![0u8; w as usize * h as usize * 4];
-        sc.CopyPixels(std::ptr::null(), w as u32 * 4, &mut out).ok()?;
+        let mut out = vec![0u8; dw as usize * dh as usize * 4];
+        sc.CopyPixels(std::ptr::null(), dw as u32 * 4, &mut out).ok()?;
         Some(out)
     }
+}
+
+/// `img` scaled to `w` x `h` with WIC's high-quality cubic filter (Fant on a Windows without it): a big photo shown
+/// small stays sharp and smooth, where GDI's halftone left it soft and jagged.
+#[cfg(test)]
+pub fn scaled(img: &Img, w: i32, h: i32) -> Option<Vec<u8>> {
+    scaled_rect(img, 0, 0, img.w, img.h, w, h)
 }
 
 /// `img` turned a quarter clockwise (`cw`) or counter-clockwise: for a photo the camera saved the wrong way up.
@@ -155,6 +192,25 @@ mod tests {
         let out = scaled(&img, 16, 12).expect("WIC scaler");
         assert_eq!(out.len(), 16 * 12 * 4);
         assert!(out.as_chunks::<4>().0.iter().all(|p| p.iter().zip([40u8, 120, 200, 255]).all(|(&a, b)| a.abs_diff(b) <= 1)), "a flat colour stays flat");
+    }
+
+    #[test]
+    fn scaling_a_cropped_region_keeps_its_colour_and_size() {
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        let (w, h) = (64, 32);
+        let mut bgra = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let c = if x < 32 { [0u8, 0, 255, 255] } else { [255u8, 0, 0, 255] };
+                let o = (y * w + x) * 4;
+                bgra[o..o + 4].copy_from_slice(&c);
+            }
+        }
+        let img = Img { w: w as i32, h: h as i32, bgra };
+        let right = scaled_rect(&img, 32, 0, 32, 32, 16, 16).expect("WIC crop scaler");
+        assert_eq!(right.len(), 16 * 16 * 4);
+        assert!(right.as_chunks::<4>().0.iter().all(|p| p.iter().zip([255u8, 0, 0, 255]).all(|(&a, b)| a.abs_diff(b) <= 1)), "cropped right half stays blue");
+        assert_eq!(scaled_rect(&img, 40, 0, 32, 32, 16, 16), None);
     }
 
     #[test]

@@ -384,7 +384,7 @@ pub fn set_topology_to(t: Topo) -> bool {
         return false;
     }
     let ok = set_topology(t.id());
-    if ok {
+    if ok && PREV_TOPO.get().is_none() { // a second switch during the countdown keeps the first mode
         PREV_TOPO.set(Some(cur.id()));
     }
     ok

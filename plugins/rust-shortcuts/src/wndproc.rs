@@ -69,6 +69,7 @@ fn apply_shortcut(hwnd: HWND, act: Action, s: Shortcut) {
                     ja: "競合: 「{}」({}) で使用中",
                     pt: "Conflito: já usado por \"{}\" ({})",
                     zh: "冲突：已被「{}」({}) 占用",
+                    tw: "衝突：已被「{}」({}) 使用",
                     other.label(),
                     other.tool().name()
                 ),
@@ -89,6 +90,7 @@ fn apply_shortcut(hwnd: HWND, act: Action, s: Shortcut) {
                     ja: "保存しました: {} -> {}",
                     pt: "Salvo: {} -> {}",
                     zh: "已保存：{} -> {}",
+                    tw: "已儲存：{} -> {}",
                     act.label(),
                     s.display()
                 ),
@@ -103,9 +105,9 @@ fn apply_shortcut(hwnd: HWND, act: Action, s: Shortcut) {
 
 unsafe fn show_row_menu(hwnd: HWND, act: Action, x: i32, y: i32) {
     let m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, 1, wide(t!("Изменить клавишу", "Change shortcut", ja: "ショートカットを変更", pt: "Alterar atalho", zh: "修改快捷键")).as_ptr());
-    AppendMenuW(m, MF_STRING, 2, wide(t!("Отключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用快捷键")).as_ptr());
-    AppendMenuW(m, MF_STRING, 3, wide(t!("Сбросить по умолчанию", "Reset to default", ja: "既定に戻す", pt: "Restaurar padrão", zh: "恢复默认")).as_ptr());
+    AppendMenuW(m, MF_STRING, 1, wide(t!("Изменить клавишу", "Change shortcut", ja: "ショートカットを変更", pt: "Alterar atalho", zh: "修改快捷键", tw: "變更快速鍵")).as_ptr());
+    AppendMenuW(m, MF_STRING, 2, wide(t!("Отключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用快捷键", tw: "停用")).as_ptr());
+    AppendMenuW(m, MF_STRING, 3, wide(t!("Сбросить по умолчанию", "Reset to default", ja: "既定に戻す", pt: "Restaurar padrão", zh: "恢复默认", tw: "重設為預設值")).as_ptr());
     let mut pt = POINT { x, y };
     ClientToScreen(hwnd, &mut pt);
     let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null());
@@ -136,7 +138,7 @@ unsafe fn record_key(hwnd: HWND, act: Action, vk: u32) {
     let s = Shortcut::new(mods, vk);
     if act.global() && !s.valid_global() {
         APP.with_borrow_mut(|a| {
-            a.status = Some((t!("Глобальной клавише нужен модификатор (Win / Ctrl / Alt / Shift)", "A global shortcut needs Win, Ctrl, Alt or Shift", ja: "グローバルショートカットには Win / Ctrl / Alt / Shift が必要です", pt: "Um atalho global precisa de Win, Ctrl, Alt ou Shift", zh: "全局快捷键需要包含 Win / Ctrl / Alt / Shift 修饰键").into(), true));
+            a.status = Some((t!("Глобальной клавише нужен модификатор (Win / Ctrl / Alt / Shift)", "A global shortcut needs Win, Ctrl, Alt or Shift", ja: "グローバルショートカットには Win / Ctrl / Alt / Shift が必要です", pt: "Um atalho global precisa de Win, Ctrl, Alt ou Shift", zh: "全局快捷键需要包含 Win / Ctrl / Alt / Shift 修饰键", tw: "全域快速鍵必須包含修飾鍵（Win / Ctrl / Alt / Shift）").into(), true));
         });
         InvalidateRect(hwnd, null(), 0);
         return;
@@ -266,6 +268,28 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             InvalidateRect(hwnd, null(), 0);
             0
         }
+        winrust_common::touch::WM_GESTURENOTIFY => {
+            winrust_common::touch::allow_vertical_pan(hwnd);
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        winrust_common::touch::WM_GESTURE => {
+            let dpi = APP.with_borrow(|a| a.dpi.max(96) as u32);
+            if let Some(dy) = winrust_common::touch::vertical_pan_logical(hwnd, lp, dpi) {
+                if dy != 0 {
+                    let mut rc: RECT = zeroed();
+                    GetClientRect(hwnd, &mut rc);
+                    APP.with_borrow_mut(|a| {
+                        let ch_log = (rc.bottom as f64 * 96.0 / a.dpi as f64).round() as i32;
+                        let m = max_scroll(&visible_items(a), ch_log);
+                        a.scroll = a.scroll.saturating_add(dy).clamp(0, m);
+                    });
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                0
+            } else {
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+        }
         WM_LBUTTONUP => {
             let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
             let mut rc: RECT = zeroed();
@@ -346,7 +370,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                         APP.with_borrow_mut(|a| {
                             a.table = t;
                             a.status = Some(match res {
-                                Ok(()) => (t!("Горячие клавиши сброшены", "Shortcuts reset to defaults", ja: "ショートカットを既定に戻しました", pt: "Atalhos restaurados para o padrão", zh: "已恢复默认快捷键").into(), false),
+                                Ok(()) => (t!("Горячие клавиши сброшены", "Shortcuts reset to defaults", ja: "ショートカットを既定に戻しました", pt: "Atalhos restaurados para o padrão", zh: "已恢复默认快捷键", tw: "已將快速鍵重設為預設值").into(), false),
                                 Err(e) => (e, true),
                             });
                         });

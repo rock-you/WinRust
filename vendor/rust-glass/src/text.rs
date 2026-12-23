@@ -237,6 +237,9 @@ pub struct TextEngine {
     pub mono: String,
     frame: u64,
     full: bool,
+    /// This frame started with an empty atlas, so overflowing it again cannot
+    /// be helped by another rebuild.
+    fresh: bool,
     ppp: f32,
     /// Width and height of the glyph atlas in pixels.
     pub(crate) atlas_size: u32,
@@ -297,6 +300,7 @@ impl TextEngine {
             mono,
             frame: 0,
             full: false,
+            fresh: false,
             ppp: 1.0,
             retention: 30.0,
             time: 0.0,
@@ -332,6 +336,7 @@ impl TextEngine {
             self.layouts.clear();
             self.full = true;
         }
+        self.fresh = self.full;
         if self.full {
             // Start over with an empty atlas; visible glyphs are rasterized again
             // during this frame.
@@ -496,7 +501,8 @@ impl TextEngine {
         }
         let size = if color { SPRITE_ATLAS_SIZE } else { self.atlas_size } as f32;
         let Some((x, y)) = place else {
-            self.full = true;
+            // More than fits at once: rebuilding every frame would repaint forever.
+            self.full |= !self.fresh;
             return None;
         };
         self.uploads.push(AtlasUpload { color, x, y, w, h, data });
@@ -521,6 +527,11 @@ impl TextEngine {
         }
     }
 
+    /// Rasterize everything again on the next frame: the textures were lost.
+    pub(crate) fn rebuild(&mut self) {
+        self.full = true;
+    }
+
     /// The atlas grew during this frame.
     pub(crate) fn take_grown(&mut self) -> bool {
         std::mem::take(&mut self.grown)
@@ -535,6 +546,17 @@ impl TextEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overflow_after_a_rebuild_does_not_ask_for_another() {
+        let mut t = TextEngine::new();
+        let too_wide = SPRITE_ATLAS_SIZE + 1;
+        assert!(t.insert(true, too_wide, 1, Vec::new(), Vec2::ZERO).is_none());
+        assert!(t.needs_rebuild());
+        t.begin_frame(1.0, 0.0);
+        assert!(t.insert(true, too_wide, 1, Vec::new(), Vec2::ZERO).is_none());
+        assert!(!t.needs_rebuild());
+    }
 
     #[test]
     fn caret_and_hit_agree() {

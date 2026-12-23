@@ -16,6 +16,7 @@ What each plugin changes in Windows and how that is undone. Used by the window a
 | `topbar.rs` | topbar, reshell hotkeys, PowerShell profile block (`profile.ps1`) |
 | `explorer.rs`, `explorer/` | rust-explorer as folder handler and (with rs-shell) shell; backups of folder bindings, service state, DWORD snapshots |
 | `tools.rs` | wiztree, photoview, rust-settings, debloat, purge, wintools: one exe each in its own Program Files folder |
+| `wintools_links.rs` | the Start menu shortcut names of the wintools tools in every UI language (`wintools-links` test target; the shortcuts themselves are made by `wintools-link.ps1`) |
 | `trial.rs` | topbar trial: runs for a while, then the taskbar is put back |
 
 ## Rules

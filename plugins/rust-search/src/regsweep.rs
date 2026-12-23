@@ -49,8 +49,18 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-fn boundary_after(c: Option<char>) -> bool {
-    c.is_none_or(|c| matches!(c, '\\' | '"' | '\'' | ',' | ';' | ' ' | '\n' | '/'))
+/// Whether a path ends where `rest` begins. A space may be part of a longer name (`Foo 2`): it ends the path only before
+/// what looks like an argument (`/s`, `-x`, `"%1"`, `%1`) or nothing.
+fn boundary_after(rest: &str) -> bool {
+    let Some(args) = rest.strip_prefix(' ') else {
+        return rest.chars().next().is_none_or(|c| matches!(c, '\\' | '"' | '\'' | ',' | ';' | '\n' | '/'));
+    };
+    let mut a = args.trim_start().chars();
+    match a.next() {
+        None | Some('"' | '%') => true,
+        Some('/' | '-') => a.next().is_some_and(|c| c != ' '), // "Foo - Copy" is a name
+        _ => false,
+    }
 }
 
 /// True if `hay` contains `needle` (lowercase) as a whole path: not glued to a longer name on either side,
@@ -61,7 +71,7 @@ fn refs(hay: &str, needle: &str) -> bool {
     while let Some(i) = h[from..].find(needle) {
         let (s, e) = (from + i, from + i + needle.len());
         let before_ok = h[..s].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
-        if before_ok && boundary_after(h[e..].chars().next()) {
+        if before_ok && boundary_after(&h[e..]) {
             return true;
         }
         from = e;
@@ -72,7 +82,7 @@ fn refs(hay: &str, needle: &str) -> bool {
 /// True if the path `hay` starts with (quotes stripped) lies at or inside `needle`.
 fn under(hay: &str, needle: &str) -> bool {
     let h = hay.trim_start_matches([' ', '"']).to_lowercase();
-    h.starts_with(needle) && boundary_after(h[needle.len()..].chars().next())
+    h.starts_with(needle) && boundary_after(&h[needle.len()..])
 }
 
 struct Val {
@@ -308,5 +318,9 @@ mod tests {
         assert!(under("C:\\Tools\\Foo", n));
         assert!(!under("C:\\Tools\\Foobar", n));
         assert!(!under("C:\\Tools", n));
+        for other in ["C:\\Tools\\Foo 2\\x.exe", "C:\\Tools\\Foo Bar", "C:\\Tools\\Foo - Copy\\x.exe"] {
+            assert!(!refs(other, n) && !under(other, n), "{other}");
+        }
+        assert!(refs("C:\\Tools\\Foo /s", n) && refs("C:\\Tools\\Foo --tray", n) && refs("C:\\Tools\\Foo %1", n));
     }
 }

@@ -50,6 +50,40 @@ pub(crate) fn opt(o: Opt) -> u32 {
     opt_vals()[o as usize].load(Relaxed)
 }
 
+/// Windows-style Start's Recent layout. The original toggle saved 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum StartRecentLayout {
+    Off = 0,
+    Vertical = 1,
+    Horizontal = 2,
+}
+
+impl StartRecentLayout {
+    fn from_opt(value: u32) -> Self {
+        match value {
+            1 => Self::Vertical,
+            2 => Self::Horizontal,
+            _ => Self::Off,
+        }
+    }
+}
+
+pub(crate) fn start_recent_layout() -> StartRecentLayout {
+    StartRecentLayout::from_opt(opt(Opt::StartRecent))
+}
+
+#[cfg(test)]
+#[test]
+fn start_recent_layout_preserves_the_legacy_flag() {
+    use StartRecentLayout::*;
+    assert_eq!(StartRecentLayout::from_opt(0), Off);
+    assert_eq!(StartRecentLayout::from_opt(1), Vertical);
+    assert_eq!(StartRecentLayout::from_opt(2), Horizontal);
+    assert_eq!(StartRecentLayout::from_opt(3), Off);
+    assert_eq!([Off as u32, Vertical as u32, Horizontal as u32], [0, 1, 2]);
+}
+
 /// The air on each side of an app icon, in logical px, by the Spacing option: normal, tight, tighter, wide, very wide.
 /// The settings list shows them narrowest first.
 pub(crate) const SPACING_AIR: [i32; 5] = [8, 4, 6, 11, 14];
@@ -104,6 +138,10 @@ pub(crate) fn set_opt(o: Opt, v: u32) {
     opt_vals()[o as usize].store(v, Relaxed);
     let f = appdata_file(OPTS[o as usize].1);
     let _ = if v == 0 { std::fs::remove_file(f) } else { std::fs::write(f, v.to_string()) };
+    // The global reset uses the same setting path as the explicit Off choice.
+    if matches!(o, Opt::StartRecent) && StartRecentLayout::from_opt(v) == StartRecentLayout::Off {
+        crate::fly::clear_windows_recent();
+    }
     // Clear legacy Dynamic Island files once the user saves the new rest setting so 0 is not overridden on next start.
     if matches!(o, Opt::IslandRest) {
         for legacy in [Opt::IslandSlim, Opt::IslandKeepOpen] {

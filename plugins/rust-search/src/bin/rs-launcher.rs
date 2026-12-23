@@ -132,6 +132,7 @@ struct St {
     round_with_region: bool, // DWM could not round the corners (Windows 10): clip with a region instead
     fonts: [isize; 5],
     text: Vec<u16>,
+    pending_input: Option<u16>,
     results: Vec<String>,
     recent: bool, // `results` is the search history (empty query), not an answer to a query
     top: usize, // first visible result
@@ -204,7 +205,8 @@ fn labels(path: &str) -> (String, String) {
     }
     let (dir, file) = path.rsplit_once('\\').unwrap_or(("", path));
     if is_app(path) {
-        (file.trim_end_matches(".lnk").trim_end_matches(".LNK").to_string(), application())
+        let stem = file.trim_end_matches(".lnk").trim_end_matches(".LNK");
+        (winrust_common::tables::start_name(stem).to_owned(), application())
     } else {
         (file.to_string(), dir.to_string())
     }
@@ -243,7 +245,11 @@ fn target_height(s: &St) -> f32 {
 }
 
 unsafe fn start_anim(h: HWND) {
-    SetTimer(h, T_ANIM, 15, None);
+    if winrust_common::motion::enabled() {
+        SetTimer(h, T_ANIM, 15, None);
+    } else {
+        step(h); // no easing: the new target applies right now, in this call
+    }
 }
 
 const WM_PROGRAMS: u32 = WM_APP + 11;
@@ -277,11 +283,10 @@ unsafe fn show(h: HWND, run: bool) {
         (mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2, mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top) / 5)
     };
     let pins = if run { Vec::new() } else { winrust_common::search::pins() };
-    if !run {
-        winrust_common::apps::refresh_if_older(std::time::Duration::from_secs(30)); // apps installed or removed since
-    }
+    winrust_common::apps::refresh_if_older(std::time::Duration::from_secs(30)); // apps installed or removed since
     st(|s| {
         s.text.clear();
+        s.pending_input = None;
         s.pins = pins;
         s.all = false;
         s.run = run;
@@ -294,10 +299,15 @@ unsafe fn show(h: HWND, run: bool) {
         }
         (s.top, s.sel, s.sel_f, s.caret) = (0, 0, 0.0, true);
         s.th = target_height(s);
-        (s.height, s.alpha, s.ta, s.slide, s.x, s.y, s.last) = (s.th, 0.0, 1.0, 16.0 * s.scale, x, y, None);
+        if winrust_common::motion::enabled() {
+            (s.height, s.alpha, s.ta, s.slide, s.x, s.y, s.last) = (s.th, 0.0, 1.0, 16.0 * s.scale, x, y, None);
+        } else {
+            // animation effects off: no fade and no slide, the card is there at its size at once
+            (s.height, s.alpha, s.ta, s.slide, s.x, s.y, s.last) = (s.th, 1.0, 1.0, 0.0, x, y, None);
+        }
     });
-    let (w, hgt, slide) = st(|s| ((W as f32 * s.scale) as i32, s.height as i32, s.slide as i32));
-    SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
+    let (w, hgt, slide, alpha) = st(|s| ((W as f32 * s.scale) as i32, s.height as i32, s.slide as i32, s.alpha));
+    SetLayeredWindowAttributes(h, 0, (alpha * 255.0).round() as u8, LWA_ALPHA);
     SetWindowPos(h, HWND_TOPMOST, x, y + slide, w, hgt, SWP_SHOWWINDOW);
     winrust_common::fg::force(h); // a plain SetForegroundWindow may be refused: the card shows, typing goes elsewhere (#72)
     place_ime(h); // before the first keystroke: an IME turned on inside the card must not fall back to (0, 0)
@@ -330,10 +340,15 @@ unsafe fn step(h: HWND) {
         let (k, ks) = (1.0 - (-dt * 20.0).exp(), 1.0 - (-dt * 32.0).exp());
         let mut moving = false;
         let want_row = (s.sel - s.top) as f32;
-        ease(&mut s.alpha, s.ta, k, 0.004, &mut moving);
-        ease(&mut s.height, s.th, k, 0.6, &mut moving);
-        ease(&mut s.slide, 0.0, k, 0.6, &mut moving);
-        ease(&mut s.sel_f, want_row, ks, 0.01, &mut moving);
+        if winrust_common::motion::enabled() {
+            ease(&mut s.alpha, s.ta, k, 0.004, &mut moving);
+            ease(&mut s.height, s.th, k, 0.6, &mut moving);
+            ease(&mut s.slide, 0.0, k, 0.6, &mut moving);
+            ease(&mut s.sel_f, want_row, ks, 0.01, &mut moving);
+        } else {
+            // no easing: everything is at its target; a hide still runs through here to hide the window and drop the timers
+            (s.alpha, s.height, s.slide, s.sel_f) = (s.ta, s.th, 0.0, want_row);
+        }
         let gone = s.ta == 0.0 && s.alpha == 0.0;
         (s.alpha, s.x, s.y + s.slide as i32, (W as f32 * s.scale) as i32, s.height.round() as i32, moving, gone, s.round_with_region)
     });
@@ -478,8 +493,8 @@ unsafe fn open(h: HWND, reveal: bool) {
         // an app started from here counts like one started from Start: both rank by it
         std::thread::spawn(move || winrust_common::usage::bump(&name));
     }
-    if let Some(id) = winrust_common::apps::id_of(&p) {
-        return open_app(id.to_string(), p); // no file: nothing to show in a folder, nothing for the recent files
+    if winrust_common::apps::id_of(&p).is_some() {
+        return open_path(p); // no file: nothing to show in a folder, nothing for the recent files
     }
     recent::remember(&p); // history of opened files, shown while the search box is empty
     if reveal {
@@ -489,27 +504,23 @@ unsafe fn open(h: HWND, reveal: bool) {
     }
 }
 
-/// Starts an Apps folder row off the UI thread: a Store app by its app id through the activation manager (handing
-/// `shell:AppsFolder\<id>` to the shell fails with "class not registered" when Explorer is not the shell), a desktop app
-/// by the program its id names, anything else through the shell.
-fn open_app(id: String, row: String) {
-    std::thread::spawn(move || {
-        if winrust_common::apps::activate(&id) {
-            return;
-        }
-        open_path(winrust_common::apps::program_path(&id).unwrap_or(row));
-    });
-}
-
 /// Opens a search result. Without Explorer as the shell its folder verb hung for 30 s and ended in "class not registered"
 /// (#255): folders go to rust-explorer, the rest off the UI thread.
 fn open_path(p: String) {
+    std::thread::spawn(move || launch_row(p));
+}
+
+fn launch_row(mut p: String) -> bool {
     use windows_sys::Win32::{System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx}, UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW}};
-    std::thread::spawn(move || unsafe {
+    if let Some(id) = winrust_common::apps::id_of(&p) {
+        if winrust_common::apps::activate(id) { return true; }
+        p = winrust_common::apps::program_path(id).unwrap_or(p);
+    }
+    unsafe {
         if let Some(rx) = winrust_common::file_manager().filter(|_| std::path::Path::new(&p).is_dir())
             && std::process::Command::new(rx).arg(&p).spawn().is_ok()
         {
-            return;
+            return true;
         }
         CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
         let file = wide(&p);
@@ -518,8 +529,8 @@ fn open_path(p: String) {
         ei.fMask = SEE_MASK_NOASYNC; // this thread ends right after
         ei.lpFile = file.as_ptr();
         ei.nShow = SW_SHOWNORMAL;
-        ShellExecuteExW(&mut ei);
-    });
+        ShellExecuteExW(&mut ei) != 0
+    }
 }
 
 /// Run mode: starts the selected row (the typed text unless another row was picked), from the user's folder
@@ -529,7 +540,7 @@ unsafe fn run_selected(h: HWND, line: &str, admin: bool) {
     if admin && !run::can_admin(&file) { return; }
     AllowSetForegroundWindow(u32::MAX);
     hide(h);
-    if start_cmd(file, args, admin) {
+    if start_cmd(file, args, admin, Some(line)) {
         run::remember(line);
     }
 }
@@ -538,8 +549,8 @@ fn command_parts(line: &str) -> (String, String) {
     run::split_cmd(&run::expand(line), |p| std::path::Path::new(p).exists())
 }
 
-/// Starts a command line from the user's folder like the Windows Run box; false (after telling why) if it did not start.
-unsafe fn start_cmd(file: String, args: String, admin: bool) -> bool {
+/// Only interactive Run supplies a line to try as an app name if the shell cannot find the command.
+unsafe fn start_cmd(file: String, args: String, admin: bool, line: Option<&str>) -> bool {
     use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
     if !admin && args.is_empty() && winrust_common::open_this_pc(&file) {
         return true;
@@ -572,9 +583,24 @@ unsafe fn start_cmd(file: String, args: String, admin: bool) -> bool {
     if error != ERROR_CANCELLED && admin {
         note(&format!("{file}\n{}", std::io::Error::from_raw_os_error(error as i32)), MB_ICONERROR);
     } else if error != ERROR_CANCELLED {
-        note(&winrust_common::tf!("Не удалось найти «{}». Проверьте имя и попробуйте ещё раз.", "Windows cannot find '{}'. Make sure you typed the name correctly, and then try again.", ja: "Windows が '{}' を見つけられません。名前が正しいか確認して、もう一度お試しください。", pt: "O Windows não encontrou '{}'. Verifique se digitou o nome corretamente e tente novamente.", zh: "Windows 找不到“{}”。请检查名称拼写是否正确，然后重试。", es: "Windows no encuentra «{}». Asegúrate de que escribiste bien el nombre y vuelve a intentarlo.", de: "Windows kann „{}“ nicht finden. Stellen Sie sicher, dass Sie den Namen richtig eingegeben haben, und versuchen Sie es erneut.", fr: "Windows ne trouve pas « {} ». Vérifiez que le nom est correct, puis réessayez.", tr: "Windows '{}' öğesini bulamıyor. Adı doğru yazdığından emin olup tekrar dene.", tw: "Windows 找不到「{}」。請確定您輸入的名稱正確，然後再試一次。", file), MB_ICONERROR);
+        if let Some(line) = line.filter(|_| error == ERROR_FILE_NOT_FOUND) {
+            let line = line.to_string();
+            std::thread::spawn(move || {
+                if run::app_row(&line, &winrust_common::apps::catalog()).is_some_and(launch_row) {
+                    run::remember(&line);
+                } else {
+                    not_found(&file);
+                }
+            });
+            return false;
+        }
+        not_found(&file);
     }
     false
+}
+
+fn not_found(file: &str) {
+    note(&winrust_common::tf!("Не удалось найти «{}». Проверьте имя и попробуйте ещё раз.", "Windows cannot find '{}'. Make sure you typed the name correctly, and then try again.", ja: "Windows が '{}' を見つけられません。名前が正しいか確認して、もう一度お試しください。", pt: "O Windows não encontrou '{}'. Verifique se digitou o nome corretamente e tente novamente.", zh: "Windows 找不到“{}”。请检查名称拼写是否正确，然后重试。", es: "Windows no encuentra «{}». Asegúrate de que escribiste bien el nombre y vuelve a intentarlo.", de: "Windows kann „{}“ nicht finden. Stellen Sie sicher, dass Sie den Namen richtig eingegeben haben, und versuchen Sie es erneut.", fr: "Windows ne trouve pas « {} ». Vérifiez que le nom est correct, puis réessayez.", tr: "Windows '{}' öğesini bulamıyor. Adı doğru yazdığından emin olup tekrar dene.", tw: "Windows 找不到「{}」。請確定您輸入的名稱正確，然後再試一次。", file), MB_ICONERROR);
 }
 
 // What the moderator signed: file → SHA-256 of the checked copy (filled by store_catalog, read when installing).
@@ -670,7 +696,7 @@ unsafe fn run_startups(mods: &[winrust_common::mods::Mod]) {
 unsafe fn run_mod_cmd(cmd: &str) {
     let Some(rest) = cmd.strip_prefix(quick::SCRIPT) else {
         let (file, args) = command_parts(cmd);
-        start_cmd(file, args, false);
+        start_cmd(file, args, false, None);
         return;
     };
     let Some((si, which)) = rest.split_once(':') else { return };
@@ -825,7 +851,7 @@ unsafe fn reload_hotkeys(h: HWND) {
         if !ok {
             let key = winrust_common::shortcuts::get(winrust_common::shortcuts::Action::SearchOpen).display();
             std::thread::spawn(move || {
-                let text = winrust_common::tf!("Горячая клавиша {} занята другой программой", "Shortcut {} is already in use by another program", ja: "ショートカット {} は他のプログラムで使用中です", pt: "O atalho {} já está em uso por outro programa", zh: "快捷键 {} 已被其他程序占用", key);
+                let text = winrust_common::tf!("Горячая клавиша {} занята другой программой", "Shortcut {} is already in use by another program", ja: "ショートカット {} は他のプログラムで使用中です", pt: "O atalho {} já está em uso por outro programa", zh: "快捷键 {} 已被其他程序占用", tw: "快速鍵 {} 已被其他程式使用", key);
                 MessageBoxW(null_mut(), wide(&text).as_ptr(), wide("rs launcher").as_ptr(), MB_ICONERROR);
             });
         }
@@ -921,21 +947,45 @@ fn row_at(y: i32) -> Option<usize> {
     })
 }
 
+/// Win32 delivers a supplementary character as two WM_CHAR UTF-16 units. Insert both or neither.
+fn append_input(s: &mut St, c: u16) -> bool {
+    const MAX_UNITS: usize = 200;
+    if (0xd800..0xdc00).contains(&c) {
+        s.pending_input = Some(c);
+        return false;
+    }
+    let prior = s.pending_input.take();
+    let mut units = [c, 0];
+    let len = if (0xdc00..0xe000).contains(&c) {
+        let Some(high) = prior else { return false };
+        units = [high, c];
+        2
+    } else {
+        1
+    };
+    let used = if s.all { 0 } else { s.text.len() };
+    if used + len > MAX_UNITS {
+        return false;
+    }
+    if std::mem::take(&mut s.all) {
+        s.text.clear();
+    }
+    s.text.extend_from_slice(&units[..len]);
+    true
+}
+
 unsafe fn on_char(h: HWND, c: u16) {
     if c >= 0x20 && c != 0x7f && st(|s| s.menu.is_none() && s.purge.is_none()) {
         if c == 0x20 && st(|s| s.browsing_list && !s.run && s.rename.is_none()) {
             trigger_quicklook();
             return;
         }
-        st(|s| {
-            s.browsing_list = false;
-            if std::mem::take(&mut s.all) {
-                s.text.clear(); // typing replaces the selection
-            }
-            if s.text.len() < 200 {
-                s.text.push(c);
-            }
-        });
+        if !st(|s| {
+            s.browsing_list = false; // typing replaces the selection
+            append_input(s, c)
+        }) {
+            return;
+        }
         text_changed(h);
     }
 }
@@ -987,7 +1037,7 @@ unsafe fn backspace(h: HWND, word: bool) {
 }
 
 unsafe fn text_changed(h: HWND) {
-    st(|s| s.all = false);
+    st(|s| { s.all = false; s.pending_input = None; });
     QUERY_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst); // any answer still in flight is for older text
     if st(|s| s.rename.is_some()) {
         // editing a file name: the results must stay put
@@ -1200,7 +1250,10 @@ unsafe fn wndproc_body(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     set_clip(&st(|s| String::from_utf16_lossy(&std::mem::take(&mut s.text))));
                     text_changed(h);
                 }
-                0x56 if ctrl => get_clip().lines().next().unwrap_or("").encode_utf16().for_each(|c| on_char(h, c)),
+                0x56 if ctrl => {
+                    st(|s| s.pending_input = None);
+                    get_clip().lines().next().unwrap_or("").encode_utf16().for_each(|c| on_char(h, c));
+                }
                 VK_TAB if st(|s| s.run) => {
                     // completes the input with the selected row (a folder row ends in \, so its entries show next)
                     if let Some(r) = st(|s| s.results.get(s.sel).cloned()) {
@@ -1259,6 +1312,21 @@ unsafe fn wndproc_body(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             move_sel(if ((wp >> 16) as i16) > 0 { -1 } else { 1 });
             start_anim(h);
             0
+        }
+        winrust_common::touch::WM_GESTURENOTIFY => {
+            winrust_common::touch::allow_vertical_pan(h);
+            DefWindowProcW(h, m, wp, lp)
+        }
+        winrust_common::touch::WM_GESTURE => {
+            if let Some(steps) = winrust_common::touch::vertical_pan_steps(h, lp, 28) {
+                if steps != 0 && !st(|s| s.menu.is_some() || s.purge.is_some()) {
+                    move_sel(steps as isize);
+                    start_anim(h);
+                }
+                0
+            } else {
+                DefWindowProcW(h, m, wp, lp)
+            }
         }
         WM_LBUTTONUP => {
             if st(|s| s.purge.is_some()) {
@@ -1428,7 +1496,7 @@ fn main() {
         });
         let main = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, cls.as_ptr(), wide("rs launcher").as_ptr(), WS_POPUP, 0, 0, 10, 10, null_mut(), null_mut(), hi, null());
         if main.is_null() {
-            let msg = wide(&format!("cannot create window (error {})", GetLastError()));
+            let msg = wide(&winrust_common::tf!("cannot create window (error {})", "cannot create window (error {})", tw: "無法建立視窗（錯誤 {}）", GetLastError()));
             MessageBoxW(null_mut(), msg.as_ptr(), wide("rs launcher").as_ptr(), MB_ICONERROR);
             return;
         }
@@ -1442,7 +1510,7 @@ fn main() {
 
         if sync_hotkeys(main, true) == Some(false) {
             let key = winrust_common::shortcuts::get(winrust_common::shortcuts::Action::SearchOpen).display();
-            let text = winrust_common::tf!("{} занят (запускатель уже работает?)", "{} is taken (is the launcher already running?)", ja: "{} は使用中です（ランチャーが既に実行中では？）", pt: "{} está em uso (o iniciador já está em execução?)", zh: "{} 已被占用（启动器是否已在运行？）", key);
+            let text = winrust_common::tf!("{} занят (запускатель уже работает?)", "{} is taken (is the launcher already running?)", ja: "{} は使用中です（ランチャーが既に実行中では？）", pt: "{} está em uso (o iniciador já está em execução?)", zh: "{} 已被占用（启动器是否已在运行？）", tw: "{} 已被佔用（啟動器是否已在執行中？）", key);
             MessageBoxW(null_mut(), wide(&text).as_ptr(), wide("rs launcher").as_ptr(), MB_ICONERROR);
             return;
         }
@@ -1475,6 +1543,16 @@ fn purge_working_hint(open: winrust_common::shortcuts::Shortcut, alt: winrust_co
 mod tests {
     use super::*;
     use std::os::windows::process::CommandExt;
+
+    #[test]
+    fn profile_folders_are_protected_but_not_their_files() {
+        let home = std::env::var("USERPROFILE").unwrap();
+        for f in ["AppData", r"AppData\Roaming", "Documents", "Desktop"] {
+            assert!(protected(&format!("{home}\\{f}")), "{f}");
+        }
+        assert!(protected(&std::env::var("CommonProgramFiles").unwrap()));
+        assert!(!protected(&format!(r"{home}\Documents\a.txt")) && !protected(&format!(r"{home}\Projects")));
+    }
 
     #[test]
     fn wipe_unlocks_read_only_and_never_follows_junctions() {
@@ -1530,5 +1608,38 @@ mod tests {
         search_changed[Action::SearchOpen as usize] = Shortcut::new(MOD_CONTROL, 0x20);
         assert_ne!(launcher_hotkey_sig(&t, false), launcher_hotkey_sig(&search_changed, false));
         assert_ne!(launcher_hotkey_sig(&t, false), launcher_hotkey_sig(&t, true));
+    }
+}
+
+#[cfg(test)]
+mod query_utf16_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_split_han_pair_at_limit_but_accepts_it_when_room_exists() {
+        let c = '\u{20000}';
+        let mut pair = [0u16; 2];
+        c.encode_utf16(&mut pair);
+        let mut state = St { text: vec![0x4e2d; 199], ..St::default() };
+        assert!(!append_input(&mut state, pair[0]));
+        assert_eq!(state.text.len(), 199);
+        assert!(!append_input(&mut state, pair[1]));
+        assert_eq!(String::from_utf16(&state.text).unwrap(), "\u{4e2d}".repeat(199));
+        state.text.pop();
+        assert!(!append_input(&mut state, pair[0]));
+        assert!(append_input(&mut state, pair[1]));
+        assert_eq!(String::from_utf16(&state.text).unwrap(), "\u{4e2d}".repeat(198) + "\u{20000}");
+    }
+
+    #[test]
+    fn waits_for_valid_input_before_replacing_selection() {
+        let mut state = St { text: vec![65, 66], all: true, ..St::default() };
+        assert!(!append_input(&mut state, 0xdc00));
+        assert!(!append_input(&mut state, 0xd840));
+        assert!(state.all);
+        assert_eq!(state.text, [65, 66]);
+        assert!(append_input(&mut state, 0xdc00));
+        assert!(!state.all);
+        assert_eq!(String::from_utf16(&state.text).unwrap(), "\u{20000}");
     }
 }

@@ -1,8 +1,14 @@
 //! Which top-level windows belong in the shell's window lists (topbar buttons, Alt+Tab, Win+D), as a pure rule.
 //! The enumeration callbacks in `desktop.rs` and in topbar read the Win32 values and ask here.
 
+/// `WS_EX_TOOLWINDOW`: floating tool window, omitted from shell lists unless it asks for a button.
+const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+
 /// `WS_EX_APPWINDOW`: the window asks for a taskbar button even when it has an owner.
 pub const WS_EX_APPWINDOW: u32 = 0x0004_0000;
+
+/// `WS_EX_NOACTIVATE`: paired with `WS_EX_TOOLWINDOW`, marks a non-activatable overlay even with `WS_EX_APPWINDOW`.
+const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
 
 /// `WS_SYSMENU | WS_MINIMIZEBOX`: a frame the user can minimize, i.e. an app's main window.
 const APP_FRAME: u32 = 0x0008_0000 | 0x0002_0000;
@@ -24,6 +30,13 @@ pub fn owner_allows(owned: bool, ex: u32) -> bool {
     !owned || ex & WS_EX_APPWINDOW != 0
 }
 
+/// Extended styles of a window that belongs in shell lists (taskbar, Alt+Tab, Win+D): not a tool window unless it asks
+/// for a button (`WS_EX_APPWINDOW`), and never a tool window that cannot be activated (a full-screen overlay of a tray app).
+pub fn app_style(ex: u32) -> bool {
+    let overlay = ex & WS_EX_TOOLWINDOW != 0 && ex & WS_EX_NOACTIVATE != 0;
+    (ex & WS_EX_TOOLWINDOW == 0 || ex & WS_EX_APPWINDOW != 0) && !overlay
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -33,6 +46,16 @@ mod tests {
         assert!(owner_allows(false, 0));
         assert!(owner_allows(true, WS_EX_APPWINDOW));
         assert!(!owner_allows(true, 0)); // dialogs
+    }
+
+    #[test]
+    fn app_style_honors_appwindow_and_excludes_tool_overlays() {
+        assert!(app_style(0));
+        assert!(app_style(WS_EX_APPWINDOW));
+        assert!(app_style(WS_EX_TOOLWINDOW | WS_EX_APPWINDOW));
+        assert!(!app_style(WS_EX_TOOLWINDOW));
+        assert!(!app_style(WS_EX_TOOLWINDOW | WS_EX_APPWINDOW | WS_EX_NOACTIVATE));
+        assert!(app_style(WS_EX_NOACTIVATE));
     }
 
     #[test]

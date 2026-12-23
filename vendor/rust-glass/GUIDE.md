@@ -504,7 +504,7 @@ fn configure(ctx: &mut Context) {
 | `glass_tint` | `0.35` | 0 is the clearest glass, 1 is fully tinted. Also sets how clear the lifted lenses are. |
 | `adaptive` | `true` | Small glass switches between light and dark with its backdrop. |
 | `reduce_transparency` | `false` | Denser surfaces. |
-| `reduce_motion` | `false` | No overshoot. |
+| `reduce_motion` | `false` | Values jump to their targets at once; no stretching. |
 | `increase_contrast` | `false` | Stronger edges. |
 | `regular`, `clear`, `thick`, `lens`, `blob`, `blob_labels` | presets | Materials used by the widgets. |
 | `control_height`, `spacing` | `36`, `10` | Sizes in points. |

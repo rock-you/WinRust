@@ -322,7 +322,7 @@ fn run(uri: &str) {
         }
         kill_stale();
         proc::kill_shell_explorers();
-        let rx = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join(r"rust-explorer\rust-explorer.exe");
+        let rx = rust_explorer_exe();
         if rx.is_file() && !proc::pids("rust-explorer.exe").into_iter().any(has_desktop) {
             // with the user's normal token: the bar runs elevated and calls this from its own process, and an elevated desktop
             // shuts out wallpaper apps (Wallpaper Engine, Lively): Windows refuses their 0x052C request for the window behind
@@ -333,6 +333,10 @@ fn run(uri: &str) {
     if !lent.is_null() {
         unsafe { windows_sys::Win32::Foundation::CloseHandle(lent) };
     }
+}
+
+pub(crate) fn rust_explorer_exe() -> std::path::PathBuf {
+    std::path::PathBuf::from(crate::launch::program_files_dir()).join(r"rust-explorer\rust-explorer.exe")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -362,14 +366,56 @@ fn own_page(uri: &str) -> Option<Own> {
 
 /// rust-settings.exe where the installer puts it: Program Files is writable by administrators only (a user-writable
 /// folder would let any program swap the exe that Win+I starts).
-fn own_exe() -> Option<std::path::PathBuf> {
-    let exe = std::path::PathBuf::from(std::env::var_os("ProgramFiles")?).join("rust-settings").join("rust-settings.exe");
+pub(crate) fn own_exe() -> Option<std::path::PathBuf> {
+    let exe = std::path::PathBuf::from(crate::launch::program_files_dir()).join("rust-settings").join("rust-settings.exe");
     exe.is_file().then_some(exe)
+}
+
+/// `%APPDATA%\winrust-settings-native.txt`: when it exists, Win+I and every `ms-settings:` address open Windows' own
+/// Settings instead of rust-settings (the bar's "Win+I opens" choice).
+fn native_marker() -> Option<std::path::PathBuf> {
+    std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("winrust-settings-native.txt"))
+}
+
+/// True when Windows' own Settings is chosen over rust-settings.
+pub fn native() -> bool {
+    native_marker().is_some_and(|f| f.exists())
+}
+
+pub fn set_native(on: bool) {
+    if let Some(f) = native_marker() {
+        let _ = if on { std::fs::write(f, "1") } else { std::fs::remove_file(f) };
+    }
+}
+
+/// The `ms-settings:` address of a rust-settings page: what "Open in Windows Settings" opens for it.
+pub fn native_uri(page: &str) -> &'static str {
+    match page {
+        "display" => "ms-settings:display",
+        "sound" => "ms-settings:sound",
+        "power" => "ms-settings:powersleep",
+        "network" => "ms-settings:network-status",
+        "bluetooth" => "ms-settings:bluetooth",
+        "apps" => "ms-settings:appsfeatures",
+        "update" => "ms-settings:windowsupdate",
+        "personalization" => "ms-settings:personalization",
+        "about" => "ms-settings:about",
+        _ => "ms-settings:",
+    }
 }
 
 /// A second call while the first still waits is harmless.
 pub fn open(uri: &str) {
-    if let (Some(target), Some(exe)) = (own_page(uri), own_exe()) {
+    open_with(uri, !native());
+}
+
+/// Windows' own Settings at `uri`, whatever the "Win+I opens" choice is.
+pub fn open_native(uri: &str) {
+    open_with(uri, false);
+}
+
+fn open_with(uri: &str, own: bool) {
+    if let (true, Some(target), Some(exe)) = (own, own_page(uri), own_exe()) {
         let mut cmd = Command::new(exe);
         if let Own::Page(page) = target {
             cmd.arg(page);
@@ -394,9 +440,32 @@ pub fn open_and_wait(uri: &str) {
     run(uri);
 }
 
+/// Windows Settings > Default apps > this app: where the user picks the app as the default for its file types.
+/// `app` is the value name under HKLM\SOFTWARE\RegisteredApplications (a per-machine install). Windows lets only the
+/// user change the default, so a program can only open this page. The name is escaped for the query string.
+pub fn default_apps_uri(app: &str) -> String {
+    let mut s = String::from("ms-settings:defaultapps?registeredAppMachine=");
+    for b in app.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            s.push(b as char);
+        } else {
+            s.push_str(&format!("%{b:02X}"));
+        }
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Own, own_page, should_wait_for_explorer};
+
+    #[test]
+    fn default_apps_page_escapes_the_registered_name() {
+        assert_eq!(super::default_apps_uri("WinRust Notepad"), "ms-settings:defaultapps?registeredAppMachine=WinRust%20Notepad");
+        assert_eq!(super::default_apps_uri("WinRust-1.0_x~"), "ms-settings:defaultapps?registeredAppMachine=WinRust-1.0_x~");
+        assert_eq!(super::default_apps_uri("Блокнот"), "ms-settings:defaultapps?registeredAppMachine=%D0%91%D0%BB%D0%BE%D0%BA%D0%BD%D0%BE%D1%82");
+        assert_eq!(super::default_apps_uri("A&B=C"), "ms-settings:defaultapps?registeredAppMachine=A%26B%3DC");
+    }
 
     #[test]
     fn wait_for_explorer_honors_native_desktop_override() {
@@ -442,5 +511,13 @@ mod tests {
         assert_eq!(own_page("ms-settings:shortcuts"), Some(Own::Page("shortcuts")));
         assert_eq!(own_page("ms-settings:easeofaccess"), None);
         assert_eq!(own_page("ms-settings:sound; calc"), None);
+    }
+
+    #[test]
+    fn every_own_page_has_a_windows_address_that_comes_back_to_it() {
+        for page in ["display", "sound", "power", "network", "bluetooth", "apps", "update", "personalization", "about"] {
+            assert_eq!(own_page(super::native_uri(page)), Some(Own::Page(page)), "{page}");
+        }
+        assert_eq!(super::native_uri("nope"), "ms-settings:");
     }
 }

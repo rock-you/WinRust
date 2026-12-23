@@ -28,9 +28,24 @@ fn file() -> io::Result<PathBuf> {
 }
 
 fn normalize(path: &Path) -> Option<PathBuf> {
-    if !path.is_absolute() || path.to_str()?.contains(['\r', '\n', '\0']) { return None; }
+    let text = path.to_str()?;
+    if text.contains(['\r', '\n', '\0']) { return None; }
+    if let Some(server) = unc_server_root(text) {
+        // `\\server` (a share server's root) is not "absolute" to std::path, but is a valid pin.
+        return Some(PathBuf::from(format!(r"\\{server}")));
+    }
+    if !path.is_absolute() { return None; }
     // Normalize without resolving the target, which may be a disconnected share.
     Some(std::path::absolute(path).ok()?.components().collect())
+}
+
+/// The server name of a bare `\\server` (or `//server`) path, if that is all the path is.
+fn unc_server_root(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix(r"\\").or_else(|| text.strip_prefix("//"))?;
+    if rest.starts_with(['?', '.', '\\', '/']) { return None; }
+    let server = rest.trim_end_matches(['\\', '/']);
+    if server.is_empty() || server.contains(['\\', '/']) { return None; }
+    Some(server)
 }
 
 /// Compare paths that have already been normalized at input.
@@ -75,6 +90,32 @@ fn read(file: &Path, folders: &[KnownFolder]) -> io::Result<Vec<PathBuf>> {
 
 pub fn load(folders: &[KnownFolder]) -> Vec<PathBuf> {
     file().and_then(|f| read(&f, folders)).unwrap_or_else(|_| defaults(folders))
+}
+
+/// Fills a missing Quick access list from Windows Explorer's own pinned folders (#1109): Explorer's
+/// pins first, in Explorer's order, then the built-in folders not among them. Runs only while there
+/// is no list file yet, so a list the user already has (and every later edit) stays untouched.
+pub fn import_explorer_once(folders: &[KnownFolder]) {
+    let Ok(file) = file() else { return; };
+    if file.exists() { return; }
+    let _ = import_explorer(&file, folders);
+}
+
+fn import_explorer(file: &Path, folders: &[KnownFolder]) -> io::Result<()> {
+    // Another window may have started at the same time; only one of us writes the first list.
+    let _guard = EditLock::acquire()?;
+    if file.exists() { return Ok(()); }
+    let imported = crate::explorer_pins::pinned_folders();
+    let mut paths = Vec::<PathBuf>::new();
+    for path in imported {
+        let Some(path) = normalize(&path) else { continue };
+        if !paths.iter().any(|p| same_path(p, &path)) { paths.push(path); }
+    }
+    if paths.is_empty() { return Ok(()); } // nothing pinned in Explorer: keep the usual defaults
+    for folder in folders {
+        if !paths.iter().any(|p| same_path(p, &folder.path)) { paths.push(folder.path.clone()); }
+    }
+    write_list(file, &paths)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -153,13 +194,7 @@ pub fn drop_place(from: usize, gap: usize) -> usize {
     if gap > from { gap - 1 } else { gap }
 }
 
-/// Reads the list, lets `change` edit it and writes it back when it says it changed.
-fn update(folders: &[KnownFolder], change: impl FnOnce(&mut Vec<PathBuf>) -> bool) -> io::Result<()> {
-    let file = file()?;
-    // Two windows must not read the same old list and each overwrite the other's edit.
-    let _guard = EditLock::acquire()?;
-    let mut paths = read(&file, folders)?;
-    if !change(&mut paths) { return Ok(()); }
+fn write_list(file: &Path, paths: &[PathBuf]) -> io::Result<()> {
     fs::create_dir_all(file.parent().expect("settings directory"))?;
     let temp = file.with_extension(format!("{}.tmp", std::process::id()));
     let result = (|| {
@@ -167,10 +202,20 @@ fn update(folders: &[KnownFolder], change: impl FnOnce(&mut Vec<PathBuf>) -> boo
         writeln!(out, "{HEADER}")?;
         for path in paths { writeln!(out, "{}", path.display())?; }
         drop(out);
-        fs::rename(&temp, &file) // readers see either the complete old list or the complete new one
+        fs::rename(&temp, file) // readers see either the complete old list or the complete new one
     })();
     if result.is_err() { let _ = fs::remove_file(temp); }
     result
+}
+
+/// Reads the list, lets `change` edit it and writes it back when it says it changed.
+fn update(folders: &[KnownFolder], change: impl FnOnce(&mut Vec<PathBuf>) -> bool) -> io::Result<()> {
+    let file = file()?;
+    // Two windows must not read the same old list and each overwrite the other's edit.
+    let _guard = EditLock::acquire()?;
+    let mut paths = read(&file, folders)?;
+    if !change(&mut paths) { return Ok(()); }
+    write_list(&file, &paths)
 }
 
 pub fn changed_msg() -> u32 {
@@ -199,6 +244,14 @@ mod tests {
         assert_eq!(paths, [PathBuf::from(r"\\server\share\文件夹"), r"D:\My Pictures".into()]);
         assert!(decode(&format!("{HEADER}\n"), &folders()).unwrap().is_empty());
         assert!(decode("# WinRust Quick access v2\n", &folders()).is_err());
+    }
+
+    #[test]
+    fn a_share_server_root_is_a_valid_pin() {
+        let paths = decode(&format!("{HEADER}\r\n\\\\server\r\n\\\\Server\\\r\n//server/share/Sub\r\n\\\\server\\share\r\n"), &folders()).unwrap();
+        assert_eq!(paths, [PathBuf::from(r"\\server"), PathBuf::from(r"\\server\share\Sub"), PathBuf::from(r"\\server\share\")]);
+        assert!(normalize(Path::new(r"\server")).is_none());
+        assert!(normalize(Path::new(r"\\")).is_none());
     }
 
     #[test]

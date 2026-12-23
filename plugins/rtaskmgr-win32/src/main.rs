@@ -130,7 +130,7 @@ fn net_selftest(out: &str) {
         let all = net::drain();
         net::stop(ses);
         let (rx, tx) = all.get(&me).copied().unwrap_or((0, 0));
-        Ok(tf!("pid={me} принято={rx} отправлено={tx} процессов_в_данных={}", "pid={me} received={rx} sent={tx} processes_in_data={}", ja: "pid={me} 受信={rx} 送信={tx} データ内のプロセス={}", pt: "pid={me} recebido={rx} enviado={tx} processos_nos_dados={}", zh: "pid={me} received={rx} sent={tx} processes_in_data={}", es: "pid={me} recibido={rx} enviado={tx} procesos_en_datos={}", de: "pid={me} empfangen={rx} gesendet={tx} Prozesse_in_Daten={}", tr: "pid={me} alınan={rx} gönderilen={tx} veri_işlemleri={}", all.len()))
+        Ok(tf!("pid={me} принято={rx} отправлено={tx} процессов_в_данных={}", "pid={me} received={rx} sent={tx} processes_in_data={}", ja: "pid={me} 受信={rx} 送信={tx} データ内のプロセス={}", pt: "pid={me} recebido={rx} enviado={tx} processos_nos_dados={}", zh: "pid={me} received={rx} sent={tx} processes_in_data={}", es: "pid={me} recibido={rx} enviado={tx} procesos_en_datos={}", de: "pid={me} empfangen={rx} gesendet={tx} Prozesse_in_Daten={}", tr: "pid={me} alınan={rx} gönderilen={tx} veri_işlemleri={}", tw: "pid={me} 已接收={rx} 已傳送={tx} 資料中的處理程序數={}", all.len()))
     })();
     let _ = std::fs::write(out, report.unwrap_or_else(|e| tf!("ОШИБКА: {e}", "ERROR: {e}", ja: "エラー: {e}", pt: "ERRO: {e}", zh: "错误：{e}", de: "FEHLER: {e}", fr: "ERREUR : {e}", tr: "HATA: {e}", tw: "錯誤：{e}")));
 }
@@ -187,10 +187,11 @@ fn main() {
             std::process::exit(snapshot_json(top_n));
         }
     }
-    if let Some(i) = std::env::args().position(|a| a == "--net-selftest")
-        && let Some(out) = std::env::args().nth(i + 1) {
+    if let Some(i) = std::env::args().position(|a| a == "--net-selftest") {
+        if let Some(out) = std::env::args().nth(i + 1) {
             return net_selftest(&out);
         }
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--unlock") {
         let targets: Vec<std::path::PathBuf> = args[1..].iter().map(std::path::PathBuf::from).collect();
@@ -284,6 +285,7 @@ fn main() {
     // метка окна: по ней второй запуск находит это окно, не открывая доступ к процессу (UAC-граница)
     if let Some(h) = win.handle.hwnd() {
         single::mark_window(h);
+        single::ensure_on_screen(h);
         enable_file_drop(h as _);
         let hs = h as *mut std::ffi::c_void;
         winrust_common::uia::attach_tree(hs, "WinRust Task Manager");
@@ -304,7 +306,7 @@ fn main() {
     let mut run_input = nwg::TextInput::default();
     nwg::TextInput::builder()
         .parent(&win)
-        .placeholder_text(Some(t!("например, notepad.exe", "e.g. notepad.exe", ja: "例: notepad.exe", pt: "por exemplo, notepad.exe", zh: "例如 notepad.exe")))
+        .placeholder_text(Some(t!("например, notepad.exe", "e.g. notepad.exe", ja: "例: notepad.exe", pt: "por exemplo, notepad.exe", zh: "例如 notepad.exe", tw: "例如 notepad.exe")))
         .flags(nwg::TextInputFlags::TAB_STOP)
         .position((0, 0))
         .size((200, 22))
@@ -422,7 +424,14 @@ fn main() {
                 SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
                 Some(0)
             },
+            WM_DISPLAYCHANGE => {
+                single::ensure_on_screen(hwnd);
+                None
+            }
             WM_SIZE => {
+                if w == SIZE_RESTORED {
+                    single::ensure_on_screen(hwnd);
+                }
                 a.invalidate();
                 None
             }
@@ -453,6 +462,20 @@ fn main() {
                 a.on_wheel(((w >> 16) & 0xFFFF) as i16);
                 Some(0)
             }
+            winrust_common::touch::WM_GESTURENOTIFY => unsafe {
+                winrust_common::touch::allow_vertical_pan(hwnd as _);
+                None
+            },
+            winrust_common::touch::WM_GESTURE => unsafe {
+                if let Some(steps) = winrust_common::touch::vertical_pan_steps(hwnd as _, l, 24) {
+                    if steps != 0 {
+                        a.on_wheel((-steps).saturating_mul(120).clamp(i16::MIN as i32, i16::MAX as i32) as i16);
+                    }
+                    Some(0)
+                } else {
+                    None
+                }
+            },
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 a.on_key(hwnd, w as u32);
                 None
@@ -543,19 +566,21 @@ fn main() {
             E::OnContextMenu if handle == a.tray.handle => {
                 let (x, y) = nwg::GlobalCursor::position();
                 let items = a.tray_menu();
-                if let Some(h) = a.win.handle.hwnd()
-                    && let Some(act) = a.show_menu(h, &items, x, y)
-                {
-                    a.do_act(act);
+                if let Some(h) = a.win.handle.hwnd() {
+                    if let Some(act) = a.show_menu(h, &items, x, y) {
+                        a.do_act(act);
+                    }
                 }
             }
             _ => {}
         }
     });
     // started by a hotkey or another process: Windows may keep it behind the app in front (#272)
-    if app.win.visible() && let Some(h) = app.win.handle.hwnd() {
-        // SAFETY: the task manager's own main window, just created, on this thread
-        unsafe { winrust_common::fg::force(h as _) };
+    if app.win.visible() {
+        if let Some(h) = app.win.handle.hwnd() {
+            // SAFETY: the task manager's own main window, just created, on this thread
+            unsafe { winrust_common::fg::force(h as _) };
+        }
     }
 
     // Enter — запустить, Esc — закрыть: клавиши приходят в поле ввода, до окна они не доходят

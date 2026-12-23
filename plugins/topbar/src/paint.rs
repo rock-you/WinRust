@@ -7,6 +7,21 @@ thread_local! {
     // the running-app mark's own colour per app, by exe path (lower case): "path\tRRGGBB" lines
     pub(super) static MARK_COLORS: RefCell<Option<HashMap<String, u32>>> = const { RefCell::new(None) };
     pub(super) static BG: Cell<(HDC, HBITMAP, u64)> = const { Cell::new((null_mut(), null_mut(), 0)) }; // cached background layer and its key
+    static FRAME: Cell<FrameBuf> = const { Cell::new(FrameBuf::EMPTY) }; // reusable offscreen back buffer
+}
+
+#[derive(Copy, Clone)]
+struct FrameBuf {
+    dc: HDC,
+    bmp: HBITMAP,
+    bits: *mut u32,
+    w: i32,
+    h: i32,
+    dib: bool,
+}
+
+impl FrameBuf {
+    const EMPTY: Self = Self { dc: null_mut(), bmp: null_mut(), bits: null_mut(), w: 0, h: 0, dib: false };
 }
 
 /// Fills `r` (right / bottom exclusive) in colour `c`; `rad` > 0 rounds the corners (rad = corner diameter), anti-aliased
@@ -99,8 +114,8 @@ pub(super) unsafe fn text(dc: HDC, s: &str, r: RECT, c: u32, flags: u32) {
 }
 
 pub(super) unsafe fn icon_of(h: HWND) -> HICON {
-    for which in [1usize, 2] {
-        // ICON_BIG, ICON_SMALL2
+    for which in [1usize, 2, 0] {
+        // ICON_BIG, ICON_SMALL2, ICON_SMALL
         let mut r = 0usize;
         SendMessageTimeoutW(h, WM_GETICON, which, 0, SMTO_ABORTIFHUNG, 40, &mut r);
         if r != 0 {
@@ -108,7 +123,45 @@ pub(super) unsafe fn icon_of(h: HWND) -> HICON {
         }
     }
     let c = GetClassLongPtrW(h, GCLP_HICON);
-    (if c != 0 { c } else { GetClassLongPtrW(h, GCLP_HICONSM) }) as HICON
+    let c = if c != 0 { c } else { GetClassLongPtrW(h, GCLP_HICONSM) };
+    if c != 0 {
+        return c as HICON;
+    }
+    exe_icon_of(h)
+}
+
+unsafe fn exe_icon_of(h: HWND) -> HICON {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    use windows_sys::Win32::UI::Shell::{SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW};
+    thread_local! {
+        static EXE_ICONS: RefCell<HashMap<String, usize>> = RefCell::new(HashMap::new());
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(h, &mut pid);
+    if pid == 0 {
+        return null_mut();
+    }
+    let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if proc.is_null() {
+        return null_mut();
+    }
+    let mut buf = [0u16; 260];
+    let mut len = buf.len() as u32;
+    let ok = QueryFullProcessImageNameW(proc, 0, buf.as_mut_ptr(), &mut len);
+    CloseHandle(proc);
+    if ok == 0 || len == 0 {
+        return null_mut();
+    }
+    let key = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
+    EXE_ICONS.with_borrow_mut(|cache| {
+        if let Some(&ic) = cache.get(&key) {
+            return ic as HICON;
+        }
+        let mut sfi: SHFILEINFOW = std::mem::zeroed();
+        SHGetFileInfoW(buf.as_ptr(), 0, &mut sfi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
+        cache.insert(key, sfi.hIcon as usize);
+        sfi.hIcon
+    })
 }
 
 /// Anchor the attention marker to the icon so it follows hover, press and DPI scaling.
@@ -216,7 +269,7 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let r = cell(y, l.bw);
             let mid = y + l.bw / 2;
             let act = b.wins.contains(&fg);
-            let att = !act && FLASH.with_borrow(|f| b.wins.iter().any(|w| f.contains(w))); // flashing: lit until it is activated
+            let att = !act && flash_phase() && flashing_in(&b.wins); // flashing: blinks until it is activated (#129)
             let (th, ta, tp) = (hv(i as i32, hot == i as i32), hv(2000 + i as i32, act), press_t(i as i32));
             if th > 0.01 || ta > 0.01 || tp > 0.0 {
                 fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), sc(8));
@@ -225,13 +278,7 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
                 fill(dc, r, mix(pal().bg, pal().accent, 0.4), sc(8));
             }
             if i == 0 {
-                let t = ((icon_sc(8) as f32) * (1.0 + 0.12 * th) * (1.0 - 0.2 * tp)) as i32;
-                let g = sc(1).max(1);
-                let tint = [mix(pal().accent, pal().text, 0.35), mix(pal().accent, pal().text, 0.15), mix(pal().accent, pal().text, 0.15), pal().accent];
-                for (k, (dx, dy)) in [(-1, -1), (0, -1), (-1, 0), (0, 0)].into_iter().enumerate() {
-                    let (px, py) = (cx + if dx < 0 { -t - g } else { g }, mid + if dy < 0 { -t - g } else { g });
-                    fill(dc, RECT { left: px, top: py, right: px + t, bottom: py + t }, tint[k], sc(3));
-                }
+                start_logo(dc, r, th, tp);
                 continue;
             }
             let ic = match b.pin {
@@ -259,7 +306,7 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let has_chevron = tray::chevron_shown();
     if has_chevron {
         glow(dc, TAPP, hot == TAPP, cell(l.apps.0, sc(24)), pal().bg, pal().hover, sc(8));
-        let turn = ease(hv(TF_KEY, IsWindowVisible(TRAYFLY.get()) != 0));
+        let turn = hv(TF_KEY, IsWindowVisible(TRAYFLY.get()) != 0);
         chevron(dc, cx, l.apps.0 + sc(12), icon_sc(5), if left { 90.0 } else { 270.0 } + 180.0 * turn, mix(pal().text, pal().accent, turn));
     }
     SelectObject(dc, f_txt);
@@ -269,7 +316,7 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let (id, ti) = (k + 1, &t[ix]);
             let y = l.apps.0 + tray::tray_slot(k, has_chevron) as i32 * sc(24);
             glow(dc, TAPP + id as i32, hot == TAPP + id as i32, cell(y, sc(24)), pal().bg, pal().hover, sc(8));
-            if !ti.icon.is_null() {
+            if !ti.icon.is_null() && (!tray_flashing(ix) || flash_phase()) {
                 let r = tray::main_icon_bounds(cr, y);
                 let size = r.right - r.left;
                 icon_contrast::draw(dc, r.left, r.top, ti.icon, size);
@@ -282,7 +329,7 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
         glow(dc, LANG, hot == LANG, cell(l.sys.0, sc(lang_slot())), pal().bg, pal().hover, sc(8));
     }
     let grp = cell(l.sys.0 + sc(lang_slot() + 2), l.sys.1 - l.sys.0 - sc(lang_slot() + 2));
-    let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
+    let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I | DEV_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
     if tg > 0.01 || pg > 0.0 {
         fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
     }
@@ -327,6 +374,18 @@ pub(super) fn key_of(v: impl std::hash::Hash) -> u64 {
     h.finish() | 1 // never 0, the "empty" key
 }
 
+/// Selects `next` into `dc` before deleting the previous cached bitmap; if `next` is null, keeps `old` intact.
+unsafe fn replace_dc_bitmap(dc: HDC, old: HBITMAP, next: HBITMAP) -> HBITMAP {
+    if next.is_null() {
+        return old;
+    }
+    let prev = SelectObject(dc, next);
+    if !old.is_null() && prev == old {
+        DeleteObject(old);
+    }
+    next
+}
+
 /// The bar's background for this size, side and style, redrawn only when one of them changes.
 pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
     let h = cr.bottom;
@@ -339,12 +398,11 @@ pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
     if dc.is_null() {
         dc = CreateCompatibleDC(wdc);
     }
-    if !bmp.is_null() {
-        DeleteObject(bmp);
+    let next = CreateCompatibleBitmap(wdc, cr.right, h);
+    if !next.is_null() {
+        bmp = replace_dc_bitmap(dc, bmp, next);
+        BG.set((dc, bmp, key));
     }
-    bmp = CreateCompatibleBitmap(wdc, cr.right, h);
-    SelectObject(dc, bmp); // the DC's first bitmap is the stock 1x1 one: nothing to give back
-    BG.set((dc, bmp, key));
     if style().glass() {
         // clear glass: DWM shows its blur where the bar is black, and draws the rim
         fill(dc, cr, 0, 0);
@@ -433,6 +491,30 @@ pub(crate) unsafe fn back_buffer(wdc: HDC, w: i32, h: i32, per_pixel: bool) -> (
     (bmp, bits as *mut u32)
 }
 
+/// Reuses the bar's offscreen back buffer across paints, reallocating only when size or alpha mode changes.
+unsafe fn frame_buffer(slot: &Cell<FrameBuf>, wdc: HDC, w: i32, h: i32, dib: bool) -> (HDC, *mut u32) {
+    let (w, h) = (w.max(1), h.max(1));
+    let mut f = slot.get();
+    if !f.dc.is_null() && !f.bmp.is_null() && f.w == w && f.h == h && f.dib == dib {
+        return (f.dc, f.bits);
+    }
+    if f.dc.is_null() {
+        f.dc = CreateCompatibleDC(wdc);
+        if f.dc.is_null() {
+            return (null_mut(), null_mut());
+        }
+        slot.set(f);
+    }
+    let (next_bmp, next_bits) = back_buffer(wdc, w, h, dib);
+    if next_bmp.is_null() {
+        return (null_mut(), null_mut());
+    }
+    f.bmp = replace_dc_bitmap(f.dc, f.bmp, next_bmp);
+    (f.bits, f.w, f.h, f.dib) = (next_bits, w, h, dib);
+    slot.set(f);
+    (f.dc, f.bits)
+}
+
 /// The background alone, taken before anything is drawn over it; empty without per-pixel alpha.
 pub(crate) unsafe fn background(bits: *mut u32, w: i32, h: i32) -> Vec<u32> {
     if bits.is_null() {
@@ -478,9 +560,10 @@ pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: 
     UpdateLayeredWindow(hwnd, null_mut(), null(), &size, dc, &from, 0, &blend, ULW_ALPHA) != 0
 }
 
-/// The background's alpha for the chosen bar opacity.
+/// The background's alpha for the chosen bar opacity. Never 0: a layered window's fully clear pixels let clicks
+/// through, and the bar's buttons must still take them at 0 %.
 pub(crate) fn bar_alpha() -> u8 {
-    (255 * i18n::style::bar_opacity() as u32 / 100) as u8
+    ((255 * i18n::style::bar_opacity() as u32 / 100) as u8).max(1)
 }
 
 pub(super) unsafe fn paint(hwnd: HWND) {
@@ -490,12 +573,21 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     let mut cr: RECT = zeroed();
     GetClientRect(hwnd, &mut cr);
     let h = cr.bottom;
+    if cr.right <= 0 || h <= 0 {
+        EndPaint(hwnd, &ps);
+        return;
+    }
     BUSY.set(false);
     let alpha = bar_alpha();
-    let dc = CreateCompatibleDC(wdc);
-    // glass: a DIB whose alpha the mask of solid shapes fills in before it is shown (mac.rs)
-    let (bmp, bits) = if style().glass() { mac::dib(wdc, cr.right, h) } else { back_buffer(wdc, cr.right, h, alpha < 255) };
-    let old = SelectObject(dc, bmp);
+    let dib = style().glass() || alpha < 255;
+    let (dc, bits) = FRAME.with(|slot| frame_buffer(slot, wdc, cr.right, h, dib));
+    if dc.is_null() {
+        EndPaint(hwnd, &ps);
+        return;
+    }
+    if style().glass() && !bits.is_null() {
+        std::slice::from_raw_parts_mut(bits, (cr.right * h) as usize).fill(0);
+    }
     let _frame = style().glass().then(|| liquid::frame(dc, bits, cr.right, h));
     let bg = if style().glass() {
         let _b = liquid::Span::new("  bar-base");
@@ -562,7 +654,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             let r = RECT { left: x, top, right: x + bw, bottom: bot };
             let labeled = show_labels() && i > 0 && !b.wins.is_empty() && bw > l.bw + sc(16);
             let act = b.wins.contains(&fg);
-            let att = !act && FLASH.with_borrow(|f| b.wins.iter().any(|w| f.contains(w))); // flashing: lit until it is activated
+            let att = !act && flash_phase() && flashing_in(&b.wins); // flashing: blinks until it is activated (#129)
             let (th, ta, tp) = (if lifted { 1.0 } else { hv(i as i32, hot == i as i32) }, hv(2000 + i as i32, act), press_t(i as i32));
             if th > 0.01 || ta > 0.01 || tp > 0.0 {
                 let base = if labeled { mix(pal().bg, pal().text, 0.05) } else { pal().bg };
@@ -575,13 +667,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             }
             if i == 0 {
                 // Windows logo in four tiles, lit from the top left; grows a little on hover, squeezes on click
-                let t = ((icon_sc(8) as f32) * (1.0 + 0.12 * th) * (1.0 - 0.2 * tp)) as i32;
-                let (g, cx) = (sc(1).max(1), (r.left + r.right) / 2);
-                let tint = [mix(pal().accent, pal().text, 0.35), mix(pal().accent, pal().text, 0.15), mix(pal().accent, pal().text, 0.15), pal().accent];
-                for (k, (dx, dy)) in [(-1, -1), (0, -1), (-1, 0), (0, 0)].into_iter().enumerate() {
-                    let (px, py) = (cx + if dx < 0 { -t - g } else { g }, mid + if dy < 0 { -t - g } else { g });
-                    fill(dc, RECT { left: px, top: py, right: px + t, bottom: py + t }, tint[k], sc(3));
-                }
+                start_logo(dc, r, th, tp);
                 continue;
             }
             let ic = match b.pin {
@@ -630,7 +716,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         glow(dc, TAPP, hot == TAPP, cell(l.apps.0, sc(24)), pal().bg, pal().hover, sc(8));
         SelectObject(dc, f_glyph);
         let open_tf = IsWindowVisible(TRAYFLY.get()) != 0;
-        let turn = ease(hv(TF_KEY, open_tf)); // the chevron turns over as the flyout opens, and back
+        let turn = hv(TF_KEY, open_tf); // the chevron turns over as the flyout opens, and back
         let cc = cell(l.apps.0, sc(24));
         chevron(dc, (cc.left + cc.right) / 2, mid, icon_sc(5), if at_top() { 180.0 } else { 0.0 } + 180.0 * turn, mix(pal().text, pal().accent, turn));
     }
@@ -641,7 +727,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             let (id, ti) = (k + 1, &t[ix]);
             let x = l.apps.0 + tray::tray_slot(k, has_chevron) as i32 * sc(24);
             glow(dc, TAPP + id as i32, hot == TAPP + id as i32, cell(x, sc(24)), pal().bg, pal().hover, sc(8));
-            if !ti.icon.is_null() {
+            if !ti.icon.is_null() && (!tray_flashing(ix) || flash_phase()) {
                 let r = tray::main_icon_bounds(cr, x);
                 let size = r.right - r.left;
                 icon_contrast::draw(dc, r.left, r.top, ti.icon, size);
@@ -650,6 +736,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     });
 
     widgets::paint(dc, l.wid.0, top, bot);
+    argus::place_tray(l.sys.0, l.sys.1, top, bot); // the tray stand-in Argus measures its strip's place from
     // system group: language on its own, then one pill for wifi + volume + battery (like Windows 11: they open one panel)
     paint_power(dc, &l, hot, f_glyph, |s, len| RECT { left: s, top, right: s + len, bottom: bot });
     let tb = RECT { left: l.sys.0, top, right: l.sys.1, bottom: bot };
@@ -657,7 +744,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         glow(dc, LANG, hot == LANG, cell(tb.left, sc(lang_slot())), pal().bg, pal().hover, sc(8));
     }
     let grp = RECT { left: tb.left + sc(lang_slot() + 2), top, right: tb.right, bottom: bot };
-    let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
+    let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I | DEV_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
     if tg > 0.01 || pg > 0.0 {
         fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
     }
@@ -685,6 +772,15 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         SelectObject(dc, f_txt);
         text(dc, &format!("{pct}%"), cell(x + bw + sc(8), sc(SYS_BAT_PCT)), pal().text, DT_LEFT);
     }
+    // the connected devices' batteries (mouse, headset, controller) after the PC's own
+    let mut xd = xv + sc(SYS_VOL) + if pct >= 0 { sc(SYS_BAT) } else { 0 };
+    for d in crate::devbat::list() {
+        SelectObject(dc, f_glyph);
+        text(dc, d.glyph, cell(xd, sc(22)), pal().text, DT_CENTER);
+        SelectObject(dc, f_txt);
+        text(dc, &format!("{}%", d.pct), cell(xd + sc(24), sc(SYS_DEV - 24)), if d.pct <= 15 { BAD } else { pal().text }, DT_LEFT);
+        xd += sc(SYS_DEV);
+    }
 
     // time (semibold) over the date (dimmed); the cell is as wide as the wider line, so both get the same air
     let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
@@ -702,9 +798,6 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         present(hwnd, wdc, dc, bits, &bg, cr, alpha);
     }
     SelectObject(dc, of);
-    SelectObject(dc, old);
-    DeleteObject(bmp);
-    DeleteDC(dc);
     if BUSY.get() {
         SetTimer(hwnd, 4, 16, None); // next animation frame
     } else {
@@ -718,4 +811,90 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         KillTimer(hwnd, 9);
     }
     EndPaint(hwnd, &ps);
+}
+
+/// Use the same scaled size on each bar without changing hit targets.
+pub(super) fn navigation_px(r: RECT) -> Option<i32> {
+    app_icon::navigation_px(opt(Opt::NavigationIconPx), display_scale(), (r.right - r.left).min(r.bottom - r.top))
+}
+
+pub(super) unsafe fn start_logo(dc: HDC, r: RECT, hover: f32, press: f32) {
+    let (cx, mid) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    let g = sc(1).max(1);
+    let size = navigation_px(r);
+    let tile = app_icon::start_tile(size, g, icon_sc(8));
+    let mut t = (tile as f32 * (1.0 + 0.12 * hover) * (1.0 - 0.2 * press)) as i32;
+    if size.is_some() {
+        t = t.clamp(1, ((r.right - r.left).min(r.bottom - r.top) / 2 - g).max(1));
+    }
+    let tint = [mix(pal().accent, pal().text, 0.35), mix(pal().accent, pal().text, 0.15), mix(pal().accent, pal().text, 0.15), pal().accent];
+    for (k, (dx, dy)) in [(-1, -1), (0, -1), (-1, 0), (0, 0)].into_iter().enumerate() {
+        let (px, py) = (cx + if dx < 0 { -t - g } else { g }, mid + if dy < 0 { -t - g } else { g });
+        unsafe { fill(dc, RECT { left: px, top: py, right: px + t, bottom: py + t }, tint[k], sc(3)) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FrameBuf, frame_buffer, replace_dc_bitmap};
+    use std::cell::Cell;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetCurrentObject, GetDC, OBJ_BITMAP, ReleaseDC, SelectObject};
+
+    #[test]
+    fn replacing_cached_bg_bitmap_swaps_safely_and_keeps_old_on_null() {
+        unsafe {
+            let scr = GetDC(null_mut());
+            let dc = CreateCompatibleDC(scr);
+            let first = CreateCompatibleBitmap(scr, 16, 16);
+            let second = CreateCompatibleBitmap(scr, 32, 16);
+            ReleaseDC(null_mut(), scr);
+            assert!(!dc.is_null() && !first.is_null() && !second.is_null());
+
+            let stock = SelectObject(dc, first);
+            assert_eq!(replace_dc_bitmap(dc, first, null_mut()), first);
+            assert_eq!(GetCurrentObject(dc, OBJ_BITMAP as u32), first);
+
+            let active = replace_dc_bitmap(dc, first, second);
+            assert_eq!(active, second);
+            assert_eq!(GetCurrentObject(dc, OBJ_BITMAP as u32), second);
+
+            SelectObject(dc, stock);
+            DeleteObject(second);
+            DeleteDC(dc);
+        }
+    }
+
+    #[test]
+    fn frame_buffer_reuses_same_size_and_reallocates_on_change() {
+        unsafe {
+            let scr = GetDC(null_mut());
+            let slot = Cell::new(FrameBuf::EMPTY);
+
+            let (dc1, bits1) = frame_buffer(&slot, scr, 64, 24, false);
+            assert!(!dc1.is_null() && bits1.is_null());
+            let bmp1 = slot.get().bmp;
+
+            let (dc2, bits2) = frame_buffer(&slot, scr, 64, 24, false);
+            assert_eq!(dc2, dc1);
+            assert!(bits2.is_null());
+            assert_eq!(slot.get().bmp, bmp1);
+
+            let (dc3, bits3) = frame_buffer(&slot, scr, 64, 24, true);
+            assert_eq!(dc3, dc1);
+            assert!(!bits3.is_null());
+            let bmp3 = slot.get().bmp;
+            assert_ne!(bmp3, bmp1);
+
+            let (dc4, bits4) = frame_buffer(&slot, scr, 96, 24, true);
+            assert_eq!(dc4, dc1);
+            assert!(!bits4.is_null());
+            assert_ne!(slot.get().bmp, bmp3);
+
+            let final_buf = slot.get();
+            DeleteDC(final_buf.dc);
+            DeleteObject(final_buf.bmp);
+            ReleaseDC(null_mut(), scr);
+        }
+    }
 }

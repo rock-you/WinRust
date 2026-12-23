@@ -3,7 +3,17 @@
 
 use super::*;
 
-pub(super) fn icon_worker() -> &'static (Mutex<IconQueue>, Condvar) {
+const ICON_CACHE_CAP: usize = 1024; // every Start entry is pre-warmed now: the cache must hold the whole list
+
+struct IconQueue {
+    fifo: VecDeque<(Vec<u16>, i32)>,
+    queued: HashSet<Vec<u16>>,
+}
+
+static ICON_WORK: OnceLock<(Mutex<IconQueue>, Condvar)> = OnceLock::new();
+static ICON_DONE: Mutex<Vec<(Vec<u16>, isize)>> = Mutex::new(Vec::new());
+
+fn icon_worker() -> &'static (Mutex<IconQueue>, Condvar) {
     ICON_WORK.get_or_init(|| {
         let pair = (Mutex::new(IconQueue { fifo: VecDeque::new(), queued: HashSet::new() }), Condvar::new());
         std::thread::spawn(|| unsafe {

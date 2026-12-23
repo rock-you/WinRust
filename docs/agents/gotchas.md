@@ -58,7 +58,16 @@ through `t!`/`tf!` with all languages. Without `ja:`/`pt:`/`zh:` and the other t
 
 ## Flaky test
 
-`cookies_redirects_and_methods_over_http` in chrome-rs fails now and then. Run it again before blaming your change.
+`cookies_redirects_and_methods_over_http` in chrome-rs fails now and then. Run it again before blaming your change. Two more
+wobble when a whole workspace runs in parallel: `the_paint_stack_returns_to_its_gdi_baseline` in topbar (GDI object counts
+of neighbouring tests) and the UIA end-to-end test of `winrust-common`. Rerun the crate alone before blaming your change.
+
+## Starting programs after FreeConsole
+
+A console exe started with a console of its own (a logon task, or `launch::program`) that calls `FreeConsole()` keeps the closed
+console handles as its std handles. `Command` hands them to every child, and each start fails with "The handle is invalid"
+(os error 6). Clear them once (`detach_console` in `ReShell/src/main.rs`), or give each `Command` null stdio (`quiet` in rs-shell).
+Do not drop the error with `let _ =`: log it, or the failure is silent.
 
 ## Documentation exists in many languages
 

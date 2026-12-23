@@ -13,7 +13,7 @@ use windows::{
 };
 use windows_sys::Win32::{
     Graphics::Gdi::*,
-    System::LibraryLoader::GetModuleHandleW,
+    System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
     UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP},
 };
 use winrust_common::{
@@ -386,7 +386,37 @@ fn geom() -> Geom {
     GEOM.with_borrow(|g| *g)
 }
 
+type MFPCreateMediaPlayerFn = unsafe extern "system" fn(
+    windows::core::PCWSTR,
+    windows::core::BOOL,
+    MFP_CREATION_OPTIONS,
+    *mut std::ffi::c_void,
+    windows::Win32::Foundation::HWND,
+    *mut *mut std::ffi::c_void,
+) -> windows::core::HRESULT;
+
+/// Media Foundation's player is missing on WinPE and Server Core without the feature. The exe does not import mfplay.dll
+/// at all: MFPCreateMediaPlayer is resolved on first use, so every other tool in wintools starts without it.
+fn mfplay_create() -> Option<MFPCreateMediaPlayerFn> {
+    static FN: std::sync::OnceLock<Option<MFPCreateMediaPlayerFn>> = std::sync::OnceLock::new();
+    *FN.get_or_init(|| unsafe {
+        let h = LoadLibraryExW(w("mfplay.dll").as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if h.is_null() {
+            return None;
+        }
+        let p = GetProcAddress(h, c"MFPCreateMediaPlayer".as_ptr() as *const u8)?;
+        Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, MFPCreateMediaPlayerFn>(p))
+    })
+}
+
+fn no_mfplay() -> &'static str {
+    t!("Медиаплеер недоступен: в этой системе нет Media Foundation (mfplay.dll)", "The player is unavailable: this system has no Media Foundation (mfplay.dll)", ja: "プレーヤーを使用できません: このシステムには Media Foundation (mfplay.dll) がありません", zh: "播放器不可用：此系统没有 Media Foundation (mfplay.dll)", tw: "播放器無法使用：此系統沒有 Media Foundation (mfplay.dll)", ko: "플레이어를 사용할 수 없습니다. 이 시스템에 Media Foundation(mfplay.dll)이 없습니다")
+}
+
 fn open(h: HWND, p: PathBuf) {
+    let Some(create) = mfplay_create() else {
+        return info(h, no_mfplay());
+    };
     let Ok(p) = std::path::absolute(&p) else { return };
     if let Some(old) = PLAYER.take() {
         unsafe {
@@ -394,9 +424,10 @@ fn open(h: HWND, p: PathBuf) {
         }
     }
     let url = w(&p.display().to_string());
-    let mut new = None;
-    let r = unsafe { MFPCreateMediaPlayer(PCWSTR(url.as_ptr()), true, MFP_OPTION_NONE, None, Some(windows::Win32::Foundation::HWND(SCREEN_HWND.get() as *mut std::ffi::c_void)), Some(&mut new)) };
-    if let Err(e) = r {
+    let mut raw: *mut std::ffi::c_void = std::ptr::null_mut();
+    let r = unsafe { create(PCWSTR(url.as_ptr()), true.into(), MFP_OPTION_NONE, std::ptr::null_mut(), windows::Win32::Foundation::HWND(SCREEN_HWND.get() as *mut std::ffi::c_void), &mut raw) };
+    let new: Option<IMFPMediaPlayer> = (!raw.is_null()).then(|| unsafe { windows::core::Interface::from_raw(raw) });
+    if let Err(e) = r.ok() {
         SCREEN.with_borrow_mut(|s| *s = ScreenKind::Empty);
         if SCREEN_HWND.get() != 0 {
             unsafe { InvalidateRect(SCREEN_HWND.get() as HWND, std::ptr::null(), 0) };
@@ -431,7 +462,7 @@ fn open(h: HWND, p: PathBuf) {
         unsafe { InvalidateRect(SCREEN_HWND.get() as HWND, std::ptr::null(), 0) };
     }
     load_subs(h, &p.with_extension("srt"));
-    set_text(h, &format!("{} — {}", p.file_name().unwrap_or_default().to_string_lossy(), t!("Плеер", "Player")));
+    set_text(h, &format!("{} — {}", p.file_name().unwrap_or_default().to_string_lossy(), t!("Плеер", "Player", tw: "媒體播放器")));
     WAIT.set(1);
 }
 
@@ -467,7 +498,7 @@ fn open_all(h: HWND, mut files: Vec<PathBuf>) {
         files = read_text(&files[0]).map(|t| m3u(&t, &dir)).unwrap_or_default();
         files.retain(|f| is_media(f));
         if files.is_empty() {
-            return info(h, t!("В списке нет файлов", "The list has no files"));
+            return info(h, t!("В списке нет файлов", "The list has no files", tw: "播放清單中沒有檔案"));
         }
     } else if files.len() < 2 {
         set_list(vec![]);
@@ -685,7 +716,7 @@ fn tick(h: HWND) {
             WAIT.set(WAIT.get() + 1);
             if WAIT.get() > 20 {
                 WAIT.set(0);
-                info(h, &tf!("Не получается воспроизвести этот файл (нет кодека?)", "This file cannot be played (missing codec?)"));
+                info(h, &tf!("Не получается воспроизвести этот файл (нет кодека?)", "This file cannot be played (missing codec?)", tw: "無法播放此檔案 (是否缺少轉碼器？)"));
             }
         }
     } else if len > 0 && pos >= len - TICKS / 4 && state(&p) == MFP_MEDIAPLAYER_STATE_STOPPED {
@@ -764,10 +795,10 @@ fn hit(g: &Geom, x: i32, y: i32) -> Part {
 /// The drop-downs of the top bar; drawn by theme.rs like the old native menu items.
 fn make_menus() {
     let defs: Vec<(String, Vec<(usize, String)>)> = vec![
-        (t!("Файл", "File").to_string(), vec![(3, t!("Открыть…\tCtrl+O", "Open…\tCtrl+O").to_string()), (20, t!("Сохранить список…", "Save playlist…").to_string())]),
-        (t!("Вид", "View").to_string(), vec![(21, t!("Во весь экран\tF11", "Full screen\tF11").to_string()), (22, t!("Список воспроизведения\tL", "Playlist\tL").to_string())]),
-        (t!("Скорость", "Speed").to_string(), vec![(30, "0.5×".to_string()), (31, "0.75×".to_string()), (32, "1×".to_string()), (33, "1.25×".to_string()), (34, "1.5×".to_string()), (35, "2×".to_string())]),
-        (t!("Субтитры", "Subtitles").to_string(), vec![(23, t!("Загрузить .srt…", "Load .srt…").to_string()), (24, t!("Выключить", "Off").to_string())]),
+        (t!("Файл", "File", tw: "檔案").to_string(), vec![(3, t!("Открыть…\tCtrl+O", "Open…\tCtrl+O", tw: "開啟…\tCtrl+O").to_string()), (20, t!("Сохранить список…", "Save playlist…", tw: "儲存播放清單…").to_string())]),
+        (t!("Вид", "View", tw: "檢視").to_string(), vec![(21, t!("Во весь экран\tF11", "Full screen\tF11", tw: "全螢幕\tF11").to_string()), (22, t!("Список воспроизведения\tL", "Playlist\tL", tw: "播放清單\tL").to_string())]),
+        (t!("Скорость", "Speed", tw: "速度").to_string(), vec![(30, "0.5×".to_string()), (31, "0.75×".to_string()), (32, "1×".to_string()), (33, "1.25×".to_string()), (34, "1.5×".to_string()), (35, "2×".to_string())]),
+        (t!("Субтитры", "Subtitles", tw: "字幕").to_string(), vec![(23, t!("Загрузить .srt…", "Load .srt…", tw: "載入 .srt…").to_string()), (24, t!("Выключить", "Off", tw: "關閉").to_string())]),
     ];
     unsafe {
         for (title, sub) in defs {
@@ -1338,7 +1369,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 if let Some(p) = open_file(h, "*.srt|*.srt|") {
                     load_subs(h, &p);
                     if SUBS.with_borrow(Vec::is_empty) {
-                        info(h, t!("В файле нет субтитров", "No subtitles in that file"));
+                        info(h, t!("В файле нет субтитров", "No subtitles in that file", tw: "該檔案中沒有字幕"));
                     }
                 }
             }
@@ -1381,11 +1412,15 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
 }
 
 pub fn run(path: Option<PathBuf>) {
+    if mfplay_create().is_none() {
+        msg_box(std::ptr::null_mut(), no_mfplay(), windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR);
+        return;
+    }
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     g::start();
-    let h = window("wintools-player", t!("Плеер", "Player"), 900, 580, proc, MAIN, 0);
+    let h = window("wintools-player", t!("Плеер", "Player", tw: "媒體播放器"), 900, 580, proc, MAIN, 0);
     if let Some(p) = path {
         open_all(h, vec![p]);
     }

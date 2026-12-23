@@ -3,28 +3,22 @@
 use std::{fs, path::PathBuf, ptr::null_mut};
 use winapi::shared::minwindef::HKEY;
 use winapi::um::{
-    sysinfoapi::GetSystemTimeAsFileTime,
-    winnt::{KEY_READ, KEY_SET_VALUE, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_SZ},
+    winnt::{KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_EXPAND_SZ, REG_SZ},
     winreg::*,
 };
-
-const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN32: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
-const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
+use winrust_common::{reg, startup::{self, Scope}};
 
 struct Source {
     label: &'static str,
-    hklm: bool,
-    run: Option<&'static str>, // None — папка автозагрузки
-    approved: &'static str,
+    scope: Scope,
 }
 
 static SOURCES: std::sync::LazyLock<[Source; 5]> = std::sync::LazyLock::new(|| [
-    Source { label: t!("Реестр, текущий пользователь", "Registry, current user", ja: "レジストリ (現在のユーザー)", pt: "Registro, usuário atual", zh: "注册表，当前用户", es: "Registro, usuario actual", de: "Registrierung, aktueller Benutzer", fr: "Registre, utilisateur actuel", tr: "Kayıt defteri, mevcut kullanıcı", tw: "登錄檔，目前使用者"), hklm: false, run: Some(RUN), approved: "Run" },
-    Source { label: t!("Реестр, все пользователи", "Registry, all users", ja: "レジストリ (全ユーザー)", pt: "Registro, todos os usuários", zh: "注册表，所有用户", es: "Registro, todos los usuarios", de: "Registrierung, alle Benutzer", fr: "Registre, tous les utilisateurs", tr: "Kayıt defteri, tüm kullanıcılar", tw: "登錄檔，所有使用者"), hklm: true, run: Some(RUN), approved: "Run" },
-    Source { label: t!("Реестр, все пользователи (32-бит)", "Registry, all users (32-bit)", ja: "レジストリ (全ユーザー、32 ビット)", pt: "Registro, todos os usuários (32 bits)", zh: "注册表，所有用户（32 位）", es: "Registro, todos los usuarios (32 bits)", de: "Registrierung, alle Benutzer (32 Bit)", fr: "Registre, tous les utilisateurs (32 bits)", tr: "Kayıt defteri, tüm kullanıcılar (32 bit)", tw: "登錄檔，所有使用者（32 位元）"), hklm: true, run: Some(RUN32), approved: "Run32" },
-    Source { label: t!("Папка автозагрузки (пользователь)", "Startup folder (user)", ja: "スタートアップ フォルダー (ユーザー)", pt: "Pasta Inicializar (usuário)", zh: "启动文件夹（当前用户）", es: "Carpeta Inicio (usuario)", de: "Autostart-Ordner (Benutzer)", fr: "Dossier de démarrage (utilisateur)", tr: "Başlangıç klasörü (kullanıcı)", tw: "啟動資料夾（目前使用者）"), hklm: false, run: None, approved: "StartupFolder" },
-    Source { label: t!("Папка автозагрузки (все)", "Startup folder (all users)", ja: "スタートアップ フォルダー (全ユーザー)", pt: "Pasta Inicializar (todos os usuários)", zh: "启动文件夹（所有用户）", es: "Carpeta Inicio (todos los usuarios)", de: "Autostart-Ordner (alle)", fr: "Dossier de démarrage (tous les utilisateurs)", tr: "Başlangıç klasörü (tüm kullanıcılar)", tw: "啟動資料夾（所有使用者）"), hklm: true, run: None, approved: "StartupFolder" },
+    Source { label: t!("Реестр, текущий пользователь", "Registry, current user", ja: "レジストリ (現在のユーザー)", pt: "Registro, usuário atual", zh: "注册表，当前用户", es: "Registro, usuario actual", de: "Registrierung, aktueller Benutzer", fr: "Registre, utilisateur actuel", tr: "Kayıt defteri, mevcut kullanıcı", tw: "登錄檔，目前使用者"), scope: Scope::HkcuRun },
+    Source { label: t!("Реестр, все пользователи", "Registry, all users", ja: "レジストリ (全ユーザー)", pt: "Registro, todos os usuários", zh: "注册表，所有用户", es: "Registro, todos los usuarios", de: "Registrierung, alle Benutzer", fr: "Registre, tous les utilisateurs", tr: "Kayıt defteri, tüm kullanıcılar", tw: "登錄檔，所有使用者"), scope: Scope::HklmRun },
+    Source { label: t!("Реестр, все пользователи (32-бит)", "Registry, all users (32-bit)", ja: "レジストリ (全ユーザー、32 ビット)", pt: "Registro, todos os usuários (32 bits)", zh: "注册表，所有用户（32 位）", es: "Registro, todos los usuarios (32 bits)", de: "Registrierung, alle Benutzer (32 Bit)", fr: "Registre, tous les utilisateurs (32 bits)", tr: "Kayıt defteri, tüm kullanıcılar (32 bit)", tw: "登錄檔，所有使用者（32 位元）"), scope: Scope::HklmRun32 },
+    Source { label: t!("Папка автозагрузки (пользователь)", "Startup folder (user)", ja: "スタートアップ フォルダー (ユーザー)", pt: "Pasta Inicializar (usuário)", zh: "启动文件夹（当前用户）", es: "Carpeta Inicio (usuario)", de: "Autostart-Ordner (Benutzer)", fr: "Dossier de démarrage (utilisateur)", tr: "Başlangıç klasörü (kullanıcı)", tw: "啟動資料夾（目前使用者）"), scope: Scope::HkcuStartupFolder },
+    Source { label: t!("Папка автозагрузки (все)", "Startup folder (all users)", ja: "スタートアップ フォルダー (全ユーザー)", pt: "Pasta Inicializar (todos os usuários)", zh: "启动文件夹（所有用户）", es: "Carpeta Inicio (todos los usuarios)", de: "Autostart-Ordner (alle)", fr: "Dossier de démarrage (tous les utilisateurs)", tr: "Başlangıç klasörü (tüm kullanıcılar)", tw: "啟動資料夾（所有使用者）"), scope: Scope::HklmStartupFolder },
 ]);
 
 pub struct Item {
@@ -49,7 +43,7 @@ impl Item {
     }
     /// Для HKLM, задач и служб нужны права администратора.
     pub fn needs_admin(&self) -> bool {
-        self.source >= TASK || SOURCES[self.source].hklm
+        self.source >= TASK || SOURCES[self.source].scope.is_hklm()
     }
     /// Имя исполняемого файла в нижнем регистре (для сопоставления с журналом загрузки).
     pub fn exe_name(&self) -> Option<String> {
@@ -65,10 +59,6 @@ fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-fn root(hklm: bool) -> HKEY {
-    if hklm { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER }
-}
-
 fn open(r: HKEY, path: &str, access: u32) -> Option<HKEY> {
     let mut k: HKEY = null_mut();
     (unsafe { RegOpenKeyExW(r, w(path).as_ptr(), 0, access, &mut k) } == 0).then_some(k)
@@ -79,83 +69,27 @@ fn from_utf16_bytes(b: &[u8]) -> String {
     String::from_utf16_lossy(&u).trim_end_matches('\0').to_string()
 }
 
-/// Строковые значения ключа: (имя, данные).
-fn string_values(r: HKEY, path: &str) -> Vec<(String, String)> {
-    let mut out = vec![];
-    let Some(k) = open(r, path, KEY_READ) else { return out };
-    for i in 0.. {
-        let mut name = vec![0u16; 16384];
-        let mut nlen = name.len() as u32;
-        let mut data = vec![0u8; 32768];
-        let mut dlen = data.len() as u32;
-        let mut ty = 0u32;
-        let rc = unsafe { RegEnumValueW(k, i, name.as_mut_ptr(), &mut nlen, null_mut(), &mut ty, data.as_mut_ptr(), &mut dlen) };
-        if rc != 0 {
-            break; // ERROR_NO_MORE_ITEMS или ошибка — дальше читать нечего
-        }
-        if ty == REG_SZ || ty == REG_EXPAND_SZ {
-            out.push((String::from_utf16_lossy(&name[..nlen as usize]), from_utf16_bytes(&data[..dlen as usize])));
-        }
-    }
-    unsafe { RegCloseKey(k) };
-    out
-}
-
-/// Включён ли элемент: в StartupApproved выключенному соответствует нечётный первый байт (0x03).
-fn approved_enabled(hklm: bool, kind: &str, name: &str) -> bool {
-    let Some(k) = open(root(hklm), &format!(r"{APPROVED}\{kind}"), KEY_READ) else { return true };
-    let mut buf = [0u8; 12];
-    let mut len = buf.len() as u32;
-    let rc = unsafe { RegQueryValueExW(k, w(name).as_ptr(), null_mut(), null_mut(), buf.as_mut_ptr(), &mut len) };
-    unsafe { RegCloseKey(k) };
-    let flag = (rc == 0 && len != 0).then_some(buf[0]);
-    approval_flag_enabled(flag)
-}
-
-fn approval_flag_enabled(flag: Option<u8>) -> bool {
-    flag.is_none_or(|byte| byte & 1 == 0)
-}
-
-fn startup_dir(hklm: bool) -> Option<PathBuf> {
-    let var = if hklm { "ProgramData" } else { "APPDATA" };
-    std::env::var_os(var).map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs\Startup"))
-}
-
 pub fn list() -> Vec<Item> {
     let mut out = tasks();
     out.extend(services());
     for (i, s) in SOURCES.iter().enumerate() {
-        match s.run {
-            Some(path) => {
-                for (name, command) in string_values(root(s.hklm), path) {
-                    let enabled = approved_enabled(s.hklm, s.approved, &name);
-                    out.push(Item { name, command, source: i, enabled });
-                }
+        if let Some(path) = s.scope.run_path() {
+            for (name, command) in startup::parse_run_values(&reg::values(&path)) {
+                let enabled = startup::is_approved(s.scope, &name);
+                out.push(Item { name, command, source: i, enabled });
             }
-            None => {
-                let Some(d) = startup_dir(s.hklm) else { continue };
-                for e in fs::read_dir(d).into_iter().flatten().flatten() {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    if name.eq_ignore_ascii_case("desktop.ini") {
-                        continue;
-                    }
-                    let enabled = approved_enabled(s.hklm, s.approved, &name);
-                    out.push(Item { name, command: e.path().display().to_string(), source: i, enabled });
+        } else if let Some(d) = s.scope.folder_path() {
+            for e in fs::read_dir(d).into_iter().flatten().flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.eq_ignore_ascii_case("desktop.ini") {
+                    continue;
                 }
+                let enabled = startup::is_approved(s.scope, &name);
+                out.push(Item { name, command: e.path().display().to_string(), source: i, enabled });
             }
         }
     }
     out
-}
-
-/// Значение StartupApproved: 12 байт — флаг (02 включено / 03 выключено) + FILETIME выключения.
-fn approved_value(enabled: bool, filetime: u64) -> [u8; 12] {
-    let mut v = [0u8; 12];
-    v[0] = if enabled { 2 } else { 3 };
-    if !enabled {
-        v[4..].copy_from_slice(&filetime.to_le_bytes());
-    }
-    v
 }
 
 /// Err(код Win32) — например 5 (нет прав) для HKLM без администратора.
@@ -163,15 +97,24 @@ pub fn set_enabled(it: &Item, on: bool) -> Result<(), u32> {
     match it.source {
         TASK => return cmd_ok("schtasks.exe", &["/change", "/tn", &it.name, if on { "/enable" } else { "/disable" }]),
         SERVICE => {
-            cmd_ok("sc.exe", &["config", &it.name, "start=", if on { "auto" } else { "demand" }])?;
+            // отложенный автозапуск помним в значении SVC_OFF (2), иначе включение сделало бы его обычным
+            let value = |path: &str, name: &str| -> Option<u32> {
+                let k = open(HKEY_LOCAL_MACHINE, path, KEY_READ)?;
+                let v = dword(k, name);
+                unsafe { RegCloseKey(k) };
+                v
+            };
+            let delayed = if on { value(SVC_OFF, &it.name) == Some(2) } else { value(&format!(r"{SERVICES_KEY}\{}", it.name), "DelayedAutostart") == Some(1) };
+            let start = if !on { "demand" } else if delayed { "delayed-auto" } else { "auto" };
+            cmd_ok("sc.exe", &["config", &it.name, "start=", start])?;
             // отключённая здесь служба остаётся в списке: иначе её не включить обратно
             if let Some(k) = create(HKEY_LOCAL_MACHINE, SVC_OFF) {
                 unsafe {
                     if on {
                         RegDeleteValueW(k, w(&it.name).as_ptr());
                     } else {
-                        let one = 1u32;
-                        RegSetValueExW(k, w(&it.name).as_ptr(), 0, REG_DWORD, &one as *const u32 as *const u8, 4);
+                        let kind = if delayed { 2u32 } else { 1 };
+                        RegSetValueExW(k, w(&it.name).as_ptr(), 0, REG_DWORD, &kind as *const u32 as *const u8, 4);
                     }
                     RegCloseKey(k);
                 }
@@ -180,21 +123,7 @@ pub fn set_enabled(it: &Item, on: bool) -> Result<(), u32> {
         }
         _ => {}
     }
-    let s = &SOURCES[it.source];
-    let mut ft = unsafe { std::mem::zeroed() };
-    unsafe { GetSystemTimeAsFileTime(&mut ft) };
-    let value = approved_value(on, (ft.dwHighDateTime as u64) << 32 | ft.dwLowDateTime as u64);
-    let mut k: HKEY = null_mut();
-    let path = w(&format!(r"{APPROVED}\{}", s.approved));
-    let rc = unsafe {
-        RegCreateKeyExW(root(s.hklm), path.as_ptr(), 0, null_mut(), 0, KEY_SET_VALUE, null_mut(), &mut k, null_mut())
-    };
-    if rc != 0 {
-        return Err(rc as u32);
-    }
-    let rc = unsafe { RegSetValueExW(k, w(&it.name).as_ptr(), 0, REG_BINARY, value.as_ptr(), value.len() as u32) };
-    unsafe { RegCloseKey(k) };
-    if rc == 0 { Ok(()) } else { Err(rc as u32) }
+    startup::set_approved(SOURCES[it.source].scope, &it.name, on)
 }
 
 // ---------- задачи планировщика ----------
@@ -442,12 +371,12 @@ pub fn boot_impact(it: &Item, log: &BootLog) -> Option<u32> {
 const SELF_NAME: &str = "RTaskMgr";
 
 pub fn self_autostart() -> bool {
-    string_values(HKEY_CURRENT_USER, RUN).iter().any(|(n, _)| n == SELF_NAME)
+    reg::get_text(&format!(r"HKCU\{}", startup::RUN_KEY), SELF_NAME).is_some()
 }
 
 /// Добавляет/убирает саму программу в автозагрузке текущего пользователя (запуск сразу в трей).
 pub fn set_self_autostart(on: bool, exe: &str) -> bool {
-    let Some(k) = open(HKEY_CURRENT_USER, RUN, KEY_SET_VALUE) else { return false };
+    let Some(k) = open(HKEY_CURRENT_USER, startup::RUN_KEY, KEY_SET_VALUE) else { return false };
     let rc = if on {
         let v: Vec<u16> = format!("\"{exe}\" --tray").encode_utf16().chain(Some(0)).collect();
         unsafe { RegSetValueExW(k, w(SELF_NAME).as_ptr(), 0, REG_SZ, v.as_ptr() as *const u8, (v.len() * 2) as u32) }
@@ -468,20 +397,6 @@ mod tests {
         assert_eq!(xml.matches("<Event ").count(), 40);
         assert!(xml.trim_end().ends_with("</Event>") && !xml.contains('\0'));
         assert_eq!(events_xml("No-Such-Channel/winrust", "*", 5), "");
-    }
-
-    #[test]
-    fn approved_flags_round_trip() {
-        let filetime = 0x0102_0304_0506_0708u64;
-        let disabled = approved_value(false, filetime);
-        assert_eq!(disabled[..4], [3, 0, 0, 0]);
-        assert_eq!(disabled[4..], filetime.to_le_bytes());
-        assert!(!approval_flag_enabled(disabled.first().copied()));
-
-        let enabled = approved_value(true, filetime);
-        assert_eq!(enabled, [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        assert!(approval_flag_enabled(enabled.first().copied()));
-        assert!(approval_flag_enabled(None)); // нет записи StartupApproved
     }
 
     #[test]

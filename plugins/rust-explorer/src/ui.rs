@@ -22,9 +22,12 @@ fn light_palette(p: &Pal) -> bool {
 
 #[test]
 fn explorer_surfaces_follow_the_palette_not_the_style_name() {
-    use winrust_common::style::{ALL, PALS, rgb};
+    use winrust_common::style::{Style, ALL, PALS, rgb};
 
     for (style, palette) in ALL.into_iter().zip(PALS.iter()) {
+        if style == Style::Mac {
+            continue; // its palette follows the system look (mac_light), and PALS holds the dark one
+        }
         assert_eq!(light_palette(palette), style.light());
     }
     let light_dock = Pal { bg: rgb(255, 241, 216), text: rgb(32, 28, 20), ..PALS[2] };

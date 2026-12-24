@@ -520,9 +520,11 @@ fn lang_slot() -> i32 {
 }
 
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
-/// volume icon and the clock (and a click on empty space opened the battery panel).
+/// volume icon and the clock (and a click on empty space opened the battery panel). The percentage's cell is the
+/// designed one plus what its font needs beyond it (bat_pct_px).
 fn sys_w() -> i32 {
-    sc(lang_slot() + SYS_WIFI + SYS_VOL + SYS_END + if BAT.get().0 >= 0 { SYS_BAT } else { 0 })
+    let bat = BAT.get().0 >= 0;
+    sc(lang_slot() + SYS_WIFI + SYS_VOL + SYS_END + if bat { SYS_BAT } else { 0 }) + if bat { bat_pct_px() - sc(SYS_BAT_PCT) } else { 0 }
 }
 /// Width and height of `s` in the font `f` of `dc`.
 unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
@@ -547,6 +549,24 @@ fn clock_w() -> i32 {
 /// The cell of the clock: the wider of its two lines plus the same air on both sides.
 fn clock_cell_w(tw: i32, dw: i32) -> i32 {
     (tw.max(dw) + 2 * sc(CLOCK_PAD)).max(sc(CLOCK_MIN))
+}
+
+/// The battery percentage's cell: "100%" in the bar's own text font plus air on both sides. The font follows the
+/// Windows message font, and Microsoft YaHei UI's digits are wider than Segoe's: in the fixed slot "100%" came out
+/// as "10…" at text size 125 %.
+fn bat_pct_px() -> i32 {
+    unsafe {
+        let [f_txt, ..] = bar_fonts();
+        let dc = CreateCompatibleDC(null_mut());
+        let w = bat_cell_w(text_size(dc, f_txt, "100%").0);
+        DeleteDC(dc);
+        w
+    }
+}
+/// The cell of the percentage: the text plus the air, never less than the designed slot (GDI measures a variable
+/// font, Segoe UI Variable, far too narrow, and that slot fits it).
+fn bat_cell_w(tw: i32) -> i32 {
+    (tw + 2 * sc(4)).max(sc(SYS_BAT_PCT))
 }
 /// Screen y of the bar's top edge when it is in place (bottom of the primary monitor, or its top in the tiling style).
 unsafe fn bar_top() -> i32 {
@@ -3758,7 +3778,7 @@ unsafe fn paint(hwnd: HWND) {
         battery_level(dc, RECT { left: x, top: by, right: x + bw, bottom: by + bh }, pct, ac, col);
         fill(dc, RECT { left: x + bw + sc(1), top: by + sc(3), right: x + bw + sc(3), bottom: by + bh - sc(3) }, col, sc(1)); // terminal nub
         SelectObject(dc, f_txt);
-        text(dc, &format!("{pct}%"), cell(x + bw + sc(8), sc(SYS_BAT_PCT)), pal().text, DT_LEFT);
+        text(dc, &format!("{pct}%"), cell(x + bw + sc(8), bat_pct_px()), pal().text, DT_LEFT);
     }
 
     // time (semibold) over the date (dimmed); the cell is as wide as the wider line, so both get the same air
@@ -4835,7 +4855,7 @@ unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
         LANG => l.sys.0 + sc(lang_slot()) / 2,
         WIFI_I => l.sys.0 + sc(lang_slot()) + sc(SYS_WIFI) / 2,
         VOL_I => l.sys.0 + sc(lang_slot()) + sc(SYS_WIFI) + sc(SYS_VOL) / 2,
-        BAT_I => l.sys.0 + sc(lang_slot()) + sc(SYS_WIFI) + sc(SYS_VOL) + sc(SYS_BAT) / 2,
+        BAT_I => l.sys.0 + sc(lang_slot()) + sc(SYS_WIFI) + sc(SYS_VOL) + (sc(SYS_BAT) + bat_pct_px() - sc(SYS_BAT_PCT)) / 2,
         t if (TAPP..TAPP + 100).contains(&t) => l.apps.0 + (t - TAPP) * sc(24) + sc(12),
         i => l.btn_pos(i) + l.btn_width(i) / 2,
     }

@@ -333,6 +333,22 @@ mod tests {
         }
     }
 
+    /// The battery percentage's cell is measured in the bar's own text font: the font follows the Windows message
+    /// font (Microsoft YaHei UI on a Chinese system), whose "100%" is wider than the designed Segoe slot.
+    #[test]
+    fn battery_percentage_fits_its_cell() {
+        use super::*;
+        unsafe {
+            SCALE.set(2.0);
+            let [f_txt, ..] = bar_fonts();
+            let dc = CreateCompatibleDC(null_mut());
+            let tw = text_size(dc, f_txt, "100%").0;
+            DeleteDC(dc);
+            assert!(bat_cell_w(tw) >= tw, "100% ({tw}px) does not fit its cell");
+            assert_eq!(bat_cell_w(0), sc(SYS_BAT_PCT)); // a narrow font keeps the designed slot
+        }
+    }
+
     #[test]
     fn single_layout_indicator_has_a_compact_slot() {
         use super::*;
@@ -351,7 +367,8 @@ mod tests {
         BAT.set((-1, false)); // a desktop: no battery in the group
         assert_eq!(sys_w(), SYS_LANG + SYS_WIFI + SYS_VOL + SYS_END);
         BAT.set((80, false));
-        assert_eq!(sys_w(), SYS_LANG + SYS_WIFI + SYS_VOL + SYS_BAT + SYS_END);
+        // the percentage's cell grows past its designed width only as far as the text font needs it (bat_pct_px)
+        assert_eq!(sys_w(), SYS_LANG + SYS_WIFI + SYS_VOL + SYS_BAT + SYS_END + bat_pct_px() - sc(SYS_BAT_PCT));
         BAT.set((-1, false));
     }
 

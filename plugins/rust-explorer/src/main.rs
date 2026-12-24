@@ -9,7 +9,9 @@
 // Alt+Enter properties, F5 refresh, Ctrl+H hidden files, click a column header to sort, right click on empty space = folder menu,
 // middle click on a folder = open it in a new tab.
 // shortcuts: the listing is one FindFirstFileExW pass with the sizes riding on it (enum_dir, no MFT) and runs on a
-// background thread (WM_DIR), so a big folder or a dead share cannot stall the window; folder sizes walk with four
+// background thread (WM_DIR), so a big folder or a dead share cannot stall the window; a bare \\server lists its
+// shares and a share that is not open logs on (with the login box when the server wants one), on a worker as well
+// (netpaths, WM_NET); folder sizes walk with four
 // workers and a write-time cache; icons are extension-based (exe/lnk/ico/url/scr
 // per file); thumbnails have a disk cache (thumbs_cache) and skip what scrolled away; the search runs on a worker
 // (Esc cancels) and its quick-filter syntax (ext:, size:, dm:, globs, !term) lives in filters; Shift+Delete on
@@ -33,6 +35,7 @@ mod undo; // Ctrl+Z / Ctrl+Y: undo and redo file operations made through this wi
 mod progress; // the Windows 11 style file-operation dialog: percentage, speed, remaining time, Pause / Resume and Cancel
 mod erase_plan; // the parallel Shift+Delete plan: disjoint units, children before parents
 mod enum_dir; // one-pass directory enumeration (FindFirstFileExW large fetch): name, size, time, flags
+mod netpaths; // UNC addresses: a bare \\server lists its shares, a share that is not open connects with a login (on a worker)
 mod folderview; // per-folder sort memory with ancestor inheritance (Arke's folder memory)
 mod dims; // picture dimensions from the file header (PNG/JPEG/GIF/BMP/WebP/TIFF), no decoder
 mod filters; // the quick-filter / search syntax: ext:, size:, dm:, globs, !negation, file:/folder:
@@ -453,6 +456,7 @@ const WM_ICON: u32 = WM_APP + 12; // icon worker -> UI: wp = Box<(era, file ID, 
 const WM_DIR: u32 = WM_APP + 13; // listing worker -> UI: wp = Box<DirResult> (+4 is ui::WM_UI, +6 shellwin::WM_SHELL_SELECT)
 const WM_SEARCH: u32 = WM_APP + 14; // search worker -> UI: wp = Box<SearchResult>
 const WM_DIMS: u32 = WM_APP + 15; // dims worker -> UI: wp = Box<(pane, era, file ID, String)>
+const WM_NET: u32 = WM_APP + 17; // network worker -> UI: wp = Box<(pane, load_gen, path, reached)>: a bare \\server's shares, or a share's login (#23)
 const WM_DESTHUMB: u32 = WM_APP + 42; // desktop thumbnail worker -> UI: wp = Box<desk_thumbs::ThumbResult> (#1123)
 
 /// The Dimensions column's cache: path → (write time, text). A pending ask is (0, ""), the answer carries
@@ -930,7 +934,7 @@ unsafe fn activate(h: HWND, p: PathBuf, is_dir: bool) {
     };
     if is_bin(&p) { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg("--bin").spawn(); }
     else if is_dir && desk() { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(p).spawn(); }
-    else if is_dir { load(h, p) }
+    else if is_dir { netpaths::open_path(h, p) } // a folder on a share that is not open gets its login box, off the window's thread
     else if sh::is_portable(&p) { let _ = sh::open_portable(h, &p); } // a file on a phone: the shell copies it out and opens it
     else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) && p.is_file() { load(h, p) } // a zip opens like a folder; "Extract here" is in its menu
     else if let Some(exe) = tool("photoview").filter(|_| is_pic(&p)) { let _ = std::process::Command::new(exe).arg(&p).spawn(); }
@@ -1758,6 +1762,8 @@ fn window_target() -> (PathBuf, Option<String>) {
 }
 
 fn up_target(path: &Path) -> Option<PathBuf> {
+    if netpaths::unc_server(path).is_some() { return Some(THIS_PC.into()); } // \\server: up to This PC
+    if let Some(server) = netpaths::unc_root_server(path) { return Some(PathBuf::from(format!(r"\\{server}"))); } // \\server\share: up to the server's shares
     path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf)
         .or_else(|| path.has_root().then(|| THIS_PC.into()))
 }
@@ -1791,6 +1797,11 @@ fn label(dir: &PathBuf) -> String {
 /// mode merges the public desktop (absolute names) and hides hidden files. None = `dir` itself is unreadable.
 fn rows_of(dir: &PathBuf, col: usize, asc: bool) -> Option<Vec<Row>> {
     if this_pc(dir) { return Some(ui::drive_rows()); }
+    if let Some(server) = netpaths::unc_server(dir) { // bare \\server: its shares as rows, like Explorer's network computer
+        let mut rows: Vec<Row> = netpaths::shares_of_cached(&server)?.into_iter().map(|name| Row { name, dir: true, size: 0, time: 0, id: 0, icon: -1, thumb: -2, hdr: false }).collect();
+        sort_rows(&mut rows, col, asc);
+        return Some(rows);
+    }
     if sh::is_portable(dir) {
         let mut rows: Vec<Row> = sh::portable_rows(dir)?.into_iter().map(|(name, folder)| Row { name, dir: folder, size: 0, time: 0, id: 0, icon: -1, thumb: -2, hdr: false }).collect();
         sort_rows(&mut rows, col, asc);
@@ -1821,29 +1832,6 @@ fn rows_of(dir: &PathBuf, col: usize, asc: bool) -> Option<Vec<Row>> {
     Some(rows)
 }
 
-/// Opens `\\server\share`, asking for a login when needed. Blocks while the server answers.
-fn net_connect(h: HWND, unc: &std::path::Path) -> bool {
-    use windows_sys::Win32::NetworkManagement::WNet::{CONNECT_INTERACTIVE, CONNECT_TEMPORARY, NETRESOURCEW, RESOURCETYPE_DISK, WNetAddConnection3W};
-    let mut name = w(&unc.to_string_lossy());
-    let mut rn: NETRESOURCEW = unsafe { std::mem::zeroed() };
-    rn.dwType = RESOURCETYPE_DISK;
-    rn.lpRemoteName = name.as_mut_ptr();
-    unsafe { WNetAddConnection3W(h as _, &rn, ptr::null(), ptr::null(), CONNECT_INTERACTIVE | CONNECT_TEMPORARY) == 0 }
-}
-
-/// The system "Map network drive" dialog, owned by `h`. Blocks until it is closed: call it on a thread of its own.
-/// The dialog is the shell's wizard, so this thread needs COM; true when a drive was connected.
-fn map_drive_dialog(h: HWND) -> bool {
-    use windows_sys::Win32::NetworkManagement::WNet::{RESOURCETYPE_DISK, WNetConnectionDialog};
-    use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-    unsafe {
-        let com = CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
-        let ok = WNetConnectionDialog(h as _, RESOURCETYPE_DISK) == 0;
-        if com { CoUninitialize(); }
-        ok
-    }
-}
-
 fn start_sha256(h: HWND, path: PathBuf) {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     extras::set_notice(tf!("Вычисление SHA-256: {}…", "Computing SHA-256: {}…", ja: "SHA-256 を計算中: {}…", pt: "Calculando SHA-256: {}…", zh: "正在计算 SHA-256：{}…", name));
@@ -1869,7 +1857,10 @@ fn run_batch_rename(h: HWND, paths: &[PathBuf]) {
 
 /// Loads `dir` into the virtual list and the active tab. Unreadable dir (access denied, gone) leaves the view unchanged.
 /// Never call with ST borrowed: the list sends GETDISPINFO back into the window proc.
-fn changed_at(dir: &Path) -> Option<std::time::SystemTime> { fs::metadata(dir).and_then(|m| m.modified()).ok() }
+fn changed_at(dir: &Path) -> Option<std::time::SystemTime> {
+    if netpaths::unc_server(dir).is_some() { return None; } // a bare \\server is no folder on disk: the poll never waits on the network
+    fs::metadata(dir).and_then(|m| m.modified()).ok()
+}
 
 /// A local folder's write time moves when something in it appears, vanishes or is renamed; polled, so no handle is held
 /// that would block renaming a parent or ejecting a drive.
@@ -1939,10 +1930,7 @@ fn load_pane_impl(h: HWND, pane: usize, dir: PathBuf, reselect: Vec<PathBuf>, re
         let edit = ST.with_borrow(|st| st.edit);
         unsafe { SetWindowTextW(edit, w(&address_text(&dir)).as_ptr()) };
     }
-    if !desk() {
-        extras::set_notice(tf!("Чтение {}…", "Reading {}…", ja: "{} を読み込み中…", pt: "Lendo {}…", zh: "正在读取 {}…", es: "Leyendo {}…", de: "{} wird gelesen…", fr: "Lecture de {}…", tr: "{} okunuyor…", tw: "正在讀取 {}…", ko: "{} 읽는 중…", dir.to_string_lossy()));
-        unsafe { ui::status_dirty(h) };
-    }
+    if !desk() { reading_notice(h, &dir); }
     let hw = h as isize;
     spawn_bg(move || {
         use windows_sys::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
@@ -2042,6 +2030,12 @@ fn dir_ready(h: HWND, r: DirResult) {
         folder_sizes(h, dir, ST.with_borrow(|st| st.panes[pane].rows.iter().filter(|r| r.dir && !r.hdr).map(|r| (r.id, r.name.clone())).collect()));
     }
     extras::clear_notice();
+    unsafe { ui::status_dirty(h) };
+}
+
+/// "Reading <folder>…" in the status line while a listing, or a network path's logon, is under way.
+fn reading_notice(h: HWND, dir: &Path) {
+    extras::set_notice(tf!("Чтение {}…", "Reading {}…", ja: "{} を読み込み中…", pt: "Lendo {}…", zh: "正在读取 {}…", es: "Leyendo {}…", de: "{} wird gelesen…", fr: "Lecture de {}…", tr: "{} okunuyor…", tw: "正在讀取 {}…", ko: "{} 읽는 중…", dir.to_string_lossy()));
     unsafe { ui::status_dirty(h) };
 }
 
@@ -2623,7 +2617,11 @@ fn folder_sizes(h: HWND, dir: PathBuf, names: Vec<(u32, String)>) {
     let _ = tx.send((pane, era, h as usize, dir, names));
 }
 
-fn reload(h: HWND) { load(h, cur_dir()); }
+fn reload(h: HWND) {
+    let dir = cur_dir();
+    if netpaths::unc_server(&dir).is_some() { netpaths::clear_shares(); } // the shares of \\server are asked for again, not served from the cache
+    load(h, dir);
+}
 
 /// (list, current dir, full paths of the selected rows)
 fn selected() -> (HWND, PathBuf, Vec<PathBuf>) {
@@ -3182,7 +3180,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     3 => tab_new(),
                     4 => nav(h, true),
                     5 => nav(h, false),
-                    6 => { if let Some(p) = up_target(&cur_dir()) { load(h, p) } }
+                    6 => { if let Some(p) = up_target(&cur_dir()) { netpaths::open_path(h, p) } }
                     7 => { ui::nav_refresh(); reload(h) }
                     8 => toggle_view(h),
                     9 => search_focus(),
@@ -3203,13 +3201,13 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                         // the dialog is the shell's wizard and stays open as long as the user likes: on a worker, then refresh the pane
                         let hw = h as usize; // HWND is not Send
                         std::thread::spawn(move || {
-                            map_drive_dialog(hw as HWND);
+                            netpaths::map_drive_dialog(hw as HWND);
                             PostMessageW(hw as HWND, ui::WM_UI, 7, 0);
                         });
                     }
-                    20 => { if let Some(p) = ui::nav_path(lp as usize) { if is_bin(&p) { activate(h, p, true); } else { load(h, p); } } } // a folder in the left pane
+                    20 => { if let Some(p) = ui::nav_path(lp as usize) { if is_bin(&p) { activate(h, p, true); } else { netpaths::open_path(h, p); } } } // a folder in the left pane
                     23 => bg_menu(h, None), // the folder menu: a long list leaves no empty spot to right-click (#320)
-                    21 => { if let Some(p) = ui::crumb_path(lp as usize) { load(h, p); } } // a part of the path in the address pill
+                    21 => { if let Some(p) = ui::crumb_path(lp as usize) { netpaths::open_path(h, p); } } // a part of the path in the address pill
                     _ => {}
                 }
                 0
@@ -3406,7 +3404,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                         match vk {
                             0x5A if ctrl => undo::undo_last(h), // Ctrl+Z: undo the trail of file operations (pastes, moves)
                             0x59 if ctrl => undo::redo_last(h), // Ctrl+Y
-                            0x08 => if let Some(p) = up_target(&dir) { load(h, p) },
+                            0x08 => if let Some(p) = up_target(&dir) { netpaths::open_path(h, p) },
                             0x1B if jobs::busy() => { jobs::cancel(); return 0; } // Esc stops packing / unpacking
                             0x1B if ERASE_TOTAL.load(Relaxed) > ERASE_DONE.load(Relaxed) => { ERASE_CANCEL.store(true, Relaxed); return 0; } // and a parallel erase
                             0x1B if ui::searching() => { SEARCH_SEQ.fetch_add(1, Relaxed); } // Esc cancels a hanging search
@@ -3581,7 +3579,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                         if let Some(drive) = drive_at(put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize)) { properties(&drive); }
                     }
                     3 => { let (_, dir, sel) = selected(); properties(&sel.first().cloned().unwrap_or(dir)); }
-                    _ => if let Some(p) = up_target(&cur_dir()) { load(h, p) },
+                    _ => if let Some(p) = up_target(&cur_dir()) { netpaths::open_path(h, p) },
                 }
                 0
             }
@@ -3595,6 +3593,13 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                         (p.list, i)
                     });
                     put(list, LVM_REDRAWITEMS, i, i as isize);
+                }
+                0
+            }
+            WM_NET => {
+                let (pane, seq, p, ok) = *Box::from_raw(wp as *mut (usize, u32, PathBuf, bool));
+                if ST.with_borrow(|st| st.panes.get(pane).is_some_and(|x| x.load_gen == seq)) { // the pane went elsewhere since: a late answer is dropped
+                    if ok { load_pane(h, pane, p) } else { load_failed(h, pane, p) }
                 }
                 0
             }
@@ -3652,10 +3657,9 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                         load(h, THIS_PC.into());
                     } else {
                         let p = PathBuf::from(text);
-                        // \\server\share that is not open yet: Windows asks for the login (#23)
-                        let s = p.to_string_lossy();
-                        if s.starts_with(r"\\") && !s.starts_with(r"\\?\") && !p.is_dir() { net_connect(h, &p); }
-                        if p.is_dir() || zipx::split_zip(&p).is_some() {
+                        if netpaths::unc_server(&p).is_some() || netpaths::unc_share(&p).is_some() {
+                            netpaths::open_path(h, p); // \\server lists its shares, \\server\share logs on: the server and the login box wait on a worker (#23)
+                        } else if p.is_dir() || zipx::split_zip(&p).is_some() {
                             load(h, p); // also a path inside a .zip
                         } else {
                             run_address_cmd(h, text, &cur_dir()); // `cmd`, `code .` … in the current folder (#1060)

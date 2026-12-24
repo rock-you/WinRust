@@ -1,0 +1,190 @@
+//! UNC addresses. A bare `\\server` is not a folder on disk: its rows are the disk shares the server offers
+//! (NetShareEnum after a logon to its IPC$, which brings up the Windows login box when the server wants one),
+//! like Explorer's network computer. A `\\server\share` that is not open yet connects first (WNetAddConnection3W),
+//! and both wait on a worker: the server's answer and the login box never hold the window. Which paths are a
+//! server, a share root or a share is pure and tested.
+use super::*;
+
+/// Server of a bare `\\server` (or `\\server\`) UNC path: no share part. Such a path lists the server's shares.
+pub fn unc_server(p: &Path) -> Option<String> {
+    let s = p.to_string_lossy();
+    let rest = s.strip_prefix(r"\\")?;
+    if rest.starts_with('?') || rest.starts_with('.') { return None; }
+    let rest = rest.trim_end_matches('\\');
+    if rest.is_empty() || rest.contains(['\\', '/']) { return None; }
+    Some(rest.to_string())
+}
+
+/// Server of a `\\server\share` root (not a folder inside the share): the parent of such a root is `\\server`.
+pub fn unc_root_server(p: &Path) -> Option<String> {
+    let s = p.to_string_lossy();
+    let rest = s.trim_end_matches('\\').strip_prefix(r"\\")?;
+    if rest.starts_with('?') || rest.starts_with('.') { return None; }
+    let (server, share) = rest.split_once('\\')?;
+    if server.is_empty() || share.is_empty() || share.contains(['\\', '/']) { return None; }
+    Some(server.to_string())
+}
+
+/// `\\server\share` of a UNC path (no `\\?\` or `\\.\` forms): the part Windows connects to.
+pub fn unc_share(p: &Path) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+    match p.components().next()? {
+        Component::Prefix(pf) => match pf.kind() {
+            Prefix::UNC(server, share) => {
+                let share = share.to_string_lossy();
+                let share = share.trim_end_matches('\\');
+                if share.is_empty() { None } else { Some(PathBuf::from(format!(r"\\{}\{}", server.to_string_lossy(), share))) }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Shares of `server` as rows of `\\server` (hidden and admin shares left out). None = the server did not answer.
+pub fn shares_of(server: &str) -> Option<Vec<String>> {
+    use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
+    use windows_sys::Win32::NetworkManagement::NetManagement::{MAX_PREFERRED_LENGTH, NetApiBufferFree};
+    use windows_sys::Win32::Storage::FileSystem::{NetShareEnum, SHARE_INFO_1, STYPE_DISKTREE, STYPE_MASK, STYPE_SPECIAL};
+    let name = w(&format!(r"\\{server}"));
+    let mut out = Vec::new();
+    let mut resume = 0u32;
+    loop {
+        let mut buf: *mut u8 = ptr::null_mut();
+        let (mut read, mut total) = (0u32, 0u32);
+        let rc = unsafe { NetShareEnum(name.as_ptr(), 1, &mut buf, MAX_PREFERRED_LENGTH, &mut read, &mut total, &mut resume) };
+        if !buf.is_null() {
+            if rc == 0 || rc == ERROR_MORE_DATA {
+                let items = unsafe { std::slice::from_raw_parts(buf as *const SHARE_INFO_1, read as usize) };
+                for it in items {
+                    let ty = it.shi1_type;
+                    if ty & STYPE_MASK != STYPE_DISKTREE || ty & STYPE_SPECIAL != 0 || it.shi1_netname.is_null() { continue; }
+                    let n = wstr(it.shi1_netname);
+                    if !n.is_empty() && !n.ends_with('$') { out.push(n); }
+                }
+            }
+            unsafe { NetApiBufferFree(buf as _); }
+        }
+        if rc == 0 { break; }
+        if rc != ERROR_MORE_DATA { return None; }
+    }
+    out.sort_by_key(|a| a.to_lowercase());
+    Some(out)
+}
+
+/// Last share list seen for a server: `\\server` is listed again on reload and when going up from a share root.
+static SHARES: std::sync::Mutex<Option<(String, Vec<String>)>> = std::sync::Mutex::new(None);
+
+pub fn clear_shares() {
+    if let Ok(mut g) = SHARES.lock() { *g = None; }
+}
+
+/// Cached `shares_of`: the worker has just enumerated the server when the folder is loaded.
+pub fn shares_of_cached(server: &str) -> Option<Vec<String>> {
+    if let Ok(g) = SHARES.lock() {
+        if let Some((s, v)) = g.as_ref() {
+            if s.eq_ignore_ascii_case(server) { return Some(v.clone()); }
+        }
+    }
+    let v = shares_of(server)?;
+    if let Ok(mut g) = SHARES.lock() { *g = Some((server.to_string(), v.clone())); }
+    Some(v)
+}
+
+/// Connects to `\\server` (IPC$, which asks for a login when the server wants one) and lists its shares.
+/// Blocks while the server answers and the login box is open: call it on a thread of its own.
+pub fn net_list_shares(h: HWND, server: &str) -> Option<Vec<String>> {
+    use windows_sys::Win32::NetworkManagement::WNet::{CONNECT_INTERACTIVE, CONNECT_TEMPORARY, NETRESOURCEW, RESOURCETYPE_ANY, WNetAddConnection3W};
+    let mut name = w(&format!(r"\\{server}\IPC$"));
+    let mut rn: NETRESOURCEW = unsafe { std::mem::zeroed() };
+    rn.dwType = RESOURCETYPE_ANY;
+    rn.lpRemoteName = name.as_mut_ptr();
+    let rc = unsafe { WNetAddConnection3W(h as _, &rn, ptr::null(), ptr::null(), CONNECT_INTERACTIVE | CONNECT_TEMPORARY) };
+    if rc != 0 && rc != ERROR_SESSION_CREDENTIAL_CONFLICT { return None; } // an older login to the server may still work
+    let v = shares_of(server)?;
+    if let Ok(mut g) = SHARES.lock() { *g = Some((server.to_string(), v.clone())); }
+    Some(v)
+}
+
+/// Opens the share of `unc` (`\\server\share`), asking for a login when needed. Blocks while the server answers and
+/// the login box is open: call it on a thread of its own. True when `unc` is a folder afterwards.
+pub fn net_connect(h: HWND, unc: &Path) -> bool {
+    use windows_sys::Win32::NetworkManagement::WNet::{CONNECT_INTERACTIVE, CONNECT_TEMPORARY, NETRESOURCEW, RESOURCETYPE_DISK, WNetAddConnection3W};
+    let Some(share) = unc_share(unc) else { return false };
+    let mut name = w(&share.to_string_lossy());
+    let mut rn: NETRESOURCEW = unsafe { std::mem::zeroed() };
+    rn.dwType = RESOURCETYPE_DISK;
+    rn.lpRemoteName = name.as_mut_ptr();
+    // deviceless connection (no drive letter): the folder opens by its UNC path
+    unsafe { WNetAddConnection3W(h as _, &rn, ptr::null(), ptr::null(), CONNECT_INTERACTIVE | CONNECT_TEMPORARY); }
+    unc.is_dir()
+}
+
+/// Opens `p` from the address bar, the left pane, a crumb of the address pill, the Up button or a row: a network
+/// path connects on a worker (the server and the login box can wait) and comes back over WM_NET; everything else
+/// loads right away.
+pub fn open_path(h: HWND, p: PathBuf) {
+    if unc_server(&p).is_some() || unc_share(&p).is_some() {
+        let (pane, seq) = ST.with_borrow(|st| (st.focus, st.panes[st.focus].load_gen));
+        if !desk() { reading_notice(h, &p); }
+        let hw = h as usize; // HWND is not Send
+        std::thread::spawn(move || {
+            let ok = if let Some(server) = unc_server(&p) {
+                net_list_shares(hw as HWND, &server).is_some()
+            } else if p.is_dir() || zipx::split_zip(&p).is_some() {
+                true // open already: a folder, or a .zip browsed like one
+            } else {
+                net_connect(hw as HWND, &p)
+            };
+            let b = Box::into_raw(Box::new((pane, seq, p, ok)));
+            if unsafe { PostMessageW(hw as HWND, WM_NET, b as usize, 0) } == 0 { drop(unsafe { Box::from_raw(b) }); }
+        });
+    } else {
+        load(h, p);
+    }
+}
+
+/// The system "Map network drive" dialog, owned by `h`. Blocks until it is closed: call it on a thread of its own.
+/// The dialog is the shell's wizard, so this thread needs COM; true when a drive was connected.
+pub fn map_drive_dialog(h: HWND) -> bool {
+    use windows_sys::Win32::NetworkManagement::WNet::{RESOURCETYPE_DISK, WNetConnectionDialog};
+    use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    unsafe {
+        let com = CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
+        let ok = WNetConnectionDialog(h as _, RESOURCETYPE_DISK) == 0;
+        if com { CoUninitialize(); }
+        ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{unc_root_server, unc_server, unc_share};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn the_share_to_connect_to_is_the_server_and_share_of_a_unc_path() {
+        let share = |s: &str| unc_share(Path::new(s));
+        assert_eq!(share(r"\\nas\media"), Some(PathBuf::from(r"\\nas\media")));
+        assert_eq!(share(r"\\nas\media\films\2020"), Some(PathBuf::from(r"\\nas\media")), "a folder inside: the share is what is connected");
+        assert_eq!(share(r"\\NAS\Media\"), Some(PathBuf::from(r"\\NAS\Media")));
+        for other in [r"C:\Users", r"D:", r"\\?\C:\Users", r"\\.\COM1", r"\\nas", "", "media", r"/nas/media"] {
+            assert_eq!(share(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_bare_server_lists_its_shares_and_a_share_root_goes_up_to_the_server() {
+        assert_eq!(unc_server(Path::new(r"\\nas")), Some("nas".into()));
+        assert_eq!(unc_server(Path::new(r"\\192.168.31.248")), Some("192.168.31.248".into()));
+        assert_eq!(unc_server(Path::new(r"\\nas\")), Some("nas".into()));
+        for other in [r"\\nas\media", r"\\nas\media\films", r"C:\Users", r"\\?\UNC\nas\media", r"\\.\pipe\x", r"\\", "", r"/nas"] {
+            assert_eq!(unc_server(Path::new(other)), None, "{other}");
+        }
+        assert_eq!(unc_root_server(Path::new(r"\\nas\media")), Some("nas".into()));
+        assert_eq!(unc_root_server(Path::new(r"\\nas\media\")), Some("nas".into()));
+        for other in [r"\\nas", r"\\nas\media\films", r"C:\Users", r"\\?\UNC\nas\media", ""] {
+            assert_eq!(unc_root_server(Path::new(other)), None, "{other}");
+        }
+    }
+}

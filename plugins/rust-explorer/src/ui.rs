@@ -954,7 +954,7 @@ fn pin_rows() -> Vec<NavItem> {
             let known = folders.iter().find(|f| pins::same_path(&f.path, &path));
             let (title, glyph) = match known {
                 Some(f) => (f.label.into(), f.glyph),
-                None => (path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(), "\u{E718}"),
+                None => (path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(), if path.to_string_lossy().starts_with(r"\\") { "\u{E8CE}" } else { "\u{E718}" }), // a share: the network drive's glyph
             };
             NavItem { title, path, glyph, cap: None, hid: None }
         }).collect()

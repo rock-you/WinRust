@@ -120,28 +120,65 @@ pub fn net_connect(h: HWND, unc: &Path) -> bool {
     unc.is_dir()
 }
 
-/// Opens `p` from the address bar, the left pane, a crumb of the address pill, the Up button or a row: a network
-/// path connects on a worker (the server and the login box can wait) and comes back over WM_NET; everything else
-/// loads right away.
+/// A network address: a bare server (its shares are the rows) or anything on a share.
+pub fn is_unc(p: &Path) -> bool { unc_server(p).is_some() || unc_share(p).is_some() }
+
+/// How a folder opens in the focused pane, beyond the plain load.
+#[derive(Default)]
+pub struct How {
+    pub reselect: Vec<PathBuf>, // full paths of its files, selected once its rows are there
+    pub restore: Option<(Vec<String>, i32)>, // a tab's remembered selection and top row
+    pub trail: bool, // Back / Forward asked for it: the folder is not recorded on the trail again
+}
+
+/// What the worker brings back over WM_NET.
+pub struct Reached {
+    pub pane: usize,
+    pub seq: u32, // the pane's load_gen when it asked: an answer for a pane that went elsewhere since is dropped
+    pub path: PathBuf,
+    pub ok: bool, // the shares were listed, or the folder is open
+    pub how: How,
+}
+
+/// Opens `p` in the focused pane from the address bar, the left pane, a crumb of the address pill, Up or a row: a
+/// network path connects on a worker (the server and the login box can wait) and comes back over WM_NET; everything
+/// else loads right away.
 pub fn open_path(h: HWND, p: PathBuf) {
-    if unc_server(&p).is_some() || unc_share(&p).is_some() {
-        let (pane, seq) = ST.with_borrow(|st| (st.focus, st.panes[st.focus].load_gen));
-        if !desk() { reading_notice(h, &p); }
-        let hw = h as usize; // HWND is not Send
-        std::thread::spawn(move || {
-            let ok = if let Some(server) = unc_server(&p) {
-                net_list_shares(hw as HWND, &server).is_some()
-            } else if p.is_dir() || zipx::split_zip(&p).is_some() {
-                true // open already: a folder, or a .zip browsed like one
-            } else {
-                net_connect(hw as HWND, &p)
-            };
-            let b = Box::into_raw(Box::new((pane, seq, p, ok)));
-            if unsafe { PostMessageW(hw as HWND, WM_NET, b as usize, 0) } == 0 { drop(unsafe { Box::from_raw(b) }); }
-        });
-    } else {
+    if !is_unc(&p) { load(h, p); return; }
+    open_with(h, p, How::default());
+}
+
+/// The same, for a folder that comes with files to select or a tab's remembered view, or as a step of the back /
+/// forward trail. False when `p` is no network address: nothing was loaded then, and the caller loads it its own way.
+pub fn open_with(h: HWND, p: PathBuf, how: How) -> bool {
+    if !is_unc(&p) { return false; }
+    let (pane, seq) = ST.with_borrow(|st| (st.focus, st.panes[st.focus].load_gen));
+    if !desk() { reading_notice(h, &p); }
+    let hw = h as usize; // HWND is not Send
+    std::thread::spawn(move || {
+        let ok = if let Some(server) = unc_server(&p) {
+            net_list_shares(hw as HWND, &server).is_some()
+        } else if p.is_dir() || zipx::split_zip(&p).is_some() {
+            true // open already: a folder, or a .zip browsed like one
+        } else {
+            net_connect(hw as HWND, &p)
+        };
+        let b = Box::into_raw(Box::new(Reached { pane, seq, path: p, ok, how }));
+        if unsafe { PostMessageW(hw as HWND, WM_NET, b as usize, 0) } == 0 { drop(unsafe { Box::from_raw(b) }); }
+    });
+    true
+}
+
+/// Back / Forward along the trail to `p`: the same worker for a network address, and the folder that comes back is
+/// not recorded on the trail again; anything else loads right away, with the recording held back as before.
+pub fn open_from_trail(h: HWND, p: PathBuf) {
+    if !is_unc(&p) {
+        NAV.store(true, Relaxed);
         load(h, p);
+        NAV.store(false, Relaxed);
+        return;
     }
+    open_with(h, p, How { trail: true, ..Default::default() });
 }
 
 /// The system "Map network drive" dialog, owned by `h`. Blocks until it is closed: call it on a thread of its own.
@@ -159,8 +196,19 @@ pub fn map_drive_dialog(h: HWND) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{unc_root_server, unc_server, unc_share};
+    use super::{is_unc, unc_root_server, unc_server, unc_share};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_network_address_is_a_bare_server_or_anything_on_a_share() {
+        for unc in [r"\\nas", r"\\nas\", r"\\192.168.1.251", r"\\nas\media", r"\\nas\media\films"] {
+            assert!(is_unc(Path::new(unc)), "{unc} takes the worker: the start folder, a tab, the trail and a reload all ask the server first");
+        }
+        // one backslash is what a shell that eats one leaves of a UNC: no server, and no folder either
+        for other in [r"\nas", r"C:\Users", r"D:", r"\\?\C:\Users", r"\\.\COM1", "", "media"] {
+            assert!(!is_unc(Path::new(other)), "{other}");
+        }
+    }
 
     #[test]
     fn the_share_to_connect_to_is_the_server_and_share_of_a_unc_path() {

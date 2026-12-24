@@ -456,7 +456,7 @@ const WM_ICON: u32 = WM_APP + 12; // icon worker -> UI: wp = Box<(era, file ID, 
 const WM_DIR: u32 = WM_APP + 13; // listing worker -> UI: wp = Box<DirResult> (+4 is ui::WM_UI, +6 shellwin::WM_SHELL_SELECT)
 const WM_SEARCH: u32 = WM_APP + 14; // search worker -> UI: wp = Box<SearchResult>
 const WM_DIMS: u32 = WM_APP + 15; // dims worker -> UI: wp = Box<(pane, era, file ID, String)>
-const WM_NET: u32 = WM_APP + 17; // network worker -> UI: wp = Box<(pane, load_gen, path, reached)>: a bare \\server's shares, or a share's login (#23)
+const WM_NET: u32 = WM_APP + 17; // network worker -> UI: wp = Box<netpaths::Reached>: a bare \\server's shares, or a share's login (#23)
 const WM_DESTHUMB: u32 = WM_APP + 42; // desktop thumbnail worker -> UI: wp = Box<desk_thumbs::ThumbResult> (#1123)
 
 /// The Dimensions column's cache: path → (write time, text). A pending ask is (0, ""), the answer carries
@@ -1543,7 +1543,11 @@ fn shell_select(h: isize, p: PathBuf) {
     let h = h as HWND;
     let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else { return };
     if !cur_dir().as_os_str().eq_ignore_ascii_case(dir.as_os_str()) {
-        load_pane_impl(h, ST.with_borrow(|st| st.focus), dir.to_path_buf(), vec![p.clone()], None);
+        if netpaths::is_unc(dir) {
+            netpaths::open_with(h, dir.to_path_buf(), netpaths::How { reselect: vec![p.clone()], ..Default::default() }); // a server or a share connects first
+        } else {
+            load_pane_impl(h, ST.with_borrow(|st| st.focus), dir.to_path_buf(), vec![p.clone()], None);
+        }
     } else {
         select_row(&name.to_string_lossy());
     }
@@ -1570,11 +1574,7 @@ fn select_row(name: &str) {
 /// Back / forward along the visited-folder trail.
 fn nav(h: HWND, back: bool) {
     let to = ST.with_borrow_mut(|st| if back { st.pm().hist.back() } else { st.pm().hist.forward() });
-    if let Some(p) = to {
-        NAV.store(true, Relaxed);
-        load(h, p);
-        NAV.store(false, Relaxed);
-    }
+    if let Some(p) = to { netpaths::open_from_trail(h, p); }
 }
 
 fn w(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
@@ -2620,7 +2620,7 @@ fn folder_sizes(h: HWND, dir: PathBuf, names: Vec<(u32, String)>) {
 fn reload(h: HWND) {
     let dir = cur_dir();
     if netpaths::unc_server(&dir).is_some() { netpaths::clear_shares(); } // the shares of \\server are asked for again, not served from the cache
-    load(h, dir);
+    netpaths::open_path(h, dir); // a network address asks its server again, with the logon first
 }
 
 /// (list, current dir, full paths of the selected rows)
@@ -2670,7 +2670,11 @@ fn tab_select(h: HWND, i: usize) {
         p.active = i;
         p.tabs.get(i).map_or((PathBuf::new(), None), |t| (t.dir.clone(), Some((t.sel.clone(), t.top))))
     });
-    load_tab(h, dir, restore);
+    if netpaths::is_unc(&dir) {
+        netpaths::open_with(h, dir, netpaths::How { restore, ..Default::default() }); // the tab's view comes back with its rows
+    } else {
+        load_tab(h, dir, restore);
+    }
 }
 
 fn tab_close(h: HWND) {
@@ -3014,10 +3018,15 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 // and walks up from there to the desktop window: it must accept the drop too
                 if desk() { let _ = sh::register_drop(h as _, h as isize); }
                 let (start, pick) = if desk() { (sh::desktop_dirs().into_iter().next().unwrap_or_default(), None) } else { window_target() };
-                load(h, start);
+                if netpaths::is_unc(&start) {
+                    let reselect = pick.map(|n| start.join(n)).into_iter().collect();
+                    netpaths::open_with(h, start, netpaths::How { reselect, ..Default::default() }); // a server's shares or a share: its file is selected once its rows are there
+                } else {
+                    load(h, start);
+                    // the list is still 0x0 here, so scrolling to the row now is lost: select it once the window is shown and sized
+                    if let Some(name) = pick { PostMessageW(h, WM_SELECT, Box::into_raw(Box::new(name)) as usize, 0); }
+                }
                 if !desk() && dual_marker().exists() { dual_on(h); } // the mode survives the restart
-                // the list is still 0x0 here, so scrolling to the row now is lost: select it once the window is shown and sized
-                if let Some(name) = pick { PostMessageW(h, WM_SELECT, Box::into_raw(Box::new(name)) as usize, 0); }
                 if desk() {
                     use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos};
                     let mut dirs: Vec<PathBuf> = [&FOLDERID_Desktop, &FOLDERID_Downloads, &FOLDERID_Documents, &FOLDERID_Pictures, &FOLDERID_Music, &FOLDERID_Videos].iter().filter_map(|id| sh::known_dir(id)).collect();
@@ -3152,8 +3161,13 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 let s = Box::from_raw(wp as *mut String);
                 if let Some((dir, name)) = parse_tab(s.strip_suffix('\0').unwrap_or(&s)) {
                     tab_new();
-                    load(h, dir);
-                    if let Some(n) = name { select_row(&n); }
+                    if netpaths::is_unc(&dir) {
+                        let reselect = name.map(|n| dir.join(n)).into_iter().collect();
+                        netpaths::open_with(h, dir, netpaths::How { reselect, ..Default::default() }); // its file is selected once its rows are there
+                    } else {
+                        load(h, dir);
+                        if let Some(n) = name { select_row(&n); }
+                    }
                     if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); }
                     SetForegroundWindow(h);
                 }
@@ -3597,9 +3611,11 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 0
             }
             WM_NET => {
-                let (pane, seq, p, ok) = *Box::from_raw(wp as *mut (usize, u32, PathBuf, bool));
-                if ST.with_borrow(|st| st.panes.get(pane).is_some_and(|x| x.load_gen == seq)) { // the pane went elsewhere since: a late answer is dropped
-                    if ok { load_pane(h, pane, p) } else { load_failed(h, pane, p) }
+                let r = *Box::from_raw(wp as *mut netpaths::Reached);
+                if ST.with_borrow(|st| st.panes.get(r.pane).is_some_and(|x| x.load_gen == r.seq)) { // the pane went elsewhere since: a late answer is dropped
+                    NAV.store(r.how.trail, Relaxed); // a step of the back / forward trail is not recorded again
+                    if r.ok { load_pane_impl(h, r.pane, r.path, r.how.reselect, r.how.restore) } else { load_failed(h, r.pane, r.path) }
+                    NAV.store(false, Relaxed);
                 }
                 0
             }

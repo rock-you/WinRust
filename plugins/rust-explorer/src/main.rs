@@ -1831,13 +1831,17 @@ fn net_connect(h: HWND, unc: &std::path::Path) -> bool {
     unsafe { WNetAddConnection3W(h as _, &rn, ptr::null(), ptr::null(), CONNECT_INTERACTIVE | CONNECT_TEMPORARY) == 0 }
 }
 
-/// The system "Map network drive" dialog; the left pane lists the new drive afterwards.
-fn map_drive_dialog(h: HWND) {
-    use windows_sys::Win32::NetworkManagement::WNet::{CONNECTDLGSTRUCTW, WNetConnectionDialog1W};
-    let mut d: CONNECTDLGSTRUCTW = unsafe { std::mem::zeroed() };
-    d.cbStructure = std::mem::size_of::<CONNECTDLGSTRUCTW>() as u32;
-    d.hwndOwner = h as _;
-    if unsafe { WNetConnectionDialog1W(&mut d) } == 0 { ui::nav_init(ui::nav_wnd()); ui::nav_dirty(); }
+/// The system "Map network drive" dialog, owned by `h`. Blocks until it is closed: call it on a thread of its own.
+/// The dialog is the shell's wizard, so this thread needs COM; true when a drive was connected.
+fn map_drive_dialog(h: HWND) -> bool {
+    use windows_sys::Win32::NetworkManagement::WNet::{RESOURCETYPE_DISK, WNetConnectionDialog};
+    use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    unsafe {
+        let com = CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
+        let ok = WNetConnectionDialog(h as _, RESOURCETYPE_DISK) == 0;
+        if com { CoUninitialize(); }
+        ok
+    }
 }
 
 fn start_sha256(h: HWND, path: PathBuf) {
@@ -3195,7 +3199,14 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                             _ => {}
                         }
                     }
-                    20 if ui::nav_path(lp as usize).is_some_and(|p| p.as_os_str() == ui::MAPDRIVE) => map_drive_dialog(h),
+                    20 if ui::nav_path(lp as usize).is_some_and(|p| p.as_os_str() == ui::MAPDRIVE) => {
+                        // the dialog is the shell's wizard and stays open as long as the user likes: on a worker, then refresh the pane
+                        let hw = h as usize; // HWND is not Send
+                        std::thread::spawn(move || {
+                            map_drive_dialog(hw as HWND);
+                            PostMessageW(hw as HWND, ui::WM_UI, 7, 0);
+                        });
+                    }
                     20 => { if let Some(p) = ui::nav_path(lp as usize) { if is_bin(&p) { activate(h, p, true); } else { load(h, p); } } } // a folder in the left pane
                     23 => bg_menu(h, None), // the folder menu: a long list leaves no empty spot to right-click (#320)
                     21 => { if let Some(p) = ui::crumb_path(lp as usize) { load(h, p); } } // a part of the path in the address pill

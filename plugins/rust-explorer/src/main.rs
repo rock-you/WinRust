@@ -53,13 +53,6 @@ mod desk_thumbs; // desktop file thumbnails loaded in the background (#1123)
 static DESKTOP: AtomicBool = AtomicBool::new(false);
 pub static GEN: AtomicU32 = AtomicU32::new(0); // the desktop listing's generation: stale file thumbnails are dropped (#1123)
 fn desk() -> bool { DESKTOP.load(Relaxed) }
-/// The cursor is on the built-in calendar card: double clicks there belong to the card, not the icon toggle.
-fn on_calendar_card(h: HWND) -> bool {
-    let mut p = POINT { x: 0, y: 0 };
-    unsafe { GetCursorPos(&mut p); ScreenToClient(h, &mut p) };
-    let rct = desk::calendar_rect();
-    p.x >= rct.left && p.x < rct.right && p.y >= rct.top && p.y < rct.bottom
-}
 const CLR_NONE: isize = 0xFFFF_FFFF; // list background / text background: let the parent's wallpaper show through
 thread_local! { static WALL: std::cell::Cell<(isize, i32, i32)> = const { std::cell::Cell::new((0, 0, 0)) }; } // (HBITMAP, w, h)
 /// The virtual screen (every monitor): x, y, width, height. The desktop window covers it so each monitor gets its wallpaper.
@@ -1345,12 +1338,7 @@ unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
             menu::item(sizes, id, "\u{E8A9}", &format!("{size}%"), desktop_scale() == size);
         }
         menu::submenu(m, "\u{E8A9}", t!("Размер рабочего стола (значки и текст)", "Desktop size (icons and text)", ja: "デスクトップのサイズ (アイコンと文字)", pt: "Tamanho da área de trabalho (ícones e texto)", zh: "桌面大小（图标和文字）", es: "Tamaño del escritorio (iconos y texto)", de: "Desktopgröße (Symbole und Text)", fr: "Taille du bureau (icônes et texte)", tr: "Masaüstü boyutu (simge ve metin)", tw: "桌面大小（圖示與文字）"), sizes);
-        // how much wallpaper shows through the built-in calendar card
-        let ops = CreatePopupMenu();
-        for (id, pct) in [(60usize, 30), (61, 50), (62, 70), (63, 85), (64, 100)] {
-            menu::item(ops, id, "\u{E793}", &format!("{pct}%"), desk::calendar_opacity() == pct);
-        }
-        menu::submenu(m, "\u{E793}", t!("Прозрачность календаря", "Calendar opacity", ja: "カレンダーの透明度", pt: "Opacidade do calendário", zh: "日历透明度"), ops);
+        desk_cards::menu(m); // which cards show, and how much wallpaper the calendar lets through
         let lbl = if desktop_scale() < 100 { t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标", es: "Íconos grandes", de: "Große Symbole", fr: "Grandes icônes", tr: "Büyük simgeler", tw: "大圖示") } else { t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标", es: "Íconos pequeños", de: "Kleine Symbole", fr: "Petites icônes", tr: "Küçük simgeler", tw: "小圖示") };
         menu::item(m, 12, "\u{E8A9}", lbl, false);
         let lbl = if icons_hidden() { t!("Показать значки рабочего стола", "Show desktop icons", ja: "デスクトップ アイコンを表示", pt: "Mostrar ícones da área de trabalho", zh: "显示桌面图标", es: "Mostrar íconos del escritorio", de: "Desktopsymbole anzeigen", fr: "Afficher les icônes du bureau", tr: "Masaüstü simgelerini göster", tw: "顯示桌面圖示") } else { t!("Скрыть значки рабочего стола", "Hide desktop icons", ja: "デスクトップ アイコンを非表示", pt: "Ocultar ícones da área de trabalho", zh: "隐藏桌面图标", es: "Ocultar íconos del escritorio", de: "Desktopsymbole ausblenden", fr: "Masquer les icônes du bureau", tr: "Masaüstü simgelerini gizle", tw: "隱藏桌面圖示") };
@@ -1396,13 +1384,7 @@ unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
             let _ = fs::write(k, size.to_string());
             apply_icon_size(ST.with_borrow(|st| st.p().list));
         }
-        60..=64 => { // the calendar card's translucency: save it; the card window's layered alpha applies at once
-            let pct = [30, 50, 70, 85, 100][id as usize - 60];
-            let k = desk::calendar_opacity_file();
-            if let Some(parent) = k.parent() { let _ = fs::create_dir_all(parent); }
-            let _ = fs::write(k, pct.to_string());
-            desk::sync_card(h);
-        }
+        60..=desk_cards::LAST => return desk_cards::command(h, id), // the cards: translucency, shown or not, a card's form, back to their places
         12 => { // the grid changes with the size: icons are laid out again
             let size = if desktop_scale() < 100 { 100 } else { 75 };
             let k = desktop_scale_file();
@@ -2873,6 +2855,7 @@ fn clear_local_filter(h: HWND) {
 mod wall;
 mod sh;
 mod desk;
+mod desk_cards; // the desktop's cards: windows of their own above the icons (clock, calendar, resources), their layout and menu
 
 /// Trace of the icon drags (%TEMP%\rx-drag.log), to find out where one stops working. Cheap: a few lines per drag.
 fn drag_log(s: &str) {
@@ -3340,7 +3323,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                         PostMessageW(h, WM_NAV, 4, 0);
                     }
                     NM_DBLCLK if nm.hwndFrom == list && desk() && (*(lp as *const NMITEMACTIVATE)).iItem < 0 => {
-                        if !on_calendar_card(h) { set_icons_hidden(!icons_hidden()); } // double-click on empty wallpaper hides the icons
+                        set_icons_hidden(!icons_hidden()); // double-click on empty wallpaper hides the icons
                     }
                     NM_RCLICK if nm.hwndFrom == al && !desk() => {
                         if showing_drives() {
@@ -3711,7 +3694,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 0
             }
             // double-click on empty wallpaper toggles the icons: hidden, this on the wallpaper brings them back
-            WM_LBUTTONDBLCLK if desk() && !on_calendar_card(h) => { set_icons_hidden(!icons_hidden()); 0 }
+            WM_LBUTTONDBLCLK if desk() => { set_icons_hidden(!icons_hidden()); 0 }
             WM_DESKCHANGED => { SetTimer(h, 8, 300, None); 0 } // debounce
             WM_TIMER if !desk() && wp == 11 => { refresh_if_changed(h); 0 }
             // waits out a drag or an open name box
@@ -3739,7 +3722,7 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 if set_desktop_spacing(list) { reload(h); }
                 desk::check_live(h, list);
                 desk::snap_when_filled(list); // a first fill flows from the virtual corner: pull it onto the primary
-                desk::sync_card(h); // create the card window, keep its rect and its alpha in step
+                if desk_cards::sync(h) { desk::relayout(list); } // the cards: made, placed, repainted; the icons dodge one that moved
                 follow_bin(list);
                 0
             }
@@ -3831,8 +3814,8 @@ fn main() {
             // CS_DBLCLKS: double-click on empty wallpaper toggles the icons (place_desk_list's flow origin is this corner)
             RegisterClassW(&WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: pm.as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), hIcon: LoadIconW(inst, 1 as _), hbrBackground: bg, ..std::mem::zeroed() });
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(desk::workerw_proc), hInstance: inst, lpszClassName: w("WorkerW").as_ptr(), ..std::mem::zeroed() });
-            // the built-in calendar card: a layered child above the icon list, alpha = its translucency
-            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(desk::card_proc), hInstance: inst, lpszClassName: w("rs-card").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
+            // the desktop's cards (desk_cards): layered children above the icon list, alpha = their translucency
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(desk_cards::proc), hInstance: inst, lpszClassName: w("rs-card").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: inst, lpszClassName: w("SHELLDLL_DefView").as_ptr(), ..std::mem::zeroed() });
             let (vx, vy, vw, vh) = virt(); // every monitor: the wallpaper reaches the secondary ones too (#67)
             let d = CreateWindowExW(WS_EX_TOOLWINDOW, pm.as_ptr(), w("rs-desktop").as_ptr(), WS_POPUP, vx, vy, vw, vh, 0 as _, 0 as _, inst, ptr::null());

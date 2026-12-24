@@ -3,7 +3,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
 use std::{cell::Cell, collections::{HashMap, HashSet}};
-use windows_sys::Win32::{Foundation::SYSTEMTIME, Graphics::Gdi::{BeginPaint, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, HDC, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, RoundRect, ScreenToClient, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TextOutW, TRANSPARENT, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_TOP, DT_VCENTER}, System::SystemInformation::GetLocalTime};
+use windows_sys::Win32::Graphics::Gdi::{DeleteObject, FillRect, HDC};
 
 pub const SPAWN_WORKERW: u32 = 0x052C; // what wallpaper apps send to "Progman" to get a window behind the icons
 
@@ -146,17 +146,18 @@ pub fn fill(list: HWND, n: usize) {
     unsafe { desk_alpha::request_render(list) };
 }
 
-/// The grid cells under the built-in calendar card: its spot is reserved, icons sit beside it, not under it.
-/// The card is drawn in desktop-window client px, the grid in list px — the list's own rect bridges them.
+/// The grid cells under the cards (desk_cards): their spots are reserved, icons sit beside them, not under them.
+/// A card is placed in desktop-window client px, the grid in list px — the list's own rect bridges them.
 fn card_cells(list: HWND, g: &Grid) -> HashSet<(i32, i32)> {
-    let rct = calendar_rect();
+    let cards = desk_cards::rects();
+    if cards.is_empty() { return HashSet::new(); }
     let mut wr: RECT = unsafe { std::mem::zeroed() };
     unsafe { GetWindowRect(list, &mut wr) };
     let (vx, vy, ..) = virt(); // desktop-client = screen - (vx, vy); list px = screen - the list's corner
-    let (dx, dy) = (rct.left + vx - wr.left, rct.top + vy - wr.top);
+    let (dx, dy) = (vx - wr.left, vy - wr.top);
     g.cells.iter().copied().filter(|&(c, r)| {
         let (x, y) = g.at((c, r));
-        x < dx + rct.right - rct.left && x + g.cx > dx && y < dy + rct.bottom - rct.top && y + g.cy > dy
+        cards.iter().any(|rc| x < dx + rc.right && x + g.cx > dx + rc.left && y < dy + rc.bottom && y + g.cy > dy + rc.top)
     }).collect()
 }
 
@@ -258,7 +259,7 @@ pub fn drag_end(h: HWND, list: HWND) -> bool {
     }
     let g = Grid::of(list);
     let n = put(list, LVM_GETITEMCOUNT, 0, 0).max(0) as usize;
-    let mut taken: HashSet<(i32, i32)> = card_cells(list, &g); // a drop on the card slides to the nearest free cell
+    let mut taken: HashSet<(i32, i32)> = card_cells(list, &g); // a drop on a card slides to the nearest free cell
     taken.extend((0..n).filter(|i| !sel.contains(i)).filter_map(|i| g.cell(pos(list, i))));
     let (dx, dy) = (pt.x - from.0, pt.y - from.1);
     for &i in &sel {
@@ -362,7 +363,7 @@ pub unsafe fn check_live(h: HWND, list: HWND) {
 }
 
 /// The desktop's static picture background. false = none to paint.
-/// The calendar card is NOT drawn here: it lives in its own layered window above the icons (see sync_card) —
+/// The cards are NOT drawn here: each lives in its own layered window above the icons (desk_cards) —
 /// a paint on this window's surface is not presented while the icon list covers the desktop.
 pub unsafe fn erase(dc: HDC, _h: HWND) -> bool {
     let (bmp, cw, ch) = WALL.get();
@@ -384,196 +385,6 @@ pub unsafe fn context_key(msg: &MSG) -> bool {
         SendMessageW(desktop, WM_CONTEXTMENU, msg.hwnd as usize, -1);
     }
     true
-}
-
-/// The built-in calendar card (with lunar dates): its rect in window-client px (the primary's top-right).
-pub fn calendar_rect() -> RECT {
-    let (vx, vy, ..) = super::virt();
-    let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-    let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
-    unsafe { GetLocalTime(&mut st) };
-    let (y, m) = (st.wYear as i32, st.wMonth as i32);
-    let first = winrust_common::lunar::weekday(y, m, 1) as i32; // 0 = Monday
-    let dim = match m {
-        2 => if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 },
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    };
-    let rows = ((first + dim) + 6) / 7;
-    let cell_w = ui::sc(62);
-    let cell_h = ui::sc(60);
-    let pad = ui::sc(16);
-    let head = ui::sc(62);
-    let wd = ui::sc(28);
-    let w = cell_w * 7 + pad * 2;
-    let h = head + wd + rows * cell_h + pad;
-    let left = -vx + sw - ui::sc(20) - w;
-    let top = -vy + desk_top() + ui::sc(20);
-    RECT { left, top, right: left + w, bottom: top + h }
-}
-
-/// Where the card's translucency setting lives, and what it is: 10..100 %, 85 by default.
-pub fn calendar_opacity_file() -> PathBuf { icons_marker().with_file_name("calendar-opacity.txt") }
-pub fn calendar_opacity() -> u32 {
-    fs::read_to_string(calendar_opacity_file()).ok().and_then(|s| s.trim().parse::<u32>().ok())
-        .filter(|v| (10..=100).contains(v)).unwrap_or(85)
-}
-
-/// Draws the built-in calendar card into `dc`, a window whose client is `w`×`h`: the month grid, lunar
-/// dates under every day, festivals and solar terms. Everything is opaque — the translucency over the
-/// wallpaper comes from the card window's layered alpha (see sync_card), never from a blend here: a
-/// parent-surface AlphaBlend is not presented while the icon list covers the desktop.
-pub unsafe fn draw_calendar_card(dc: HDC, w: i32, h: i32) {
-    let pal = winrust_common::style::pal();
-    let r = RECT { left: 0, top: 0, right: w, bottom: h };
-    let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
-    unsafe { GetLocalTime(&mut st) };
-    let (ty, tm, td) = (st.wYear as i32, st.wMonth as i32, st.wDay as i32);
-    let (text_c, dim_c, acc_c) = (pal.text, pal.dim, pal.accent);
-    // the card surface: the style's background; the window's rounded region cuts the corners
-    let bg = CreateSolidBrush(pal.bg);
-    let ob = SelectObject(dc, bg as _);
-    FillRect(dc, &r, bg);
-    SelectObject(dc, ob);
-    DeleteObject(bg as _);
-    // the rounded border
-    let pen = CreatePen(PS_SOLID, 1, pal.line);
-    let op = SelectObject(dc, pen as _);
-    let obr = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    RoundRect(dc, r.left, r.top, r.right, r.bottom, ui::sc(20), ui::sc(20));
-    SelectObject(dc, obr);
-    SelectObject(dc, op);
-    DeleteObject(pen as _);
-    SetBkMode(dc, TRANSPARENT as i32);
-    let (f_head, f_wd, f_day, f_lu) = (ui::font(15, 600, ui::ui_face()), ui::font(11, 600, ui::ui_face()), ui::font(14, 600, ui::ui_face()), ui::font(10, 400, ui::ui_face()));
-    let pad = ui::sc(16);
-    let cell_w = ui::sc(62);
-    let cell_h = ui::sc(60);
-    let head = ui::sc(62);
-    let wd = ui::sc(28);
-    // the header: the month, and the lunar year + zodiac of today
-    let Some(l_today) = winrust_common::lunar::from_ymd(ty, tm, td) else { return };
-    SelectObject(dc, f_head as _);
-    SetTextColor(dc, text_c);
-    let title = format!("{}年{}月", ty, tm);
-    let tt: Vec<u16> = title.encode_utf16().chain([0]).collect();
-    TextOutW(dc, r.left + pad, r.top + ui::sc(10), tt.as_ptr(), (tt.len() - 1) as i32);
-    let gz = format!("{}年 · {}", winrust_common::lunar::year_ganzhi(l_today.year), winrust_common::lunar::year_zodiac(l_today.year));
-    let gz: Vec<u16> = gz.encode_utf16().chain([0]).collect();
-    TextOutW(dc, r.right - pad - ui::sc(150), r.top + ui::sc(14), gz.as_ptr(), (gz.len() - 1) as i32);
-    // the weekday initials, Monday first like the grid
-    SelectObject(dc, f_wd as _);
-    SetTextColor(dc, dim_c);
-    let first = winrust_common::lunar::weekday(ty, tm, 1) as i32;
-    let dim = match tm {
-        2 => if (ty % 4 == 0 && ty % 100 != 0) || ty % 400 == 0 { 29 } else { 28 },
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    };
-    let rows = ((first + dim) + 6) / 7;
-    for (i, d) in ["一", "二", "三", "四", "五", "六", "日"].iter().enumerate() {
-        let dd: Vec<u16> = d.encode_utf16().chain([0]).collect();
-        TextOutW(dc, r.left + pad + i as i32 * cell_w, r.top + head - ui::sc(4), dd.as_ptr(), (dd.len() - 1) as i32);
-    }
-    // the day cells: the solar number with the lunar line (festival / term / lunar day) under it
-    let grid_y = r.top + head + wd;
-    for i in 0..rows * 7 {
-        let (col, row) = (i % 7, i / 7);
-        let d = i - first + 1;
-        let (cx0, cy0) = (r.left + pad + col * cell_w, grid_y + row * cell_h);
-        if d < 1 || d > dim { continue; }
-        let cell = RECT { left: cx0, top: cy0, right: cx0 + cell_w, bottom: cy0 + cell_h };
-        let today = d == td; // the grid always shows the current month: the cell date is today when the day matches
-        if today {
-            let b = CreateSolidBrush(acc_c);
-            let ob = SelectObject(dc, b as _);
-            RoundRect(dc, cell.left, cell.top, cell.right, cell.bottom, ui::sc(12), ui::sc(12));
-            SelectObject(dc, ob);
-            DeleteObject(b as _);
-        }
-        let (line, special) = winrust_common::lunar::day_label(ty, tm, d);
-        let mut up: Vec<u16> = d.to_string().encode_utf16().chain([0]).collect();
-        let mut lo: Vec<u16> = line.encode_utf16().chain([0]).collect();
-        SelectObject(dc, f_day as _);
-        SetTextColor(dc, if today { pal.bg } else { text_c });
-        let mut up_r = RECT { left: cell.left, top: cell.top + ui::sc(4), right: cell.right, bottom: cell.top + ui::sc(32) };
-        DrawTextW(dc, up.as_mut_ptr().cast(), (up.len() as i32) - 1, &mut up_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        SelectObject(dc, f_lu as _);
-        SetTextColor(dc, if today { pal.bg } else if special { acc_c } else { dim_c });
-        let mut lo_r = RECT { left: cell.left, top: cell.top + ui::sc(32), right: cell.right, bottom: cell.bottom - ui::sc(3) };
-        DrawTextW(dc, lo.as_mut_ptr().cast(), (lo.len() as i32) - 1, &mut lo_r, DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
-    }
-}
-
-// ---------- the card's own window ----------
-//
-// Painting the card on the desktop window itself does not work: while the icon list (a child covering
-// the whole desktop) is visible, the parent surface's updates are not presented — icons and labels are
-// child content and show, the card underneath never does. So the card is a layered child window of its
-// own, above the list: a window of its own always composites, the wallpaper shows through its layered
-// alpha (calendar-opacity.txt, %; SetLayeredWindowAttributes, no repaint needed), and clicks pass
-// through it to the desktop below (WS_EX_TRANSPARENT).
-
-thread_local! { static CARD: Cell<isize> = const { Cell::new(0) }; }
-
-pub unsafe extern "system" fn card_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    // the panic net, same contract as `proc`: a TLS re-entry logs via the hook and keeps the desktop alive
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { card_body(h, m, wp, lp) }))
-        .unwrap_or_else(|_| unsafe { DefWindowProcW(h, m, wp, lp) })
-}
-
-unsafe fn card_body(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    match m {
-        WM_ERASEBKGND => 1,
-        WM_PAINT => {
-            let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
-            let dc = unsafe { BeginPaint(h, &mut ps) };
-            let mut r: RECT = unsafe { std::mem::zeroed() };
-            unsafe { GetClientRect(h, &mut r) };
-            unsafe { draw_calendar_card(dc, r.right - r.left, r.bottom - r.top) };
-            unsafe { EndPaint(h, &ps) };
-            0
-        }
-        _ => unsafe { DefWindowProcW(h, m, wp, lp) },
-    }
-}
-
-/// Creates the card window when missing, then keeps its rect, its z-order above the icon list and its
-/// layered alpha in step with the settings. Cheap enough for the 2 s desk timer.
-pub unsafe fn sync_card(h: HWND) {
-    let rct = calendar_rect();
-    let (cw, ch) = (rct.right - rct.left, rct.bottom - rct.top);
-    let card = if CARD.get() != 0 && unsafe { IsWindow(CARD.get() as HWND) } != 0 {
-        CARD.get() as HWND
-    } else {
-        let cls = w("rs-card");
-        let c = unsafe { CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, cls.as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE, rct.left, rct.top, cw, ch, h, 0 as _, GetModuleHandleW(ptr::null()), ptr::null()) };
-        if c.is_null() { return; }
-        CARD.set(c as isize);
-        let rgn = unsafe { CreateRoundRectRgn(0, 0, cw + 1, ch + 1, ui::sc(20), ui::sc(20)) };
-        unsafe { SetWindowRgn(c, rgn, 0) };
-        c
-    };
-    let list = ST.with_borrow(|st| st.p().list);
-    unsafe { SetWindowPos(card, list, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) }; // above the icons, under the apps
-    let (vx, vy, ..) = virt(); // the desktop window's client px -> screen px
-    let mut wr: RECT = unsafe { std::mem::zeroed() };
-    unsafe { GetWindowRect(card, &mut wr) };
-    let (sx, sy) = (rct.left + vx, rct.top + vy);
-    if wr.left != sx || wr.top != sy || wr.right - wr.left != cw || wr.bottom - wr.top != ch {
-        // SetWindowPos on a child takes the parent's client px (what rct already is); feeding it the screen px
-        // double-converts the corner and parks the card one virtual screen away, where this very check keeps it
-        unsafe { SetWindowPos(card, std::ptr::null_mut(), rct.left, rct.top, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE) };
-        let rgn = unsafe { CreateRoundRectRgn(0, 0, cw + 1, ch + 1, ui::sc(20), ui::sc(20)) };
-        unsafe { SetWindowRgn(card, rgn, 1) };
-    }
-    let alpha = (calendar_opacity() * 255 / 100) as u8;
-    let mut ca = 0u8;
-    let mut fl = 0u32;
-    unsafe { GetLayeredWindowAttributes(card, std::ptr::null_mut(), &mut ca, &mut fl) };
-    if fl & LWA_ALPHA == 0 || ca != alpha {
-        unsafe { SetLayeredWindowAttributes(card, 0, alpha, LWA_ALPHA) };
-    }
 }
 
 /// The desktop's own context menu. An empty click is not an item click even if a previous selection remains.

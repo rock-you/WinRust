@@ -2170,15 +2170,17 @@ pub(crate) unsafe fn restart_menu(x: i32) {
 }
 /// "Restart the bar": quit and come straight back — a detached twin waits for this process to let go of the
 /// single-instance mutex, then starts in its place, so a glitchy bar never leaves the desktop without one.
-/// The WM_CLOSE goes from a worker a second late, not at the click: a click leaves a COM worker mid-call as the
-/// flyout closes, and a close at that instant wedged the exit in TLS teardown (771 AccessError panics, a hung bar).
+/// The old process ends with `exit`, not the graceful WM_CLOSE close: that one stops the language watcher and
+/// the tray host on the way out, which wedged the process in TLS teardown (600+ AccessError panics, twice, where
+/// only a sign-out could clear it). Nothing needs saving here — settings and pins are written as they change,
+/// and the twin re-hides the taskbar and re-reserves the work area as it starts.
 pub(crate) fn restart_bar() {
     thread::spawn(|| {
-        thread::sleep(std::time::Duration::from_secs(1)); // let the flyout's close and its WinRT calls finish
+        thread::sleep(std::time::Duration::from_millis(300)); // let the menu's click settle
         if let Ok(exe) = std::env::current_exe() {
             let _ = Command::new(exe).arg("--await-restart").creation_flags(NO_WINDOW).spawn(); // outlives us
         }
-        unsafe { PostMessageW(BAR.load(Relaxed) as HWND, WM_CLOSE, 0, 0) };
+        std::process::exit(0);
     });
 }
 

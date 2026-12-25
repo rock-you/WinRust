@@ -20,6 +20,7 @@ use std::{
 mod common;
 mod content;
 mod mcp;
+mod watch;
 use common::*;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 // up_content: the upstream service-free content search (common/src/content.rs); the plugin's own
@@ -559,10 +560,11 @@ fn excluded(idx: &Index, drive: char, mut rec: u32, rules: &[Exclude]) -> bool {
     rules.iter().any(|r| r.hides(drive, &names))
 }
 
-/// `*.mp3` means the name ends with `.mp3` (#967); any other term is looked for anywhere in the name.
+/// A leading `*` anchors a nonempty suffix to the end of the file name; plain terms match anywhere.
 /// Byte-level, so it also serves the lowercased unicode names in `name_hit`.
 fn term_matches(name: &str, t: &str) -> bool {
-    match t.strip_prefix('*').filter(|e| e.starts_with('.')) {
+    match t.strip_prefix('*').filter(|e| !e.is_empty()) {
+        Some(e) if !e.is_ascii() => !name.is_ascii() && name.to_lowercase().ends_with(e),
         Some(e) => name.len() >= e.len() && name.as_bytes()[name.len() - e.len()..].eq_ignore_ascii_case(e.as_bytes()),
         None => contains_ascii_ci(name, t),
     }
@@ -779,7 +781,7 @@ fn pipe_security(allow: Option<&str>) -> Result<Option<SECURITY_ATTRIBUTES>, Str
     let mut sd = ptr::null_mut();
     let ok = unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut sd, ptr::null_mut()) };
     if ok == 0 {
-        return Err(winrust_common::tf!("bad --allow SID (error {})", "bad --allow SID (error {})", tw: "--allow 指定的 SID 無效（錯誤 {}）", unsafe { GetLastError() }));
+        return Err(winrust_common::tf!("неверный SID для --allow (ошибка {})", "bad --allow SID (error {})", zh: "--allow 指定的 SID 无效（错误 {}）", ja: "--allow の SID が無効です（エラー {}）", pt: "SID inválido em --allow (erro {})", cs: "Neplatný SID pro --allow (chyba {})", de: "Ungültige SID für --allow (Fehler {})", fr: "SID non valide pour --allow (erreur {})", tr: "--allow için geçersiz SID (hata {})", ko: "--allow SID가 잘못되었습니다(오류 {})", tw: "--allow 指定的 SID 無效（錯誤 {}）", uk: "неправильний --allow SID (помилка {})", es: "--allow SID no válido (error {})", unsafe { GetLastError() }));
     }
     // sd is intentionally never freed: it lives as long as the pipe, i.e. the process
     Ok(Some(SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 }))
@@ -856,7 +858,7 @@ fn serve_walk(drive: char, allow: Option<String>) -> Result<(), String> {
             CreateNamedPipeW(name.as_ptr(), PIPE_ACCESS_DUPLEX | first, PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, INSTANCES, 1 << 16, 1 << 16, 0, sa.as_ref().map_or(ptr::null(), |s| s as *const _))
         };
         if pipe == INVALID_HANDLE_VALUE {
-            return Err(winrust_common::tf!("cannot create pipe (error {}); is a server already running?", "cannot create pipe (error {}); is a server already running?", tw: "無法建立管道（錯誤 {}）。服務可能已在執行。", unsafe { GetLastError() }));
+            return Err(winrust_common::tf!("не удалось создать канал (ошибка {}), возможно, сервер уже запущен", "cannot create pipe (error {}); is a server already running?", zh: "无法创建管道（错误 {}），服务器是否已在运行？", ja: "パイプを作成できません（エラー {}）。サーバーは既に起動していますか？", pt: "Falha ao criar o canal (erro {}). O servidor já está em execução?", cs: "Nelze vytvořit kanál (chyba {}). Je už server spuštěn?", de: "Pipe konnte nicht erstellt werden (Fehler {}). Läuft der Server bereits?", fr: "Création du canal impossible (erreur {}). Le serveur est-il déjà lancé ?", tr: "Kanal oluşturulamadı (hata {}). Sunucu zaten çalışıyor mu?", ko: "파이프를 만들 수 없습니다(오류 {}). 서버가 이미 실행 중인가요?", tw: "無法建立管道（錯誤 {}）。服務可能已在執行。", uk: "не вдалося створити канал (помилка {}); можливо, сервер уже запущено?", es: "no se puede crear la tubería (error {}); ¿ya hay un servidor en ejecución?", unsafe { GetLastError() }));
         }
         pipes.push(pipe as usize);
     }
@@ -870,13 +872,14 @@ fn serve_walk(drive: char, allow: Option<String>) -> Result<(), String> {
 
 /// One pipe instance: a client at a time, for ever.
 fn answer(pipe: HANDLE, drive: char, idx: &Mutex<Shared>) -> ! {
+    let watch = watch::Watch::new();
     loop {
         let ok = unsafe { ConnectNamedPipe(pipe, ptr::null_mut()) };
         if ok != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED {
             // ManuallyDrop: the pipe handle is reused for the next client, so File must not close it
             let mut f = ManuallyDrop::new(unsafe { File::from_raw_handle(pipe as _) });
             let mut buf = [0u8; REQUEST_MAX];
-            if let Ok(n) = f.read(&mut buf) {
+            if let Ok(n) = watch.within(watch::REQUEST_TIME, || f.read(&mut buf)) {
                 LAST_QUERY_SECS.store(now_secs(), Relaxed);
                 let raw_req = String::from_utf8_lossy(&buf[..n]).to_string();
                 let req_trim = raw_req.trim();
@@ -929,8 +932,7 @@ fn answer(pipe: HANDLE, drive: char, idx: &Mutex<Shared>) -> ! {
                         }
                     }
                 };
-                let _ = f.write_all(out.as_bytes());
-                let _ = f.sync_all();
+                let _ = watch.within(watch::REPLY_TIME, || f.write_all(out.as_bytes()).and_then(|_| f.sync_all()));
             }
         }
         unsafe { DisconnectNamedPipe(pipe) }; // the client's read_to_string ends at the disconnect
@@ -973,13 +975,15 @@ fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
     if pipe == INVALID_HANDLE_VALUE {
         return Err(format!("cannot create pipe (error {}); is a server already running?", unsafe { GetLastError() }));
     }
+    // a client that connects and says nothing, or does not read its answer, must not keep the only instance for ever
+    let watch = watch::Watch::new();
     loop {
         let ok = unsafe { ConnectNamedPipe(pipe, ptr::null_mut()) };
         if ok != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED {
             // ManuallyDrop: the pipe handle is reused for the next client, so File must not close it
             let mut f = ManuallyDrop::new(unsafe { File::from_raw_handle(pipe as _) });
             let mut buf = [0u8; REQUEST_MAX];
-            if let Ok(n) = f.read(&mut buf) {
+            if let Ok(n) = watch.within(watch::REQUEST_TIME, || f.read(&mut buf)) {
                 LAST_QUERY_SECS.store(now_secs(), Relaxed);
                 let raw_req = String::from_utf8_lossy(&buf[..n]).to_string();
                 let req_trim = raw_req.trim();
@@ -990,8 +994,7 @@ fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
                 let rules: Vec<Exclude> = parse_excludes(rest).into_iter().filter(|r| r.drive.is_none_or(|d| d == drive)).collect();
                 if q == "WAKE" {
                     wake_if_needed(drive, &idx);
-                    let _ = f.write_all(b"OK\n");
-                    let _ = f.sync_all();
+                    let _ = watch.within(watch::REPLY_TIME, || f.write_all(b"OK\n").and_then(|_| f.sync_all()));
                 } else if let Some(dir_q) = q.strip_prefix("DIR_ONLY ") {
                     wake_if_needed(drive, &idx);
                     let terms = split_terms(dir_q);
@@ -1008,23 +1011,19 @@ fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
                             .collect();
                         if dirs.is_empty() { String::new() } else { format!("{}\n", dirs.join("\n")) }
                     };
-                    let _ = f.write_all(out.as_bytes());
-                    let _ = f.sync_all();
+                    let _ = watch.within(watch::REPLY_TIME, || f.write_all(out.as_bytes()).and_then(|_| f.sync_all()));
                 } else if let Some(cq_raw) = q.strip_prefix("CONTENT ") {
                     wake_if_needed(drive, &idx);
                     let out = handle_content_query(drive, &idx, cq_raw);
-                    let _ = f.write_all(out.as_bytes());
-                    let _ = f.sync_all();
+                    let _ = watch.within(watch::REPLY_TIME, || f.write_all(out.as_bytes()).and_then(|_| f.sync_all()));
                 } else if let Some(l) = list {
                     // the content search's file list (common/src/content.rs): names only, the client reads them
                     let out = list_files(&idx.lock().unwrap().idx, drive, l, &rules);
-                    let _ = f.write_all(out.as_bytes());
-                    let _ = f.sync_all(); // FlushFileBuffers: wait until the client has read the reply
+                    let _ = watch.within(watch::REPLY_TIME, || f.write_all(out.as_bytes()).and_then(|_| f.sync_all()));
                 } else if !terms.is_empty() {
                     wake_if_needed(drive, &idx);
                     let out = render(&idx.lock().unwrap().idx, drive, &terms, &rules);
-                    let _ = f.write_all(out.as_bytes());
-                    let _ = f.sync_all(); // FlushFileBuffers: wait until the client has read the reply
+                    let _ = watch.within(watch::REPLY_TIME, || f.write_all(out.as_bytes()).and_then(|_| f.sync_all()));
                 }
             }
         }
@@ -1142,9 +1141,12 @@ fn handle_content_query(drive: char, sh: &Mutex<Shared>, raw: &str) -> String {
 fn bench(drive: char, args: &[String]) -> Result<(), String> {
     let terms = split_terms(&args.join(" "));
     if terms.is_empty() {
-        return Err(winrust_common::t!("usage: rs --bench <term>", "usage: rs --bench <term>", tw: "用法：rs --bench <關鍵字>").into());
+        return Err(winrust_common::t!("использование: rs --bench <запрос>", "usage: rs --bench <term>", zh: "用法：rs --bench <关键词>", ja: "使い方: rs --bench <検索語>", pt: "Uso: rs --bench <termo>", cs: "Použití: rs --bench <výraz>", de: "Aufruf: rs --bench <Suchbegriff>", fr: "Utilisation : rs --bench <terme>", tr: "Kullanım: rs --bench <terim>", ko: "사용법: rs --bench <검색어>", tw: "用法：rs --bench <關鍵字>", uk: "використання: rs --bench <term>", es: "uso: rs --bench <term>").into());
     }
-    let idx = scan(open_volume(drive)?)?;
+    let h = open_volume(drive)?;
+    let idx = scan(h);
+    unsafe { CloseHandle(h) };
+    let idx = idx?;
     for _ in 0..5 {
         let t = Instant::now();
         let (_, total) = query(&idx, drive, &terms, &[]);
@@ -1239,6 +1241,11 @@ fn install() -> Result<(), String> {
     Ok(())
 }
 
+
+fn split_terms(s: &str) -> Vec<String> {
+    s.split_whitespace().map(|t| t.to_lowercase()).collect()
+}
+
 fn uninstall() -> Result<(), String> {
     ps(&format!("Get-ScheduledTask -TaskName '{TASK}*' -ErrorAction SilentlyContinue | ForEach-Object {{ Stop-ScheduledTask -InputObject $_; Unregister-ScheduledTask -InputObject $_ -Confirm:$false }}; Start-Sleep 1"))?;
     let _ = std::fs::remove_dir_all(install_dir());
@@ -1247,11 +1254,6 @@ fn uninstall() -> Result<(), String> {
     println!("{}", winrust_common::t!("uninstalled", "uninstalled", tw: "已解除安裝"));
     Ok(())
 }
-
-fn split_terms(s: &str) -> Vec<String> {
-    s.split_whitespace().map(|t| t.to_lowercase()).collect()
-}
-
 /// The boot task has no console, so stderr would go nowhere: when run from Program Files, send it to serve-<drive>.log there
 /// (admin-only writable, unlike ProgramData where a user could plant a link for SYSTEM to follow). Restarted at 1 MB.
 fn serve_log(drive: char) {
@@ -1267,7 +1269,7 @@ fn serve_log(drive: char) {
     let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) else { return };
     unsafe { SetStdHandle(STD_ERROR_HANDLE, f.into_raw_handle() as _) };
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    eprintln!("{}", winrust_common::tf!("[{t}] serve {drive}: start", "[{t}] serve {drive}: start", tw: "[{t}] 正在啟動 {drive}: 的搜尋服務")); // unix seconds, like the launcher's install.log
+    eprintln!("{}", winrust_common::tf!("[{t}] запуск службы для {drive}:", "[{t}] serve {drive}: start", zh: "[{t}] 启动 {drive}: 的搜索服务", ja: "[{t}] {drive}: のサービスを開始", pt: "[{t}] Início do serviço de {drive}:", cs: "[{t}] Spouštění služby pro {drive}:", de: "[{t}] Dienst für {drive}: wird gestartet", fr: "[{t}] Démarrage du service pour {drive}:", tr: "[{t}] {drive}: hizmeti başlatılıyor", ko: "[{t}] {drive}: 서비스 시작", tw: "[{t}] 正在啟動 {drive}: 的搜尋服務", uk: "[{t}] serve {drive}: старт", es: "[{t}] serve {drive}: inicio")); // unix seconds, like the launcher's install.log
 }
 
 fn main() {
@@ -1275,7 +1277,7 @@ fn main() {
     if winrust_common::extract::serve_filter() {
         return;
     }
-    let mut args: Vec<String> = env::args().skip(1).collect();
+    let mut args: Vec<String> = winrust_common::launch::args().skip(1).collect();
     let (mut drive, mut explicit) = ('C', None);
     if args.first().map(|a| a == "-d").unwrap_or(false) && args.len() >= 2 {
         drive = args[1].chars().next().unwrap_or('C').to_ascii_uppercase();
@@ -1325,7 +1327,7 @@ fn main() {
         match up_content::search(&query, || true, |_| ()) {
             Some(paths) => paths.iter().for_each(|p| println!("{p}")),
             None => {
-                eprintln!("{}", winrust_common::t!("searching inside files needs the running rust-search service (update it if it is old)", "searching inside files needs the running rust-search service (update it if it is old)", tw: "搜尋檔案內容需要執行 rust-search 服務。如果版本過舊，請先更新。"));
+                eprintln!("{}", winrust_common::t!("для поиска по содержимому запустите службу rust-search и обновите её, если она устарела", "searching inside files needs the running rust-search service (update it if it is old)", zh: "搜索文件内容需要运行 rust-search 服务。若版本过旧，请先更新", ja: "ファイル内を検索するには rust-search サービスを起動し、古い場合は更新してください", pt: "A pesquisa no conteúdo requer o serviço rust-search em execução. Atualize-o se for antigo.", cs: "Hledání v obsahu souborů vyžaduje spuštěnou službu rust-search. Starou verzi aktualizujte.", de: "Für die Inhaltssuche muss der Dienst rust-search laufen. Ältere Versionen bitte aktualisieren.", fr: "La recherche dans les fichiers nécessite le service rust-search en cours d’exécution. Mettez-le à jour si nécessaire.", tr: "Dosya içi arama için rust-search hizmetini başlatın. Eskiyse güncelleyin.", ko: "파일 내용 검색에는 실행 중인 rust-search 서비스가 필요합니다. 구버전이면 업데이트하세요.", tw: "搜尋檔案內容需要執行 rust-search 服務。如果版本過舊，請先更新。", uk: "для пошуку всередині файлів потрібна запущена служба rust-search (оновіть її, якщо вона застаріла)", es: "buscar dentro de archivos necesita el servicio rust-search en ejecución (actualízalo si está anticuado)"));
                 std::process::exit(1);
             }
         }
@@ -1333,7 +1335,7 @@ fn main() {
     }
     let terms = split_terms(&q);
     if terms.is_empty() {
-        eprintln!("{}", winrust_common::t!("usage: rs [-d X] <term>...   |   rs [-d X] --serve", "usage: rs [-d X] <term>...   |   rs [-d X] --serve", tw: "用法：rs [-d X] <關鍵字>...   |   rs [-d X] --serve"));
+        eprintln!("{}", winrust_common::t!("использование: rs [-d X] <запрос>...   |   rs [-d X] --serve", "usage: rs [-d X] <term>...   |   rs [-d X] --serve", zh: "用法：rs [-d X] <关键词>...   |   rs [-d X] --serve", ja: "使い方: rs [-d X] <検索語>...   |   rs [-d X] --serve", pt: "Uso: rs [-d X] <termo>...   |   rs [-d X] --serve", cs: "Použití: rs [-d X] <výraz>...   |   rs [-d X] --serve", de: "Aufruf: rs [-d X] <Suchbegriff>...   |   rs [-d X] --serve", fr: "Utilisation : rs [-d X] <terme>...   |   rs [-d X] --serve", tr: "Kullanım: rs [-d X] <terim>...   |   rs [-d X] --serve", ko: "사용법: rs [-d X] <검색어>...   |   rs [-d X] --serve", tw: "用法：rs [-d X] <關鍵字>...   |   rs [-d X] --serve", uk: "використання: rs [-d X] <term>...   |   rs [-d X] --serve", es: "uso: rs [-d X] <term>...   |   rs [-d X] --serve"));
         std::process::exit(2);
     }
 
@@ -1348,7 +1350,7 @@ fn main() {
                 if json_out { json_paths.extend(out.lines().filter(|l| !l.is_empty()).map(str::to_string)); } else { print!("{out}"); }
             }
             Some(Err(e)) => {
-                eprintln!("{}", winrust_common::tf!("cannot reach the {d}: service: {e}", "cannot reach the {d}: service: {e}", tw: "無法連線至 {d}: 的搜尋服務：{e}"));
+                eprintln!("{}", winrust_common::tf!("служба для {d}: недоступна: {e}", "cannot reach the {d}: service: {e}", zh: "无法连接到 {d}: 的搜索服务：{e}", ja: "{d}: のサービスに接続できません：{e}", pt: "Serviço de {d}: inacessível: {e}", cs: "Služba pro {d}: není dostupná: {e}", de: "Dienst für {d}: nicht erreichbar: {e}", fr: "Service de {d}: inaccessible : {e}", tr: "{d}: hizmetine ulaşılamıyor: {e}", ko: "{d}: 서비스에 연결할 수 없습니다: {e}", tw: "無法連線至 {d}: 的搜尋服務：{e}", uk: "не вдалося зв'язатися зі службою {d}: {e}", es: "no se puede conectar al servicio de {d}: {e}"));
                 std::process::exit(1);
             }
             None => {}
@@ -1604,7 +1606,12 @@ mod tests {
     }
 
     #[test]
-    fn star_dot_term_is_an_extension() {
+    fn leading_star_matches_a_name_suffix() {
+        assert!(term_matches("report123", "*123"));
+        assert!(!term_matches("report123.xls", "*123"));
+        assert!(term_matches("report123.xls", "123"));
+        assert!(term_matches("RÉSUMÉ", "*mé"));
+        assert!(!term_matches("report123", "*"));
         assert!(term_matches("Song.MP3", "*.mp3"));
         assert!(!term_matches("song.mp3.txt", "*.mp3"));
         assert!(!term_matches("a", "*.mp3"));

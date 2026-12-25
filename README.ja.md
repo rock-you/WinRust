@@ -2,7 +2,7 @@
 
 <h1 align="center">WinRust</h1>
 
-> **This is rock-you's fork of [Lemxy/WinRust](https://github.com/Lemxy/WinRust)**: screen recording (MP4/GIF — whole screen, one monitor or one window), crash-proof shells (panic nets + minidumps + symbolized stacks), UI Automation trees, search that also reads exFAT/FAT32 drives and file contents, a PerMonitorV2 Task Manager with per-module signature marks, a searchable clipboard and an emoji picker — and no auto-updater or restart/shutdown buttons by choice. Merged with upstream through v0.8.8 (the upstream features this fork has not wired yet are listed in ROADMAP.md). **The English [README.md](README.md) and [ROADMAP.md](ROADMAP.md) are the current feature documentation**; updates are manual (download the new WinRust.exe → Update). This translation describes the upstream base.
+> **This is rock-you's fork of [Lemxy/WinRust](https://github.com/Lemxy/WinRust)**: screen recording (MP4/GIF — whole screen, one monitor or one window), crash-proof shells (panic nets + minidumps + symbolized stacks), UI Automation trees, search that also reads exFAT/FAT32 drives and file contents, a PerMonitorV2 Task Manager with per-module signature marks, a searchable clipboard and an emoji picker — and no auto-updater or restart/shutdown buttons by choice. Merged with upstream through v0.8.9 (the upstream features this fork has not wired yet are listed in ROADMAP.md). **The English [README.md](README.md) and [ROADMAP.md](ROADMAP.md) are the current feature documentation**; updates are manual (download the new WinRust.exe → Update). This translation describes the upstream base.
 
 **Rust で書かれた Windows シェル: 標準のものより高速で軽量です。** Windows の一部を置き換える小さなネイティブ プログラム群 (.NET も Electron も不要): タスクバー、エクスプローラー、ファイル検索、タスク マネージャー、さらにディスク クリーナー、ディスク マップ、フォト ビューアー。インストーラー 1 つで導入でき、ボタン 1 つですべて元に戻せます。
 
@@ -27,7 +27,8 @@
   <a href="#インストール">インストール</a> ·
   <a href="#インストールされるもの">内容</a> ·
   <a href="#コミュニティ">コミュニティ</a> ·
-  <a href="https://discord.gg/5H4r7kBsxP">Discord</a>
+  <a href="https://discord.gg/5H4r7kBsxP">Discord</a> ·
+  <a href="CODE_SIGNING.md">Code signing policy</a>
 </p>
 
 <p align="center"><img src="assets/th.jpg" alt="WinRust" width="480"></p>
@@ -41,9 +42,9 @@
 
 1. [最新リリース](https://github.com/Lemxy/WinRust/releases/latest)から `WinRust.exe` をダウンロードします (Windows 10/11、x64)。
 2. 管理者として実行します。
-3. 必要なコンポーネントにチェックを入れ、インストール ボタンを押します。新規インストールでは `rust-explorer` のチェックは外れています。チェックすると Windows のエクスプローラー シェルを置き換えます (または topbar の行にある歯車の **Shell: rust-explorer** スイッチを使います)。正しい順序でインストールされ、失敗またはスキップされたものがあっても他は止まらず、ウィンドウに問題点が一覧表示されます。
+3. ウィンドウは小さなデスクトップになっていて、その上の各ウィンドウとタスクバーがそれぞれコンポーネントです。欲しいものをクリックして **インストール** を押します。WinRust が入っていないシステムでは、ディスク分析、フォト ビューアー、設定が最初から選ばれています。これらは Windows のものを何も置き換えず削除もしません。インストール済みのものをクリックすると削除の対象になります。Windows の何かを置き換えたり削除したりする前に、何が変わるかを表示して確認します。正しい順序でインストールされ、失敗またはスキップされたものがあっても他は止まらず、最後に各ウィンドウに結果が表示されます。
 
-**まず試す:** 何もインストールしていなければ、最初のページに **インストールせずに 15 分間試す** があります。バー、スタート、クイック設定が一時フォルダーから動き、その後閉じて Windows のタスクバーが戻ります。何もインストールされません。
+**まず試す:** 何もインストールしていなければ、ウィンドウに **インストールせずに 15 分間試す** があります。バー、スタート、クイック設定が一時フォルダーから動き、その後閉じて Windows のタスクバーが戻ります。何もインストールされません。
 
 Windows 検索は任意です。Windows 検索サービスのない軽量化された Windows (たとえば不要なものを削った LTSC イメージ) では、その手順は失敗にならず警告付きでスキップされます。
 
@@ -53,7 +54,7 @@ UAC が**別の管理者**のパスワードを求めた場合でも、ユーザ
 
 **手動更新:** リリース ページから新しい `WinRust.exe` をダウンロードし、管理者として実行して、更新またはインストールするコンポーネントを選びます。既存の `rust-explorer` は、更新時には既定で選択されたままになります。設定と、保存された Windows の元の値は保持されます。
 
-インストーラーは英語で表示されます。右上の言語ドロップダウン (English、Русский、日本語、Português (Brasil)、简体中文、Čeština、Español、Deutsch、Français、Türkçe、繁體中文 (訳のない文は英語))、バーの歯車 (**バーの設定 → 言語**)、rust-settings の **個人用設定** ページ (**表示言語**) のどれからでも切り替えられます。選択は `%ProgramData%\WinRust\lang.txt` (`en`、`ru`、`ja`、`pt`、`zh`、`cs`、`es`、`de`、`fr`、`tr`、`zh-TW`、`ko`) に保存され、実行中のすべての WinRust プログラムが 1 秒以内に切り替わり、再起動は不要です (メニューや列見出しなど、開いたときに作られるテキストは、次に開いたときに新しい言語になります)。
+インストーラーは英語で表示されます。右上の言語ドロップダウン (English、Русский、日本語、Português (Brasil)、简体中文、Čeština、Español、Deutsch、Français、Türkçe、繁體中文（台灣）、한국어、Українська (訳のない文は英語))、バーの歯車 (**バーの設定 → 言語**)、rust-settings の **個人用設定** ページ (**表示言語**) のどれからでも切り替えられます。選択は `%ProgramData%\WinRust\lang.txt` (`en`、`ru`、`ja`、`pt`、`zh`、`cs`、`es`、`de`、`fr`、`tr`、`zh-TW`、`ko`、`uk`) に保存され、実行中のすべての WinRust プログラムが 1 秒以内に切り替わり、再起動は不要です (メニューや列見出しなど、開いたときに作られるテキストは、次に開いたときに新しい言語になります)。
 
 ## ウイルス対策ソフトの警告
 
@@ -109,7 +110,7 @@ UAC が**別の管理者**のパスワードを求めた場合でも、ユーザ
 | **タイリング** | 上部の細いバー、琥珀色のアクセント、角はノーマルと同じく丸め。「ウィンドウを並べて表示」で開いているウィンドウを並べます |
 | **白い道** | 象牙色に金: バー、そのパネル、rust-settings の背後に、淡いローポリの三角形 (一部は金色の線) |
 | **ルビー** | 深いガーネットに明るいルビーのアクセント: バーとそのパネルの背後に、上から下へのなめらかなグラデーションとやわらかな光沢 |
-| **Windows 98** (BETA) | クラシックなグレーに濃紺のアクセント、角は直角、Tahoma。色・角・フォントのみで、立体的な枠はまだありません |
+| **Windows 98** (BETA) | クラシックなグレーに濃紺のアクセント、角は直角、Tahoma。バーとエクスプローラーは立体的な枠 |
 | **Windows 7** (BETA) | Aero 風のガラスのような青、白い文字 |
 
 設定ウィンドウでは、バーの位置 (下、左、右: 横置きのバーはアイコンのみで、パネルはその隣に開きます) と自動的に隠す設定も変更できます。
@@ -186,7 +187,7 @@ src/            インストーラー (plugin-launcher.exe)
   main.rs         プラグイン テーブル PLUGINS: 名前、テキスト、インストール/アンインストールの組、アイコン
   install/        各プラグインが何を変更し、どう元に戻すか (プラグインごとに 1 ファイル)
   cli.rs, ui.rs   コマンド ラインとウィンドウ。どちらも同じインストール関数を呼びます
-common/         winrust-common: 言語切り替え (t!/tf!: 12 言語)、UI スタイルとパレット、reg.exe 出力のパーサー、NTFS MFT リーダー
+common/         winrust-common: 言語切り替え (t!/tf!: 13 言語)、UI スタイルとパレット、reg.exe 出力のパーサー、NTFS MFT リーダー
 plugins/        各プラグインのソース (それぞれ独立したクレート)
 ReShell/        reshell (デスクトップのホットキー、topbar のセーフティ ネット)。topbar に同梱
 payload.txt     インストーラーに埋め込まれる exe と、ビルドがそれらを置く場所
@@ -196,7 +197,7 @@ scripts/        ビルド、更新、リリース
 すべて 1 つの cargo ワークスペースです (`Cargo.lock` は 1 つ、すべての exe は `target\release`)。`plugins/rust-search` と `plugins/chrome-rs` は `panic = "unwind"` が必要なため別々にビルドします (`Cargo.toml` を参照)。
 
 ### 言語の追加
-`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어")` と `tf!(…)` は各テキストを現在の言語で返します。ロシア語と英語は必須で、他は任意です (`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`)。省略した言語では英語が表示されます。言語は `common/src/lib.rs` の `Lang` です。
+`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어", uk: "українська")` と `tf!(…)` は各テキストを現在の言語で返します。ロシア語と英語は必須で、他は任意です (`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`, `uk:`)。省略した言語では英語が表示されます。言語は `common/src/lib.rs` の `Lang` です。
 
 ### ビルド
 Windows x64、Rust stable (1.88+) の MSVC ツールチェーンが必要です。

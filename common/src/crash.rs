@@ -361,6 +361,25 @@ fn time_parts() -> (u32, u32, u32, u32, u32, u32) {
     (t.wYear as u32, t.wMonth as u32, t.wDay as u32, t.wHour as u32, t.wMinute as u32, t.wSecond as u32)
 }
 
+/// What upstream's programs call first in `main`: the fork's filter and panic hook do this and more (a minidump,
+/// `crash.log`, the symbolized `backtrace.log`), so the name only decides the log line.
+pub fn log_panics(name: &'static str) {
+    install(name);
+}
+
+/// Adds one crash to `file`: for a hook that does more than write.
+pub fn record(file: &Path, what: &dyn std::fmt::Display) {
+    use std::io::Write as _;
+    const MAX: u64 = 256 * 1024; // past this size the file starts anew
+    if let Some(dir) = file.parent() { let _ = std::fs::create_dir_all(dir); }
+    let anew = file.metadata().is_ok_and(|m| m.len() > MAX);
+    let Ok(mut f) = std::fs::OpenOptions::new().create(true).write(true).append(!anew).truncate(anew).open(file) else { return };
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    // the text first: when memory has run out, the stack may not come
+    let _ = writeln!(f, "[{secs}] {} {what}", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(f, "{}", std::backtrace::Backtrace::force_capture());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

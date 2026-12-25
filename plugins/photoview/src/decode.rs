@@ -64,15 +64,27 @@ pub fn decode(path: &str, bg: [u8; 3]) -> Result<Img> {
         }
         let mut bgra = vec![0u8; w as usize * h as usize * 4];
         src.CopyPixels(std::ptr::null(), w * 4, &mut bgra)?;
-        for p in bgra.as_chunks_mut::<4>().0 {
-            let inv = 255 - p[3] as u32; // premultiplied: result = colour + bg * (1 - alpha)
-            for c in 0..3 {
-                p[c] = (p[c] as u32 + bg[c] as u32 * inv / 255).min(255) as u8;
-            }
-            p[3] = 255;
-        }
+        composite_over(&mut bgra, bg);
         Ok(Img { w: w as i32, h: h as i32, bgra })
     }
+}
+
+/// Premultiplied BGRA made opaque over `bg`: colour + bg * (1 - alpha). Returns how many pixels needed blending.
+/// An opaque pixel (every JPEG, most photos) is already its own result and is skipped.
+fn composite_over(bgra: &mut [u8], bg: [u8; 3]) -> usize {
+    let mut blended = 0;
+    for p in bgra.as_chunks_mut::<4>().0 {
+        if p[3] == 255 {
+            continue;
+        }
+        blended += 1;
+        let inv = 255 - p[3] as u32;
+        for c in 0..3 {
+            p[c] = (p[c] as u32 + bg[c] as u32 * inv / 255).min(255) as u8;
+        }
+        p[3] = 255;
+    }
+    blended
 }
 
 /// Copies a top-down `rw` x `rh` BGRA rectangle starting at `(rx, ry)` from a `sw`-wide image into `out`.
@@ -126,12 +138,25 @@ pub fn scaled(img: &Img, w: i32, h: i32) -> Option<Vec<u8>> {
 pub fn turned(img: &Img, cw: bool) -> Img {
     let (w, h) = (img.w as usize, img.h as usize);
     let mut out = vec![0u8; img.bgra.len()];
-    for y in 0..h {
+    // Read four scanlines together to write four adjacent pixels per destination row.
+    let src = img.bgra.as_chunks::<4>().0;
+    let dst = out.as_chunks_mut::<4>().0;
+    let end = h / 4 * 4;
+    for y in (0..end).step_by(4) {
+        let nx = if cw { h - y - 4 } else { y };
+        let row = |i: usize| &src[i * w..(i + 1) * w];
+        let (a, b, c, d) = (row(y), row(y + 1), row(y + 2), row(y + 3));
         for x in 0..w {
-            // the new picture is h wide and w tall
+            let ny = if cw { x } else { w - 1 - x };
+            let pos = ny * h + nx;
+            let pixels = if cw { [d[x], c[x], b[x], a[x]] } else { [a[x], b[x], c[x], d[x]] };
+            dst[pos..pos + 4].copy_from_slice(&pixels);
+        }
+    }
+    for y in end..h {
+        for x in 0..w {
             let (nx, ny) = if cw { (h - 1 - y, x) } else { (y, w - 1 - x) };
-            let (s, d) = ((y * w + x) * 4, (ny * h + nx) * 4);
-            out[d..d + 4].copy_from_slice(&img.bgra[s..s + 4]);
+            dst[ny * h + nx] = src[y * w + x];
         }
     }
     Img { w: img.h, h: img.w, bgra: out }
@@ -186,6 +211,25 @@ mod tests {
     }
 
     #[test]
+    fn compositing_blends_only_translucent_pixels_and_matches_the_full_formula() {
+        let bg = [24, 22, 22];
+        let mut px: Vec<u8> = (0..=255u8).flat_map(|a| (0..=255u8).flat_map(move |v| [v, v.wrapping_mul(7), v.wrapping_add(91), a])).collect();
+        let mut expected = px.clone();
+        for p in expected.as_chunks_mut::<4>().0 {
+            let inv = 255 - p[3] as u32;
+            for c in 0..3 {
+                p[c] = (p[c] as u32 + bg[c] as u32 * inv / 255).min(255) as u8;
+            }
+            p[3] = 255;
+        }
+        assert_eq!(composite_over(&mut px, bg), 255 * 256); // every alpha but 255
+        assert_eq!(px, expected);
+        let mut opaque = [9u8, 8, 7, 255].repeat(1000);
+        assert_eq!(composite_over(&mut opaque, bg), 0, "an opaque photo needs no blending");
+        assert_eq!(opaque, [9u8, 8, 7, 255].repeat(1000));
+    }
+
+    #[test]
     fn shrinking_keeps_the_colour_and_the_size() {
         let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
         let img = Img { w: 64, h: 48, bgra: [40u8, 120, 200, 255].repeat(64 * 48) };
@@ -211,6 +255,22 @@ mod tests {
         assert_eq!(right.len(), 16 * 16 * 4);
         assert!(right.as_chunks::<4>().0.iter().all(|p| p.iter().zip([255u8, 0, 0, 255]).all(|(&a, b)| a.abs_diff(b) <= 1)), "cropped right half stays blue");
         assert_eq!(scaled_rect(&img, 40, 0, 32, 32, 16, 16), None);
+    }
+
+    #[test]
+    fn quarter_turns_preserve_every_pixel_across_partial_bands() {
+        let (w, h) = (67, 35);
+        let bgra = (0..w * h).flat_map(|i| [i as u8, (i >> 8) as u8, 42, 255]).collect();
+        let img = Img { w, h, bgra };
+        for cw in [true, false] {
+            let rotated = turned(&img, cw);
+            assert_eq!((rotated.w, rotated.h), (h, w));
+            for (i, pixel) in rotated.bgra.chunks_exact(4).enumerate() {
+                let (x, y) = (i as i32 % h, i as i32 / h);
+                let original = if cw { (h - 1 - x) * w + y } else { x * w + (w - 1 - y) };
+                assert_eq!(pixel, [original as u8, (original >> 8) as u8, 42, 255]);
+            }
+        }
     }
 
     #[test]

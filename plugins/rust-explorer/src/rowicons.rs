@@ -47,7 +47,7 @@ pub(super) fn icon_soon(h: HWND, dir: &Path, i: usize, name: &str, is_dir: bool)
         return general;
     }
     // asked once: the row is marked, and unmarked by forget_asked when the rows are replaced
-    if mark_asked(dir, i, name) && !ask((GEN.load(Relaxed), h as isize, dir.to_path_buf(), i, name.to_string(), is_dir)) {
+    if mark_asked(dir, i, name) && !ask((wm::LISTING.current(), h as isize, dir.to_path_buf(), i, name.to_string(), is_dir)) {
         let icon = icon_of(&dir.join(name), is_dir); // no worker
         store_row_icon(dir, i, name, is_dir, icon);
         return icon;
@@ -70,7 +70,7 @@ fn ask(a: Ask) -> bool {
             use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             for (era, h, dir, i, name, is_dir) in rx {
-                if era != GEN.load(Relaxed) { continue; } // another folder by now
+                if !wm::LISTING.is_live(era) { continue; } // another folder by now
                 let icon = icon_of(&dir.join(&name), is_dir);
                 let found = Box::into_raw(Box::new(Found { dir, i, name, is_dir, icon }));
                 if PostMessageW(h as HWND, WM_ICON, found as usize, 0) == 0 { drop(Box::from_raw(found)); }
@@ -145,9 +145,9 @@ mod tests {
         assert_eq!(st.rows[0].icon, ICON_ASKED);
         assert_eq!(place(st, &found(r"C:\D", 0, "b.exe")), Some(1), "rows moved");
         assert_eq!(st.rows[1].icon, 7);
-        st.hidden[2].push(row_named("c.exe", ICON_ASKED));
+        st.hidden = vec![vec![], vec![row_named("c.exe", ICON_ASKED)]];
         assert_eq!(place(st, &found(r"C:\D", 0, "c.exe")), None, "folded: nothing to repaint");
-        assert_eq!(st.hidden[2][0].icon, 7);
+        assert_eq!(st.hidden[1][0].icon, 7);
     }
 
     #[test]

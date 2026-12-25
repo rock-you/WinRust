@@ -217,15 +217,21 @@ unsafe fn item(link: &IShellLinkW) -> Option<Item> {
     }
 }
 
+/// `%NAME%`s of `s`. A value is not looked through again: one that names itself would never end.
 fn expand(s: &str) -> String {
-    let mut out = s.to_string();
-    while let Some(a) = out.find('%') {
-        let Some(len) = out[a + 1..].find('%') else { break };
-        let var = &out[a + 1..a + 1 + len];
-        let Ok(v) = std::env::var(var) else { break };
-        out.replace_range(a..a + len + 2, &v);
+    let (mut out, mut rest) = (String::new(), s);
+    while let Some((before, after)) = rest.split_once('%') {
+        out += before;
+        rest = after;
+        match after.split_once('%').and_then(|(name, tail)| Some((std::env::var_os(name).filter(|_| !name.is_empty())?, tail))) {
+            Some((v, tail)) => {
+                out += &v.to_string_lossy();
+                rest = tail;
+            }
+            None => out.push('%'),
+        }
     }
-    out
+    out + rest
 }
 
 fn icon(path: &str, idx: i32) -> HICON {
@@ -243,6 +249,16 @@ fn icon(path: &str, idx: i32) -> HICON {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn variables_are_replaced_once() {
+        let own = format!("WINRUST_EXPAND_{}", std::process::id());
+        unsafe { std::env::set_var(&own, format!("a%{own}%")) };
+        assert_eq!(expand(&format!("%{own}%\\x")), format!("a%{own}%\\x"));
+        let root = std::env::var("SystemRoot").unwrap();
+        assert_eq!(expand(r"100% %no-such-winrust% %SystemRoot%\x"), format!(r"100% %no-such-winrust% {root}\x"));
+        assert_eq!((expand("%%"), expand("")), ("%%".into(), String::new()));
+    }
 
     fn le32(v: u32) -> [u8; 4] {
         v.to_le_bytes()

@@ -9,10 +9,15 @@ pub(crate) enum Link {
     Offline,         // no connection at all
 }
 
+/// Only a physical non-Wi-Fi route can outrank connected Wi-Fi.
+pub(crate) fn wired_route(is_wifi: bool, hardware: bool) -> bool {
+    hardware && !is_wifi
+}
+
 /// The icon state for the current connection.
 /// `wifi`: Wi-Fi signal 0..100, -1 when no Wi-Fi interface is connected.
 /// `online`: Windows sees a way to the internet.
-/// `wired`: the interface that carries the default route is not Wi-Fi.
+/// `wired`: the interface that carries the default route is a physical non-Wi-Fi adapter.
 pub(crate) fn link(wifi: i32, online: bool, wired: bool) -> Link {
     if wired {
         // A cable in use outranks a Wi-Fi adapter that is still connected: Windows' own tray icon shows
@@ -37,6 +42,15 @@ mod tests {
         assert_eq!(link(80, false, false), Link::NoInternet(80)); // wifi without a way out: the warning icon
         assert_eq!(link(-1, true, false), Link::Cable);
         assert_eq!(link(-1, false, false), Link::Offline); // nothing at all: the crossed-out wifi icon
+    }
+
+    #[test]
+    fn a_virtual_route_does_not_hide_connected_wifi() {
+        assert_eq!(link(80, true, wired_route(false, false)), Link::Wifi(80));
+        assert_eq!(link(80, false, wired_route(false, false)), Link::NoInternet(80));
+        assert_eq!(link(80, true, wired_route(true, true)), Link::Wifi(80));
+        assert_eq!(link(80, true, wired_route(false, true)), Link::Cable);
+        assert_eq!(link(-1, true, wired_route(false, false)), Link::Cable);
     }
 
     #[test]

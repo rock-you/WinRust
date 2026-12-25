@@ -5,7 +5,16 @@
 /// (lower-case, "" when it has none).
 pub(crate) type PinKey<'a> = (usize, &'a str);
 
-/// The pin a window belongs to, if any. `pins` are the pins of the window's executable in bar order; `claimed` remembers
+/// The pins a window of `exe` with the app id `id` may join: those of its executable in bar order, then those of another
+/// one that carry its app id. A web app is pinned by its browser's proxy (msedge_proxy.exe) and runs in the browser: its
+/// window belongs there also while the browser itself is pinned (#2098). `pins` are (target, key).
+pub(crate) fn candidates<'a>(pins: impl Iterator<Item = (&'a str, PinKey<'a>)> + Clone, exe: &str, id: &str) -> Vec<PinKey<'a>> {
+    let own = |target: &str| !target.is_empty() && target == exe;
+    let same = pins.clone().filter(|(t, _)| own(t));
+    same.chain(pins.filter(|(t, (_, a))| !own(t) && !id.is_empty() && *a == id)).map(|(_, k)| k).collect()
+}
+
+/// The pin a window belongs to, if any. `pins` are the window's `candidates`; `claimed` remembers
 /// which AUMID-less pins already stand for a window's AppUserModelID in this pass.
 pub(crate) fn pick_pin(pins: &[PinKey], claimed: &mut Vec<(usize, String)>, id: &str) -> Option<usize> {
     if let Some((i, _)) = pins.iter().find(|(_, a)| !id.is_empty() && *a == id) {
@@ -90,6 +99,29 @@ mod tests {
         let pins = [(0, "exact"), (1, "")];
         let mut claimed = Vec::new();
         assert_eq!(pick_pin(&pins, &mut claimed, ""), Some(1));
+    }
+
+    /// Edge and one of its web apps are both pinned: the app's window joins its own pin, not Edge's and no new button (#2098).
+    #[test]
+    fn a_web_app_joins_its_pin_next_to_its_browsers() {
+        const EDGE: &str = r"c:\edge\msedge.exe";
+        const PROXY: &str = r"c:\edge\msedge_proxy.exe";
+        for edge_id in ["msedge", ""] {
+            let pins = [(EDGE, (0, edge_id)), (PROXY, (1, "netflix")), (PROXY, (2, "music"))];
+            let pick = |id| pick_pin(&candidates(pins.into_iter(), EDGE, id), &mut Vec::new(), id);
+            assert_eq!(pick("netflix"), Some(1));
+            assert_eq!(pick("music"), Some(2));
+            assert_eq!(pick("msedge"), Some(0));
+            assert_eq!(pick(""), Some(0), "a window without an app id takes no web app's pin");
+        }
+        assert!(candidates([(PROXY, (0, "netflix")), ("", (1, ""))].into_iter(), EDGE, "").is_empty());
+    }
+
+    /// The pin of the window's own executable comes before another one's with the same app id.
+    #[test]
+    fn a_pin_of_the_same_exe_comes_first() {
+        let pins = [("old.exe", (0, "app")), ("app.exe", (1, "app"))];
+        assert_eq!(candidates(pins.into_iter(), "app.exe", "app"), [(1, "app"), (0, "app")]);
     }
 
     /// A pin that belongs to another app is never taken by a window with an AppUserModelID.

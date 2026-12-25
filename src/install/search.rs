@@ -1,4 +1,4 @@
-//! rust-search: NTFS search service + Alt+Space launcher; disables Windows Search (reversibly).
+//! rust-search: NTFS search service + Alt+Space launcher; disables Windows Search (reversibly) unless the user keeps it.
 use crate::*;
 
 /// Where launchers before the change journal kept the originals; turned into the journal's first lines, then deleted.
@@ -35,8 +35,75 @@ pub(crate) fn has_wsearch() -> bool {
     i18n::svc::exists("WSearch")
 }
 
+/// The switch in the component's settings: Windows' own search stays on next to ours (#1011). No value = off. In HKLM, where only
+/// an administrator writes; a preference, so it outlives an uninstall.
+const KEEP_KEY: &str = r"HKLM\SOFTWARE\plugin-launcher";
+const KEEP: &str = "KeepWindowsSearch";
+
+pub(crate) fn keep_windows_search() -> bool {
+    i18n::reg::get_dword(KEEP_KEY, KEEP) == Some(1)
+}
+
+/// What the component says instead of its usual text (which promises to switch Windows' search off) while that one is kept.
+pub(crate) fn kept_text(plugin: &str) -> Option<&'static str> {
+    (plugin == "rust-search" && keep_windows_search()).then(|| t!("Быстрый поиск файлов по NTFS (Alt+Space). Поиск Windows остаётся включённым рядом с ним: так выбрано в настройках компонента.", "Fast NTFS file search (Alt+Space). Windows' own search stays on next to it, as chosen in this component's settings.", ja: "NTFS の高速ファイル検索 (Alt+Space)。このコンポーネントの設定により、Windows 検索も有効のままになります。", pt: "Pesquisa rápida de arquivos em NTFS (Alt+Space). A pesquisa do Windows continua ativa ao lado dela, como escolhido nas configurações deste componente.", zh: "基于 NTFS 的快速文件搜索（Alt+Space）。按照此组件的设置，Windows 自带的搜索同时保持启用。", es: "Búsqueda rápida de archivos en NTFS (Alt+Espacio). La búsqueda de Windows sigue activa junto a ella, según la configuración de este componente.", de: "Schnelle NTFS-Dateisuche (Alt+Space). Die Windows-Suche bleibt daneben eingeschaltet, wie in den Einstellungen dieser Komponente gewählt.", fr: "Recherche rapide de fichiers NTFS (Alt+Espace). La recherche Windows reste active à côté, comme choisi dans les paramètres de ce composant.", tr: "Hızlı NTFS dosya araması (Alt+Space). Bu bileşenin ayarlarında seçildiği gibi Windows araması da açık kalır.", tw: "基於 NTFS 的快速檔案搜尋（Alt+Space）。依照此元件的設定，Windows 內建的搜尋會同時保持啟用。", ko: "빠른 NTFS 파일 검색(Alt+Space). 이 구성 요소의 설정에 따라 Windows 검색도 계속 켜져 있습니다.", uk: "Швидкий пошук файлів по NTFS (Alt+Space). Пошук Windows лишається ввімкненим поруч із ним: так вибрано в налаштуваннях компонента."))
+}
+
+/// Turns the switch. With the search installed Windows changes at once; else the next install reads it. The choice is stored
+/// last: after an error the switch stands where it was and the same click tries again.
+pub(crate) fn set_keep_windows_search(keep: bool) -> Result<(), String> {
+    WARN.lock().unwrap().clear();
+    if prog_dir().join("rs.exe").is_file() {
+        init()?; // whose taskbar setting it is
+        let j = journal()?;
+        // the launcher looks for the SearchHost block only when it starts, and from then on ends SearchHost
+        let running = run("taskkill", &["/f", "/im", "rs-launcher.exe"]).is_ok();
+        let r = if keep { give_back_windows_search(&j) } else { block_windows_search(&j) };
+        if running {
+            let _ = winrust_common::launch::program(&prog_dir().join("rs-launcher.exe").to_string_lossy());
+        }
+        r?;
+    }
+    reg_set_dword(KEEP_KEY, KEEP, keep as u32)?;
+    log(&format!("rust-search: {KEEP}={} {}", keep as u8, WARN.lock().unwrap().join(" | ")));
+    Ok(())
+}
+
+/// Windows Search off, every old value in the journal first.
+fn block_windows_search(j: &Journal) -> Result<(), String> {
+    if has_wsearch() {
+        j.set_svc("WSearch", "disabled")?;
+        let _ = i18n::svc::stop("WSearch");
+    } else {
+        WARN.lock().unwrap().push(t!("службы Windows Search (WSearch) нет в этой системе: шаг пропущен", "the Windows Search service (WSearch) does not exist on this system: step skipped", ja: "Windows Search サービス (WSearch) がこのシステムに存在しません: 手順をスキップしました", pt: "o serviço Pesquisa do Windows (WSearch) não existe neste sistema: etapa ignorada", zh: "此系统上不存在 Windows Search 服务（WSearch）：已跳过该步骤", es: "el servicio Búsqueda de Windows (WSearch) no existe en este sistema: paso omitido", de: "Der Windows-Suchdienst (WSearch) existiert auf diesem System nicht: Schritt übersprungen", fr: "le service Windows Search (WSearch) n’existe pas sur ce système : étape ignorée", tr: "Bu sistemde Windows Arama hizmeti (WSearch) mevcut değil: adım atlandı", tw: "此系統上不存在 Windows Search 服務（WSearch）：已略過此步驟", uk: "служби Windows Search (WSearch) немає в цій системі: крок пропущено").into());
+    }
+    // SearchHost.exe (the Start/Win+S search UI) is not a service, so it gets the same IFEO trick as taskmgr: Windows runs `cmd /c exit` instead.
+    j.set_reg(SH_KEY, "Debugger", "REG_SZ", "cmd.exe /c exit")?;
+    let _ = run("taskkill", &["/f", "/im", "SearchHost.exe"]);
+    // cosmetic, and UCPD may deny it (#299)
+    soft("SearchboxTaskbarMode", j.set_reg(SB_KEY, "SearchboxTaskbarMode", "REG_DWORD", "0"));
+    Ok(())
+}
+
+/// Windows Search as it was before the install (one that was off stays off).
+fn give_back_windows_search(j: &Journal) -> Result<(), String> {
+    j.give_back()?;
+    start_wsearch();
+    Ok(())
+}
+
+fn start_wsearch() {
+    if i18n::svc::start_mode("WSearch").is_some_and(|m| m.ends_with("auto")) {
+        let _ = i18n::svc::start("WSearch");
+    }
+}
+
 pub(crate) fn install() -> Result<(), String> {
     let j = journal()?; // before anything changes: a failed install is rolled back from it
+    let keep = keep_windows_search();
+    if keep {
+        give_back_windows_search(&j)?; // an update; before the launcher starts, which ends SearchHost while the block is there
+    }
     with_payload(&["rs.exe", "rs-launcher.exe"], |src| {
         run(src.join("rs.exe").to_str().unwrap(), &["--install"])?; // copies itself to Program Files, registers boot tasks
         let dst = prog_dir().join("rs-launcher.exe"); // must live somewhere stable: --autostart registers its own path
@@ -52,17 +119,9 @@ pub(crate) fn install() -> Result<(), String> {
         if !winrust_common::launch::program(&dst.to_string_lossy()) {
             let _ = Command::new(&dst).spawn();
         }
-        if has_wsearch() {
-            j.set_svc("WSearch", "disabled")?;
-            let _ = i18n::svc::stop("WSearch");
-        } else {
-            WARN.lock().unwrap().push(t!("службы Windows Search (WSearch) нет в этой системе: шаг пропущен", "the Windows Search service (WSearch) does not exist on this system: step skipped", ja: "Windows Search サービス (WSearch) がこのシステムに存在しません: 手順をスキップしました", pt: "o serviço Pesquisa do Windows (WSearch) não existe neste sistema: etapa ignorada", zh: "此系统上不存在 Windows Search 服务（WSearch）：已跳过该步骤", es: "el servicio Búsqueda de Windows (WSearch) no existe en este sistema: paso omitido", de: "Der Windows-Suchdienst (WSearch) existiert auf diesem System nicht: Schritt übersprungen", fr: "le service Windows Search (WSearch) n’existe pas sur ce système : étape ignorée", tr: "Bu sistemde Windows Arama hizmeti (WSearch) mevcut değil: adım atlandı", tw: "此系統上不存在 Windows Search 服務（WSearch）：已略過此步驟").into());
+        if !keep {
+            block_windows_search(&j)?;
         }
-        // SearchHost.exe (the Start/Win+S search UI) is not a service, so it gets the same IFEO trick as taskmgr: Windows runs `cmd /c exit` instead.
-        j.set_reg(SH_KEY, "Debugger", "REG_SZ", "cmd.exe /c exit")?;
-        let _ = run("taskkill", &["/f", "/im", "SearchHost.exe"]);
-        // cosmetic, and UCPD may deny it (#299)
-        soft("SearchboxTaskbarMode", j.set_reg(SB_KEY, "SearchboxTaskbarMode", "REG_DWORD", "0"));
         wer_dumps(&["rs.exe", "rs-launcher.exe"])?;
         Ok(())
     })
@@ -75,9 +134,7 @@ pub(crate) fn uninstall() -> Result<(), String> {
     let _ = run("taskkill", &["/f", "/im", "rs-launcher.exe"]);
     let _ = reg_del_val(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "rs-launcher");
     let _ = crate::task::delete("rs-launcher");
-    if i18n::svc::start_mode("WSearch").is_some_and(|m| m.ends_with("auto")) {
-        let _ = i18n::svc::start("WSearch");
-    }
+    start_wsearch();
     // run the unpacked copy: an exe cannot delete itself, so the installed one would leave its folder behind
     let files = with_payload(&["rs.exe"], |src| run(src.join("rs.exe").to_str().unwrap(), &["--uninstall"]));
     let _ = fs::remove_dir_all(prog_dir());

@@ -38,6 +38,22 @@ const HALF_MIN: f32 = 64.0;
 /// Shape kind of the inside of glass drawn at half resolution.
 const HALF_SHAPE: u32 = 6;
 
+static NO_VULKAN: AtomicBool = AtomicBool::new(false);
+
+/// Draws with DirectX 12 or Metal only, for a machine whose Vulkan driver crashes. Call it before the first window or
+/// [`Headless`](crate::headless::Headless). The environment variable `WGPU_BACKEND` still wins. Added for WinRust.
+pub fn avoid_vulkan() {
+    NO_VULKAN.store(true, Ordering::Relaxed);
+}
+
+static ONE_CARD: AtomicBool = AtomicBool::new(false);
+
+/// This machine has a single graphics card, so [`Headless`](crate::headless::Headless) has none to choose from: when
+/// Vulkan drives it, DirectX 12 is not started only to be asked for its cards too, which keeps tens of MB. Added for WinRust.
+pub fn one_card() {
+    ONE_CARD.store(true, Ordering::Relaxed);
+}
+
 /// Device and queue, shared by all windows.
 pub struct Gpu {
     // Kept for as long as the device and its surfaces live.
@@ -54,10 +70,32 @@ impl Gpu {
     pub fn instance() -> wgpu::Instance {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::PRIMARY;
+        if NO_VULKAN.load(Ordering::Relaxed) {
+            desc.backends -= wgpu::Backends::VULKAN;
+        }
         if cfg!(not(debug_assertions)) {
             desc.flags = wgpu::InstanceFlags::empty();
         }
         wgpu::Instance::new(desc.with_env())
+    }
+
+    /// The device for drawing without a window. Added for WinRust, see [`one_card`].
+    pub(crate) fn headless() -> Result<Self, String> {
+        let chosen = NO_VULKAN.load(Ordering::Relaxed) || std::env::var_os("WGPU_BACKEND").is_some();
+        if ONE_CARD.load(Ordering::Relaxed) && !chosen {
+            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+            desc.backends = wgpu::Backends::VULKAN;
+            if cfg!(not(debug_assertions)) {
+                desc.flags = wgpu::InstanceFlags::empty();
+            }
+            use wgpu::DeviceType::{DiscreteGpu, IntegratedGpu};
+            // not a Vulkan that draws on the processor while DirectX 12 has the card
+            match Self::new(wgpu::Instance::new(desc), None, true) {
+                Ok(g) if matches!(g.adapter.get_info().device_type, DiscreteGpu | IntegratedGpu) => return Ok(g),
+                _ => {}
+            }
+        }
+        Self::new(Self::instance(), None, true)
     }
 
     pub fn new(

@@ -302,6 +302,9 @@ unsafe fn fade_frame_with(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, lean: b
             return false;
         }
         let was = std::mem::take(&mut e.was);
+        // A way that starts with this very frame shows exactly what is on screen, however long the thread was held up on the way
+        // (a few dozen ms under load put the first frame a step ahead: a small jump, and a test that failed now and then).
+        let mut begun = false;
         if lean || e.last.len() != frame.len() || e.fade.as_ref().is_some_and(|f| (f.w, f.h) != (w, h)) {
             e.fade = None;
         } else if was.len() == frame.len() && e.baked.len() == frame.len() {
@@ -318,6 +321,7 @@ unsafe fn fade_frame_with(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, lean: b
                 e.fade = None;
             } else if let Some(f) = &mut e.fade {
                 (f.from, f.t0, f.ms) = (from, std::time::Instant::now(), crate::fade::length_ms(look));
+                begun = true;
             } else {
                 let screen = GetDC(null_mut());
                 let dc = CreateCompatibleDC(screen);
@@ -333,6 +337,7 @@ unsafe fn fade_frame_with(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, lean: b
                 } else {
                     let old = SelectObject(dc, bmp);
                     e.fade = Some(Fade { from, t0: std::time::Instant::now(), ms: crate::fade::length_ms(look), w, h, dc, bmp, old, bits });
+                    begun = true;
                     SetTimer(hwnd, FADE_TIMER, FADE_STEP_MS, Some(fade_step));
                 }
             }
@@ -343,7 +348,7 @@ unsafe fn fade_frame_with(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, lean: b
         e.last.extend_from_slice(frame);
         match &e.fade {
             Some(f) => {
-                crate::fade::mix(&f.from, &e.last, frame, f.k());
+                crate::fade::mix(&f.from, &e.last, frame, if begun { 0 } else { f.k() });
                 true
             }
             None => false,

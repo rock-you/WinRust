@@ -247,7 +247,7 @@ fn main() -> windows_core::Result<()> {
         let mut m: MSG = std::mem::zeroed();
         // one pass before the first tick
         PostThreadMessageW(GetCurrentThreadId(), WM_TIMER, 0, 0);
-        while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+        while winrust_common::msg::next(&mut m) {
             match m.message {
                 WM_TIMER if m.hwnd.is_null() => {
                     let now = modified();

@@ -9,6 +9,7 @@
 <p align="center">
   <a href="https://github.com/HuhDept/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/HuhDept/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
   <a href="https://github.com/HuhDept/WinRust/releases"><img src="https://img.shields.io/github/downloads/HuhDept/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
+  <a href="https://trendshift.io/repositories/364300?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-364300"><picture><source media="(prefers-color-scheme: dark)" srcset="https://trendshift.io/api/badge/trendshift/repositories/364300/daily?language=Rust&amp;theme=dark"><img src="https://trendshift.io/api/badge/trendshift/repositories/364300/daily?language=Rust" alt="WinRust | Trendshift" width="127" height="28"></picture></a>
   <a href="https://github.com/HuhDept/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/HuhDept/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
   <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
 </p>
@@ -26,10 +27,11 @@
   <a href="#composants-installés">Composants</a> ·
   <a href="#banc-dessai">Banc d’essai</a> ·
   <a href="#communauté">Communauté</a> ·
-  <a href="https://discord.gg/5H4r7kBsxP">Discord</a>
+  <a href="https://discord.gg/5H4r7kBsxP">Discord</a> ·
+  <a href="CODE_SIGNING.md">Code signing policy</a>
 </p>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.zh.md">简体中文</a> · <a href="README.ko.md">한국어</a> · <b>Français</b></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ru.md">Русский</a> · <a href="README.uk.md">Українська</a> · <a href="README.ja.md">日本語</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.zh.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文（台灣）</a> · <a href="README.ko.md">한국어</a> · <b>Français</b> · <a href="README.tr.md">Türkçe</a></p>
 
 <p align="center"><img src="docs/screenshots/taskbar.webp" alt="Bureau WinRust dans le style Normal : barre sombre en haut avec icônes d’applications, widgets CPU et mémoire, et fond Windows 11 épuré" width="100%"></p>
 
@@ -59,7 +61,7 @@
 
 ## Pourquoi WinRust
 
-<p align="center"><b>185×</b> recherche plus rapide · <b>46 Mo</b> de shell · <b>9</b> styles · <b>12</b> langues</p>
+<p align="center"><b>185×</b> recherche plus rapide · <b>46 Mo</b> de shell · <b>9</b> styles · <b>13</b> langues</p>
 
 <table>
 <tr>
@@ -69,7 +71,7 @@
 </tr>
 <tr>
 <td width="33%" valign="top"><b>Réversible</b><br>Chaque valeur est sauvegardée avant modification et restaurée à la désinstallation. Un bouton suffit à tout supprimer.</td>
-<td width="33%" valign="top"><b>À votre goût</b><br>Neuf styles et des apparences enregistrées, dont le dock Liquid Glass Oxid (BETA), n’importe quelle couleur, la barre sur n’importe quel bord, 12 langues.</td>
+<td width="33%" valign="top"><b>À votre goût</b><br>Neuf styles et des apparences enregistrées, dont le dock Liquid Glass Oxid (BETA), n’importe quelle couleur, la barre sur n’importe quel bord, 13 langues.</td>
 <td width="33%" valign="top"><b>Ensemble</b><br>Aide, idées et configurations en anglais et en russe sur <a href="https://discord.gg/5H4r7kBsxP">Discord</a>.</td>
 </tr>
 </table>
@@ -92,9 +94,9 @@
 
 1. Téléchargez `WinRust.exe` depuis la [dernière version](https://github.com/HuhDept/WinRust/releases/latest) (Windows 10/11, x64).
 2. Exécutez-le en tant qu’administrateur.
-3. Choisissez **Recommended** et cliquez sur **Install** : analyse de disque, visionneuse de photos et Paramètres ; rien dans Windows n’est remplacé ni supprimé. Ou choisissez **Choose yourself** pour le reste. Sa liste a quatre sections : **Shell** (la barre et le remplacement d’Explorer), **Replacements for Windows programs** (recherche, Gestionnaire des tâches, Bloc-notes, Calculatrice…), **Apps that change nothing in Windows** et **Windows clean-up**. Elle part de l’état actuel du système : cochez ce que vous voulez, décochez un composant installé pour le supprimer. L’installation respecte l’ordre requis ; l’échec ou l’omission d’un composant n’empêche pas les autres, et la dernière page affiche le résultat de chacun.
+3. La fenêtre est un petit bureau : chaque fenêtre qui s’y trouve, ainsi que la barre des tâches, est un composant. Cliquez sur ceux que vous voulez, puis sur **Installer**. Sur un système sans WinRust, l’analyse de disque, la visionneuse de photos et Paramètres sont déjà choisis : ils ne remplacent et ne suppriment rien dans Windows. Cliquez sur un composant installé pour le supprimer. Avant de remplacer ou de supprimer quoi que ce soit dans Windows, l’installeur indique ce qui va changer et demande confirmation. L’installation respecte l’ordre requis ; l’échec ou l’omission d’un composant n’empêche pas les autres, et chaque fenêtre affiche son résultat à la fin.
 
-**Essayer d’abord :** si rien n’est installé, la première page propose **Try for 15 minutes without installing** : la barre, Démarrer et les paramètres rapides s’exécutent depuis un dossier temporaire, puis se ferment et la barre Windows revient. Rien n’est installé.
+**Essayer d’abord :** si rien n’est installé, la fenêtre propose **Essayer pendant 15 minutes sans installer** : la barre, Démarrer et les paramètres rapides s’exécutent depuis un dossier temporaire, puis se ferment et la barre Windows revient. Rien n’est installé.
 
 <details>
 <summary><b>Mises à jour, langue et autres notes d’installation</b></summary>
@@ -107,7 +109,7 @@ Si l’UAC demande le mot de passe **d’un autre administrateur**, les paramèt
 
 **Mise à jour manuelle :** téléchargez le nouveau `WinRust.exe` depuis la page des versions, exécutez-le en tant qu’administrateur et cliquez sur **Update…** sur la première page : tous les composants installés sont cochés, décochez ceux qui doivent rester tels quels puis cliquez sur **Update**. Vos paramètres et les valeurs Windows d’origine sauvegardées sont conservés.
 
-L’installateur est en anglais. Le menu déroulant de langue se trouve dans son coin : English, Русский, 日本語, Português (Brasil), 简体中文, Čeština, Español, Deutsch, Français, Türkçe, 繁體中文, 한국어 (un texte non traduit s’affiche en anglais). La même liste se trouve derrière l’engrenage de la barre (**Bar settings → Language**) et sur la page Personnalisation de rust-settings (**Interface language**). Le choix est enregistré dans `%ProgramData%\WinRust\lang.txt` (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`, `ko`) ; tous les programmes WinRust en cours adoptent la langue en moins d’une seconde, sans redémarrage. Les fenêtres qui construisent certains textes à leur ouverture (menus ou en-têtes de colonnes, par exemple) les affichent dans la nouvelle langue la prochaine fois qu’elles sont ouvertes.
+L’installateur est en anglais. Le menu déroulant de langue se trouve dans son coin : English, Русский, 日本語, Português (Brasil), 简体中文, Čeština, Español, Deutsch, Français, Türkçe, 繁體中文（台灣）, 한국어, Українська (un texte non traduit s’affiche en anglais). La même liste se trouve derrière l’engrenage de la barre (**Bar settings → Language**) et sur la page Personnalisation de rust-settings (**Interface language**). Le choix est enregistré dans `%ProgramData%\WinRust\lang.txt` (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`, `ko`, `uk`) ; tous les programmes WinRust en cours adoptent la langue en moins d’une seconde, sans redémarrage. Les fenêtres qui construisent certains textes à leur ouverture (menus ou en-têtes de colonnes, par exemple) les affichent dans la nouvelle langue la prochaine fois qu’elles sont ouvertes.
 
 </details>
 
@@ -152,7 +154,7 @@ Si l’installateur indique qu’un fichier a été supprimé, c’est l’antiv
 | **wintools** | Bloc-notes, calculatrice, éditeur du Registre, Observateur d’événements, Gestionnaire de périphériques, Gestion des disques, lecteur multimédia et notifications propres. Gestion des disques ne formate, redimensionne, crée ou supprime que les volumes non système ; les notifications n’affichent que les siennes. | Suit le style WinRust choisi. Remplace Bloc-notes, Calculatrice, regedit, Observateur d’événements, Gestionnaire de périphériques, Gestion des disques et Lecteur Windows Media via IFEO ; la désinstallation les restaure. |
 | **rust-settings** Une page Applications par défaut pour les gestionnaires WinRust ; le modèle du disque et SSD ou HDD dans Stockage. | Paramètres en Rust : affichage (résolution, fréquence), son (volume), plan d’alimentation et espace disque, volume par application et choix de périphérique, éclairage nocturne, disposition des écrans par glisser-déposer, cartes réseau, Wi-Fi sur chaque adaptateur (mot de passe ou 802.1X), VPN et proxy, point d’accès mobile (nom, mot de passe), Bluetooth, applications, Windows Update, nettoyage du disque, thème, aperçu des raccourcis, À propos. La page **Menu contextuel** désactive de façon réversible les ajouts de programmes (effet au redémarrage du gestionnaire de fichiers). Transfert Bluetooth, données reçues/envoyées par adaptateur, applications avec taille et date d’installation. La page **Sécurité** indique l’état de l’antivirus et du pare-feu, lance une analyse rapide, complète ou d’un dossier, met à jour les définitions et liste les détections récentes ainsi que l’état de SmartScreen, de l’intégrité de la mémoire, du démarrage sécurisé et du TPM ; la désactivation de la protection ouvre la fenêtre de Windows. **Fonds animés :** la page Personnalisation liste vos vidéos abonnées dans Wallpaper Engine et en joue une derrière les icônes (par écran, avec volume, vitesse, remplir ou ajuster, pause en jeu et en plein écran) ; les scènes et les fonds web ne sont pas joués. Vos propres vidéos aussi (**Ajouter une vidéo…**). | Aucun changement hormis le fichier et un raccourci. Win+I et les menus de la barre ouvrent cette fenêtre plutôt que Paramètres Windows (quelques pages rares ouvrent encore celles du système). |
 | **rust-shortcuts** | Paramètres des raccourcis (`WinRust Shortcuts` dans le menu Démarrer) : afficher et personnaliser les raccourcis globaux et internes des 6 outils WinRust du registre (`rust-search`, `topbar`, `rust-explorer`, `rtaskmgr-win32`, `photoview`, `wiztree`), avec enregistrement de touches, détection de conflits, rechargement en direct et réinitialisation. Exclus volontairement de `%APPDATA%\WinRust\shortcuts.txt` : touches standard Windows / boîtes de dialogue / shell (`Ctrl+C`/`X`/`V`/`A`, `Échap`, `Shift+Suppr`, `Alt+Tab`, `Win+1..9`, etc.), `wintools`, `rust-settings` et les raccourcis des mods `rust-search`. | Aucun changement hormis le fichier, un raccourci et `%APPDATA%\WinRust\shortcuts.txt`. |
-| **debloat** | Désactive télémétrie, diagnostics, Copilot, Recall, publicités de Démarrer et exécution d’Edge en arrière-plan. | Services et stratégies du Registre ; valeurs précédentes sauvegardées et restaurées à la désinstallation. **Ligne de commande uniquement :** `install debloat --yes`. |
+| **debloat** | Désactive télémétrie (y compris ses tâches planifiées), diagnostics, Copilot, Recall, publicités de Démarrer et exécution d’Edge en arrière-plan. | Services, tâches planifiées et stratégies du Registre ; valeurs précédentes sauvegardées et restaurées à la désinstallation. **Ligne de commande uniquement :** `install debloat --yes`. |
 | **purge** | Supprime les applications préinstallées comme Tiny11 : Clipchamp, News, Weather, superpositions Xbox, Teams, Cortana, Widgets, Skype et autres, ainsi que les tâches de télémétrie. | **IRRÉVERSIBLE, sans annulation.** Applications retirées pour tous les utilisateurs et de l’image ; Store, Paramètres, Démarrer et runtimes conservés. Lancez d’abord `purge.exe` : il ne fait qu’afficher la liste. **Ligne de commande uniquement :** `install purge --yes` (OneDrive et Edge : `purge.exe --apply --onedrive --edge`). |
 
 Sur le bureau WinRust, faites un clic droit dans une zone vide et activez **Use WinRust theme for icon menus** pour appliquer l’apparence active au premier niveau des menus contextuels d’icônes. Cette option est désactivée par défaut et prend effet à la prochaine ouverture d’un menu. Les commandes shell et sous-menus d’extensions conservent leur comportement natif ; les extensions qui dessinent leurs propres éléments continuent de les dessiner.
@@ -173,7 +175,7 @@ L’engrenage à gauche de la barre ouvre **Bar settings** ; le style choisi dan
 | **Mosaïque** | Barre fine en haut, accent ambre, angles arrondis comme Normal ; « Tile the windows » juxtapose les fenêtres ouvertes. |
 | **Route blanche** | Ivoire clair et or : triangles low-poly discrets, certains tracés en or, derrière la barre, ses panneaux et rust-settings. |
 | **Rubis** | Grenat profond et accent rubis lumineux : dégradé vertical lisse avec léger brillant, derrière la barre et ses panneaux. |
-| **Windows 98** (BÊTA) | Gris classique, accent bleu marine, angles droits, Tahoma. Couleurs, angles et police seulement : pas encore de biseaux 3D. |
+| **Windows 98** (BÊTA) | Gris classique, accent bleu marine, angles droits, Tahoma. Biseaux 3D sur la barre et dans l’explorateur. |
 | **Windows 7** (BÊTA) | Verre bleu façon Aero et texte blanc. |
 | **Oxid** (BÊTA ; par [@bloodyhill](https://github.com/bloodyhill)) | Dock et panneaux Liquid Glass rendus sur le GPU ; l’effet de verre peut être désactivé. |
 
@@ -324,7 +326,7 @@ src/            l’installateur (plugin-launcher.exe)
   main.rs         table des modules PLUGINS : nom, textes, fonctions install/uninstall, icône
   install/        modifications propres à chaque module et annulation (un fichier par module)
   cli.rs, ui.rs   ligne de commande et fenêtre ; les deux appellent les mêmes fonctions d’installation
-common/         winrust-common : changement de langue (t!/tf! : 12 langues), styles et palettes UI, analyseur de sortie reg.exe, lecteur MFT NTFS
+common/         winrust-common : changement de langue (t!/tf! : 13 langues), styles et palettes UI, analyseur de sortie reg.exe, lecteur MFT NTFS
 plugins/        sources de chaque module, chacun dans son propre crate
 ReShell/        reshell (raccourcis du bureau, filet de sécurité de topbar), livré avec topbar
 payload.txt     exécutables intégrés à l’installateur et emplacement de sortie de compilation
@@ -335,7 +337,7 @@ Tout est dans un espace de travail Cargo (un `Cargo.lock`, tous les exécutables
 
 ### Ajouter une langue
 
-`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어")` et `tf!(…)` renvoient chaque texte dans la langue active. Le russe et l’anglais sont obligatoires ; les autres sont facultatives (`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`) et, à défaut, l’anglais s’affiche. Les langues sont définies par l’énumération `Lang` dans `common/src/lib.rs`.
+`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어", uk: "українська")` et `tf!(…)` renvoient chaque texte dans la langue active. Le russe et l’anglais sont obligatoires ; les autres sont facultatives (`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`, `uk:`) et, à défaut, l’anglais s’affiche. Les langues sont définies par l’énumération `Lang` dans `common/src/lib.rs`.
 
 ### Compilation
 

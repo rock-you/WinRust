@@ -6,21 +6,51 @@
 extern crate winrust_common;
 mod clean;
 use winrust_common::mft::*;
-// Reads the NTFS MFT (see mft.rs), sums sizes up the parent chain, prints the biggest folders and files. Needs admin (raw volume handle).
-// shortcuts: attribute lists / extension records are ignored (very fragmented files are undercounted),
-// folder index sizes are not counted; upgrade if numbers drift from Explorer.
+// Reads the NTFS MFT (see mft.rs), or walks folders on ReFS and other file systems, sums sizes up the parent chain, prints the biggest folders and files. Needs admin for the MFT (raw volume handle).
+// shortcuts: on NTFS attribute lists are not followed; extension records found in the MFT are merged, but data outside the read MFT
+// range can be missed (very fragmented files may be undercounted); folder index sizes are not counted.
+// On the directory-walk path hard links are counted per directory entry, ReFS block clones can make allocated totals exceed physical
+// usage, inaccessible folders are skipped with a warning on stderr, and reparse points are listed with zero size and not followed.
 use std::{collections::{HashMap, HashSet}, env, fs, io::Write, path::{Path, PathBuf}};
 
 /// Bytes under `p`, not following symlinks/junctions.
 fn dir_size(p: &Path) -> u64 {
     let Ok(rd) = fs::read_dir(p) else { return 0 };
-    rd.flatten().map(|e| match e.file_type() { Ok(t) if t.is_dir() => dir_size(&e.path()), Ok(t) if t.is_symlink() => 0, _ => e.metadata().map_or(0, |m| m.len()) }).sum()
+    rd.flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_symlink() => 0,
+            Ok(t) if t.is_dir() => dir_size(&e.path()),
+            Ok(_) => fs::symlink_metadata(e.path()).map_or(0, |m| m.len()),
+            Err(_) => 0,
+        })
+        .sum()
 }
 
-fn wipe(p: &Path) {
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Empties a folder. Entries touched within `min_age` stay: running programs and installers still need them.
+fn wipe(p: &Path, min_age: std::time::Duration) {
     if let Ok(rd) = fs::read_dir(p) {
         for e in rd.flatten() {
             let q = e.path();
+            if !min_age.is_zero() && !older(&q, min_age) {
+                if e.file_type().is_ok_and(|t| t.is_dir()) { wipe(&q, min_age); } // it, or something in it, is new: it stays, even if empty now
+                continue;
+            }
             let _ = match e.file_type() {
                 Ok(t) if t.is_dir() => fs::remove_dir_all(&q),
                 Ok(t) if std::os::windows::fs::FileTypeExt::is_symlink_dir(&t) => fs::remove_dir(&q), // the link, not its target
@@ -30,18 +60,61 @@ fn wipe(p: &Path) {
     }
 }
 
+/// Neither written nor created within `age` (a folder: nothing inside it either).
+fn older(p: &Path, age: std::time::Duration) -> bool {
+    let Ok(m) = p.symlink_metadata() else { return false };
+    let own = [m.modified(), m.created()].into_iter().flatten().all(|t| t.elapsed().is_ok_and(|e| e >= age));
+    own && (!m.is_dir() || fs::read_dir(p).into_iter().flatten().flatten().all(|e| older(&e.path(), age)))
+}
+
+/// `path_of(recs, id, _).1`, capped at `cap`, without building the path: stops walking once `cap` parts are counted.
+fn depth_of(recs: &HashMap<u32, Rec>, mut id: u32, cap: usize) -> usize {
+    let mut d = 0;
+    while d < cap.min(MAX_CHAIN) && id != ROOT {
+        d += 1;
+        let Some(r) = recs.get(&id) else { break };
+        id = r.parent;
+    }
+    // path_of adds a "?" for a chain it had to cut off
+    if d == MAX_CHAIN && id != ROOT && d < cap { d += 1; }
+    d
+}
+
+fn scan_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Option<(char, usize, usize)> {
+    let mut args = args.into_iter();
+    let (mut drive, mut top, mut depth) = (None, None, None);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--top" | "--depth" => {
+                let value = args.next()?.parse().ok()?;
+                (if arg == "--top" { &mut top } else { &mut depth }).get_or_insert(value);
+            }
+            "--logical" | "--json" | "--clean" | "--apply" | "--ask" | "--all" | "--safe" | "--restore" | "--purge" => {}
+            _ => match arg.as_bytes() {
+                [c, b':'] | [c, b':', b'\\' | b'/'] if c.is_ascii_alphabetic() && drive.is_none() => drive = Some(c.to_ascii_uppercase() as char),
+                _ => return None,
+            },
+        }
+    }
+    Some((drive.unwrap_or('C'), top.unwrap_or(20), depth.unwrap_or(2)))
+}
+
 fn main() {
     winrust_common::crash::install("rs-du");
     winrust_common::utf8_console();
-    let a: Vec<String> = env::args().skip(1).collect();
+    let a: Vec<String> = winrust_common::launch::args().skip(1).collect();
     let flag = |f: &str| a.iter().any(|x| x == f);
-    let val = |f: &str, d: usize| a.iter().position(|x| x == f).and_then(|i| a.get(i + 1)?.parse().ok()).unwrap_or(d);
-    let drive = a.iter().find(|x| x.len() == 2 && x.ends_with(':')).and_then(|x| x.chars().next()).unwrap_or('C').to_ascii_uppercase(); // wherever it stands: --clean --apply D:
-    let (top, depth, logical, json) = (val("--top", 20), val("--depth", 2), flag("--logical"), flag("--json"));
+    let Some((drive, top, depth)) = scan_args(a.iter().map(String::as_str)) else {
+        eprintln!("rs-du [X:] [--top N] [--depth N] [--logical] [--json] [--clean [--apply | --ask] [--all | --safe] | --restore | --purge]");
+        std::process::exit(2);
+    };
+    let (logical, json) = (flag("--logical"), flag("--json"));
     if flag("--restore") { return clean::restore(drive); }
     if flag("--purge") { return clean::purge(drive, true); }
     let t = std::time::Instant::now();
-    let recs = scan(drive).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(1) });
+    let out = scan_detailed(drive).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(1) });
+    for issue in &out.issues { eprintln!("{}", issue.message()); }
+    let recs = out.recs; // warnings go to stderr, keeping --json stdout valid
     let tot = totals(&recs, logical);
     if flag("--clean") { clean::clean(&recs, &tot, drive, flag("--apply"), flag("--ask"), flag("--all"), flag("--safe")); return; }
     let mut dirs: Vec<(u32, u64)> = vec![];
@@ -49,19 +122,19 @@ fn main() {
     for (&id, &s) in &tot {
         match recs.get(&id) { Some(r) if r.dir && id != ROOT => dirs.push((id, s)), Some(_) if id != ROOT => files.push((id, s)), _ => {} }
     }
-    dirs.retain(|&(id, _)| path_of(&recs, id, drive).1 <= depth);
+    dirs.retain(|&(id, _)| depth_of(&recs, id, depth.saturating_add(1)) <= depth);
     dirs.sort_by_key(|&(_, s)| std::cmp::Reverse(s));
     files.sort_by_key(|&(_, s)| std::cmp::Reverse(s));
     let rows = |v: &[(u32, u64)]| -> Vec<(String, u64)> { v.iter().take(top).map(|&(id, s)| (path_of(&recs, id, drive).0, s)).collect() };
     let (d, f) = (rows(&dirs), rows(&files));
     if json {
-        let j = |v: &[(String, u64)]| v.iter().map(|(p, s)| format!("{{\"path\":\"{}\",\"bytes\":{s}}}", p.replace('\\', "\\\\").replace('"', "\\\""))).collect::<Vec<_>>().join(",");
+        let j = |v: &[(String, u64)]| v.iter().map(|(p, s)| format!("{{\"path\":\"{}\",\"bytes\":{s}}}", json_escape(p))).collect::<Vec<_>>().join(",");
         println!("{{\"drive\":\"{drive}\",\"folders\":[{}],\"files\":[{}]}}", j(&d), j(&f));
     } else {
-        println!("{}", tf!("{drive}: записей {0}, всего {1} ({2}), {3:.2} с", "{drive}: {0} records, {1} total ({2}), {3:.2}s", ja: "{drive}: {0} レコード、合計 {1} ({2})、{3:.2} 秒", pt: "{drive}: {0} registros, {1} no total ({2}), {3:.2}s", zh: "{drive}: {0} 条记录，共 {1}（{2}），{3:.2} 秒", es: "{drive}: {0} registros, {1} en total ({2}), {3:.2}s", de: "{drive}: {0} Einträge, {1} gesamt ({2}), {3:.2} s", fr: "{drive} : {0} enregistrements, {1} au total ({2}), {3 :.2}s", tr: "{drive}: {0} kayıt, toplam {1} ({2}), {3:.2} sn", tw: "{drive}: {0} 筆記錄，總計 {1}（{2}），{3:.2} 秒", recs.len(), human(tot.get(&ROOT).copied().unwrap_or(0)), if logical { t!("логический", "logical", ja: "論理", pt: "lógico", zh: "逻辑大小", es: "lógico", de: "logisch", fr: "logique", tr: "mantıksal", tw: "邏輯大小") } else { t!("на диске", "on disk", ja: "ディスク上", pt: "no disco", zh: "占用空间", es: "en disco", de: "auf dem Datenträger", fr: "sur le disque", tr: "diskte", tw: "磁碟佔用") }, t.elapsed().as_secs_f32()));
-        println!("{}", tf!("\nПапки (глубина <= {depth}):", "\nFolders (depth <= {depth}):", ja: "\nフォルダー (深さ <= {depth}):", pt: "\nPastas (profundidade <= {depth}):", zh: "\n文件夹（深度 <= {depth}）：", es: "\nCarpetas (profundidad <= {depth}):", de: "\nOrdner (Tiefe <= {depth}):", fr: "\nDossiers (profondeur <= {depth}) :", tr: "\nKlasörler (derinlik <= {depth}):", tw: "\n資料夾（深度 <= {depth}）："));
+        println!("{}", tf!("{drive}: записей {0}, всего {1} ({2}), {3:.2} с", "{drive}: {0} records, {1} total ({2}), {3:.2}s", ja: "{drive}: {0} レコード、合計 {1} ({2})、{3:.2} 秒", pt: "{drive}: {0} registros, {1} no total ({2}), {3:.2}s", zh: "{drive}: {0} 条记录，共 {1}（{2}），{3:.2} 秒", es: "{drive}: {0} registros, {1} en total ({2}), {3:.2}s", de: "{drive}: {0} Einträge, {1} gesamt ({2}), {3:.2} s", fr: "{drive} : {0} enregistrements, {1} au total ({2}), {3 :.2}s", tr: "{drive}: {0} kayıt, toplam {1} ({2}), {3:.2} sn", tw: "{drive}: {0} 筆記錄，總計 {1}（{2}），{3:.2} 秒", uk: "{drive}: записів {0}, усього {1} ({2}), {3:.2} с", recs.len(), human(tot.get(&ROOT).copied().unwrap_or(0)), if logical { t!("логический", "logical", ja: "論理", pt: "lógico", zh: "逻辑大小", es: "lógico", de: "logisch", fr: "logique", tr: "mantıksal", tw: "邏輯大小", uk: "логічний") } else { t!("на диске", "on disk", ja: "ディスク上", pt: "no disco", zh: "占用空间", es: "en disco", de: "auf dem Datenträger", fr: "sur le disque", tr: "diskte", tw: "磁碟佔用", uk: "на диску") }, t.elapsed().as_secs_f32()));
+        println!("{}", tf!("\nПапки (глубина <= {depth}):", "\nFolders (depth <= {depth}):", ja: "\nフォルダー (深さ <= {depth}):", pt: "\nPastas (profundidade <= {depth}):", zh: "\n文件夹（深度 <= {depth}）：", es: "\nCarpetas (profundidad <= {depth}):", de: "\nOrdner (Tiefe <= {depth}):", fr: "\nDossiers (profondeur <= {depth}) :", tr: "\nKlasörler (derinlik <= {depth}):", tw: "\n資料夾（深度 <= {depth}）：", uk: "\nТеки (глибина <= {depth}):"));
         for (p, s) in &d { println!("{:>10}  {p}", human(*s)); }
-        println!("{}", t!("\nФайлы:", "\nFiles:", ja: "\nファイル:", pt: "\nArquivos:", zh: "\n文件：", es: "\nArchivos:", de: "\nDateien:", fr: "\nFichiers :", tr: "\nDosyalar:", tw: "\n檔案："));
+        println!("{}", t!("\nФайлы:", "\nFiles:", ja: "\nファイル:", pt: "\nArquivos:", zh: "\n文件：", es: "\nArchivos:", de: "\nDateien:", fr: "\nFichiers :", tr: "\nDosyalar:", tw: "\n檔案：", uk: "\nФайли:"));
         for (p, s) in &f { println!("{:>10}  {p}", human(*s)); }
     }
 }
@@ -69,6 +142,35 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_volume_never_falls_back_to_c() {
+        assert_eq!(scan_args(["--json"]), Some(('C', 20, 2)));
+        for target in ["d:", r"D:\", "d:/"] {
+            assert_eq!(scan_args(["--top", "7", target, "--depth", "0", "--json"]), Some(('D', 7, 0)));
+        }
+        for target in [r"D:\folder", "1:", "D", r"\\server\share", ""] {
+            assert_eq!(scan_args([target]), None);
+        }
+        assert_eq!(scan_args(["C:", "D:"]), None);
+        assert_eq!(scan_args(["--depth", r"D:\"]), None);
+    }
+
+    #[test]
+    fn depth_filter_matches_path_depth() {
+        let rec = |parent, name: &str| Rec { parent, name: name.into(), dir: true, alloc: 0, logical: 0 };
+        // 10 -> 11 -> 12 under root, 20 has a missing parent, 30 <-> 31 is a cycle, 40 is a 200-deep chain
+        let mut recs: HashMap<u32, Rec> = [(ROOT, rec(ROOT, ".")), (10, rec(ROOT, "a")), (11, rec(10, "b")), (12, rec(11, "c")),
+            (20, rec(99, "x")), (30, rec(31, "p")), (31, rec(30, "q"))].into_iter().collect();
+        recs.extend((0..200).map(|i| (40 + i, rec(if i == 199 { ROOT } else { 41 + i }, "n"))));
+        for id in [ROOT, 10, 11, 12, 20, 30, 31, 40, 140, 239] {
+            let full = path_of(&recs, id, 'C').1;
+            for limit in [0, 1, 2, 3, 127, 128, 500, usize::MAX] {
+                assert_eq!(depth_of(&recs, id, limit.saturating_add(1)) <= limit, full <= limit, "id {id} limit {limit}");
+            }
+            assert_eq!(depth_of(&recs, id, usize::MAX), full, "id {id}");
+        }
+    }
 
     fn record() -> Vec<u8> {
         let mut b = vec![0u8; 1024];
@@ -97,6 +199,12 @@ mod tests {
     }
 
     #[test]
+    fn json_escape_keeps_output_valid() {
+        assert_eq!(json_escape("a\\b\"c"), "a\\\\b\\\"c");
+        assert_eq!(json_escape("a\nb\tc\u{1}"), "a\\nb\\tc\\u0001");
+    }
+
+    #[test]
     fn parses_name_parent_sizes() {
         let (_, r) = parse(&mut record()).unwrap();
         assert_eq!((r.name.as_str(), r.parent, r.dir, r.alloc, r.logical), ("ab", 5, false, 8192, 5000));
@@ -120,9 +228,28 @@ mod tests {
         fs::write(d.join("a/b/f"), [0u8; 100]).unwrap();
         fs::write(d.join("g"), [0u8; 50]).unwrap();
         assert_eq!(dir_size(&d), 150);
-        wipe(&d);
+        wipe(&d, std::time::Duration::from_secs(3600));
+        assert_eq!(dir_size(&d), 150, "new files stay");
+        wipe(&d, std::time::Duration::ZERO);
         assert!(d.is_dir() && dir_size(&d) == 0 && fs::read_dir(&d).unwrap().count() == 0);
         fs::remove_dir(&d).unwrap();
+    }
+
+    #[test]
+    fn wipe_by_age_keeps_new_folders_and_takes_old_ones() {
+        use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+        let d = env::temp_dir().join(format!("rs-du-test-age-{}", std::process::id()));
+        for p in ["new/old", "old/deeper"] { fs::create_dir_all(d.join(p)).unwrap(); }
+        let t = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        for p in ["new/old", "old/deeper", "old"] {
+            // FILE_FLAG_BACKUP_SEMANTICS opens a folder
+            let f = fs::OpenOptions::new().write(true).custom_flags(0x0200_0000).open(d.join(p)).unwrap();
+            f.set_times(fs::FileTimes::new().set_created(t).set_modified(t)).unwrap();
+        }
+        wipe(&d, std::time::Duration::from_secs(3600));
+        let there = ["new", "new/old", "old"].map(|p| d.join(p).exists());
+        fs::remove_dir_all(&d).unwrap();
+        assert_eq!(there, [true, false, false], "a folder made just now stays, old ones go");
     }
 
     #[test]

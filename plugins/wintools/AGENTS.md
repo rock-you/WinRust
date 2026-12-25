@@ -6,19 +6,28 @@ The installer also registers it as the stand-in for the Windows programs through
 eventvwr/devmgmt/diskmgmt.msc, the rest passes through).
 Test with `scripts\check.ps1 -p wintools`.
 
-Disk and registry tools change a real system: `disks.rs` formats and deletes partitions, `regedit.rs` and `regperm.rs` write the
+Disk and registry tools change a real system: `disks/` formats and deletes partitions, `regedit/` and `regperm.rs` write the
 registry. Do not run those paths to try a change; test pure logic only. Every registry delete is backed up to a `.reg` first: keep that.
 
 | File under `src/` | What |
 |---|---|
-| `main.rs` | argument dispatch; tool order = icon resource ids in `app.rc` |
-| `gui.rs` | the Win32 wrappers every tool uses: window, controls, list, tree, dialogs |
-| `theme.rs`, `anim.rs`, `draw.rs`, `look_order.rs` | painting in the style from `common::style`; motion; hand-painted surfaces; RichEdit look order |
-| `notepad.rs`, `richedit.rs` | tabbed RichEdit editor (checks for external changes before saving, `.txt` as the default save extension, read-only preview for UTF-8 text with embedded NULs) and the declarations `windows-sys` lacks |
-| `calc.rs` | standard, scientific, programmer, converter |
-| `regedit.rs`, `regsearch.rs`, `regperm.rs` | registry editor, search, permissions |
+| `main.rs` | argument dispatch; tool order = icon resource ids in `app.rc`. The fork's `main` starts with `winrust_common::crash::install("wintools")` |
+| `gui/` | the Win32 wrappers every tool uses: window, controls (`controls.rs`), dialogs (`dialogs.rs`) |
+| `theme/`, `anim.rs`, `draw.rs`, `look_order.rs` | painting in the style from `common::style` (`theme/mod.rs`, `theme/paint.rs`); motion; hand-painted surfaces; RichEdit look order |
+| `notepad/`, `richedit.rs` | tabbed RichEdit editor (`mod.rs`, `actions.rs`, `codec.rs`, `conflict.rs`, `state.rs`, `tabs.rs`, `session.rs`, `session_store.rs`, `print.rs`: checks for external changes before saving, `.txt` as the default save extension, read-only preview for UTF-8 text with embedded NULs) and the declarations `windows-sys` lacks |
+| `calc/` | standard, scientific, programmer, converter (`mod.rs`, `eval.rs`, `num.rs`: whole numbers kept exact, `ui.rs`) |
+| `regedit/`, `regsearch.rs`, `regperm.rs` | registry editor (`mod.rs`, `ops.rs`, `value.rs`, `multi.rs`), search, permissions |
 | `events.rs` | event log viewer |
-| `devices.rs`, `disks.rs` | Device Manager, Disk Management |
-| `player.rs` | audio and video through Media Foundation (mfplay.dll resolved on first use; without it only the player is unavailable, the other tools still start) |
-| `notify.rs` | `notify <title> <text> [--open <file or link>]` card and history |
+| `devices.rs`, `devices/menu.rs`, `disks/` | Device Manager and its right-click menu, Disk Management (`disks/mod.rs`, `disks/ops.rs`, the picture in `disks/map.rs`) |
+| `player/` | audio and video through Media Foundation (MFPlay): `mod.rs`, `gdip.rs`, `icons.rs`, `layout.rs`, `media.rs`, `paint.rs`, `playlist.rs`, `state.rs`, `wndproc.rs`. `mfplay.dll` is resolved on first use; without it only the player is unavailable, the other tools still start |
+| `notify/` | `notify <title> <text> [--open <file or link>]` card and history (`mod.rs`, `centre.rs`, `history.rs`, `toast.rs`) |
 | `redirect.rs` | standing in for Windows programs (IFEO) |
+
+## This fork
+
+The crate follows upstream's layout (the merge of v0.8.9 brought the split of `gui.rs`, `theme.rs`, `notepad.rs`, `calc.rs`, `regedit.rs`,
+`disks.rs`, `notify.rs` and `player.rs` into folders). Two things differ and must survive later merges:
+
+- `main.rs` installs the fork's crash handler (`winrust_common::crash::install`), like every program of the fork.
+- The fork's `winrust_common::fg::force_restore` is `unsafe` and takes a raw `HWND` (`notepad/actions.rs`, `WM_SHOW_ME`).
+- `disks/map.rs` asserts `widths(&[], 200, 84).is_empty()`: this crate links `serde_json`, whose `PartialEq` for slices makes `== []` ambiguous.

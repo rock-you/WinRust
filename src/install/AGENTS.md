@@ -11,11 +11,11 @@ What each plugin changes in Windows and how that is undone. Used by the window a
 | `journal.rs` | `Journal`: writes the old value down before every change (`set_reg`, services, files); uninstall replays it |
 | `session.rs` | whose HKCU to write when UAC was answered by another administrator |
 | `put.rs` | copies an unpacked exe into place (test target) |
-| `search.rs` | rust-search: service task, Alt+Space launcher, disables Windows Search |
+| `search.rs` | rust-search: service task, Alt+Space launcher, disables Windows Search unless its switch (`KeepWindowsSearch`) keeps it |
 | `taskmgr.rs` | rtaskmgr-win32: IFEO Debugger for `taskmgr.exe`, rs-du next to it |
 | `topbar.rs` | topbar, reshell hotkeys, PowerShell profile block (`profile.ps1`) |
-| `explorer.rs`, `explorer/` | rust-explorer as folder handler and (with rs-shell) shell; backups of folder bindings, service state, DWORD snapshots |
-| `tools.rs` | wiztree, photoview, rust-settings, debloat, purge, wintools: one exe each in its own Program Files folder |
+| `explorer/` | rust-explorer as folder handler and (with rs-shell) shell (`mod.rs`, `service_trim.rs`, `folder_bindings.rs`, `folder_backup.rs`, `service_control.rs`, `service_state.rs`, `dword_snapshot.rs`, `guests.rs`) |
+| `tools/` | wiztree, photoview, rust-settings, debloat, purge, wintools: one exe each in its own Program Files folder (`mod.rs` shared helpers, `wintools.rs`, `apps.rs`) |
 | `wintools_links.rs` | the Start menu shortcut names of the wintools tools in every UI language (`wintools-links` test target; the shortcuts themselves are made by `wintools-link.ps1`) |
 | `trial.rs` | topbar trial: runs for a while, then the taskbar is put back |
 
@@ -28,4 +28,15 @@ What each plugin changes in Windows and how that is undone. Used by the window a
   the payload is unpacked under Program Files and the journal lives there too.
 - Reverse install order matters in `rollback`: rust-explorer (which switched Explorer off) goes before topbar.
 - Pure logic that can be tested goes in its own file with a `[[test]]` entry in the root `Cargo.toml` (only `std` and `t!`/`tf!` inside).
-- A new plugin: file here, `mod`/`pub(crate) use` lines in `mod.rs`, entry in `PLUGINS` (`src/main.rs`), `targets()` in `src/update/mod.rs`.
+- A new plugin: file here, `mod`/`pub(crate) use` lines in `mod.rs`, entry in `PLUGINS` (`src/main.rs`), `targets()` and (if `bulk: true`) `plugin_files()` in `src/update/release_targets.rs`.
+
+## This fork's additions (kept through every upstream merge; re-apply them when a file is taken from upstream)
+
+- `mod.rs` holds native registry helpers next to `reg_dword` / `reg_str`: `reg_create_key`, `reg_set_sz`, `reg_set_dword`, `reg_del_val`, `reg_del_key`
+  (no `reg.exe` process for a write the journal already covers), and `wer_dumps` / `wer_dumps_clear` (crash dumps of a component's exes).
+- `explorer/mod.rs` and `tools/apps.rs` use them: the folder bindings and the blocked-list of `st_uninstall` are read through
+  `i18n::reg`, `photoview`'s associations are restored from the backup the fork writes, `tools/mod.rs` clears WER dumps on uninstall.
+- `search.rs` stops and starts the Windows Search service through `i18n::svc::*` (`start_mode` saves the start type before it is changed) and
+  reads its `KeepWindowsSearch` switch itself; `rust-capture.exe` is an update target (`src/update/release_targets.rs`).
+- System programs are started through `winrust_common::sys_exe` (the icacls call in `mod.rs`, `explorer.exe` in `explorer/mod.rs` and `ui/input.rs`).
+- `src/cli/selftest.rs` and the `selftest` command line check the built installer without installing anything.

@@ -85,6 +85,7 @@ pub(super) unsafe fn hv(key: i32, on: bool) -> f32 {
 pub(super) unsafe fn glow(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u32, rad: i32) {
     // The notification area is a single selection. Never retain a trail across cells.
     let tray = (TAPP..TAPP + 100).contains(&key);
+    let to = if tray || matches!(key, LANG | CLOCK | BELL) { crate::tray::hover::color() } else { to };
     let t = if tray { on as u8 as f32 } else { hv(key, on) };
     let p = if tray && !on { 0.0 } else { press_t(key) };
     if t > 0.01 || p > 0.0 {
@@ -143,34 +144,6 @@ pub(crate) fn smooth(a: f32, b: f32, x: f32) -> f32 {
 
 thread_local! {
     static SLID_ONCE: Cell<bool> = const { Cell::new(false) }; // the dock has slid in before (it has a frame to show)
-    pub(super) static EDGE: Cell<(bool, u64)> = const { Cell::new((false, 0)) }; // (the dock hides where it is now, after this many ms): for edge_watch
-}
-
-/// The pointer at the screen's edge brings a hidden dock back, and a pointer gone from it sends it away: looked at
-/// 50 times a second while either can happen. fs_update's own look, four times a second, made the dock answer up to a
-/// quarter of a second late. It only reads the pointer; what lies under the dock is fs_update's to find out.
-pub(super) unsafe fn edge_watch(hwnd: HWND) {
-    let (hides, delay) = EDGE.get();
-    if !hides || FULLSCREEN.load(Relaxed) {
-        KillTimer(hwnd, 44);
-        EDGE.set((false, delay)); // fs_update starts it again
-        return;
-    }
-    let mut pt = POINT { x: 0, y: 0 };
-    GetCursorPos(&mut pt);
-    let (ml, mt, mr, mb) = (crate::barmon::left(), crate::barmon::top(), crate::barmon::left() + crate::barmon::width(), crate::barmon::top() + crate::barmon::height());
-    let now = now_ms();
-    let on_main = pt.x >= ml && pt.x < mr && pt.y >= mt && pt.y < mb;
-    // hidden: the last rows of the screen; shown: anywhere over the dock's strip
-    let over = (on_main && (pt.y >= mb - sc(2).max(1) || (pt.y >= mb - bar_h() - dock_gap() && BAR_P.get() > 0.0))) || shelf::under(pt);
-    if over || fly::any_open() || tray_in_use() || thumbs::preview_of() != NONE {
-        DESK_T.set(now); // (previews close by themselves once the pointer has left them)
-    }
-    let desk = now.saturating_sub(DESK_T.get()) >= delay;
-    if DESK_HIDE.swap(desk, Relaxed) != desk {
-        bar_anim(hwnd);
-        bar_step(hwnd); // the first step now, not a timer tick later
-    }
 }
 
 fn slide_durations() -> (f32, f32) {
@@ -266,10 +239,12 @@ pub(super) unsafe fn bar_step(hwnd: HWND) {
         SetWindowPos(hwnd, HWND_TOPMOST, px, py, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | if shown && !FULLSCREEN.load(Relaxed) { 0 } else { SWP_NOZORDER });
         slide.last_pos = Some((px, py));
     }
-    if shown && mac_dock() && !SLID_ONCE.replace(true) {
-        // the first time it has no frame to slide in with: drawn before it moves
+    if shown && mac_dock() {
+        // It comes back over something else than it left: the glass looks at what is behind it now, while the dock can
+        // hardly be seen. Looked at once it stood, the glass went over to its new look for a second: a shimmer.
         liquid::refresh(hwnd);
-        RedrawWindow(hwnd, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);
+        // the first time it has no frame to slide in with: drawn before it moves
+        RedrawWindow(hwnd, null(), null_mut(), RDW_INVALIDATE | if SLID_ONCE.replace(true) { 0 } else { RDW_UPDATENOW });
     }
     shelf::update(); // the notch comes as the dock goes
     if mac_dock() && (shown || p == target) {
@@ -277,11 +252,6 @@ pub(super) unsafe fn bar_step(hwnd: HWND) {
     }
     if p == target {
         finish_bar_slide(hwnd);
-        if p == 1.0 && mac_dock() {
-            // It came back over something else than it left: the glass looks at what is behind it again. Only now:
-            // looking and bending take 50 ms, which the slide used to wait for before its first step.
-            liquid::refresh(hwnd);
-        }
         InvalidateRect(hwnd, null(), 0); // a bar first painted off screen got no WM_PAINT: per-pixel it would stay blank
         if p == 0.0 {
             ShowWindow(hwnd, SW_HIDE); // not just moved away: a hidden bar cannot cover a game
@@ -289,6 +259,7 @@ pub(super) unsafe fn bar_step(hwnd: HWND) {
         }
     } else {
         BAR_SLIDE.set(Some(slide));
+        winrust_common::frames::next(hwnd, 5);
     }
 }
 

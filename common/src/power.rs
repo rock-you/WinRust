@@ -49,19 +49,25 @@ impl Action {
     }
 }
 
-/// Hibernation is switched on (`powercfg /h on`) and the PC can do it. Windows' own menus leave Hibernate out otherwise:
-/// `shutdown /h` then fails without a word, and the menu item looked dead (#458).
-pub fn can_hibernate() -> bool {
+/// The kind of hibernation file there is; None = hibernation is off or the PC cannot do it.
+fn hiber_file() -> Option<u8> {
     use windows_sys::Win32::System::Power::{GetPwrCapabilities, SYSTEM_POWER_CAPABILITIES};
     let mut c: SYSTEM_POWER_CAPABILITIES = unsafe { std::mem::zeroed() };
     let ok = unsafe { GetPwrCapabilities(&mut c) };
-    ok && c.SystemS4 && c.HiberFilePresent
+    (ok && c.SystemS4 && c.HiberFilePresent).then_some(c.HiberFileType)
+}
+
+/// Hibernation is switched on (`powercfg /h on`) and the PC can do it. Windows' own menus leave Hibernate out otherwise:
+/// `shutdown /h` then fails without a word, and the menu item looked dead (#458). The same with a reduced file
+/// (HIBERFILE_TYPE_REDUCED), which only holds the kernel session of Fast Startup.
+pub fn can_hibernate() -> bool {
+    hiber_file().is_some_and(|kind| kind != 1)
 }
 
 /// Fast Startup (hybrid shut down) is on in Windows: `HiberbootEnabled` is 1 and hibernation is available.
 /// Windows' own Shut down keeps the kernel session then, and so does ours (#1038).
 pub fn fast_startup() -> bool {
-    can_hibernate() && crate::reg::get_dword(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled") == Some(1)
+    hiber_file().is_some() && crate::reg::get_dword(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled") == Some(1)
 }
 
 /// Sleep (S3 / modern standby), never hibernate. SetSuspendState needs the shutdown privilege switched on in our token.

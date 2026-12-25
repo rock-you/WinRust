@@ -758,22 +758,22 @@ fn main() {
         ["--overlay"] => { overlay(); 0 }
         ["--selftest"] => selftest(),
         ["--dry-run"] => {
-            println!("{}", winrust_common::tf!("desktop policy: {:?}", "desktop policy: {:?}", tw: "桌面原則：{:?}", DesktopPolicy::new(replace_on(), reg::get_dword(r"HKCU\Software\rs-shell", "NativeDesktop") == Some(1))));
+            println!("{}", winrust_common::tf!("desktop policy: {:?}", "desktop policy: {:?}", tw: "桌面原則：{:?}", uk: "політика робочого столу: {:?}", es: "política del escritorio: {:?}", DesktopPolicy::new(replace_on(), reg::get_dword(r"HKCU\Software\rs-shell", "NativeDesktop") == Some(1))));
             println!("{}", winrust_common::tf!("wallpaper: {:?}", "wallpaper: {:?}", tw: "桌布：{:?}", reg::get_text(r"HKCU\Control Panel\Desktop", "WallPaper")));
             autostart().iter().for_each(|c| println!("{}", winrust_common::tf!("autostart: {c}", "autostart: {c}", tw: "自動啟動：{c}")));
             let night = night_light_cmd(&reg::values(&format!(r"HKCU\{}", startup::RUN_KEY)), &reg::values(&startup::Scope::HkcuRun.approved_path()));
-            println!("{}", winrust_common::tf!("night light (started by the overlay): {:?}", "night light (started by the overlay): {:?}", tw: "夜間光線（由浮動介面啟動）：{:?}", night.as_deref().and_then(split_exe_command)));
-            println!("{}", winrust_common::tf!("topbar: {} ({})", "topbar: {} ({})", tw: "工作列：{}（{}）", find_exe("topbar.exe").display(), if find_exe("topbar.exe").exists() { winrust_common::t!("found", "found", tw: "已找到") } else { winrust_common::t!("MISSING", "MISSING", tw: "找不到") }));
+            println!("{}", winrust_common::tf!("night light (started by the overlay): {:?}", "night light (started by the overlay): {:?}", tw: "夜間光線（由浮動介面啟動）：{:?}", uk: "нічне світло (запущено оверлеєм): {:?}", es: "luz nocturna (iniciada por el overlay): {:?}", night.as_deref().and_then(split_exe_command)));
+            println!("{}", winrust_common::tf!("topbar: {} ({})", "topbar: {} ({})", tw: "工作列：{}（{}）", uk: "topbar: {} ({})", es: "topbar: {} ({})", find_exe("topbar.exe").display(), if find_exe("topbar.exe").exists() { winrust_common::t!("found", "found", tw: "已找到", uk: "знайдено", es: "encontrado") } else { winrust_common::t!("MISSING", "MISSING", tw: "找不到", uk: "ВІДСУТНІЙ", es: "FALTA") }));
             println!("{}", winrust_common::tf!("explorer ran this session's autostart: {}", "explorer ran this session's autostart: {}", tw: "檔案總管已執行本次登入的自動啟動項目：{}", startup_run()));
             0
         }
         ["--enable"] => {
             let exe = std::env::current_exe().unwrap_or_default();
             if !find_exe("topbar.exe").exists() {
-                eprintln!("{}", winrust_common::tf!("refusing: topbar.exe is not next to {} (no bar = no way to launch anything)", "refusing: topbar.exe is not next to {} (no bar = no way to launch anything)", tw: "無法啟用：在 {} 所在的資料夾中找不到 topbar.exe。若沒有工作列，就無法啟動程式。", exe.display()));
+                eprintln!("{}", winrust_common::tf!("refusing: topbar.exe is not next to {} (no bar = no way to launch anything)", "refusing: topbar.exe is not next to {} (no bar = no way to launch anything)", tw: "無法啟用：在 {} 所在的資料夾中找不到 topbar.exe。若沒有工作列，就無法啟動程式。", uk: "відхилено: topbar.exe не знайдено поруч із {} (без панелі неможливо нічого запустити)", es: "rechazado: topbar.exe no está junto a {} (sin barra no hay forma de iniciar nada)", exe.display()));
                 1
             } else if reg(&["add", WINLOGON, "/v", "Shell", "/t", "REG_SZ", "/d", &exe.to_string_lossy(), "/f"]).is_some() {
-                println!("{}", winrust_common::tf!("done: you get rs-shell instead of explorer at the next sign-in.\nundo: rs-shell --disable   (or: reg delete \"{WINLOGON}\" /v Shell /f)", "done: you get rs-shell instead of explorer at the next sign-in.\nundo: rs-shell --disable   (or: reg delete \"{WINLOGON}\" /v Shell /f)", tw: "已完成。下次登入時，將以 rs-shell 取代檔案總管。\n若要還原，請執行 rs-shell --disable（或 reg delete \"{WINLOGON}\" /v Shell /f）"));
+                println!("{}", winrust_common::tf!("done: you get rs-shell instead of explorer at the next sign-in.\nundo: rs-shell --disable   (or: reg delete \"{WINLOGON}\" /v Shell /f)", "done: you get rs-shell instead of explorer at the next sign-in.\nundo: rs-shell --disable   (or: reg delete \"{WINLOGON}\" /v Shell /f)", tw: "已完成。下次登入時，將以 rs-shell 取代檔案總管。\n若要還原，請執行 rs-shell --disable（或 reg delete \"{WINLOGON}\" /v Shell /f）", uk: "готово: під час наступного входу замість explorer запуститься rs-shell.\nскасувати: rs-shell --disable   (або: reg delete \"{WINLOGON}\" /v Shell /f)", es: "hecho: al iniciar sesión la próxima vez tendrás rs-shell en lugar de explorer.\ndeshacer: rs-shell --disable   (o: reg delete \"{WINLOGON}\" /v Shell /f)"));
                 0
             } else { eprintln!("{}", winrust_common::t!("reg add failed", "reg add failed", tw: "reg add 執行失敗")); 1 }
         }

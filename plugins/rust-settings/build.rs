@@ -7,8 +7,9 @@ fn main() {
     println!("cargo:rustc-link-arg=/DELAYLOAD:wlanapi.dll");
     // the same for wscapi.dll: Windows Server has no Security Center (security.rs asks security_center() first)
     println!("cargo:rustc-link-arg=/DELAYLOAD:wscapi.dll");
-    for dll in ["d2d1", "dwrite"] {
+    for dll in ["d2d1", "dwrite", "dxva2"] {
         println!("cargo:rustc-link-arg=/DELAYLOAD:{dll}.dll");
     }
+    println!("cargo:rustc-link-arg=/IGNORE:4199"); // the test build uses only some of them
     println!("cargo:rustc-link-arg=delayimp.lib");
 }

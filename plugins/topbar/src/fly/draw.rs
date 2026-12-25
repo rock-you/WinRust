@@ -5,6 +5,8 @@ mod pages;
 use pages::*;
 mod mac;
 use mac::*;
+pub(crate) mod win7;
+pub(crate) use win7::*;
 use super::*;
 
 /// A raised rounded surface: a hairline edge (a soft shadow on the light style) around `base`.
@@ -30,6 +32,17 @@ pub(super) unsafe fn panel(dc: HDC, rc: RECT, base: u32, edge: u32, rad: i32) {
     }
     fill(dc, rc, edge, rad);
     fill(dc, inset(rc, 1), base, (rad - 2).max(2));
+}
+
+/// The ground and the edge of what is switched on or chosen: `base` with a hint of the accent, the edge with more of it.
+pub(super) fn lit(base: u32) -> (u32, u32) {
+    let ground = mix(base, pal().accent, 0.2);
+    (ground, mix(ground, pal().accent, 0.6))
+}
+
+/// Small grey text on a `lit` ground: `dim` moved towards `text`, as the accent in the ground takes contrast from `dim`.
+pub(super) fn lit_dim(dim: u32, text: u32) -> u32 {
+    mix(dim, text, 0.6)
 }
 
 pub(super) fn inset(rc: RECT, d: i32) -> RECT {
@@ -83,6 +96,10 @@ pub(super) unsafe fn fill_outline_alpha(dc: HDC, rc: RECT, fill_argb: u32, strok
     GdipDeleteGraphics(g);
 }
 
+// The open panel's picture and fonts, kept between its frames; released when it closes.
+thread_local! { static CANVAS: RefCell<crate::surface::Surface> = RefCell::default(); }
+
+pub(super) fn release_canvas() { CANVAS.take(); forget_moving(); }
 pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     let _t = crate::liquid::Span::new("panel-frame");
     let mut ps: PAINTSTRUCT = zeroed();
@@ -96,15 +113,18 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     BUSY.set(false);
     // Keep the many antialiased GDI+ writes in a CPU-accessible DIB.
     let needs_dib = matches!(k, Kind::Start | Kind::Menu) || style().glass();
-    let (bmp, bits) = if needs_dib { crate::mac::dib(wdc, cr.right, cr.bottom) } else { (CreateCompatibleBitmap(wdc, cr.right, cr.bottom), null_mut()) };
-    let dc = CreateCompatibleDC(wdc);
-    if dc.is_null() || bmp.is_null() || (needs_dib && bits.is_null()) {
-        if !bmp.is_null() { DeleteObject(bmp); }
-        if !dc.is_null() { DeleteDC(dc); }
+    let mut canvas = CANVAS.take();
+    if !canvas.resize(wdc, cr.right, cr.bottom, needs_dib) {
         EndPaint(hw, &ps);
         return;
     }
-    let old = SelectObject(dc, bmp);
+    let (dc, bits) = (canvas.dc, canvas.bits);
+    let clean = SaveDC(dc); // a painter may leave a clip or colours behind
+    if k == Kind::Start && !style().glass() {
+        // only what is out of date is drawn: under a moving pointer, a few rows (glass is presented as a whole)
+        IntersectClipRect(dc, ps.rcPaint.left, ps.rcPaint.top, ps.rcPaint.right, ps.rcPaint.bottom);
+    }
+    PatBlt(dc, 0, 0, cr.right, cr.bottom, BLACKNESS); // the smooth corners blend with what is under them
     let _frame = style().glass().then(|| crate::liquid::frame(dc, bits, cr.right, cr.bottom));
     let _pb = crate::liquid::Span::new("  p-base");
     if style().glass() {
@@ -119,11 +139,10 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     drop(_pb);
     let _pc = crate::liquid::Span::new("  p-content");
     SetBkMode(dc, TRANSPARENT as i32);
-    let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
-    // the island's month alone is drawn larger, its text too (mz() leaves every other panel as it is)
-    let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(if k == Kind::Cal { mz(px) } else { px }), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
-    let (f_txt, f_small, f_glyph, f_title, f_big) = (font(&face, 13, 400), font(&face, 12, 400), font(&gface, 16, 400), font(&face, 15, 600), font(&face, 34, 600));
-    let (f_semi, f_head, f_gs, f_label, f_tiny) = (font(&face, 13, 600), font(&face, 18, 700), font(&gface, 11, 400), font(&face, 12, 600), font(&face, 11, 400));
+    let (face, gface) = (ui_face(), winrust_common::style::icon_face());
+    let mut font = |f, px, wt| canvas.font(f, sc(if k == Kind::Cal { mz(px) } else { px }), wt);
+    let (f_txt, f_small, f_glyph, f_title, _f_big) = (font(face, 13, 400), font(face, 12, 400), font(gface, 16, 400), font(face, 15, 600), font(face, 34, 600));
+    let (f_semi, _f_head, f_gs, f_label, f_tiny) = (font(face, 13, 600), font(face, 18, 700), font(gface, 11, 400), font(face, 12, 600), font(face, 11, 400));
     let of = SelectObject(dc, f_txt);
     let (w, h) = size(k);
     // hover highlight that fades; the key is the element's position (flyout keys start at 1_000_000)
@@ -133,10 +152,17 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     match k {
         Kind::Quick if crate::mac() => mac_quick(dc, w, h, &hot, [f_txt, f_small, f_glyph, f_gs, f_semi]),
         Kind::Quick => paint_quick(dc, k, w, h, f_txt, f_small, f_glyph, f_semi, f_gs, f_tiny),
-        Kind::Cal => paint_cal(dc, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs, f_label, f_tiny),
+        Kind::Cal => {
+            winrust_common::dwrite::begin_text_frame(dc, cr.right, cr.bottom);
+            paint_cal(dc, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs, f_label, f_tiny);
+            winrust_common::dwrite::finish_text_frame();
+            quick_time::paint(dc, f_glyph, f_txt);
+        }
         Kind::Wifi => paint_wifi(dc, k, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs),
         Kind::Bt => paint_bt(dc, k, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs),
         Kind::Menu => paint_menu(dc, k, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs),
+        Kind::Tools => paint_tools(dc, w, h, f_glyph),
+        Kind::Start if style() == i18n::style::Style::Win7 => paint_start_win7(dc, k, w, h, f_txt, f_small, f_glyph, f_semi, f_title),
         Kind::Start if crate::mac() => mac_start(dc, w, h, &hot, [f_txt, f_small, f_glyph, f_gs, f_semi]),
         Kind::Start => paint_start(dc, k, w, h, f_txt, f_small, f_glyph, f_semi, f_title, f_label),
     }
@@ -148,14 +174,10 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
         BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
     }
     SelectObject(dc, of);
-    for f in [f_txt, f_small, f_glyph, f_title, f_big, f_semi, f_head, f_gs, f_label, f_tiny] {
-        DeleteObject(f);
-    }
-    SelectObject(dc, old);
-    DeleteObject(bmp);
-    DeleteDC(dc);
-    if BUSY.get() {
-        SetTimer(hw, 2, 16, None); // next animation frame
+    RestoreDC(dc, clean);
+    CANVAS.set(canvas);
+    if wants_frame() {
+        winrust_common::frames::next(hw, 2); // next animation frame
     } else {
         KillTimer(hw, 2);
     }
@@ -188,31 +210,38 @@ unsafe fn tile_faces() -> (i32, [bool; TILES as usize], [(&'static str, String, 
     let ssid = NETS.with_borrow(|n| n.iter().find(|n| n.connected).map(|n| n.ssid.clone()));
     let wsub = match (q >= 0, ssid) {
         (true, Some(s)) => s,
-        (true, None) => t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線").into(),
-        _ if NETS.with_borrow(|n| n.is_empty()) => t!("Выключен", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉").into(),
-        _ => t!("Не подключено", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接", es: "No conectado", de: "Nicht verbunden", fr: "Non connecté", tr: "Bağlı değil", tw: "未連線").into(),
+        (true, None) => t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線", uk: "Підключено").into(),
+        _ if NETS.with_borrow(|n| n.is_empty()) => t!("Выключен", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉", uk: "Вимкнено").into(),
+        _ => t!("Не подключено", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接", es: "No conectado", de: "Nicht verbunden", fr: "Non connecté", tr: "Bağlı değil", tw: "未連線", uk: "Не підключено").into(),
     };
-    let QuickState { access: acc, saver: eco, night_light: night, night_k } = QUICK_CACHE.get();
+    let QuickState { access: acc, saver: eco, night_light: night, night_k, light } = QUICK_CACHE.get();
     let (bt, air) = (crate::quick::bluetooth(), crate::quick::airplane());
     let onoff = |b: Option<bool>| match b {
-        Some(true) => t!("Вкл.", "On", ja: "オン", pt: "Ligado", zh: "开", es: "Activado", de: "Ein", fr: "Activé", tr: "Açık", tw: "開啟").to_string(),
-        Some(false) => t!("Выкл.", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉").to_string(),
-        None => t!("Нет", "None", ja: "なし", pt: "Nenhum", zh: "无", es: "Ninguno", de: "Keine", fr: "Aucun", tr: "Yok", tw: "無").to_string(),
+        Some(true) => t!("Вкл.", "On", ja: "オン", pt: "Ligado", zh: "开", es: "Activado", de: "Ein", fr: "Activé", tr: "Açık", tw: "開啟", uk: "Увімк.").to_string(),
+        Some(false) => t!("Выкл.", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉", uk: "Вимк.").to_string(),
+        None => t!("Нет", "None", ja: "なし", pt: "Nenhum", zh: "无", es: "Ninguno", de: "Keine", fr: "Aucun", tr: "Yok", tw: "無", uk: "Немає").to_string(),
     };
     let (hot, vpn) = (crate::quick::hotspot(), crate::quick::vpn());
-    let states = [q >= 0, bt == Some(true), air == Some(true), acc, eco, false, hot == Some(true), night == Some(true), false, vpn == Some(true)];
-    let vpn_sub = if crate::quick::vpn_connecting() { t!("Подключение…", "Connecting…", ja: "接続中…", pt: "Conectando…", zh: "正在连接…", es: "Conectando…", de: "Verbindung wird hergestellt…", fr: "Connexion…", tr: "Bağlanıyor…", tw: "正在連線…").to_string() } else { onoff(vpn) };
+    let states = [q >= 0, bt == Some(true), air == Some(true), acc, eco, false, hot == Some(true), night == Some(true), false, vpn == Some(true), !light[0], crate::quiet::on()];
+    let vpn_sub = if crate::quick::vpn_connecting() { t!("Подключение…", "Connecting…", ja: "接続中…", pt: "Conectando…", zh: "正在连接…", es: "Conectando…", de: "Verbindung wird hergestellt…", fr: "Connexion…", tr: "Bağlanıyor…", tw: "正在連線…", uk: "Підключення…").to_string() } else { onoff(vpn) };
+    let mode = match light {
+        [true, true] => t!("Светлый", "Light", zh: "浅色", tw: "淺色", ja: "ライト", pt: "Claro", cs: "Světlý", es: "Claro", de: "Hell", fr: "Clair", tr: "Açık", ko: "라이트", uk: "Світлий"),
+        [false, false] => t!("Тёмный", "Dark", zh: "深色", tw: "深色", ja: "ダーク", pt: "Escuro", cs: "Tmavý", es: "Oscuro", de: "Dunkel", fr: "Sombre", tr: "Koyu", ko: "다크", uk: "Темний"),
+        _ => t!("Особый", "Custom", zh: "自定义", tw: "自訂", ja: "カスタム", pt: "Personalizado", cs: "Vlastní", es: "Personalizado", de: "Benutzerdefiniert", fr: "Personnalisé", tr: "Özel", ko: "사용자 지정", uk: "Настроюваний"),
+    };
     let tiles = [
         ("\u{E701}", "Wi‑Fi".to_string(), wsub),
-        ("\u{E702}", t!("Bluetooth", "Bluetooth", ja: "Bluetooth", pt: "Bluetooth", zh: "蓝牙", tw: "藍牙").to_string(), onoff(bt)),
-        ("\u{E709}", t!("Авиарежим", "Airplane mode", ja: "機内モード", pt: "Modo avião", zh: "飞行模式", es: "Modo avión", de: "Flugzeugmodus", fr: "Mode avion", tr: "Uçak modu", tw: "飛航模式").to_string(), onoff(air)),
-        ("\u{E776}", t!("Спец. возможности", "Accessibility", ja: "アクセシビリティ", pt: "Acessibilidade", zh: "辅助功能", es: "Accesibilidad", de: "Barrierefreiheit", fr: "Accessibilité", tr: "Erişilebilirlik", tw: "協助工具").to_string(), onoff(Some(acc))),
-        ("\u{E945}", t!("Экономия энергии", "Energy saver", ja: "省エネ", pt: "Economia de energia", zh: "节能模式", es: "Modo ahorro", de: "Energiesparmodus", fr: "Économiseur d’énergie", tr: "Enerji tasarrufu", tw: "省電模式").to_string(), onoff(Some(eco))),
-        ("\u{E7F0}", t!("Субтитры", "Live captions", ja: "ライブ キャプション", pt: "Legendas ao vivo", zh: "实时字幕", es: "Subtítulos", de: "Live-Untertitel", fr: "Sous-titres en direct", tr: "Canlı altyazılar", tw: "即時字幕").to_string(), String::new()),
-        ("\u{E704}", t!("Точка доступа", "Mobile hotspot", ja: "モバイル ホットスポット", pt: "Hotspot móvel", zh: "移动热点", es: "Zona Wi-Fi", de: "Mobiler Hotspot", fr: "Point d’accès mobile", tr: "Mobil erişim noktası", tw: "行動熱點").to_string(), onoff(hot)),
-        ("\u{E708}", t!("Ночной свет", "Night light", ja: "夜間モード", pt: "Luz noturna", zh: "夜间模式", es: "Luz nocturna", de: "Nachtlicht", fr: "Éclairage nocturne", tr: "Gece ışığı", tw: "夜間光線", ko: "야간 모드").to_string(), if night == Some(true) && night_k > 0 { format!("{night_k} K") } else { onoff(night) }),
-        ("\u{E7F4}", t!("Проецировать", "Project", ja: "表示", pt: "Projetar", zh: "投影", es: "Proyectar", de: "Projizieren", fr: "Projeter", tr: "Yansıt", tw: "投影").to_string(), String::new()),
+        ("\u{E702}", t!("Bluetooth", "Bluetooth", ja: "Bluetooth", pt: "Bluetooth", zh: "蓝牙", es: "Bluetooth", tw: "藍牙", uk: "Bluetooth").to_string(), onoff(bt)),
+        ("\u{E709}", t!("Авиарежим", "Airplane mode", ja: "機内モード", pt: "Modo avião", zh: "飞行模式", es: "Modo avión", de: "Flugzeugmodus", fr: "Mode avion", tr: "Uçak modu", tw: "飛航模式", uk: "Режим польоту").to_string(), onoff(air)),
+        ("\u{E776}", t!("Спец. возможности", "Accessibility", ja: "アクセシビリティ", pt: "Acessibilidade", zh: "辅助功能", es: "Accesibilidad", de: "Barrierefreiheit", fr: "Accessibilité", tr: "Erişilebilirlik", tw: "協助工具", uk: "Спец. можливості").to_string(), onoff(Some(acc))),
+        ("\u{E945}", t!("Экономия энергии", "Energy saver", ja: "省エネ", pt: "Economia de energia", zh: "节能模式", es: "Modo ahorro", de: "Energiesparmodus", fr: "Économiseur d’énergie", tr: "Enerji tasarrufu", tw: "省電模式", uk: "Енергозбереження").to_string(), onoff(Some(eco))),
+        ("\u{E7F0}", t!("Субтитры", "Live captions", ja: "ライブ キャプション", pt: "Legendas ao vivo", zh: "实时字幕", es: "Subtítulos", de: "Live-Untertitel", fr: "Sous-titres en direct", tr: "Canlı altyazılar", tw: "即時字幕", uk: "Субтитри наживо").to_string(), String::new()),
+        ("\u{E704}", t!("Точка доступа", "Mobile hotspot", ja: "モバイル ホットスポット", pt: "Hotspot móvel", zh: "移动热点", es: "Zona Wi-Fi", de: "Mobiler Hotspot", fr: "Point d’accès mobile", tr: "Mobil erişim noktası", tw: "行動熱點", uk: "Мобільна точка доступу").to_string(), onoff(hot)),
+        ("\u{E708}", t!("Ночной свет", "Night light", ja: "夜間モード", pt: "Luz noturna", zh: "去蓝光模式", cs: "Noční osvětlení", es: "Luz nocturna", de: "Nachtlicht", fr: "Éclairage nocturne", tr: "Gece ışığı", tw: "夜間光線", ko: "야간 모드", uk: "Нічне світло").to_string(), if night == Some(true) && night_k > 0 { format!("{night_k} K") } else { onoff(night) }),
+        ("\u{E7F4}", t!("Проецировать", "Project", ja: "表示", pt: "Projetar", zh: "投影", es: "Proyectar", de: "Projizieren", fr: "Projeter", tr: "Yansıt", tw: "投影", uk: "Проєктувати").to_string(), String::new()),
         ("\u{E705}", "VPN".to_string(), vpn_sub),
+        ("\u{E793}", t!("Режим Windows", "Windows mode", zh: "深浅色模式", tw: "深淺色模式", ja: "Windows のモード", pt: "Modo do Windows", cs: "Režim Windows", es: "Modo de Windows", de: "Windows-Modus", fr: "Mode Windows", tr: "Windows modu", ko: "Windows 모드", uk: "Режим Windows").to_string(), mode.to_string()),
+        ("\u{E7ED}", t!("Не беспокоить", "Do not disturb", ja: "応答不可", pt: "Não incomodar", zh: "勿扰", cs: "Nerušit", es: "No molestar", de: "Nicht stören", fr: "Ne pas déranger", tr: "Rahatsız etmeyin", tw: "勿擾模式", ko: "방해 금지", uk: "Не турбувати").to_string(), onoff(Some(crate::quiet::on()))),
     ];
     (q, states, tiles)
 }
@@ -233,5 +262,24 @@ fn glass_radius(k: Kind) -> i32 {
         Kind::Menu => sc(12),
         Kind::Quick => sc(28), // rounder: what is in it is capsules and circles
         _ => sc(20),
+    }
+}
+
+#[test]
+fn small_text_on_the_lit_row_is_readable_in_every_style() {
+    use winrust_common::style::{MAC_LIGHT, PALS};
+    let luminance = |c: u32| {
+        let part = |shift: u32| {
+            let v = ((c >> shift) & 255) as f32 / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * part(0) + 0.7152 * part(8) + 0.0722 * part(16)
+    };
+    for p in PALS.iter().chain([&MAC_LIGHT]) {
+        let card = if luminance(p.bg) > 0.4 { rgb(255, 255, 255) } else { mix(p.bg, p.text, 0.06) };
+        let hovered = mix(mix(card, p.accent, 0.2), p.text, 0.05); // as `paint_menu` draws the current row under the pointer
+        let (a, b) = (luminance(lit_dim(p.dim, p.text)), luminance(hovered));
+        let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        assert!(contrast >= 4.5, "{contrast:.2} with the accent {:06x}", p.accent);
     }
 }

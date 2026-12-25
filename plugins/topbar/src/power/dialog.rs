@@ -7,13 +7,23 @@ use windows_sys::Win32::UI::{
 
 const ACTION: i32 = 101;
 
-struct Prompt {
-    action: u8,
+/// A button of the dialog: what `ask_choice` returns for it, its text, and its fill and ink (None: a plain one).
+pub(crate) struct Button {
+    pub id: i32,
+    pub label: &'static str,
+    pub color: Option<(u32, u32)>,
+}
+
+struct Prompt<'a> {
+    icon: (&'static str, u32), // the glyph and its colour
+    brand: &'static str, // the small line over the text
+    text: &'a str,
+    buttons: &'a [Button], // the first one has the focus
     dpi: i32,
     work: RECT,
 }
 
-impl Prompt {
+impl Prompt<'_> {
     fn px(&self, n: i32) -> i32 {
         (n * self.dpi + 48) / 96
     }
@@ -31,13 +41,13 @@ impl Prompt {
     }
 
     unsafe fn question(&self, dc: HDC, width: i32, measure: bool) -> i32 {
-        let r = RECT { left: self.px(92), top: self.px(45), right: width - self.px(22), bottom: self.px(300) };
-        self.label(dc, power_question(self.action), r, pal().text, (ui_face(), 19, 600), DT_WORDBREAK | if measure { DT_CALCRECT } else { 0 })
+        let r = RECT { left: self.px(92), top: self.px(45), right: width - self.px(22), bottom: self.px(1000) };
+        self.label(dc, self.text, r, pal().text, (ui_face(), 19, 600), DT_WORDBREAK | if measure { DT_CALCRECT } else { 0 })
     }
 
     unsafe fn init(&self, h: HWND) -> bool {
         let px = |n| self.px(n);
-        let w = px(396).min(self.work.right - self.work.left);
+        let w = px(if self.buttons.len() > 2 { 460 } else { 396 }).min(self.work.right - self.work.left);
         let dc = GetDC(h);
         let title_h = self.question(dc, w, true);
         ReleaseDC(h, dc);
@@ -45,7 +55,7 @@ impl Prompt {
         let height = row + px(64);
         let x = self.work.left + (self.work.right - self.work.left - w) / 2;
         let y = self.work.top + (self.work.bottom - self.work.top - height) / 2;
-        SetWindowTextW(h, wide(&format!("WinRust — {}", power_question(self.action))).as_ptr());
+        SetWindowTextW(h, wide(&format!("WinRust — {}", self.text.lines().next().unwrap_or_default())).as_ptr());
         if title_h == 0 || SetWindowPos(h, HWND_TOPMOST, x, y, w, height, SWP_NOACTIVATE) == 0 {
             return false;
         }
@@ -58,16 +68,18 @@ impl Prompt {
         }
         let border = pal().line;
         DwmSetWindowAttribute(h, 34, &border as *const u32 as _, 4);
-        let bw = (w - px(52)) / 2;
-        for (id, left, label) in [(IDCANCEL, px(20), power_cancel()), (ACTION, w - px(20) - bw, power_verb(self.action))] {
-            let b = CreateWindowExW(0, wide("BUTTON").as_ptr(), wide(label).as_ptr(),
+        let n = self.buttons.len() as i32;
+        let bw = (w - px(40) - px(12) * (n - 1)) / n;
+        for (i, button) in self.buttons.iter().enumerate() {
+            let left = if i as i32 == n - 1 { w - px(20) - bw } else { px(20) + (bw + px(12)) * i as i32 };
+            let b = CreateWindowExW(0, wide("BUTTON").as_ptr(), wide(button.label).as_ptr(),
                 WS_TABSTOP | WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32, left, row, bw, px(42),
-                h, id as HMENU, GetModuleHandleW(null()), null());
+                h, button.id as HMENU, GetModuleHandleW(null()), null());
             if b.is_null() {
                 return false;
             }
         }
-        SetFocus(GetDlgItem(h, IDCANCEL));
+        SetFocus(GetDlgItem(h, self.buttons[0].id));
         SetForegroundWindow(h);
         true
     }
@@ -80,12 +92,12 @@ impl Prompt {
         fill(dc, r, pal().bg, 0);
         let px = |n| self.px(n);
         let badge = RECT { left: px(22), top: px(24), right: px(76), bottom: px(78) };
-        let tint = if matches!(self.action, 2 | 3) { BAD } else { pal().accent };
+        let (glyph, tint) = self.icon;
         fill(dc, badge, mix(pal().bg, tint, 0.14), px(54));
-        self.label(dc, fly::power_face(self.action).0, badge, mix(tint, pal().text, 0.18),
+        self.label(dc, glyph, badge, mix(tint, pal().text, 0.18),
             (i18n::style::icon_face(), 26, 400), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
         let brand = RECT { left: px(92), top: px(22), right: r.right, bottom: px(42) };
-        self.label(dc, "WinRust", brand, pal().dim, (ui_face(), 13, 600), DT_SINGLELINE | DT_VCENTER);
+        self.label(dc, self.brand, brand, pal().dim, (ui_face(), 13, 600), DT_SINGLELINE | DT_VCENTER);
         self.question(dc, r.right, false);
         EndPaint(h, &ps);
     }
@@ -93,15 +105,9 @@ impl Prompt {
     unsafe fn button(&self, d: &DRAWITEMSTRUCT) {
         let dc = d.hDC;
         let r = d.rcItem;
-        let action = d.CtlID == ACTION as u32;
-        let danger = action && matches!(self.action, 2 | 3);
-        let (base, ink) = if danger {
-            (rgb(196, 48, 58), rgb(255, 255, 255))
-        } else if action {
-            (pal().accent, on_accent())
-        } else {
-            (card(), pal().text)
-        };
+        let Some(button) = self.buttons.iter().find(|b| b.id as u32 == d.CtlID) else { return };
+        let action = button.color.is_some();
+        let (base, ink) = button.color.unwrap_or((card(), pal().text));
         let pressed = d.itemState & ODS_SELECTED != 0;
         let focused = d.itemState & ODS_FOCUS != 0;
         let inset = if focused { self.px(2) } else { 1 };
@@ -110,14 +116,13 @@ impl Prompt {
         let focus = if action { pal().text } else { pal().accent };
         fill(dc, r, if focused { focus } else if action { base } else { pal().line }, self.px(18));
         fill(dc, inner, if pressed { mix(base, ink, 0.16) } else { base }, self.px(18) - 2 * inset);
-        let label = if action { power_verb(self.action) } else { power_cancel() };
-        self.label(dc, label, inner, ink, (ui_face(), 14, 600), DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+        self.label(dc, button.label, inner, ink, (ui_face(), 14, 600), DT_SINGLELINE | DT_CENTER | DT_VCENTER);
     }
 }
 
-// The dialog manager can send IDOK for Enter even without an OK button.
-fn accepts(id: i32, action_focused: bool) -> bool {
-    id == ACTION || (id == IDOK && action_focused)
+// The dialog manager can send IDOK for Enter even without an OK button: it means the focused button (0: none).
+fn answer(id: i32, focused: i32) -> i32 {
+    if id != IDOK { id } else if focused != 0 { focused } else { IDCANCEL }
 }
 
 unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
@@ -135,20 +140,25 @@ unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_DRAWITEM if lp != 0 => prompt.button(&*(lp as *const DRAWITEMSTRUCT)),
         WM_CLOSE => { EndDialog(h, IDCANCEL as isize); }
         WM_COMMAND if wp >> 16 == 0 => {
-            let id = wp as i32;
-            let b = GetDlgItem(h, ACTION);
-            if accepts(id, !b.is_null() && GetFocus() == b) {
-                EndDialog(h, ACTION as isize);
-            } else if id == IDCANCEL || id == IDOK {
-                EndDialog(h, IDCANCEL as isize);
-            }
+            EndDialog(h, answer(wp as i32, GetDlgCtrlID(GetFocus())) as isize);
         }
         _ => return 0,
     }
     1
 }
 
-pub(super) unsafe fn confirm(action: u8) -> bool {
+/// Asks `question` with Cancel focused and a `verb` button. True = the button was chosen.
+pub(crate) unsafe fn confirm(icon: &'static str, question: String, verb: &'static str, danger: bool) -> bool {
+    let buttons = [
+        Button { id: IDCANCEL, label: power_cancel(), color: None },
+        Button { id: ACTION, label: verb, color: Some(if danger { (rgb(196, 48, 58), rgb(255, 255, 255)) } else { (pal().accent, on_accent()) }) },
+    ];
+    let icon = (icon, if danger { BAD } else { pal().accent });
+    ask_choice(BAR.load(Relaxed) as HWND, icon, "WinRust", &question, &buttons) == ACTION
+}
+
+/// Asks with this dialog on the screen of the pointer and waits: the id of the button, or IDCANCEL (Esc, or no dialog).
+pub(crate) unsafe fn ask_choice(owner: HWND, icon: (&'static str, u32), brand: &'static str, text: &str, buttons: &[Button]) -> i32 {
     let ctx = SetThreadDpiAwarenessContext(-4isize as _);
     let mut point = zeroed();
     GetCursorPos(&mut point);
@@ -157,16 +167,16 @@ pub(super) unsafe fn confirm(action: u8) -> bool {
     info.cbSize = size_of::<MONITORINFO>() as u32;
     let (mut dx, mut dy) = (96, 96);
     GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
-    let ok = if GetMonitorInfoW(monitor, &mut info) != 0 {
-        let prompt = Prompt { action, dpi: dx as i32, work: info.rcWork };
+    let id = if GetMonitorInfoW(monitor, &mut info) != 0 {
+        let prompt = Prompt { icon, brand, text, buttons, dpi: dx as i32, work: info.rcWork };
         // DWORD-aligned empty DLGTEMPLATE, followed by zero menu, class and title words.
         // The modal call owns the message loop and returns before prompt leaves scope.
         let template = [WS_POPUP | WS_CLIPCHILDREN, WS_EX_TOPMOST | WS_EX_TOOLWINDOW, 0, 0, 0, 0];
-        DialogBoxIndirectParamW(GetModuleHandleW(null()), template.as_ptr().cast(), BAR.load(Relaxed) as HWND,
-            Some(dialog_proc), &prompt as *const Prompt as isize) == ACTION as isize
-    } else { false };
+        DialogBoxIndirectParamW(GetModuleHandleW(null()), template.as_ptr().cast(), owner,
+            Some(dialog_proc), &prompt as *const Prompt as isize) as i32
+    } else { IDCANCEL };
     SetThreadDpiAwarenessContext(ctx);
-    ok
+    id
 }
 
 #[cfg(test)]
@@ -175,9 +185,10 @@ mod tests {
 
     #[test]
     fn enter_requires_explicit_action_focus() {
-        assert!(!accepts(IDOK, false));
-        assert!(accepts(IDOK, true));
-        assert!(accepts(ACTION, false));
-        assert!(!accepts(IDCANCEL, true));
+        assert_eq!(answer(IDOK, 0), IDCANCEL);
+        assert_eq!(answer(IDOK, IDCANCEL), IDCANCEL);
+        assert_eq!(answer(IDOK, ACTION), ACTION);
+        assert_eq!(answer(ACTION, 0), ACTION);
+        assert_eq!(answer(IDCANCEL, ACTION), IDCANCEL);
     }
 }

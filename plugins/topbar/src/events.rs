@@ -25,6 +25,7 @@ pub(super) unsafe fn app_window() -> HWND {
 pub(super) unsafe fn repaint_if_changed(hwnd: HWND, tick: bool) {
     if tick && mac_dock() {
         mac::tick(hwnd);
+        second::tick();
     } else if tick {
         mac::corner_hide();
     }
@@ -110,11 +111,20 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
             true
         }
         0x8001 => known(),                                                   // destroyed: it can no longer be asked anything, but it may be one of ours
-        0x800C => (uncombine() && known()) || (!known() && top()),            // title set: update labels or add a newly titled window
+        0x800C => if known() { uncombine() } else { top() },            // title set: update labels or add a newly titled window
         _ => top() || known(),       // created, shown, hidden, cloaked, uncloaked, minimized, restored
     };
     if relevant && !WIN_DIRTY.replace(true) {
         SetTimer(bar, 8, 30, None);
+    }
+}
+
+/// Stream the same length and ordered pairs as a Vec, without allocating per button.
+fn hash_windows(wins: &[HWND], mut iconic: impl FnMut(HWND) -> i32, h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    wins.len().hash(h);
+    for &w in wins {
+        (w as usize, iconic(w)).hash(h);
     }
 }
 
@@ -123,8 +133,13 @@ pub(super) unsafe fn view_sig() -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     crate::devbat::list().hash(&mut h);
-    BTNS.with_borrow(|b| b.iter().for_each(|b| (b.pin, b.icon as usize, &b.title, b.wins.iter().map(|&w| (w as usize, IsIconic(w))).collect::<Vec<_>>()).hash(&mut h)));
-    (uncombine(), GetForegroundWindow() as usize, BAT.get(), CHARGING.load(Relaxed), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts(), i18n::style::glass_cfg(), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
+    BTNS.with_borrow(|buttons| {
+        for b in buttons {
+            (b.pin, b.icon as usize, &b.title).hash(&mut h);
+            hash_windows(&b.wins, |w| IsIconic(w), &mut h);
+        }
+    });
+    (uncombine(), GetForegroundWindow() as usize, BAT.get(), (CHARGING.load(Relaxed), SAVER.load(Relaxed)), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts(), i18n::style::glass_cfg(), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
     PINS.with_borrow(|pins| pins.iter().for_each(|p| (p.icon as usize, p.file_manager).hash(&mut h)));
     TAPPS.with_borrow(|t| t.iter().for_each(|x| (x.hwnd as usize, x.uid, x.icon as usize, x.hidden, &x.tip).hash(&mut h)));
     h.finish()
@@ -141,4 +156,27 @@ pub(super) unsafe fn keys(vks: &[u16]) {
     };
     vks.iter().for_each(|&v| send(v, false));
     vks.iter().rev().for_each(|&v| send(v, true));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    #[test]
+    fn streamed_windows_match_collected_signature() {
+        let wins = [10usize as HWND, 20usize as HWND, 30usize as HWND];
+        for n in 0..=wins.len() {
+            let mut actual = DefaultHasher::new();
+            let mut expected = DefaultHasher::new();
+            let mut calls = 0;
+            hash_windows(&wins[..n], |w| {
+                calls += 1;
+                i32::from(w == wins[1])
+            }, &mut actual);
+            [(10usize, 0i32), (20, 1), (30, 0)][..n].hash(&mut expected);
+            assert_eq!(calls, n);
+            assert_eq!(actual.finish(), expected.finish());
+        }
+    }
 }

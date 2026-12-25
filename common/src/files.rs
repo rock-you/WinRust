@@ -1,5 +1,5 @@
 //! Only the file-system subset of Explorer's commands belongs to the replacement.
-use std::{path::Path, ptr};
+use std::{fs, path::Path, ptr, time::{Duration, SystemTime}};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Target {
@@ -69,9 +69,61 @@ pub fn name_key(s: &str) -> Vec<u8> {
     v
 }
 
+fn old_enough(m: &fs::Metadata, min_age: Duration) -> bool {
+    m.modified().ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|a| a >= min_age)
+}
+
+fn reparse(m: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    m.file_attributes() & 0x400 != 0
+}
+
+/// Younger files in a Temp folder may belong to an installer that is running or waits for a reboot.
+pub const TEMP_AGE: Duration = Duration::from_secs(24 * 3600);
+
+/// Deletes the files under `dir` that are at least `min_age` old, and folders of that age once they are empty; files in use,
+/// links and junctions are left alone. Returns (bytes freed, files deleted).
+pub fn clean_dir(dir: &Path, min_age: Duration) -> (u64, u32) {
+    let (mut bytes, mut files) = (0u64, 0u32);
+    let Ok(rd) = fs::read_dir(dir) else { return (0, 0) };
+    for e in rd.flatten() {
+        let Ok(m) = fs::symlink_metadata(e.path()) else { continue };
+        if reparse(&m) {
+            continue;
+        }
+        if m.is_dir() {
+            let (b, f) = clean_dir(&e.path(), min_age);
+            (bytes, files) = (bytes + b, files + f);
+            if old_enough(&m, min_age) {
+                let _ = fs::remove_dir(e.path()); // only succeeds when empty
+            }
+        } else if old_enough(&m, min_age) && fs::remove_file(e.path()).is_ok() {
+            (bytes, files) = (bytes + m.len(), files + 1);
+        }
+    }
+    (bytes, files)
+}
+
+/// Bytes of the files under `dir` that `clean_dir` could delete.
+pub fn dir_bytes(dir: &Path, min_age: Duration) -> u64 {
+    let Ok(rd) = fs::read_dir(dir) else { return 0 };
+    rd.flatten()
+        .filter_map(|e| Some((e.path(), fs::symlink_metadata(e.path()).ok()?)))
+        .filter(|(_, m)| !reparse(m))
+        .map(|(p, m)| if m.is_dir() { dir_bytes(&p, min_age) } else if old_enough(&m, min_age) { m.len() } else { 0 })
+        .sum()
+}
+
+/// `NUL`, `CON`, `COM1`...: in any folder Windows takes the name for a device, not a file.
+pub fn is_device_name(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    matches!(n.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || n.strip_prefix("COM").or_else(|| n.strip_prefix("LPT")).is_some_and(|d| matches!(d, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Target;
+    use super::*;
 
     #[test]
     fn a_real_file_and_directory_are_supported_but_namespaces_stay_in_windows() {
@@ -82,5 +134,22 @@ mod tests {
         for address in ["shell:MyComputerFolder", "shell:ControlPanelFolder", "ms-settings:", "/factory,{1234} -Embedding"] {
             assert_eq!(Target::explorer_args(address), None);
         }
+    }
+
+    #[test]
+    fn cleaning_removes_old_files_and_empty_folders_and_counts_them() {
+        let d = std::env::temp_dir().join(format!("rs-clean-test-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("sub/deeper")).unwrap();
+        std::fs::write(d.join("a.tmp"), [0u8; 10]).unwrap();
+        std::fs::write(d.join("sub/deeper/b.tmp"), [0u8; 5]).unwrap();
+        assert_eq!(dir_bytes(&d, Duration::from_secs(3600)), 0); // too new for a real clean
+        assert_eq!(clean_dir(&d, Duration::from_secs(3600)), (0, 0));
+        std::fs::create_dir(d.join("fresh")).unwrap();
+        clean_dir(&d, Duration::from_secs(3600));
+        assert!(d.join("fresh").is_dir(), "a folder a program has just made is about to be used");
+        assert_eq!(dir_bytes(&d, Duration::ZERO), 15);
+        assert_eq!(clean_dir(&d, Duration::ZERO), (15, 2));
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+        std::fs::remove_dir(&d).unwrap();
     }
 }

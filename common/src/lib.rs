@@ -1,22 +1,22 @@
 //! Code shared by the WinRust programs: the language switch (`t!`, `tf!`, `lang!`, `en!`), the NTFS MFT reader, Win+D.
 //! Use it with `#[macro_use] extern crate winrust_common;` at the crate root.
 //!
-//! The language of %ProgramData%\WinRust\lang.txt ("en", "ru", "ja", "pt" or "zh", written by the language list in the
+//! The language of %ProgramData%\WinRust\lang.txt ("en", "ru", "ja", "pt", "zh", ..., "uk", written by the language list in the
 //! installer and in rust-settings); until one is picked, the Windows display language (English if untranslated).
 //! Every program follows a switch live: the file is read again at most once a second, and the switch broadcasts the
 //! "style changed" message (`style::msg()`, which makes windows repaint and re-read it at once).
-use std::{
-    path::PathBuf,
-    sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed},
-};
+use std::path::PathBuf;
 
+mod i18n;
 #[cfg(feature = "audio")]
 pub mod audio;
 pub mod apps;
 pub mod assoc;
+pub mod backbuf;
 pub mod bar_displays;
 pub mod borrowlog;
 pub mod config;
+pub mod brightness;
 pub mod crash;
 pub mod desktop;
 #[cfg(feature = "dwrite")]
@@ -35,17 +35,23 @@ pub mod launch;
 pub mod live_wallpaper;
 pub mod mem;
 pub mod mft;
+pub(crate) mod mft_walk;
 pub mod mft_runs;
 pub mod mods;
+pub mod numbers;
+pub mod frames;
 pub mod motion;
 pub mod pinyin;
 pub mod pipesec;
+pub mod msg;
 pub mod place;
 pub mod policy;
 pub mod power;
+pub mod power_mode;
 pub mod proc;
 pub mod recstate;
 pub mod redact;
+pub mod quiet;
 #[cfg(feature = "radios")]
 pub mod radios;
 pub mod reg;
@@ -56,6 +62,7 @@ pub mod settings;
 pub mod shortcuts;
 pub mod startup;
 pub mod store;
+pub mod binstore; // the fork's checked binary files (CRC, .bak, DPAPI); upstream's `store` is the WinRust Store
 pub mod style;
 pub mod tables;
 pub mod touch;
@@ -67,9 +74,14 @@ pub mod svc;
 pub mod uia;
 #[cfg(feature = "vdesk")]
 pub mod vdesk;
+pub mod vulkan;
 pub mod wallpaper;
 pub mod zipx;
 pub mod window_list;
+
+pub use i18n::{Lang, lang, reload_lang, set_lang};
+#[cfg(test)]
+use i18n::file;
 
 /// Console programs print the UI language, and Rust writes UTF-8: a console decodes those bytes with its output code page,
 /// which is 936 on a Chinese Windows, so every non-ASCII line would come out as noise. Switch this window's output code
@@ -149,178 +161,6 @@ pub fn open_this_pc(address: &str) -> bool {
     is_this_pc_address(address) && replacement_file_manager().is_some_and(|exe| launch::executable_args(&exe, &[THIS_PC]))
 }
 
-/// The UI languages. The Windows display language by default (English if untranslated); the choice lives in %ProgramData%\WinRust\lang.txt.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Lang {
-    En,
-    Ru,
-    Ja,
-    Pt,
-    Zh,
-    /// Czech: texts without `cs:` show the English one (#259).
-    Cs,
-    Es,
-    De,
-    Fr,
-    Tr,
-    ZhTw,
-    Ko,
-}
-
-impl Lang {
-    /// The name of the language in itself (for the switch button).
-    pub fn name(self) -> &'static str {
-        match self {
-            Lang::En => "English",
-            Lang::Ru => "Русский",
-            Lang::Ja => "日本語",
-            Lang::Pt => "Português",
-            Lang::Zh => "简体中文",
-            Lang::Cs => "Čeština",
-            Lang::ZhTw => "繁體中文",
-            Lang::Tr => "Türkçe",
-            Lang::Fr => "Français",
-            Lang::De => "Deutsch",
-            Lang::Es => "Español",
-            Lang::Ko => "한국어",
-        }
-    }
-    /// The language after this one: the switch button goes round them.
-    pub fn next(self) -> Lang {
-        match self {
-            Lang::En => Lang::Ru,
-            Lang::Ru => Lang::Ja,
-            Lang::Ja => Lang::Pt,
-            Lang::Pt => Lang::Zh,
-            Lang::Zh => Lang::Cs,
-            Lang::Cs => Lang::Es,
-            Lang::Es => Lang::De,
-            Lang::De => Lang::Fr,
-            Lang::Fr => Lang::Tr,
-            Lang::Tr => Lang::ZhTw,
-            Lang::ZhTw => Lang::Ko,
-            Lang::Ko => Lang::En,
-        }
-    }
-    fn code(self) -> &'static str {
-        ["en", "ru", "ja", "pt", "zh", "cs", "es", "de", "fr", "tr", "zh-TW", "ko"][self as usize]
-    }
-    /// The language of a code or a lang.txt line (`en`, `ru`, `ja`, `pt`, `zh`; `zh-CN` and `zh_CN` work too).
-    pub fn parse(s: &str) -> Lang {
-        let s = s.strip_prefix('\u{feff}').unwrap_or(s).trim().to_ascii_lowercase().replace('_', "-");
-        if ["zh-tw", "zh-hk", "zh-mo", "zh-hant"].iter().any(|p| s.starts_with(p)) {
-            return Lang::ZhTw;
-        }
-        match s.get(..2) {
-            Some("ru") => Lang::Ru,
-            Some("ja") => Lang::Ja,
-            Some("pt") => Lang::Pt,
-            Some("zh") => Lang::Zh,
-            Some("cs") => Lang::Cs,
-            Some("tr") => Lang::Tr,
-            Some("fr") => Lang::Fr,
-            Some("de") => Lang::De,
-            Some("es") => Lang::Es,
-            Some("ko") => Lang::Ko,
-            _ => Lang::En,
-        }
-    }
-}
-
-static LANG: AtomicU8 = AtomicU8::new(u8::MAX); // MAX = not read yet, else a `Lang`
-static LANG_AT: AtomicU64 = AtomicU64::new(0); // when lang.txt was last read, ms since 1970
-
-pub(crate) fn file() -> Option<PathBuf> {
-    // Debug builds and tests can isolate the file under WINRUST_TEST_ROOT; release builds always use Windows' ProgramData.
-    if cfg!(debug_assertions) {
-        if let Some(root) = std::env::var_os("WINRUST_TEST_ROOT") {
-            return Some(PathBuf::from(root).join("WinRust").join("lang.txt"));
-        }
-    }
-    Some(PathBuf::from(launch::program_data_dir()).join("WinRust").join("lang.txt"))
-}
-
-/// The current language at run time. In code that has unit tests use `lang!()` instead: it is always Russian under `cargo test`.
-pub fn lang() -> Lang {
-    if now_ms().saturating_sub(LANG_AT.load(Relaxed)) > 1000 {
-        reload_lang(); // another WinRust program may have switched it
-    }
-    match LANG.load(Relaxed) {
-        0 => Lang::En,
-        1 => Lang::Ru,
-        2 => Lang::Ja,
-        3 => Lang::Pt,
-        4 => Lang::Zh,
-        5 => Lang::Cs,
-        6 => Lang::Es,
-        7 => Lang::De,
-        8 => Lang::Fr,
-        9 => Lang::Tr,
-        10 => Lang::ZhTw,
-        11 => Lang::Ko,
-        _ => {
-            let l = file().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(system_lang, |s| Lang::parse(&s));
-            LANG.store(l as u8, Relaxed);
-            LANG_AT.store(now_ms(), Relaxed);
-            l
-        }
-    }
-}
-
-/// Until a language is picked (no lang.txt yet, e.g. the installer's first start): the Windows display language,
-/// English when we have no translation for it (#172).
-fn system_lang() -> Lang {
-    lang_of_langid(unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() })
-}
-
-/// The language of a Windows LANGID, by its primary language (the low 10 bits).
-fn lang_of_langid(id: u16) -> Lang {
-    match id & 0x3FF {
-        0x19 => Lang::Ru,
-        0x11 => Lang::Ja,
-        0x16 => Lang::Pt,
-        0x04 if matches!(id >> 10, 1 | 3 | 5) => Lang::ZhTw, // Taiwan, Hong Kong, Macau
-        0x04 => Lang::Zh,
-        0x05 => Lang::Cs,
-        0x1F => Lang::Tr,
-        0x0C => Lang::Fr,
-        0x07 => Lang::De,
-        0x0A => Lang::Es,
-        0x12 => Lang::Ko,
-        _ => Lang::En,
-    }
-}
-
-#[test]
-fn language_file_accepts_utf8_bom_without_losing_chinese() {
-    assert_eq!(Lang::parse(std::str::from_utf8(b"\xef\xbb\xbfzh").unwrap()), Lang::Zh);
-    assert_eq!(Lang::parse(std::str::from_utf8(b"\xef\xbb\xbfzh-TW\r\n").unwrap()), Lang::ZhTw);
-    assert_eq!(Lang::parse(" zh_CN\r\n"), Lang::Zh);
-    assert_eq!(Lang::parse("zh-Hant"), Lang::ZhTw);
-}
-
-#[test]
-fn langid_maps_to_ui_language() {
-    assert_eq!(lang_of_langid(0x0419), Lang::Ru); // ru-RU
-    assert_eq!(lang_of_langid(0x0411), Lang::Ja);
-    assert_eq!(lang_of_langid(0x0416), Lang::Pt); // pt-BR
-    assert_eq!(lang_of_langid(0x0816), Lang::Pt); // pt-PT
-    assert_eq!(lang_of_langid(0x0804), Lang::Zh); // zh-CN
-    assert_eq!(lang_of_langid(0x0409), Lang::En);
-    assert_eq!(lang_of_langid(0x0405), Lang::Cs); // cs-CZ
-    assert_eq!(lang_of_langid(0x0C0A), Lang::Es); // es-ES
-    assert_eq!(lang_of_langid(0x0407), Lang::De); // de-DE
-    assert_eq!(lang_of_langid(0x040C), Lang::Fr); // fr-FR
-    assert_eq!(lang_of_langid(0x041F), Lang::Tr); // tr-TR
-    assert_eq!(lang_of_langid(0x0404), Lang::ZhTw); // zh-TW
-    assert_eq!(lang_of_langid(0x0C04), Lang::ZhTw); // zh-HK
-    assert_eq!(lang_of_langid(0x0412), Lang::Ko); // ko-KR
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
-
 /// The Windows build number (19045 = Windows 10 22H2, 22000 and up = Windows 11), read once. 0 if the registry will not say.
 pub fn windows_build() -> u32 {
     static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -330,37 +170,6 @@ pub fn windows_build() -> u32 {
 /// Windows 11 or later: the taskbar moved its buttons to the middle there.
 pub fn win11() -> bool {
     windows_build() >= 22000
-}
-
-#[test]
-fn the_build_number_is_read() {
-    // any Windows these programs run on is 10 or later; 0 would mean the registry read broke
-    assert!(windows_build() >= 10240, "{}", windows_build());
-    assert_eq!(win11(), windows_build() >= 22000);
-}
-
-/// Forgets the cached language: the next `lang()` reads lang.txt (on the broadcast, see `style::reload`).
-pub fn reload_lang() {
-    LANG.store(u8::MAX, Relaxed);
-}
-
-/// Switches this process, writes the choice and tells every WinRust window to repaint in it.
-/// False: the file could not be written (an unelevated installer, a user without rights on %ProgramData%), so the
-/// other programs keep their language; the caller can say so instead of promising a restart that changes nothing.
-pub fn set_lang(l: Lang) -> bool {
-    LANG.store(l as u8, Relaxed);
-    LANG_AT.store(now_ms(), Relaxed);
-    let ok = match file() {
-        Some(f) => {
-            let _ = std::fs::create_dir_all(f.parent().unwrap());
-            std::fs::write(&f, l.code()).is_ok()
-        }
-        None => false,
-    };
-    if ok {
-        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(windows_sys::Win32::UI::WindowsAndMessaging::HWND_BROADCAST, style::msg(), 0, 0) };
-    }
-    ok
 }
 
 /// `lang!()`: the current `Lang`. `cfg!(test)` is checked in the calling crate, so its unit tests keep their Russian expectations.
@@ -443,6 +252,7 @@ macro_rules! __lang {
     (fr) => { $crate::Lang::Fr };
     (de) => { $crate::Lang::De };
     (es) => { $crate::Lang::Es };
+    (uk) => { $crate::Lang::Uk };
 }
 
 #[cfg(test)]
@@ -451,8 +261,8 @@ mod tests {
     fn tests_run_in_russian() {
         assert_eq!(t!("да", "yes"), "да");
         assert_eq!(tf!("{} шт", "{} pcs", 3), "3 шт");
-        assert_eq!(t!("да", "yes", ja: "はい", pt: "sim", zh: "是"), "да");
-        assert_eq!(tf!("{} шт", "{} pcs", ja: "{} 個", pt: "{} un.", zh: "{} 个", 3), "3 шт");
+        assert_eq!(t!("да", "yes", ja: "はい", pt: "sim", zh: "是", uk: "так"), "да");
+        assert_eq!(tf!("{} шт", "{} pcs", ja: "{} 個", pt: "{} un.", zh: "{} 个", uk: "{} шт", 3), "3 шт");
     }
 
     #[test]
@@ -468,7 +278,10 @@ mod tests {
         assert_eq!(Lang::Fr.next(), Lang::Tr);
         assert_eq!(Lang::Tr.next(), Lang::ZhTw);
         assert_eq!(Lang::ZhTw.next(), Lang::Ko);
-        assert_eq!(Lang::Ko.next(), Lang::En);
+        assert_eq!(Lang::Ko.next(), Lang::Uk);
+        assert_eq!(Lang::Uk.next(), Lang::En);
+        assert_eq!(Lang::parse("uk-UA"), Lang::Uk);
+        assert_eq!(Lang::parse("uk"), Lang::Uk);
         assert_eq!(Lang::parse("ko-KR"), Lang::Ko);
         assert_eq!(Lang::parse("zh-TW"), Lang::ZhTw);
         assert_eq!(Lang::parse("tr"), Lang::Tr);
@@ -605,5 +418,12 @@ mod tests {
         assert_eq!(super::settings::rust_explorer_exe(), real_pf_path.join(r"rust-explorer\rust-explorer.exe"));
         #[cfg(feature = "apps")]
         assert_eq!(super::apps::start_menu_bases(), vec![real_pd_path]);
+    }
+
+    #[test]
+    fn the_build_number_is_read() {
+        // any Windows these programs run on is 10 or later; 0 would mean the registry read broke
+        assert!(super::windows_build() >= 10240, "{}", super::windows_build());
+        assert_eq!(super::win11(), super::windows_build() >= 22000);
     }
 }

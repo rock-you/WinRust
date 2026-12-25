@@ -10,7 +10,14 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-latest
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false # an ARM64 failure must not cancel the x64 build, or the other way round
+      matrix:
+        include:
+          - { name: build, os: windows-latest, artifact: WinRust }
+          - { name: build-arm64, os: windows-11-arm, artifact: WinRust-arm64 }
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -20,8 +27,11 @@ jobs:
             plugins/rust-search
             plugins/chrome-rs
             vendor/rust-glass
+          # ARM64 saves its cache only from main (pull requests still read it), so it does not push out the x64 caches
+          save-if: ${{ matrix.name == 'build' || github.ref == 'refs/heads/main' }}
       # scripts/check-zh-tw.py (upstream's Traditional Chinese label check) is not run here: it anchors on upstream's
-      # module layout, which this fork does not share.
+      # module layout, which this fork does not share. Nor is scripts/check-adr-lines.py, upstream's 300-line ceiling
+      # for its own split modules: the fork's modules are sized by scripts\agent-lint.ps1 (agent-lint-baseline.json).
       - name: Build all (plugins, payload, installer)
         run: powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
       - name: Test localized WinTools shortcuts
@@ -34,5 +44,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'
         with:
-          name: WinRust
+          name: ${{ matrix.artifact }}
           path: target/release/plugin-launcher.exe

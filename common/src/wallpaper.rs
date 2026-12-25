@@ -51,10 +51,46 @@ fn modified(p: &Path) -> Option<SystemTime> {
 }
 
 /// Changes when another picture is chosen or the current one is rewritten.
+/// Sets the Windows desktop wallpaper to the given image file (any format GDI+ decodes).
+pub fn set(path: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SystemParametersInfoW};
+    let w = wide(path);
+    unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, w.as_ptr() as *mut _, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) != 0 }
+}
+
 pub fn stamp() -> (Option<PathBuf>, Option<SystemTime>) {
     let src = source();
     let time = src.as_deref().and_then(modified);
     (src, time)
+}
+
+/// Whether GDI+ can open the picture. One it cannot read would leave the desktop black.
+pub fn readable(p: &Path) -> bool {
+    use windows_sys::Win32::Graphics::GdiPlus::*;
+    unsafe {
+        let (mut token, mut input): (usize, GdiplusStartupInput) = (0, std::mem::zeroed());
+        input.GdiplusVersion = 1;
+        if GdiplusStartup(&mut token, &input, ptr::null_mut()) != 0 {
+            return false;
+        }
+        let mut img = ptr::null_mut();
+        let ok = GdipLoadImageFromFile(wide(&p.to_string_lossy()).as_ptr(), &mut img) == 0;
+        if ok { GdipDisposeImage(img); }
+        GdiplusShutdown(token);
+        ok
+    }
+}
+
+const BACKGROUND: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers";
+
+/// Windows is set to a desktop slideshow (0 = picture, 1 = solid colour, 2 = slideshow, 3 = Spotlight).
+pub fn slideshow() -> bool {
+    crate::reg::get_dword(BACKGROUND, "BackgroundType") == Some(2)
+}
+
+/// The user chose one picture: the slideshow must not replace it at its next turn (#1934).
+pub fn end_slideshow() {
+    if slideshow() { crate::reg::set_dword(BACKGROUND, "BackgroundType", 0); }
 }
 
 /// Makes the BMP and returns the file to show. A failed conversion leaves no stale or missing path behind: the old code
@@ -82,6 +118,11 @@ pub fn bmp(changed: bool) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_missing_picture_is_not_readable() {
+        assert!(!super::readable(std::path::Path::new(r"C:\no such picture.png")));
+    }
+
     #[test]
     fn converts_a_jpeg_to_bmp() {
         let src = r"C:\Windows\Web\Wallpaper\Windows\img0.jpg";

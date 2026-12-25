@@ -2,7 +2,7 @@
 
 <h1 align="center">WinRust</h1>
 
-> **This is rock-you's fork of [Lemxy/WinRust](https://github.com/Lemxy/WinRust)**: screen recording (MP4/GIF — whole screen, one monitor or one window), crash-proof shells (panic nets + minidumps + symbolized stacks), UI Automation trees, search that also reads exFAT/FAT32 drives and file contents, a PerMonitorV2 Task Manager with per-module signature marks, a searchable clipboard and an emoji picker — and no auto-updater or restart/shutdown buttons by choice. Merged with upstream through v0.8.8 (the upstream features this fork has not wired yet are listed in ROADMAP.md). **The English [README.md](README.md) and [ROADMAP.md](ROADMAP.md) are the current feature documentation**; updates are manual (download the new WinRust.exe → Update). This translation describes the upstream base.
+> **This is rock-you's fork of [Lemxy/WinRust](https://github.com/Lemxy/WinRust)**: screen recording (MP4/GIF — whole screen, one monitor or one window), crash-proof shells (panic nets + minidumps + symbolized stacks), UI Automation trees, search that also reads exFAT/FAT32 drives and file contents, a PerMonitorV2 Task Manager with per-module signature marks, a searchable clipboard and an emoji picker — and no auto-updater or restart/shutdown buttons by choice. Merged with upstream through v0.8.9 (the upstream features this fork has not wired yet are listed in ROADMAP.md). **The English [README.md](README.md) and [ROADMAP.md](ROADMAP.md) are the current feature documentation**; updates are manual (download the new WinRust.exe → Update). This translation describes the upstream base.
 
 **Um shell do Windows escrito em Rust: mais rápido e mais leve que o original.** Programas nativos pequenos (sem .NET, sem Electron) que substituem partes do Windows: a barra de tarefas, o Explorador de Arquivos, a pesquisa de arquivos, o Gerenciador de Tarefas, além de um limpador de disco, um mapa de disco e um visualizador de fotos. Um instalador coloca tudo, um botão tira tudo.
 
@@ -27,7 +27,8 @@
   <a href="#instalação">Instalação</a> ·
   <a href="#o-que-é-instalado">O que vem dentro</a> ·
   <a href="#comunidade">Comunidade</a> ·
-  <a href="https://discord.gg/5H4r7kBsxP">Discord</a>
+  <a href="https://discord.gg/5H4r7kBsxP">Discord</a> ·
+  <a href="CODE_SIGNING.md">Code signing policy</a>
 </p>
 
 <p align="center"><img src="assets/th.jpg" alt="WinRust" width="480"></p>
@@ -41,9 +42,9 @@
 
 1. Baixe o `WinRust.exe` da [última versão](https://github.com/Lemxy/WinRust/releases/latest) (Windows 10/11, x64).
 2. Execute-o como administrador.
-3. Marque os componentes que quiser e clique no botão de instalar. Em uma instalação nova, o `rust-explorer` vem desmarcado. Marque-o para substituir o shell Explorer do Windows (ou use a engrenagem na linha da topbar: o interruptor **Shell: rust-explorer**). Eles são instalados na ordem certa; um que falhe ou seja ignorado não impede os outros, e a janela lista o que deu errado.
+3. A janela é uma pequena área de trabalho: cada janela nela, e a barra de tarefas, é um componente. Clique nos que quiser e em **Instalar**. Em um sistema sem o WinRust, a análise de disco, o visualizador de fotos e as Configurações já vêm escolhidos: não substituem nem removem nada no Windows. Clique em um componente instalado para removê-lo. Antes de substituir ou remover algo no Windows, o instalador diz o que vai mudar e pergunta. Eles são instalados na ordem certa; um que falhe ou seja ignorado não impede os outros, e no fim cada janela mostra o seu resultado.
 
-**Teste antes:** sem nada instalado, a primeira página tem **Testar por 15 minutos sem instalar**: a barra, o Iniciar e as configurações rápidas rodam de uma pasta temporária, depois fecham e a barra de tarefas do Windows volta. Nada é instalado.
+**Teste antes:** sem nada instalado, a janela tem **Testar por 15 minutos sem instalar**: a barra, o Iniciar e as configurações rápidas rodam de uma pasta temporária, depois fecham e a barra de tarefas do Windows volta. Nada é instalado.
 
 A Pesquisa do Windows é opcional: em um Windows enxugado (por exemplo, uma imagem LTSC sem o serviço Pesquisa do Windows) essa etapa é ignorada com um aviso, em vez de falhar a instalação.
 
@@ -53,7 +54,7 @@ Se o UAC pedir a senha de **outro administrador**, as configurações por usuár
 
 **Atualização manual:** baixe o novo `WinRust.exe` na página de versões, execute-o como administrador e selecione os componentes que quer atualizar ou instalar. Um `rust-explorer` existente continua selecionado por padrão nas atualizações. Suas configurações e os valores originais do Windows salvos permanecem.
 
-O instalador abre em inglês. A lista de idiomas fica no canto dele — English, Русский, 日本語, Português (Brasil), 简体中文, Čeština, Español, Deutsch, Français, Türkçe, 繁體中文, 한국어 (textos sem tradução aparecem em inglês) —, na engrenagem da barra (**Configurações da barra → Idioma**) e na página Personalização do rust-settings (**Idioma da interface**). A escolha fica em `%ProgramData%\WinRust\lang.txt` (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`, `ko`); todos os programas da WinRust em execução trocam em até um segundo, sem reiniciar (uma janela que monta alguns textos ao abrir, como menus ou cabeçalhos de coluna, os mostra no novo idioma na próxima vez que abrir).
+O instalador abre em inglês. A lista de idiomas fica no canto dele — English, Русский, 日本語, Português (Brasil), 简体中文, Čeština, Español, Deutsch, Français, Türkçe, 繁體中文（台灣）, 한국어, Українська (textos sem tradução aparecem em inglês) —, na engrenagem da barra (**Configurações da barra → Idioma**) e na página Personalização do rust-settings (**Idioma da interface**). A escolha fica em `%ProgramData%\WinRust\lang.txt` (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`, `ko`, `uk`); todos os programas da WinRust em execução trocam em até um segundo, sem reiniciar (uma janela que monta alguns textos ao abrir, como menus ou cabeçalhos de coluna, os mostra no novo idioma na próxima vez que abrir).
 
 ## Avisos de antivírus
 
@@ -109,7 +110,7 @@ A engrenagem na ponta esquerda da barra abre as **Configurações da barra**; um
 | **Tiling** | Uma barra fina no topo, destaque âmbar, arredondada como a Normal; "Lado a lado" coloca as janelas abertas lado a lado |
 | **Estrada branca** | Marfim claro com dourado: triângulos low-poly suaves, alguns contornados em dourado, atrás da barra, de seus painéis e do rust-settings |
 | **Rubi** | Granada profunda com destaque rubi brilhante: um degradê suave de cima para baixo com um leve brilho, atrás da barra e de seus painéis |
-| **Windows 98** (BETA) | Cinza clássico com destaque azul-marinho, cantos retos, Tahoma. Por enquanto só cores, cantos e fonte: ainda sem bordas 3D |
+| **Windows 98** (BETA) | Cinza clássico com destaque azul-marinho, cantos retos, Tahoma. Bordas 3D na barra e no Explorer |
 | **Windows 7** (BETA) | Azul vítreo no estilo Aero, texto branco |
 
 A janela de configurações também define a posição da barra (embaixo, à esquerda ou à direita: uma barra lateral mostra só ícones e os painéis abrem ao lado dela) e o ocultar automático.
@@ -186,7 +187,7 @@ src/            o instalador (plugin-launcher.exe)
   main.rs         a tabela de plugins PLUGINS: nome, textos, par instalar/desinstalar, ícone
   install/        o que cada plugin altera e como é desfeito (um arquivo por plugin)
   cli.rs, ui.rs   a linha de comando e a janela; ambos chamam as mesmas funções de instalação
-common/         winrust-common: troca de idioma (t!/tf!: 12 idiomas), estilos e paletas da interface, analisador da saída do reg.exe, leitor da MFT do NTFS
+common/         winrust-common: troca de idioma (t!/tf!: 13 idiomas), estilos e paletas da interface, analisador da saída do reg.exe, leitor da MFT do NTFS
 plugins/        fontes de cada plugin, cada um em seu próprio crate
 ReShell/        reshell (atalhos da área de trabalho, rede de segurança da topbar), vem com a topbar
 payload.txt     os exes embutidos no instalador e onde a compilação os coloca
@@ -196,7 +197,7 @@ scripts/        compilação, atualização, versão
 Tudo é um único workspace do cargo (um `Cargo.lock`, todos os exes em `target\release`). `plugins/rust-search` e `plugins/chrome-rs` são compilados separadamente porque precisam de `panic = "unwind"` (veja `Cargo.toml`).
 
 ### Adicionar um idioma
-`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어")` e `tf!(…)` devolvem cada texto no idioma atual. Russo e inglês são obrigatórios; os outros são opcionais (`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`) e, sem eles, aparece o inglês. Os idiomas são o `Lang` em `common/src/lib.rs`.
+`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어", uk: "українська")` e `tf!(…)` devolvem cada texto no idioma atual. Russo e inglês são obrigatórios; os outros são opcionais (`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`, `uk:`) e, sem eles, aparece o inglês. Os idiomas são o `Lang` em `common/src/lib.rs`.
 
 ### Compilação
 Requer Windows x64, Rust stable (1.88+) com a toolchain MSVC.

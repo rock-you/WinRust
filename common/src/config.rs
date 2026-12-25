@@ -1,6 +1,6 @@
 //! Unified WinRust Productivity Suite configuration (`%LOCALAPPDATA%\WinRust\config.json`),
 //! atomic persistence with `.bak` recovery, hot-reload broadcast, and real-time hotkey conflict detection.
-use crate::store;
+use crate::binstore;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -632,7 +632,7 @@ pub fn load_from(path: &Path) -> Config {
         cfg.schema_version = SCHEMA_VERSION;
         return cfg;
     }
-    let bak = store::bak_path(path);
+    let bak = binstore::bak_path(path);
     if let Ok(text) = fs::read_to_string(&bak)
         && let Ok(mut cfg) = serde_json::from_str::<Config>(&text)
     {
@@ -646,7 +646,7 @@ pub fn save_to(cfg: &Config, path: &Path) -> Result<(), String> {
     let mut c = cfg.clone();
     c.schema_version = SCHEMA_VERSION;
     let json = serde_json::to_string_pretty(&c).map_err(|e| e.to_string())?;
-    store::write_atomic(path, json.as_bytes())
+    binstore::write_atomic(path, json.as_bytes())
 }
 
 /// Atomically persists `cfg` to `%LOCALAPPDATA%\WinRust\config.json` and broadcasts `WINRUST_CONFIG_CHANGED`.

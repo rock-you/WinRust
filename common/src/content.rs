@@ -58,7 +58,7 @@ static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
 /// Saves what was learned and frees the memory (the search card closed). In a thread: the file is large.
 pub fn release() {
     std::thread::spawn(|| {
-        let mut c = CACHE.lock().unwrap();
+        let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         c.save();
         *c = Cache::default();
     });
@@ -88,14 +88,14 @@ pub fn search(query: &Query, alive: impl Fn() -> bool + Sync, found: impl Fn(&[S
         return Some(vec![]); // typed past: do not load the cache for nothing
     }
     {
-        let mut c = CACHE.lock().unwrap();
+        let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if !c.loaded {
             *c = Cache::load();
         }
     }
     let hits = grep(&files, &query.phrase, &CACHE, &alive, found);
     if alive() {
-        CACHE.lock().unwrap().save(); // a search that was typed past leaves it to the next one, or to `release`
+        CACHE.lock().unwrap_or_else(|e| e.into_inner()).save(); // a search that was typed past leaves it to the next one, or to `release`
     }
     Some(hits)
 }
@@ -109,16 +109,20 @@ struct File<'a> {
 fn newest_first<'a>(paths: &[&'a str], alive: &(impl Fn() -> bool + Sync)) -> Vec<File<'a>> {
     let (next, out) = (AtomicUsize::new(0), Mutex::new(Vec::with_capacity(paths.len())));
     each_thread(|| {
+        let mut local = Vec::new();
         while alive() {
             let Some(&path) = paths.get(next.fetch_add(1, Relaxed)) else { break };
             let Ok(m) = fs::metadata(path) else { continue };
             let office = [".pdf", ".docx", ".xlsx", ".pptx"].iter().any(|e| path.len() > e.len() && path.as_bytes()[path.len() - e.len()..].eq_ignore_ascii_case(e.as_bytes()));
             if m.is_file() && m.len() <= MAX_SIZE * if office { 4 } else { 1 } && m.file_attributes() & IN_CLOUD == 0 {
-                out.lock().unwrap().push(File { path, stamp: (m.last_write_time(), m.len()) });
+                local.push(File { path, stamp: (m.last_write_time(), m.len()) });
             }
         }
+        if !local.is_empty() {
+            out.lock().unwrap_or_else(|e| e.into_inner()).extend(local);
+        }
     });
-    let mut out = out.into_inner().unwrap();
+    let mut out = out.into_inner().unwrap_or_else(|e| e.into_inner());
     out.sort_unstable_by(|a, b| b.stamp.0.cmp(&a.stamp.0).then(a.path.cmp(b.path)));
     out
 }
@@ -135,27 +139,28 @@ fn each_thread(f: impl Fn() + Sync) {
 
 /// A file the cache rules out is not even opened.
 fn grep(files: &[File], phrase: &str, cache: &Mutex<Cache>, alive: impl Fn() -> bool + Sync, found: impl Fn(&[String]) + Sync) -> Vec<String> {
-    let (next, hits) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+    let (next, hit_count, hits) = (AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(Vec::new()));
     each_thread(|| {
-        while alive() && hits.lock().unwrap().len() < LIMIT {
+        while alive() && hit_count.load(Relaxed) < LIMIT {
             let Some(f) = files.get(next.fetch_add(1, Relaxed)) else { break };
-            let known = cache.lock().unwrap().may_hold(f.path, f.stamp, phrase);
+            let known = cache.lock().unwrap_or_else(|e| e.into_inner()).may_hold(f.path, f.stamp, phrase);
             if known == Some(false) {
                 continue;
             }
             let Some(text) = extract::text(f.path) else { continue };
             if known.is_none() {
                 let bloom = bloom(&text);
-                cache.lock().unwrap().put(f.path, f.stamp, bloom);
+                cache.lock().unwrap_or_else(|e| e.into_inner()).put(f.path, f.stamp, bloom);
             }
             if text.contains(phrase) {
-                let mut h = hits.lock().unwrap();
+                let mut h = hits.lock().unwrap_or_else(|e| e.into_inner());
                 h.push(f.path.to_string());
+                hit_count.store(h.len(), Relaxed);
                 found(&h);
             }
         }
     });
-    let mut out = hits.into_inner().unwrap();
+    let mut out = hits.into_inner().unwrap_or_else(|e| e.into_inner());
     out.truncate(LIMIT);
     out
 }
@@ -163,8 +168,13 @@ fn grep(files: &[File], phrase: &str, cache: &Mutex<Cache>, alive: impl Fn() -> 
 /// Which three-byte sequences a text holds, one bit each: about 4 bits per different sequence, so some false yes and
 /// never a false no.
 fn bloom(text: &str) -> Vec<u8> {
+    if text.is_empty() {
+        return vec![]; // no phrase can be in it
+    }
     if text.len() < 3 {
-        return vec![];
+        // one or two bytes still hold a one- or two-byte phrase: a zeroed bloom says "maybe", an empty one would
+        // say "never" and the cache would hide the file from every later search
+        return vec![0u8; 16];
     }
     let mut b = vec![0u8; BLOOM_MAX];
     for t in text.as_bytes().windows(3) {
@@ -187,7 +197,8 @@ fn slot(t: &[u8], len: usize) -> (usize, u8) {
 }
 
 const BLOOM_MAX: usize = 4 << 10;
-const MAGIC: &[u8; 8] = b"RSTXT001";
+// A new number when `extract` finds text in files it used to take for empty: the old cache would go on hiding them.
+const MAGIC: &[u8; 8] = b"RSTXT002";
 // shortcut: entries of deleted files stay; the whole cache starts over past this size.
 const CACHE_MAX: u64 = 512 << 20;
 
@@ -263,11 +274,7 @@ impl Cache {
     /// Temp file and rename: a crash never leaves a torn cache.
     fn save(&mut self) {
         let (true, Some(f)) = (self.dirty && self.loaded, Self::file()) else { return };
-        let tmp = f.with_extension(format!("tmp{}", std::process::id()));
-        let _ = f.parent().map(fs::create_dir_all);
-        if fs::write(&tmp, self.to_bytes()).is_err() || fs::rename(&tmp, &f).is_err() {
-            let _ = fs::remove_file(tmp);
-        } else {
+        if crate::style::write_atomic_bytes(&f, &self.to_bytes()).is_ok() {
             self.dirty = false;
         }
     }
@@ -308,6 +315,32 @@ mod tests {
         let back = Cache::from_bytes(&c.to_bytes());
         assert_eq!(back.may_hold(b, stamp(b), "hay"), Some(true));
         assert!(Cache::from_bytes(&c.to_bytes()[..20]).files.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_cache_that_took_utf16_be_files_for_empty_starts_over() {
+        let mut c = Cache::default();
+        c.files.insert(r"C:\be.txt".into(), ((1, 2), vec![]));
+        let mut saved = c.to_bytes();
+        assert_eq!(Cache::from_bytes(&saved).files.len(), 1);
+        saved[..8].copy_from_slice(b"RSTXT001");
+        assert!(Cache::from_bytes(&saved).files.is_empty());
+    }
+
+    #[test]
+    fn the_cache_does_not_hide_a_short_file_with_a_short_phrase() {
+        let dir = std::env::temp_dir().join(format!("winrust-short-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let s = dir.join("s.txt");
+        fs::write(&s, "ab").unwrap();
+        let s = s.to_str().unwrap();
+        let files = newest_first(&[s], &|| true);
+        let cache = Mutex::new(Cache::default());
+        assert_eq!(grep(&files, "ab", &cache, || true, |_| ()), [s]);
+        // the cache knows the file now: it must still be read for a phrase it can hold
+        assert_eq!(grep(&files, "ab", &cache, || true, |_| ()), [s], "a two-byte file is not ruled out by its cached bloom");
+        assert!(grep(&files, "abc", &cache, || true, |_| ()).is_empty(), "it cannot hold a three-byte phrase");
         fs::remove_dir_all(dir).unwrap();
     }
 }

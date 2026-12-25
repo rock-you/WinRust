@@ -94,8 +94,10 @@ pub fn serve_filter() -> bool {
 }
 
 fn plain(data: &[u8]) -> String {
-    if let Some(wide) = data.strip_prefix(b"\xff\xfe") {
-        let units: Vec<u16> = wide.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    let be = data.starts_with(b"\xfe\xff");
+    if be || data.starts_with(b"\xff\xfe") {
+        let unit = if be { u16::from_be_bytes } else { u16::from_le_bytes };
+        let units: Vec<u16> = data[2..].as_chunks::<2>().0.iter().map(|c| unit(*c)).collect();
         return String::from_utf16_lossy(&units);
     }
     if data[..data.len().min(8192)].contains(&0) {
@@ -349,6 +351,8 @@ mod tests {
     fn plain_text_in_any_of_the_encodings() {
         assert_eq!(plain("Мир".as_bytes()), "Мир");
         assert_eq!(plain(b"\xff\xfeH\0i\0"), "Hi");
+        assert_eq!(plain(b"\xfe\xff\0H\0i"), "Hi");
+        assert_eq!(plain(b"\xfe\xff\x04\x1c\x04\x38\x04\x40"), "Мир");
         assert_eq!(plain(b"MZ\0text"), "");
         assert!(plain(b"\xcf\xf0\xe8\xe2\xe5\xf2").contains("Привет"));
     }

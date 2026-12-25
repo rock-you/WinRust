@@ -28,7 +28,7 @@ use windows_sys::Win32::{
         WindowsAndMessaging::*,
     },
 };
-use winrust_common::{config, pinyin, proc as winproc, store, style, t};
+use winrust_common::{binstore, config, pinyin, proc as winproc, style, t};
 
 const STORE_VERSION: u32 = 1;
 const CF_UNICODETEXT: u32 = 13;
@@ -132,7 +132,7 @@ impl ClipStore {
 
     pub fn load_from(dir: PathBuf) -> Self {
         let idx = dir.join("history.bin");
-        if let Ok(bytes) = store::read_checked(&idx, STORE_VERSION) {
+        if let Ok(bytes) = binstore::read_checked(&idx, STORE_VERSION) {
             if let Ok(mut s) = serde_json::from_slice::<ClipStore>(&bytes) {
                 s.dir = dir;
                 if s.next_id == 0 {
@@ -148,7 +148,7 @@ impl ClipStore {
         let _g = SAVE_LOCK.lock().unwrap();
         fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         let payload = serde_json::to_vec(self).map_err(|e| e.to_string())?;
-        store::write_checked(&self.index_path(), STORE_VERSION, &payload, dpapi)
+        binstore::write_checked(&self.index_path(), STORE_VERSION, &payload, dpapi)
     }
 
     /// Inserts `entry` at top of pinned or unpinned section, deduplicates, and trims excess unpinned/expired entries.
@@ -510,7 +510,7 @@ unsafe fn read_and_store() {
         let title = source_title.clone();
         std::thread::spawn(move || {
             let Ok((png_bytes, w, h)) = dib_to_png(&dib) else { return };
-            let hash = store::sha256_hex(&png_bytes);
+            let hash = binstore::sha256_hex(&png_bytes);
             let mut st = store().lock().unwrap();
             let _ = fs::create_dir_all(st.blobs_dir());
             let blob_p = st.blob_path(&hash, "png");
@@ -576,7 +576,7 @@ unsafe fn read_and_store() {
         }
         let color_rgb = detect_color(&s);
         let (kind, rich_hash, rich_format, extra_sz) = if let Some((fmt, bytes)) = rich_bytes {
-            let h = store::sha256_hex(&bytes);
+            let h = binstore::sha256_hex(&bytes);
             let st_dir = default_clip_dir().join("blobs");
             let _ = fs::create_dir_all(&st_dir);
             let p = st_dir.join(format!("{h}.{fmt}"));

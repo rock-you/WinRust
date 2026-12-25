@@ -16,6 +16,7 @@ mod expander;
 #[path = "../regsweep.rs"]
 mod regsweep;
 #[path = "../run.rs"]
+#[allow(unused_imports, dead_code)] // the typed-folder rows of run::suggest (Folder, read_folder, typed_folder) are not wired into this launcher
 mod run;
 #[path = "../quick.rs"]
 mod quick;
@@ -254,6 +255,8 @@ unsafe fn start_anim(h: HWND) {
 
 const WM_PROGRAMS: u32 = WM_APP + 11;
 static PROGRAMS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+const WM_GONE: u32 = WM_APP + 13;
+static GONE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 // A slow directory on PATH must never delay opening Run. Reuse the previous list
 // until the refresh finishes. At most one scan can be outstanding across reopens.
@@ -268,6 +271,36 @@ fn refresh_programs(h: HWND) {
         BUSY.store(false, Relaxed);
         unsafe { PostMessageW(hw as HWND, WM_PROGRAMS, 0, 0); }
     }).is_err() { BUSY.store(false, Relaxed); }
+}
+
+/// The recent files are shown at once; the ones that are gone leave the list when the disks have answered.
+fn check_recent(h: HWND) {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    let paths = st(|s| if s.recent { s.results.clone() } else { vec![] });
+    if paths.is_empty() || BUSY.swap(true, Relaxed) { return; }
+    let hw = h as isize;
+    if std::thread::Builder::new().spawn(move || {
+        let gone = recent::gone(paths);
+        BUSY.store(false, Relaxed);
+        if gone.is_empty() { return; }
+        *GONE.lock().unwrap() = gone;
+        unsafe { PostMessageW(hw as HWND, WM_GONE, 0, 0); }
+    }).is_err() { BUSY.store(false, Relaxed); }
+}
+
+unsafe fn drop_gone(h: HWND) {
+    let gone = std::mem::take(&mut *GONE.lock().unwrap());
+    let changed = st(|s| {
+        // not under an open menu or a name box: they belong to a row
+        if !s.recent || s.menu.is_some() || s.rename.is_some() || s.purge.is_some() { return false; }
+        s.sel = recent::drop_gone(&mut s.results, s.sel, &gone);
+        s.top = s.top.min(s.results.len().saturating_sub(MAX_ROWS)).min(s.sel);
+        s.recent = !s.results.is_empty();
+        s.th = target_height(s);
+        true
+    });
+    if changed { start_anim(h); }
 }
 
 unsafe fn show(h: HWND, run: bool) {
@@ -291,7 +324,7 @@ unsafe fn show(h: HWND, run: bool) {
         s.all = false;
         s.run = run;
         // Run mode opens on the recent history; search opens on the recently opened files
-        (s.results, s.run_src) = if run { run::suggest("", &run::history(), &[]).into_iter().unzip() } else { (recent::paths(), vec![]) };
+        (s.results, s.run_src) = if run { run::suggest("", &run::history(), &[], None).into_iter().unzip() } else { (recent::paths(), vec![]) };
         s.recent = !run && !s.results.is_empty();
         (s.rename, s.menu) = (None, None);
         if matches!(s.purge, Some(Purge::Confirm { .. })) {
@@ -314,6 +347,7 @@ unsafe fn show(h: HWND, run: bool) {
     SetTimer(h, T_CARET, 530, None);
     start_anim(h);
     if run { refresh_programs(h); }
+    check_recent(h);
 }
 
 unsafe fn hide(h: HWND) {
@@ -476,6 +510,7 @@ unsafe fn apply_recent(h: HWND) {
         s.th = target_height(s);
     });
     start_anim(h);
+    check_recent(h);
 }
 
 unsafe fn open(h: HWND, reveal: bool) {
@@ -1043,7 +1078,7 @@ unsafe fn text_changed(h: HWND) {
         // editing a file name: the results must stay put
     } else if st(|s| s.run) {
         // Run mode: history and folder entries are local and quick, no service to ask
-        let (res, src): (Vec<_>, Vec<_>) = st(|s| run::suggest(&String::from_utf16_lossy(&s.text), &run::history(), &s.programs)).into_iter().unzip();
+        let (res, src): (Vec<_>, Vec<_>) = st(|s| run::suggest(&String::from_utf16_lossy(&s.text), &run::history(), &s.programs, None)).into_iter().unzip();
         apply_results(h, res);
         st(|s| s.run_src = src);
     } else if st(|s| s.text.is_empty()) {
@@ -1352,6 +1387,10 @@ unsafe fn wndproc_body(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 Some(i) if st(|s| s.rename.is_none() && s.purge.is_none() && s.results.get(i).is_some_and(|r| s.run || quick::split(r).is_none())) => open_menu(h, i, x, y),
                 _ => close_menu(h),
             }
+            0
+        }
+        WM_GONE => {
+            drop_gone(h);
             0
         }
         WM_PROGRAMS => {

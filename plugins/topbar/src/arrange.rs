@@ -42,9 +42,9 @@ pub(crate) fn arrangeable(ours: bool, visible: bool, iconic: bool, cloaked: bool
     if tool && !appwindow {
         return false;
     }
-    // the desktop is a rust-explorer window of its own process and as big as the screen: never arrange it. Ours the
+    // the desktop, Explorer's or rust-explorer's, is a Progman window as big as the screen: never arrange it. Ours the
     // pid filter already keeps out; the Argus strip is a child window, which EnumWindows never lists.
-    !matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "WinRustClip" | "WinRustBarSettings")
+    !matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "WinRustClip" | "WinRustBarSettings")
 }
 
 /// The windows an arrangement moves: EnumWindows walks them in z-order, so a cascade reads the way switching to
@@ -158,11 +158,12 @@ pub(crate) fn undo_kind() -> Option<barmenu::Item> {
 /// Puts every window of the last arrangement back where it was: the same placement, its maximized state included.
 pub(crate) unsafe fn undo() {
     let Some((_, placements)) = UNDO.take() else { return };
-    for (w, wp) in placements {
+    for (w, mut wp) in placements {
         if IsWindow(w) == 0 {
             continue;
         }
         // the placement as it was kept, its maximized state included: showCmd does the restoring
+        wp.flags |= WPF_ASYNCWINDOWPLACEMENT;
         let _ = SetWindowPlacement(w, &wp);
     }
 }
@@ -223,5 +224,11 @@ mod tests {
         assert!(!arrangeable(false, true, false, false, false, false, "Progman"));
         assert!(!arrangeable(false, true, false, false, false, false, "Shell_TrayWnd"));
         assert!(arrangeable(false, true, false, false, false, false, "Chrome_WidgetWin_1"));
+    }
+
+    #[test]
+    fn file_manager_windows_are_arranged_but_its_desktop_is_not() {
+        assert!(arrangeable(false, true, false, false, false, false, "RustExplorer"));
+        assert!(!arrangeable(false, true, false, false, true, false, "Progman")); // rust-explorer --desktop
     }
 }

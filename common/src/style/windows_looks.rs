@@ -1,4 +1,4 @@
-//! An optional, read-only overlay of two existing saved looks over the fixed appearance.
+//! Follow Windows with a pair of saved looks or built-in styles.
 use super::{Style, Theme, themes};
 use std::{
     io,
@@ -12,6 +12,16 @@ pub struct WindowsLooks {
 }
 
 impl WindowsLooks {
+    /// Saved look names cannot contain tabs (the delimiter in themes.txt).
+    pub fn builtin_key(style: Style) -> String {
+        format!("\t{}", style.name())
+    }
+
+    pub fn builtin_style(key: &str) -> Option<Style> {
+        let id = key.strip_prefix('\t')?;
+        super::ALL.iter().copied().find(|s| s.name() == id)
+    }
+
     fn parse(text: &str) -> Self {
         let mut result = Self::default();
         for (key, name) in text.lines().filter_map(|line| line.split_once('=')) {
@@ -68,11 +78,14 @@ pub fn windows_looks() -> WindowsLooks {
 }
 
 fn find_pair(names: &WindowsLooks, themes: &[Theme]) -> Option<[Look; 2]> {
-    let find = |name| themes.iter().find(|t| t.name == name).map(Look::from);
+    let find = |name: &str| match WindowsLooks::builtin_style(name) {
+        Some(style) => Some(Look { style, colors: [u32::MAX; 7], opacity: 100 }),
+        None => themes.iter().find(|t| t.name == name).map(Look::from),
+    };
     Some([find(names.light.as_str())?, find(names.dark.as_str())?])
 }
 
-fn windows_is_light() -> bool {
+pub(super) fn windows_is_light() -> bool {
     crate::reg::get_dword(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme").unwrap_or(1) != 0
 }
 
@@ -92,8 +105,13 @@ pub(super) fn reload() -> bool {
     changed
 }
 
-/// Update the effective saved look on a Windows appearance notification. No settings are written.
+/// Update the effective look on a Windows appearance notification: whether this program looks different now. No settings are written.
 pub fn refresh_windows_look() -> bool {
+    let shared = refresh_shared();
+    super::own::refresh().unwrap_or(shared)
+}
+
+fn refresh_shared() -> bool {
     let mut state = STATE.lock().unwrap();
     let before = state.active();
     if before.is_none() { return false; }
@@ -122,6 +140,20 @@ pub(super) fn clear() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtins_need_no_saved_looks_and_can_pair_with_one() {
+        let day = WindowsLooks::builtin_key(Style::Win11Light);
+        let night = WindowsLooks::builtin_key(Style::Win11Dark);
+        let names = WindowsLooks::parse(&format!("light={day}\ndark={night}\n"));
+        let pair = find_pair(&names, &[]).unwrap();
+        assert!(pair[0].style == Style::Win11Light && pair[1].style == Style::Win11Dark);
+        let saved = Theme { name: "night".into(), style: Style::Road, colors: [42; 7], opacity: 74 };
+        let mixed = WindowsLooks { dark: saved.name.clone(), ..names };
+        let pair = find_pair(&mixed, &[saved]).unwrap();
+        assert_eq!(pair[1].opacity, 74);
+        assert_eq!(pair[0].colors, [u32::MAX; 7]);
+    }
 
     #[test]
     fn switches_between_named_looks_and_requires_both_to_exist() {

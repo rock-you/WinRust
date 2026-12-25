@@ -2,6 +2,7 @@
 //! which runs with the user's normal rights: a mod can never reach more than the user's own programs.
 use super::*;
 use script::{Host, Win};
+use std::time::Duration;
 use windows_sys::Win32::System::{
     Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
     SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
@@ -101,6 +102,27 @@ fn ft(f: windows_sys::Win32::Foundation::FILETIME) -> u64 {
     (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64
 }
 
+/// What `cpu()` measured last: the counters then, when that was, and the percentage.
+struct CpuSample {
+    idle: u64,
+    total: u64,
+    at: Instant,
+    share: f64,
+}
+
+/// Percent busy since the last sample (the first one compares with the boot). A call within 250 ms of it gets the same
+/// number: blocks run at the same moment, and the counters have hardly moved in between.
+fn busy_share(last: &mut Option<CpuSample>, idle: u64, total: u64, now: Instant) -> f64 {
+    if let Some(s) = last.as_ref().filter(|s| now.duration_since(s.at) < Duration::from_millis(250)) {
+        return s.share;
+    }
+    let (idle0, total0) = last.as_ref().map_or((0, 0), |s| (s.idle, s.total));
+    let (di, dt) = (idle.saturating_sub(idle0), total.saturating_sub(total0));
+    let share = if dt == 0 { 0.0 } else { 100.0 * (1.0 - di as f64 / dt as f64) };
+    *last = Some(CpuSample { idle, total, at: now, share });
+    share
+}
+
 impl Host for WinHost {
     fn open(&self, t: &str) {
         unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(t).as_ptr(), null(), null(), SW_SHOWNORMAL) };
@@ -169,17 +191,12 @@ impl Host for WinHost {
         }
     }
     fn cpu(&self) -> f64 {
-        // busy share since the previous call (the first call compares with the boot)
-        static LAST: std::sync::Mutex<(u64, u64)> = std::sync::Mutex::new((0, 0));
+        static LAST: std::sync::Mutex<Option<CpuSample>> = std::sync::Mutex::new(None);
         let (mut idle, mut kernel, mut user) = unsafe { (zeroed(), zeroed(), zeroed()) };
         if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
             return 0.0;
         }
-        let (i, t) = (ft(idle), ft(kernel) + ft(user));
-        let mut last = LAST.lock().unwrap();
-        let (di, dt) = (i.saturating_sub(last.0), t.saturating_sub(last.1));
-        *last = (i, t);
-        if dt == 0 { 0.0 } else { 100.0 * (1.0 - di as f64 / dt as f64) }
+        busy_share(&mut LAST.lock().unwrap(), ft(idle), ft(kernel) + ft(user), Instant::now())
     }
     fn ram(&self) -> f64 {
         let mut m: MEMORYSTATUSEX = unsafe { zeroed() };
@@ -224,5 +241,18 @@ mod tests {
         assert_eq!(super::combo_keys("Alt+F4"), Some(vec![0x12, 0x73]));
         assert_eq!(super::combo_keys("Enter"), Some(vec![0x0D]));
         assert_eq!(super::combo_keys("Ctrl+Nope"), None);
+    }
+
+    #[test]
+    fn cpu_asked_twice_at_once_gives_the_same_number() {
+        use std::time::{Duration, Instant};
+        let (start, mut last) = (Instant::now(), None);
+        let mut ask = |idle, total, ms| super::busy_share(&mut last, idle, total, start + Duration::from_millis(ms)).round();
+        assert_eq!(ask(900, 1000, 0), 10.0, "the first call: since the boot");
+        assert_eq!(ask(900, 1000, 1), 10.0);
+        assert_eq!(ask(1500, 2000, 5000), 40.0);
+        assert_eq!(ask(1500, 2000, 5001), 40.0, "a second mod in the same moment");
+        assert_eq!(ask(1500, 2010, 5016), 40.0, "a few milliseconds say nothing");
+        assert_eq!(ask(1700, 3000, 10_000), 80.0, "since the sample at 5 s");
     }
 }

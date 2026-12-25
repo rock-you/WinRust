@@ -2,6 +2,9 @@
 //! expansions, `search` rows and `widget`s (written to %LOCALAPPDATA%\WinRust\widgets.txt, which the topbar shows).
 //! Hooks and timers exist only while a loaded mod needs them, so a setup without mods costs nothing.
 use super::*;
+#[path = "mods_rt/pace.rs"]
+mod pace;
+use pace::next_run;
 use script::{Host, Script};
 use winrust_common::tf;
 use std::{
@@ -18,7 +21,7 @@ type Scripts = Vec<Option<Arc<Script>>>;
 struct Rt {
     names: Vec<String>,                  // the mods' names by script index, to find a timer again after a reload
     every: Vec<(usize, usize, Instant)>,  // (script, block, next run)
-    at: Vec<(usize, usize, String)>,      // (script, block, the day it last ran)
+    at: Vec<(usize, usize, String)>,      // (script, block, the day and minute it last ran)
     widgets: Vec<(usize, usize, Instant)>,
     battery: Option<(i64, Instant)>,      // last level, last look: only while a mod listens
     clip_at: Option<Instant>,             // the last clipboard event: a mod that copies on it must not loop
@@ -175,13 +178,23 @@ pub unsafe fn reset(h: HWND) {
     }
 }
 
+/// Whether an `at` block set to `at` ("09:00") runs at `now` ("2026-12-24 09:00:01"). `done` is the minute it last ran, not
+/// only the day: a block moved to a later time runs again that day.
+fn at_due(at: &str, now: &str, done: &mut String) -> bool {
+    let minute = now.get(..16).unwrap_or("");
+    if minute.get(11..) != Some(at) || *done == minute {
+        return false;
+    }
+    *done = minute.to_string();
+    true
+}
+
 /// Once a second while a mod has timers or widgets.
 pub unsafe fn tick() {
     let all = scripts();
     let now = Instant::now();
     let host = script_host::WinHost;
     let hm = script::Host::now(&host);
-    let (today, clock) = (hm.get(..10).unwrap_or("").to_string(), hm.get(11..16).unwrap_or("").to_string());
     let mut runs: Vec<(char, usize, Arc<Script>, rhai::FnPtr)> = vec![];
     let mut wjobs: Vec<(usize, usize, Arc<Script>, rhai::FnPtr)> = vec![];
     let mut batt: Option<i64> = None;
@@ -190,15 +203,14 @@ pub unsafe fn tick() {
             if now >= *next {
                 if let Some(sc) = all.get(*si).cloned().flatten() {
                     let (s, f) = sc.every[*i].clone();
-                    *next = now + Duration::from_secs_f64(s);
+                    *next = next_run(*next, s, now);
                     runs.push(('e', *i, sc, f));
                 }
             }
         }
         for (si, i, done) in r.at.iter_mut() {
             if let Some(sc) = all.get(*si).cloned().flatten() {
-                if sc.at[*i].0 == clock && *done != today {
-                    *done = today.clone();
+                if at_due(&sc.at[*i].0, &hm, done) {
                     runs.push(('a', *i, sc.clone(), sc.at[*i].1.clone()));
                 }
             }
@@ -206,7 +218,7 @@ pub unsafe fn tick() {
         for (si, i, next) in r.widgets.iter_mut() {
             if now >= *next {
                 if let Some(sc) = all.get(*si).cloned().flatten() {
-                    *next = now + Duration::from_secs_f64(sc.widgets[*i].1);
+                    *next = next_run(*next, sc.widgets[*i].1, now);
                     wjobs.push((*si, *i, sc.clone(), sc.widgets[*i].2.clone()));
                 }
             }
@@ -499,5 +511,21 @@ pub fn check_cli(path: &str) -> i32 {
             let _ = writeln!(out, "{path}: {e}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn at_block_moved_to_a_later_time_runs_the_same_day() {
+        let mut done = String::new();
+        let mut due = |at, now| super::at_due(at, now, &mut done);
+        assert!(!due("09:00", "2026-12-24 08:59:59"));
+        assert!(due("09:00", "2026-12-24 09:00:01"));
+        assert!(!due("09:00", "2026-12-24 09:00:02") && !due("09:00", "2026-12-24 09:00:59"), "once in that minute");
+        assert!(!due("14:10", "2026-12-24 14:09:59"));
+        assert!(due("14:10", "2026-12-24 14:10:00"), "the user changed the time after it ran");
+        assert!(!due("14:10", "2026-12-24 14:10:01"));
+        assert!(due("14:10", "2026-12-25 14:10:00"), "the next day");
     }
 }

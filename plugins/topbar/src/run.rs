@@ -148,6 +148,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                     queue_release_win(vk);
                 }
             }
+            return 1; // the keystroke that caught the stuck Win key is swallowed (#1430)
         }
         if k.flags & LLKHF_INJECTED == 0 {
             let held = |vk: u16| GetAsyncKeyState(vk as i32) < 0;

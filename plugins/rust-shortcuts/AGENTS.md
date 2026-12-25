@@ -6,12 +6,12 @@ Standalone Win32 UI to view and remap configurable keyboard shortcuts for instal
 
 - `src/main.rs` — Window lifecycle, entry point, CLI arg forwarding.
 - `src/state.rs` — Pure UI state, hit-test enums (`Hit`), CLI argument parsing, and shortcut table helpers.
-- `src/paint.rs` — GDI painting, font refresh, and layout drawing.
-- `src/wndproc.rs` — Window procedure, mouse/keyboard handling, and shortcut recording.
+- `src/paint/` (`mod.rs`, `sections.rs`) — GDI painting, font refresh, and layout drawing.
+- `src/wndproc/` (`mod.rs`, `input.rs`, `actions.rs`) — Window procedure, mouse/keyboard handling, and shortcut recording.
 
 ## Pure / Testable Logic
 
-Unit tests live in `src/state.rs`. New shortcut registration itself happens in `common/src/shortcuts.rs` — see `docs/agents/shortcuts.md` before adding or changing actions. `rust-shortcuts.exe --list --json` exports the registry read-only without opening a window (wired into `plugin-launcher selftest`).
+Unit tests live in `src/state.rs`. New shortcut registration itself happens in `common/src/shortcuts/catalog.rs` — see `docs/agents/shortcuts.md` before adding or changing actions. `rust-shortcuts.exe --list --json` exports the registry read-only without opening a window (wired into `plugin-launcher selftest`).
 
 ## Safety Red Lines
 

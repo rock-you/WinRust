@@ -2,7 +2,7 @@
 
 <h1 align="center">WinRust</h1>
 
-> **这是 [Lemxy/WinRust](https://github.com/Lemxy/WinRust) 的 rock-you 分支**：在上游基础上加入了屏幕录制（MP4/GIF，全屏/单屏/单窗口）、崩溃防护外壳（panic 网 + minidump + 符号化栈）、UIA 无障碍树、exFAT/FAT32 盘搜索与 `content:` 全文搜索、PerMonitorV2 任务管理器（模块签名标记）、剪贴板历史与表情选择器，并按用户要求移除了自动更新与栏上的重启/关机按钮。已合并上游至 v0.8.8（本 fork 尚未接线的上游功能见 [ROADMAP.md](ROADMAP.md)）。**各功能的最新说明以英文 [README.md](README.md) 与 [ROADMAP.md](ROADMAP.md) 为准**；更新为手动方式（下载新 WinRust.exe → Update）。
+> **这是 [Lemxy/WinRust](https://github.com/Lemxy/WinRust) 的 rock-you 分支**：在上游基础上加入了屏幕录制（MP4/GIF，全屏/单屏/单窗口）、崩溃防护外壳（panic 网 + minidump + 符号化栈）、UIA 无障碍树、exFAT/FAT32 盘搜索与 `content:` 全文搜索、PerMonitorV2 任务管理器（模块签名标记）、剪贴板历史与表情选择器，并按用户要求移除了自动更新与栏上的重启/关机按钮。已合并上游至 v0.8.9（本 fork 尚未接线的上游功能见 [ROADMAP.md](ROADMAP.md)）。**各功能的最新说明以英文 [README.md](README.md) 与 [ROADMAP.md](ROADMAP.md) 为准**；更新为手动方式（下载新 WinRust.exe → Update）。
 
 **用 Rust 编写的 Windows 外壳：比系统自带的更快、更轻。** 一批原生小程序（不用 .NET，不用 Electron）替换掉 Windows 的部件：任务栏、资源管理器、文件搜索、任务管理器，另外还有磁盘清理、磁盘占用图和图片查看器。一个安装程序全部装好，一个按钮全部卸掉。
 
@@ -27,7 +27,8 @@
   <a href="#安装">安装</a> ·
   <a href="#装了些什么">包含什么</a> ·
   <a href="#社区">社区</a> ·
-  <a href="https://discord.gg/5H4r7kBsxP">Discord</a>
+  <a href="https://discord.gg/5H4r7kBsxP">Discord</a> ·
+  <a href="CODE_SIGNING.md">Code signing policy</a>
 </p>
 
 <p align="center"><img src="assets/th.jpg" alt="WinRust" width="480"></p>
@@ -41,9 +42,9 @@
 
 1. 从[最新版本](https://github.com/Lemxy/WinRust/releases/latest)下载 `WinRust.exe`（Windows 10/11，x64）。
 2. 以管理员身份运行它。
-3. 勾选需要的组件，然后按安装按钮。全新安装时 `rust-explorer` 默认不勾选，勾上它才会替换 Windows 资源管理器外壳（也可以在 topbar 那一行的齿轮里打开 **Shell: rust-explorer** 开关）。组件会按正确顺序安装；某个失败或被跳过不会中断其它组件，窗口里会列出哪里出了问题。
+3. 安装窗口是一个小桌面：上面的每个窗口以及任务栏都是一个组件。点击想要的组件，然后按 **安装**。在没有 WinRust 的系统上，磁盘分析、图片查看器和设置已预先选中：它们不替换也不删除 Windows 的任何东西。点击已安装的组件即可移除它。在替换或删除 Windows 的任何东西之前，安装程序会说明将更改什么并询问。组件会按正确顺序安装；某个失败或被跳过不会中断其它组件，最后每个窗口都会显示自己的结果。
 
-**先试用：** 尚未安装任何组件时，第一页有 **免安装试用 15 分钟**：任务栏、开始菜单和快速设置从临时文件夹运行，结束后关闭，Windows 任务栏恢复。不会安装任何东西。
+**先试用：** 尚未安装任何组件时，窗口中有 **免安装试用 15 分钟**：任务栏、开始菜单和快速设置从临时文件夹运行，结束后关闭，Windows 任务栏恢复。不会安装任何东西。
 
 Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 搜索服务的去臃肿 LTSC 镜像），这一步会被跳过并给出警告，而不是让安装失败。
 
@@ -53,7 +54,7 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 
 **手动更新：** 从 releases 页面下载新的 `WinRust.exe`，以管理员身份运行，选要更新或安装的组件。更新时已安装的 `rust-explorer` 默认保持勾选。你的设置和保存下来的 Windows 原值都会保留。
 
-安装程序打开时是英文。右上角是语言下拉框（English、Русский、日本語、Português (Brasil)、简体中文、Čeština、Español、Deutsch、Français、Türkçe、繁體中文（没有译文的文本显示英文）），任务栏的齿轮里也有同一份列表（**任务栏设置 → 语言**），rust-settings 的「个性化」页里同样可以切换（**界面语言**）。选择保存在 `%ProgramData%\WinRust\lang.txt`（`en`、`ru`、`ja`、`pt`、`zh`、`cs`、`es`、`de`、`fr`、`tr`、`zh-TW`、`ko`）：所有正在运行的 WinRust 程序都会在一秒内切换，无需重启（窗口打开时生成的部分文字，比如菜单或列标题，会在下次打开时换成新语言）。
+安装程序打开时是英文。右上角是语言下拉框（English、Русский、日本語、Português (Brasil)、简体中文、Čeština、Español、Deutsch、Français、Türkçe、繁體中文（台灣）、한국어、Українська（没有译文的文本显示英文）），任务栏的齿轮里也有同一份列表（**任务栏设置 → 语言**），rust-settings 的「个性化」页里同样可以切换（**界面语言**）。选择保存在 `%ProgramData%\WinRust\lang.txt`（`en`、`ru`、`ja`、`pt`、`zh`、`cs`、`es`、`de`、`fr`、`tr`、`zh-TW`、`ko`、`uk`）：所有正在运行的 WinRust 程序都会在一秒内切换，无需重启（窗口打开时生成的部分文字，比如菜单或列标题，会在下次打开时换成新语言）。
 
 ## 杀毒软件报毒
 
@@ -182,7 +183,7 @@ src/            安装程序（plugin-launcher.exe）
   main.rs         插件表 PLUGINS：名字、文案、安装/卸载函数对、图标
   install/        每个插件改了什么、怎么撤销（一个插件一个文件）
   cli.rs, ui.rs   命令行和窗口；两者调用同一批安装函数
-common/         winrust-common：语言切换（t!/tf!: 12 种语言）、UI 样式和配色、reg.exe 输出解析、NTFS MFT 读取
+common/         winrust-common：语言切换（t!/tf!: 13 种语言）、UI 样式和配色、reg.exe 输出解析、NTFS MFT 读取
 plugins/        所有插件的源码，每个都是独立的 crate
 ReShell/        reshell（桌面快捷键、topbar 的安全网），随 topbar 一起装
 payload.txt     内嵌进安装程序的 exe，以及构建产物放哪里
@@ -192,7 +193,7 @@ scripts/        构建、更新、发布
 全部是一个 cargo workspace（一份 `Cargo.lock`，所有 exe 都在 `target\release`）。`plugins/rust-search` 和 `plugins/chrome-rs` 单独构建，因为它们需要 `panic = "unwind"`（见 `Cargo.toml`）。
 
 ### 添加一种语言
-`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어")` 和 `tf!(…)` 会返回当前语言的文本。俄文和英文必填，其余可选（`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`），缺省时显示英文。语言列表就是 `common/src/lib.rs` 里的 `Lang`。
+`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어", uk: "українська")` 和 `tf!(…)` 会返回当前语言的文本。俄文和英文必填，其余可选（`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`, `uk:`），缺省时显示英文。语言列表就是 `common/src/lib.rs` 里的 `Lang`。
 
 ### 构建
 需要 Windows x64、Rust stable（1.88+）和 MSVC 工具链。

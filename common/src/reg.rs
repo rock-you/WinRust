@@ -205,6 +205,16 @@ pub fn get_text(path: &str, name: &str) -> Option<String> {
     raw(path, Some(name)).and_then(|(ty, b)| text(ty, &b))
 }
 
+/// The strings of a REG_MULTI_SZ value; empty when it is missing or of another type.
+pub fn get_multi(path: &str, name: &str) -> Vec<String> {
+    raw(path, Some(name)).filter(|(ty, _)| *ty == 7).map(|(_, b)| multi(&b)).unwrap_or_default()
+}
+
+fn multi(b: &[u8]) -> Vec<String> {
+    let u: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    u.split(|&c| c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy).collect()
+}
+
 /// Writes a REG_SZ value natively (`name` "" = the key's default value). true when the write worked.
 pub fn set_text(path: &str, name: &str, value: &str) -> bool {
     use windows_sys::Win32::System::Registry::*;
@@ -261,7 +271,9 @@ pub fn dword(out: &str) -> Option<u32> {
 pub const SID_ENV: &str = "WINRUST_SID";
 
 pub fn valid_sid(s: &str) -> bool {
-    s.starts_with("S-1-") && s.len() > 4 && s.chars().all(|c| c.is_ascii_digit() || c == '-' || c == 'S')
+    s.strip_prefix("S-1-").is_some_and(|rest| {
+        rest.split('-').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    })
 }
 
 /// A reg.exe key argument aimed at the user `sid`: `HKCU\x` becomes `HKU\<sid>\x`. Anything else (HKLM, values, flags) is unchanged.
@@ -285,6 +297,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn splits_a_multi_string() {
+        let bytes: Vec<u8> = "en-US\0ja\0\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(multi(&bytes), ["en-US", "ja"]);
+        assert!(multi(&[]).is_empty());
+    }
+
+    #[test]
     fn aims_hkcu_at_the_given_user() {
         assert_eq!(for_user(r"HKCU\Software\X", "S-1-5-21-1-2-3-1001"), r"HKU\S-1-5-21-1-2-3-1001\Software\X");
         assert_eq!(for_user("HKEY_CURRENT_USER", "S-1-5-21-9"), r"HKU\S-1-5-21-9");
@@ -292,6 +311,9 @@ mod tests {
         assert_eq!(for_user(r"HKCUX\a", "S-1-5-21-9"), r"HKCUX\a");
         assert_eq!(for_user("/v", "S-1-5-21-9"), "/v");
         assert!(valid_sid("S-1-5-21-1-2-3-1001") && !valid_sid("S-1-5-x; calc") && !valid_sid(""));
+        for bad in ["S-1-", "S-1-S", "S-1--", "S-1-5-", "S-1-5--21"] {
+            assert!(!valid_sid(bad), "{bad}");
+        }
     }
 
     #[test]

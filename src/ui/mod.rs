@@ -1,0 +1,24 @@
+mod actions;
+mod art;
+mod boxes;
+mod desk;
+mod draw;
+mod input;
+mod lang;
+mod layout;
+mod paint;
+mod state;
+
+pub(crate) use actions::*;
+pub(crate) use boxes::*;
+pub(crate) use draw::*;
+pub(crate) use input::*;
+pub(crate) use lang::*;
+pub(crate) use paint::*;
+pub(crate) use state::*;
+pub(crate) use draw::ACCENT;
+pub(crate) use paint::paint;
+use crate::*;
+use art::*;
+use desk::*;
+use layout::*;

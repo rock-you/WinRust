@@ -1,5 +1,6 @@
 //! Start and taskbar pins use the shell item's own elevation verb. AppContainer apps may have no such verb.
 use super::*;
+use super::start_pins_ui::visible_pin_count;
 use windows::{
     Win32::UI::{
         Shell::{BHID_SFUIObject, CMINVOKECOMMANDINFO, CMF_NORMAL, GCS_VERBA, IContextMenu, IShellItem, SHCreateItemFromParsingName},
@@ -7,6 +8,39 @@ use windows::{
     },
     core::{PCSTR, PSTR},
 };
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LaunchVerb {
+    Admin,
+    DifferentUser,
+}
+
+impl LaunchVerb {
+    fn verb(self) -> PCWSTR {
+        match self {
+            Self::Admin => windows::core::w!("runas"),
+            Self::DifferentUser => windows::core::w!("runasuser"),
+        }
+    }
+}
+
+pub(crate) fn diff_user_label() -> &'static str {
+    t!(
+        "Запуск от имени другого пользователя",
+        "Run as different user",
+        ja: "別のユーザーとして実行",
+        pt: "Executar como outro usuário",
+        zh: "以其他用户身份运行",
+        cs: "Spustit jako jiný uživatel",
+        es: "Ejecutar como otro usuario",
+        de: "Als anderer Benutzer ausführen",
+        fr: "Exécuter en tant qu’autre utilisateur",
+        tr: "Farklı kullanıcı olarak çalıştır",
+        tw: "以其他使用者身分執行",
+        ko: "다른 사용자로 실행",
+        uk: "Запуск від імені іншого користувача"
+    )
+}
 
 pub(crate) enum Launcher {
     File(Vec<u16>),
@@ -30,6 +64,28 @@ fn terminal(id: &str, target: &str) -> Option<&'static str> {
 impl Launcher {
     pub(crate) fn terminal_pin(pin: &Pin) -> Option<Self> {
         terminal(&pin.aumid, &pin.target).map(|family| Self::Terminal(family, pin.args.clone()))
+    }
+
+    /// Returns a Win32 launcher suitable for the `runasuser` verb (excluding MSIX packages, aliases,
+    /// `ApplicationFrameHost.exe`, and extensions where Windows does not expose `runasuser`).
+    pub(crate) fn for_exe(path: &str) -> Option<Self> {
+        if path.is_empty() { return None; }
+        let lower = path.replace('/', "\\").to_lowercase();
+        if lower.contains(r"\windowsapps\")
+            || lower.ends_with(r"\applicationframehost.exe")
+            || lower == "applicationframehost.exe"
+        {
+            return None;
+        }
+        let ext = std::path::Path::new(&lower).extension().and_then(|e| e.to_str())?;
+        matches!(ext, "exe" | "bat" | "cmd" | "msc").then(|| Self::File(wide(path)))
+    }
+
+    pub(crate) fn for_different_user(&self) -> Option<Self> {
+        match self {
+            Self::File(path) => Some(Self::File(path.clone())),
+            Self::Terminal(..) | Self::Packaged(..) => None,
+        }
     }
 
     // Keep the shortcut (including its arguments and working directory), never a running window's host exe.
@@ -67,6 +123,14 @@ impl Launcher {
     }
 
     pub(crate) fn launch(self) {
+        self.launch_with(LaunchVerb::Admin);
+    }
+
+    pub(crate) fn launch_as_user(self) {
+        self.launch_with(LaunchVerb::DifferentUser);
+    }
+
+    fn launch_with(self, verb: LaunchVerb) {
         close();
         unsafe {
             match self {
@@ -74,13 +138,13 @@ impl Launcher {
                     if let Some(dir) = package_dir(family) {
                         let path = wide(&dir.join("wt.exe").to_string_lossy());
                         let args = wide(if args.is_empty() { "-w new" } else { &args });
-                        ShellExecuteW(null_mut(), windows::core::w!("runas").as_ptr(), path.as_ptr(), args.as_ptr(), null(), SW_SHOWNORMAL);
+                        ShellExecuteW(null_mut(), verb.verb().as_ptr(), path.as_ptr(), args.as_ptr(), null(), SW_SHOWNORMAL);
                     }
                 }
                 Self::File(path) => {
-                    ShellExecuteW(null_mut(), windows::core::w!("runas").as_ptr(), path.as_ptr(), null(), null(), SW_SHOWNORMAL);
+                    ShellExecuteW(null_mut(), verb.verb().as_ptr(), path.as_ptr(), null(), null(), SW_SHOWNORMAL);
                 }
-                Self::Packaged(menu, offset) => {
+                Self::Packaged(menu, offset) if verb == LaunchVerb::Admin => {
                     // Numeric command offsets belong to the same IContextMenu that supplied the verb.
                     let info = CMINVOKECOMMANDINFO {
                         cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32,
@@ -90,12 +154,23 @@ impl Launcher {
                     };
                     let _ = menu.InvokeCommand(&info);
                 }
+                Self::Packaged(..) => {}
             }
         }
     }
 }
 
 fn chord(ctrl: bool, shift: bool, other: bool) -> bool { ctrl && shift && !other }
+
+#[derive(Debug, PartialEq)]
+enum StartRow { Pin(usize), App(usize) }
+
+/// What the selection `sel` stands for when `pins` pins come before the list. `covered`: a group card or the power menu
+/// lies over the page, so nothing on it is highlighted.
+fn start_row(sel: usize, pins: usize, covered: bool) -> Option<StartRow> {
+    if covered { return None; }
+    Some(sel.checked_sub(pins).map_or(StartRow::Pin(sel), StartRow::App))
+}
 
 // Intercept before TranslateMessage so a cancelled prompt cannot also trigger ordinary Enter.
 pub(crate) fn start_admin_key(msg: &MSG) -> bool {
@@ -104,9 +179,26 @@ pub(crate) fn start_admin_key(msg: &MSG) -> bool {
     let held = |key: u16| unsafe { GetKeyState(key as i32) < 0 };
     if !chord(held(VK_CONTROL), held(VK_SHIFT), [VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(held)) { return false; }
     if msg.lParam & (1 << 30) != 0 { return true; }
+    // outside the macOS layout the keyboard selection counts the pins first; a hovered row does not
+    let hovered = matches!(unsafe { pointer_target(FH.get()) }, (true, Some(Act::App(_))));
+    let pins = if crate::mac() || hovered { 0 } else if style() == i18n::style::Style::Win7 { win7_rows().0 } else { visible_pin_count(QUERY.with_borrow(|q| q.is_empty())) };
+    let covered = !crate::mac() && (OPEN_PIN_GROUP.get().is_some() || POWER_MENU.get());
     let index = match enter_target(FH.get()) {
         Act::Fav(ai) => Some(ai),
-        Act::App(i) => filtered().get(i).copied(),
+        Act::App(i) => match start_row(i, pins, covered) {
+            Some(StartRow::Pin(i)) => {
+                let pin = lock_pins().items.get(i).cloned();
+                if let Some(crate::start_pins::StartItem::App(path)) = pin {
+                    // the same check as the pin's right click menu: the pin list is a file the user can write
+                    if let Some(admin) = menus::safe_admin_target(&path).and_then(|(w, s)| Launcher::for_app(w, &s)) {
+                        admin.launch();
+                    }
+                }
+                return true;
+            }
+            Some(StartRow::App(i)) => filtered().get(i).copied(),
+            None => None,
+        },
         _ => None,
     };
     let Some(app) = index.and_then(|i| APPS.lock().unwrap().get(i).cloned()) else { return true };
@@ -140,6 +232,14 @@ mod tests {
     }
 
     #[test]
+    fn elevated_enter_finds_the_selected_pin_or_app() {
+        let rows = [(0, 3), (2, 3), (3, 3), (0, 0)].map(|(sel, pins)| start_row(sel, pins, false));
+        assert_eq!(rows, [StartRow::Pin(0), StartRow::Pin(2), StartRow::App(0), StartRow::App(0)].map(Some));
+        // the highlight is on the card or menu that covers the page
+        assert_eq!([start_row(1, 3, true), start_row(3, 3, true)], [None, None]);
+    }
+
+    #[test]
     fn groups_and_shell_locations_are_not_programs() {
         for s in ["", GROUP, "shell:Downloads"] {
             assert!(Launcher::for_app(wide(s), s).is_none());
@@ -157,6 +257,29 @@ mod tests {
         assert!(Launcher::for_pin("", true, "").is_none());
         let manager = r"C:\WinRust\rust-explorer.exe";
         assert!(matches!(Launcher::for_pin(manager, true, ""), Some(Launcher::File(p)) if p == wide(manager)));
+    }
+
+    #[test]
+    fn for_exe_and_diff_user_filter_store_and_host_apps() {
+        let exe = r"C:\Tools\cmd.exe";
+        let file = Launcher::for_exe(exe).unwrap();
+        assert!(matches!(file.for_different_user(), Some(Launcher::File(p)) if p == wide(exe)));
+        assert!(Launcher::for_exe(r"C:\Scripts\run.cmd").is_some());
+        assert!(Launcher::for_exe(r"C:\Scripts\run.bat").is_some());
+        assert!(Launcher::for_exe(r"C:\Windows\System32\services.msc").is_some());
+        assert!(Launcher::for_exe(r"C:\Windows\System32\more.com").is_none());
+        assert!(Launcher::for_exe(r"C:\Windows\System32\app.cpl").is_none());
+        assert!(Launcher::for_exe(r"C:\Windows\System32\mystify.scr").is_none());
+        let term = r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.26.3133.0_x64__8wekyb3d8bbwe\WindowsTerminal.exe";
+        assert!(Launcher::for_exe(term).is_none());
+        assert!(Launcher::for_exe(r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\python.exe").is_none());
+        assert!(Launcher::for_exe(r"C:\Program Files\WindowsApps\Some.StoreApp_1.0_x64__abc\app.exe").is_none());
+        assert!(Launcher::for_exe(r"C:\Windows\System32\ApplicationFrameHost.exe").is_none());
+        assert!(Launcher::for_exe("C:/Windows/System32/ApplicationFrameHost.exe").is_none());
+        assert!(Launcher::for_exe(r"C:\Docs\notes.txt").is_none());
+        assert!(Launcher::for_exe("").is_none());
+        assert!(!diff_user_label().is_empty());
+        assert_ne!(diff_user_label(), crate::fly::admin_label());
     }
 
     #[test]

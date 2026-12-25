@@ -6,4 +6,5 @@ clipboard-history.rhai | Clipboard history | Keeps recent clipboard items search
 window-snap.rhai | Window snapper | Global hotkeys to snap the active window left, right, or full screen | Resolutefemi
 media-widget.rhai | Media controller | Media playback hotkeys and quick commands for play/pause, next, previous, and mute | Resolutefemi
 snippets.rhai | Text snippets | Expands ;date, ;time, and ;sig into formatted text anywhere you type | Resolutefemi
-tianyungong.rhai | Tian Yun Gong Lunar Calendar 西螺天云宮萬年曆 | Offline Traditional Chinese lunar dates, solar terms and optional observance reminders | eric2100
+tianyungong.rhai | 西螺天云宮萬年曆 | R5.2.1 · Offline lunar calendar, reminders and clock previews with shortcuts and 13 UI languages | eric2100
+rusty-lyrics.rhai | Rusty lyrics | Two lines of synced Spotify lyrics on the bar; needs the Rusty lyrics program | Mindus1

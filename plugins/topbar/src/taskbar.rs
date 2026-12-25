@@ -3,6 +3,12 @@
 
 use super::*;
 
+thread_local! {
+    // the state last asked of each Explorer taskbar window (ABM_SETSTATE): a taskbar that did not take it is not asked
+    // again on every tick (#1778)
+    static ASKED: RefCell<HashMap<isize, usize>> = RefCell::new(HashMap::new());
+}
+
 pub(super) unsafe fn set_state(hwnd: HWND, state: usize) {
     let mut ab: APPBARDATA = zeroed();
     ab.cbSize = size_of::<APPBARDATA>() as u32;
@@ -11,12 +17,57 @@ pub(super) unsafe fn set_state(hwnd: HWND, state: usize) {
     SHAppBarMessage(ABM_SETSTATE, &mut ab);
 }
 
-/// Hides the real taskbar and sets it to auto-hide so Windows gives its work-area strip back.
-pub(super) unsafe fn hide_taskbar() {
-    set_state(tray()[0], ABS_AUTOHIDE as usize);
-    for t in ours_to_hide() {
-        ShowWindow(t, SW_HIDE);
+/// The mode bits of a taskbar state: always on top and auto-hide. Explorer may answer with other bits set as well.
+pub(crate) fn mode_bits(state: usize) -> usize {
+    state & (ABS_ALWAYSONTOP as usize | ABS_AUTOHIDE as usize)
+}
+
+/// The state to send a taskbar to give it `want`: `None` when it reports that mode already, or when the very same state
+/// was asked of it before and did not take. Every ABM_SETSTATE makes Explorer lay all its taskbars out again and show the
+/// secondary ones (which it holds in "always visible" mode) back over our bars; asking once a second was the blink of
+/// #1778 on a Windows 10 desktop with the Windows taskbar on all displays.
+pub(crate) fn state_to_set(current: usize, want: usize, asked: Option<usize>) -> Option<usize> {
+    (mode_bits(current) != mode_bits(want) && asked != Some(want)).then_some(want)
+}
+
+/// The mode bits Explorer reports for a taskbar (`ABM_GETSTATE`), 0 when it does not answer.
+unsafe fn taskbar_state(hwnd: HWND) -> usize {
+    let mut ab: APPBARDATA = zeroed();
+    ab.cbSize = size_of::<APPBARDATA>() as u32;
+    ab.hWnd = hwnd;
+    SHAppBarMessage(ABM_GETSTATE, &mut ab) as usize
+}
+
+/// Puts taskbar `hwnd` into the mode `want` (auto-hide while the bar replaces it, the user's own when given back),
+/// asking Explorer once for a state it does not take.
+unsafe fn ask_state(hwnd: HWND, want: usize) {
+    let cur = taskbar_state(hwnd);
+    let asked = ASKED.with_borrow(|m| m.get(&(hwnd as isize)).copied());
+    if let Some(s) = state_to_set(cur, want, asked) {
+        ASKED.with_borrow_mut(|m| { m.insert(hwnd as isize, s); });
+        set_state(hwnd, s);
+    } else if mode_bits(cur) == mode_bits(want) {
+        ASKED.with_borrow_mut(|m| { m.remove(&(hwnd as isize)); }); // it took it: a later change may be asked again
     }
+}
+
+/// Hides Explorer's taskbars the bar replaces, and puts each of them in auto-hide first: the primary alone was, so on
+/// Windows 10 with the Windows taskbar on all displays the secondary ones stayed "always visible" and Explorer showed
+/// them back over our bars, fighting over the work area (#1778).
+pub(super) unsafe fn hide_taskbar() {
+    for t in ours_to_hide() {
+        ask_state(t, ABS_AUTOHIDE as usize);
+        if IsWindowVisible(t) != 0 {
+            ShowWindow(t, SW_HIDE);
+        }
+    }
+}
+
+/// Gives one taskbar window the user's mode back and shows it: on the way out, and on a monitor that no longer gets our
+/// bar (that monitor's Explorer taskbar was in auto-hide while we covered it).
+pub(super) unsafe fn give_back(hwnd: HWND, state: usize) {
+    ask_state(hwnd, state);
+    ShowWindow(hwnd, SW_SHOWNA);
 }
 
 /// Explorer's taskbars the bar replaces: the other monitors' ones while it has bars there (a display without a taskbar
@@ -65,9 +116,8 @@ pub(super) unsafe fn show_taskbar(state: usize) {
         let _ = winrust_common::proc::start_shell_explorer();
         return;
     }
-    set_state(tb, state);
     for t in tray().into_iter().filter(|t| !t.is_null()) {
-        ShowWindow(t, SW_SHOWNA);
+        give_back(t, state);
     }
 }
 
@@ -78,5 +128,43 @@ pub(super) unsafe fn hide_taskbar_if_shown() {
     }
     if ours_to_hide().into_iter().any(|t| IsWindowVisible(t) != 0) {
         hide_taskbar();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AUTOHIDE: usize = ABS_AUTOHIDE as usize;
+    const ALWAYS: usize = ABS_ALWAYSONTOP as usize;
+
+    #[test]
+    fn only_the_mode_bits_of_a_taskbar_state_count() {
+        assert_eq!(mode_bits(0), 0);
+        assert_eq!(mode_bits(AUTOHIDE), AUTOHIDE);
+        assert_eq!(mode_bits(ALWAYS), ALWAYS);
+        assert_eq!(mode_bits(ALWAYS | AUTOHIDE), ALWAYS | AUTOHIDE);
+        assert_eq!(mode_bits(AUTOHIDE | 0x100), AUTOHIDE); // other bits Explorer may keep are not the mode
+    }
+
+    #[test]
+    fn a_taskbar_already_in_auto_hide_is_not_asked_again() {
+        assert_eq!(state_to_set(AUTOHIDE, AUTOHIDE, None), None);
+        assert_eq!(state_to_set(AUTOHIDE | 0x100, AUTOHIDE, None), None);
+        // the Windows default (always on top, no auto-hide) is not auto-hide: ask, once
+        assert_eq!(state_to_set(ALWAYS, AUTOHIDE, None), Some(AUTOHIDE));
+        assert_eq!(state_to_set(ALWAYS | AUTOHIDE, AUTOHIDE, None), Some(AUTOHIDE));
+        assert_eq!(state_to_set(0, AUTOHIDE, None), Some(AUTOHIDE)); // no answer at all
+    }
+
+    #[test]
+    fn a_taskbar_that_did_not_take_the_state_is_not_asked_every_tick() {
+        // a secondary taskbar that still reports "always on top" after ABM_SETSTATE: asking again each second made
+        // Explorer lay all its taskbars out again and show them over the bars (#1778)
+        assert_eq!(state_to_set(ALWAYS, AUTOHIDE, Some(AUTOHIDE)), None);
+        assert_eq!(state_to_set(0, AUTOHIDE, Some(AUTOHIDE)), None);
+        // but giving the user's own mode back is another state: that one is sent
+        assert_eq!(state_to_set(AUTOHIDE, ALWAYS, Some(AUTOHIDE)), Some(ALWAYS));
+        assert_eq!(state_to_set(ALWAYS, ALWAYS, Some(AUTOHIDE)), None);
     }
 }

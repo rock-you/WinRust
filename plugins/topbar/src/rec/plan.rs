@@ -3,9 +3,9 @@
 pub(crate) type Rt = (i32, i32, i32, i32); // left, top, right, bottom
 
 pub(crate) const FPS: i64 = 30;
-pub(crate) const HZ: i64 = 48_000; // sound: 16-bit stereo at this rate
+pub(super) const HZ: i64 = 48_000; // sound: 16-bit stereo at this rate
 /// Smaller pictures are refused by some graphics cards' encoders.
-pub(crate) const MIN_SIDE: i32 = 160;
+const MIN_SIDE: i32 = 160;
 const MAX_W: i32 = 4096; // H.264 level 5.2, what Windows' own encoder takes
 const MAX_H: i32 = 2304;
 
@@ -22,14 +22,14 @@ pub(crate) fn grow(r: Rt, bounds: Rt) -> Rt {
 }
 
 /// The video's size for a region: even sides (H.264 wants them), scaled down when it is over the encoder's limit.
-pub(crate) fn video_size(w: i32, h: i32) -> (i32, i32) {
+pub(super) fn video_size(w: i32, h: i32) -> (i32, i32) {
     let k = (MAX_W as f64 / w as f64).min(MAX_H as f64 / h as f64).min(1.0);
     let even = |v: i32| ((v as f64 * k) as i32 & !1).max(2);
     (even(w), even(h))
 }
 
 /// Bits per second for a picture of this size: sharp text without huge files.
-pub(crate) fn bitrate(w: i32, h: i32) -> u32 {
+pub(super) fn bitrate(w: i32, h: i32) -> u32 {
     (w as i64 * h as i64 * FPS / 10).clamp(2_000_000, 25_000_000) as u32
 }
 
@@ -62,14 +62,14 @@ pub(crate) fn silence(now: i64, written: i64) -> i64 {
 }
 
 /// "0:07", "12:30", "1:02:03".
-pub(crate) fn time_text(secs: u64) -> String {
+pub(super) fn time_text(secs: u64) -> String {
     let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
 /// Where the window with the time and Stop goes: under the recorded region, above it when there is no room, else inside it
 /// at the bottom. It never leaves the monitor's work area.
-pub(crate) fn pill_at(r: Rt, work: Rt, w: i32, h: i32, gap: i32) -> (i32, i32) {
+pub(super) fn pill_at(r: Rt, work: Rt, w: i32, h: i32, gap: i32) -> (i32, i32) {
     let x = (r.0 + (r.2 - r.0 - w) / 2).clamp(work.0 + gap, (work.2 - w - gap).max(work.0 + gap));
     let y = if r.3 + gap + h <= work.3 {
         r.3 + gap

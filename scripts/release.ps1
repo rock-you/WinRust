@@ -3,6 +3,7 @@
 # Rebuilds everything (build-all.ps1), pushes pending changes, tags, uploads the exe.
 # For the auto-updater (src/update) it also uploads manifest.txt and manifest.sig, signed with the
 # private key in %USERPROFILE%\.winrust\update-signing.key (tools/winrust-sign). Without that key the release stops.
+# Finally it points bucket/winrust.json (Scoop) at the new release.
 param([Parameter(Mandatory)][string]$Version, [string]$Notes)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -44,3 +45,11 @@ if ($Notes) {
 }
 else { gh release create $Version @assets --repo rock-you/WinRust --title "WinRust $Version" --generate-notes }
 if ($LASTEXITCODE) { throw "gh release create failed (the tag $Version is already pushed: rerun only this step)" }
+# Scoop bucket (bucket/winrust.json): point it at the release that now exists
+$bucket = "$root\bucket\winrust.json"
+$json = [IO.File]::ReadAllText($bucket)
+$json = $json -replace '"version": "[^"]*"', "`"version`": `"$($Version.TrimStart('v'))`""
+$json = $json -replace '/download/v[^/]+/', "/download/$Version/"
+$json = $json -replace '"hash": "[^"]*"', "`"hash`": `"$(& $sha $exe)`""
+[IO.File]::WriteAllText($bucket, $json)
+& "$PSScriptRoot\publish.ps1" -Message "Scoop: $Version"

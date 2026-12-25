@@ -65,6 +65,17 @@ pub fn combo(s: &str) -> Option<(u32, u32)> {
 pub const STORE: &str = "https://raw.githubusercontent.com/HuhDept/WinRust/main/mods/";
 pub const HOWTO: &str = "https://github.com/HuhDept/WinRust/blob/main/mods/README.md";
 
+/// Where the app store reads its index: the repository's `store/` folder on main.
+pub const STORE_APPS: &str = "https://raw.githubusercontent.com/HuhDept/WinRust/main/store/";
+
+/// Remote deny list for the store (blocked commit/hash pairs).
+pub const DENY_LIST: &str = "https://raw.githubusercontent.com/HuhDept/WinRust/main/store/deny.txt";
+
+/// The app store's index (approved projects), downloaded on demand.
+pub fn store_apps_catalog() -> Option<Vec<crate::store::IndexEntry>> {
+    fetch(&format!("{STORE_APPS}index.txt")).map(|t| crate::store::parse_index(&t))
+}
+
 /// One line of `mods/index.txt`: `file.txt | Name | What it does | Author` (author optional).
 #[derive(Debug, PartialEq, Clone, Default)]
 pub struct Entry {
@@ -126,6 +137,14 @@ fn same_host(a: &str, b: &str) -> bool {
     host(a).is_some_and(|ha| host(b.trim()).is_some_and(|hb| ha == hb))
 }
 
+/// Raw bytes of a file over HTTPS (curl, no redirects, 120 s at most). None on failure.
+pub fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
+    use std::os::windows::process::CommandExt;
+    let curl = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
+    let o = std::process::Command::new(curl).args(["-fsSLg", "--max-redirs", "0", "--max-time", "120", "--proto", "=https", url]).creation_flags(0x0800_0000).output().ok()?;
+    o.status.success().then_some(o.stdout)
+}
+
 pub fn catalog() -> Option<Vec<Entry>> {
     fetch(&format!("{STORE}index.txt")).map(|t| parse_index(&t))
 }
@@ -135,7 +154,7 @@ pub fn local_in(folder: &std::path::Path, known: &[Entry]) -> Vec<Entry> {
     let mut v: Vec<Entry> = std::fs::read_dir(folder).into_iter().flatten().flatten()
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|f| safe_file(f) && !known.iter().any(|k| k.file.eq_ignore_ascii_case(f)))
-        .map(|f| Entry { name: f.rsplit_once('.').map_or(f.clone(), |(n, _)| n.to_string()), desc: crate::t!("Локальный мод", "Local mod", tw: "本機模組").to_string(), author: String::new(), file: f })
+        .map(|f| Entry { name: f.rsplit_once('.').map_or(f.clone(), |(n, _)| n.to_string()), desc: crate::t!("Локальный мод", "Local mod", tw: "本機模組", zh: "本地模组", es: "Mod local", uk: "Локальний мод").to_string(), author: String::new(), file: f })
         .collect();
     v.sort_by(|a, b| a.file.cmp(&b.file));
     v

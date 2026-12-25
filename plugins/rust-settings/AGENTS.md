@@ -21,5 +21,26 @@ shell, no strings run as commands.
 | `security.rs`, `wu.rs` | Security Center and Defender; Windows Update Agent |
 | `live.rs` | video wallpapers from the Wallpaper Engine Workshop (played by `plugins/rs-wallpaper`) |
 | `ext.rs`, `menu.rs` | proxy, VPN, disk cleanup; the right-click menu extensions |
+| `look.rs` | Personalization: the WinRust look (styles, own colours, the bar) over the files in `%ProgramData%\WinRust` |
+| `default_apps.rs`, `disk.rs` | the Default apps page; the physical disk behind a drive letter (model, SSD or HDD), read-only |
+| `productivity_ui.rs`, `backup.rs` | the Productivity Center (`rust-settings --productivity`, `egui` / `eframe`); its encrypted backups (`.wrbak`) and the redacted diagnostic bundle |
+| `glyphs.rs`, `home.rs` | the page icons and the home grid with its animations (shadowed by the fork's inline copies in `main.rs` for now) |
+
+## Upstream's files, not wired into this fork
+
+Upstream (v0.8.9) rebuilt Settings ("a new look": an overview of live cards, a sidebar with search, a glass backdrop) and split it into
+`rows/`, `draw/`, `overview/`, `glass/`, `security/`, `ext/`, `input/`, `labels/`, `wifi/`, `bt/`, `display/` and more. The fork's Settings
+is its own ten-page window, so those files are references only: nothing declares them, and they do not compile against the fork's state.
+Where upstream's split has a file of the same name as a fork's flat file, the merge kept the fork's file and dropped the twin `mod.rs` / `main.rs`: Rust reports E0761 for two candidates, so resolve such a conflict with the fork's file and remove the twin again.
+
+Not reached from the crate root (`python -X utf8 scripts\unwired-modules.py plugins\rust-settings --md` prints this line): the 13 files at the top of `src/` (`bright.rs`, `chrome.rs`, `events.rs`, `fields.rs`, `find.rs`, `frame.rs`, `fx.rs`, `power_mode.rs`, `sidebar.rs`, `state.rs`, `types.rs`, `wall.rs`, `wndproc.rs`); `bt/` (`device`); `display/` (`arrange`, `config`); `draw/` (`cache`, `ink`, `paint`, `popups`, `rows`, `values`); `ext/` (`apps`, `cleanup`, `night`, `proxy_vpn`, `sched`); `glass/` (`back`, `mod`); `input/` (`commands`, `nav`); `labels/` (`picker`); `live/` (`engine`, `remove`); `overview/` (`layout`, `mod`, `paint`, `state`); `rows/` (`devices`, `pages`, `system`, `winrust_apply`, `winrust_updates`); `security/` (`cards`, `defender`, `icons`, `ops`, `paint`, `rows`, `status`, `wmi`); `wifi/` (`profile`).
+
+Upstream changes not ported: the new look itself and its overview cards, the settings search (#2155) and what the sidebar search finds
+(`find.rs`), the power mode (#2106), the energy saver level (#2105), a solid colour as the desktop background and removing live wallpaper
+videos (#2031, #2099), Edge SmartScreen defaults and mandatory policy values (#2007, #2060), the installed programs and icons read in a
+thread (#2188), square or rounded corners per style (#2154), Wi-Fi location-denied and radio-refusal states (#2175), the DwmFlush pacing off
+`WM_PAINT` (#1974), the network tile transition (#2010), the Grid / List sidebar switch (#1506), cached cube icons (#1503), elevated
+uninstallers (#1492), native scrollbars on long pages (#1470), lid-close actions (#1453), one window for a second home launch (#1446),
+and the updater's Settings page (#1380).
 
 A page that has no own implementation opens Windows' Settings page (`common::settings`), which works only while Explorer is the shell.

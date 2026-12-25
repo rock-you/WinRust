@@ -6,6 +6,11 @@ pub(crate) fn bar_rect([l, t, r, b]: [i32; 4], h: i32, top: bool) -> [i32; 4] {
     if top { [l, t, r, t + h] } else { [l, b - h, r, b] }
 }
 
+/// How much of the screen edge a bar of height `h` standing `gap` above it takes: nothing when windows may reach under it.
+pub(crate) fn strip(h: i32, gap: i32, over_windows: bool) -> i32 {
+    if over_windows { 0 } else { h + gap }
+}
+
 /// What stays for maximized windows when the bar takes `strip` pixels.
 pub(crate) fn work([l, t, r, b]: [i32; 4], strip: i32, top: bool) -> [i32; 4] {
     if top { [l, t + strip, r, b] } else { [l, t, r, b - strip] }
@@ -24,6 +29,13 @@ pub(crate) fn drifted(primary: Option<([i32; 4], [i32; 4])>, others: &[([i32; 4]
     primary.is_some_and(|(want, now)| want != now) || others.iter().any(|&(monitor, work_area, strip)| work_area_lost(monitor, work_area, strip, top))
 }
 
+/// A monitor with no WinRust bar and no visible Explorer taskbar: nothing reserves a strip there, so its work area must
+/// be the whole monitor. A stale smaller area (left by a display change, a fullscreen app or another shell session) would
+/// shrink its maximized windows. `barred` and `taskbars` hold the monitor rectangles that have a bar or a taskbar.
+pub(crate) fn free_monitor(monitor: [i32; 4], barred: &[[i32; 4]], taskbars: &[[i32; 4]]) -> bool {
+    !barred.contains(&monitor) && !taskbars.contains(&monitor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -37,6 +49,13 @@ mod tests {
         assert_eq!(work(MAIN, 40, true), [0, 40, 1920, 1200]);
         assert_eq!(bar_rect(SIDE, 40, false), [1920, 1240, 3840, 1280]);
         assert_eq!(work(SIDE, 40, false), [1920, 0, 3840, 1240]);
+    }
+
+    #[test]
+    fn a_dock_that_keeps_its_space_leaves_windows_above_its_gap() {
+        assert_eq!(work(MAIN, strip(40, 8, false), false), [0, 0, 1920, 1152]);
+        assert_eq!(work(MAIN, strip(40, 8, true), false), MAIN); // floating over the windows
+        assert_eq!(strip(40, 0, false), 40); // a plain bar
     }
 
     #[test]
@@ -74,5 +93,25 @@ mod tests {
         let others = [(SIDE, [1920, 0, 3840, 1210], 70)];
         assert!(!drifted(primary, &others, false));
         assert!(drifted(primary, &[(SIDE, [1920, 0, 3840, 1240], 70)], false));
+    }
+
+    #[test]
+    fn monitors_without_a_bar_or_taskbar_are_free() {
+        let primary = [0, 0, 3440, 1440];
+        let second = [718, -1080, 2638, 0];
+        // bar on the second monitor, primary only: the primary has no bar and no taskbar
+        assert!(free_monitor(primary, &[second], &[]));
+        // Explorer's own taskbar on the primary reserves its area: leave that monitor to Explorer
+        assert!(!free_monitor(primary, &[second], &[primary]));
+        // the bar's own monitor is never free
+        assert!(!free_monitor(second, &[second], &[]));
+    }
+
+    #[test]
+    fn a_stale_area_on_a_monitor_without_a_bar_counts_as_drift() {
+        // main bar on the second monitor; the primary has no bar and no taskbar, so it must keep its whole area
+        let main = Some(([718, -1080, 2638, -48], [718, -1080, 2638, -48]));
+        assert!(!drifted(main, &[([0, 0, 3440, 1440], [0, 0, 3440, 1440], 0)], false));
+        assert!(drifted(main, &[([0, 0, 3440, 1440], [0, 0, 1920, 1080], 0)], false));
     }
 }

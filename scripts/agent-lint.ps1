@@ -67,7 +67,7 @@ Add-Check -Name 'src-tests-registered' `
 
 # 2. payload-targets-sync
 $payloadPath = Join-Path $root 'payload.txt'
-$updateModPath = Join-Path $root 'src\update\mod.rs'
+$updateModPath = Join-Path $root 'src\update\release_targets.rs' # `targets()` moved here when upstream split `update/` (v0.8.9)
 $updateMod = Get-Content -Path $updateModPath -Raw -Encoding UTF8
 $fnMatch = [regex]::Match($updateMod, '(?s)fn targets\b.*?\{(.*?)\n\}')
 $targetExes = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
@@ -86,7 +86,7 @@ foreach ($line in (Get-Content -Path $payloadPath -Encoding UTF8)) {
 }
 Add-Check -Name 'payload-targets-sync' `
     -Ok ($missingTargets.Count -eq 0) `
-    -Message $(if ($missingTargets.Count -eq 0) { 'all payload.txt entries are mapped in src/update/mod.rs targets()' } else { "$($missingTargets.Count) payload.txt exe(s) missing from src/update/mod.rs targets()" }) `
+    -Message $(if ($missingTargets.Count -eq 0) { 'all payload.txt entries are mapped in src/update/release_targets.rs targets()' } else { "$($missingTargets.Count) payload.txt exe(s) missing from src/update/release_targets.rs targets()" }) `
     -Details $missingTargets.ToArray()
 
 # 3. crates-registered

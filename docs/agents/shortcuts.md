@@ -1,13 +1,13 @@
 # Keyboard shortcuts
 
-Configurable keyboard shortcuts live in one registry (`common/src/shortcuts.rs`) backed by `%APPDATA%\WinRust\shortcuts.txt`
+Configurable keyboard shortcuts live in one registry (`common/src/shortcuts/mod.rs`: the table in `shortcuts/catalog.rs`, the file in `shortcuts/store.rs`) backed by `%APPDATA%\WinRust\shortcuts.txt`
 (`id = Ctrl+Alt+T`; only overrides are written, `none` disables a shortcut). `rust-shortcuts` reads `sc::ALL` and `sc::TOOLS`
 directly, so newly registered actions appear in the settings UI automatically.
 
 ## What goes in `shortcuts.txt` (and what stays out)
 
-Put a shortcut in `common/src/shortcuts.rs` when it triggers a configurable WinRust action (global hotkey or window-local command).
-Keep these outside `shortcuts.txt` (see the doc comment at the top of `common/src/shortcuts.rs` for the canonical list):
+Put a shortcut in the `actions! { ... }` table of `common/src/shortcuts/catalog.rs` when it triggers a configurable WinRust action (global hotkey or window-local command).
+Keep these outside `shortcuts.txt` (see the doc comment at the top of `common/src/shortcuts/mod.rs` for the canonical list):
 
 - Standard Windows clipboard, selection, and dialog keys (`Ctrl+C`/`X`/`V`/`A`, `Ctrl+Insert`/`Shift+Insert`, `Esc`, `Enter`,
   `Tab`, arrows, `PgUp`/`PgDn`, `Home`/`End`, `Apps`, `Shift+F10`, `Shift+Delete`, `Ctrl+Enter`/`Ctrl+Shift+Enter`, date-group folding).
@@ -19,7 +19,7 @@ Keep these outside `shortcuts.txt` (see the doc comment at the top of `common/sr
 - Excluded tools: `wintools`, `rust-settings`, `rust-shortcuts`, `chrome-rs`, `rust-search` user mod hotkeys/hotstrings,
   and non-interactive utilities (`ReShell`, `debloat`, `purge`, `rs-du`, `rs-wallpaper`, `oxid-settings`).
 
-## 1. Register the action in `common/src/shortcuts.rs`
+## 1. Register the action in `common/src/shortcuts/catalog.rs`
 
 Add a row to `actions! { ... }`:
 
@@ -32,7 +32,7 @@ Variant, "tool.id", Tool, global, (mods, vk), (
 - `global: true` means a system-wide hotkey; `Shortcut::valid_global()` requires a modifier (`W`, `C`, `A`, `S`) or `PrtSc` (`0x2C`) /
   `F1..F24` (`0x70..=0x87`) so a bare letter cannot be stolen from other apps.
 - `id` strings must be unique and default combinations must not conflict within the same scope (global vs same tool). Unit tests in
-  `common/src/shortcuts.rs` enforce parsing, formatting, uniqueness, and conflict freedom.
+  `common/src/shortcuts/catalog.rs` enforce parsing, formatting, uniqueness, and conflict freedom.
 - If adding a brand-new `Tool`, also update `Tool`, `TOOLS`, `id`, `name`, `glyph`, `color`, and `is_installed`.
 - `rust-shortcuts` needs no code changes for a new `Action` on an existing `Tool`.
 

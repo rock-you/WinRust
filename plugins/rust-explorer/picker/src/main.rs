@@ -206,7 +206,7 @@ unsafe extern "system" fn shown(_:HWINEVENTHOOK,_:u32,h:HWND,obj:i32,id:i32,_:u3
 
 fn main() {
     if winrust_common::proc::elevated() { return; }
-    let mut args=std::env::args().skip(1);
+    let mut args=winrust_common::launch::args().skip(1);
     let command=args.next();
     if command.as_deref()==Some("--recover") {
         if let Some(token)=args.next().and_then(|s|s.parse().ok()).filter(|&t|t!=0) { recover(token); }

@@ -79,10 +79,23 @@ fn rename_in(f: &Path, old: &str, new: &str) {
     }
 }
 
-/// Paths of recently opened files, newest first; vanished files are left out.
+/// Paths of recently opened files, newest first. Some may be gone: see `gone`.
 pub fn paths() -> Vec<String> {
     let Some(f) = history_file() else { return vec![] };
-    read_file(&f).into_iter().filter(|(_, p)| Path::new(p).exists()).map(|(_, p)| p).take(MAX).collect()
+    read_file(&f).into_iter().map(|(_, p)| p).take(MAX).collect()
+}
+
+/// The ones of `paths` that are not there any more. Asks the disks, a sleeping one for seconds: not on the card's thread.
+pub fn gone(mut paths: Vec<String>) -> Vec<String> {
+    paths.retain(|p| !Path::new(p).exists());
+    paths
+}
+
+/// Takes the `gone` rows out of `rows` and returns the selection that stays on the same row, or the one after it.
+pub fn drop_gone(rows: &mut Vec<String>, sel: usize, gone: &[String]) -> usize {
+    let before = rows.iter().take(sel).filter(|p| gone.contains(p)).count();
+    rows.retain(|p| !gone.contains(p));
+    (sel - before.min(sel)).min(rows.len().saturating_sub(1))
 }
 
 /// Moves `path` to the top of the history (no duplicates, any case), at most MAX kept.
@@ -151,6 +164,22 @@ mod tests {
         assert_eq!(list.len(), MAX);
         assert!(list[0].1.ends_with("x59.txt"));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn vanished_files_leave_the_list_and_the_selection_stays_on_its_row() {
+        let here = std::env::temp_dir().display().to_string();
+        assert_eq!(gone(vec![here, r"C:\no such 9q".into()]), [r"C:\no such 9q"]);
+        let rows = || ["a", "b", "c", "d"].map(String::from).to_vec();
+        let after = |sel, gone: &[&str]| {
+            let mut v = rows();
+            let sel = drop_gone(&mut v, sel, &gone.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+            (v.get(sel).cloned().unwrap_or_default(), v.len())
+        };
+        assert_eq!(after(2, &["a"]), ("c".into(), 3));
+        assert_eq!(after(1, &["b"]), ("c".into(), 3));
+        assert_eq!(after(3, &["d"]), ("c".into(), 3));
+        assert_eq!(after(0, &["a", "b", "c", "d"]), (String::new(), 0));
     }
 
     #[test]

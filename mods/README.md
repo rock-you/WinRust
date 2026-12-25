@@ -54,6 +54,8 @@ The head comment (`name`, `author`, `description`, `permissions`) is shown in th
 | `on window_focused(w) { ... }` | when another window comes to the front · needs `windows` |
 | `on battery(level) { ... }` | when the battery level changes · needs `system` |
 | `on clipboard(text) { ... }` | when the clipboard changes · needs `clipboard` |
+| `on search_opened { ... }` | when the search card opens (Run, Win+R, does not count). The block gets nothing: not what is typed. A `say` box takes the keyboard, which closes the card |
+| `on search_closed { ... }` | when the search card closes, or turns into Run |
 | `widget "Name" 30.sec { "text" }` | the block's text shows on the bar, refreshed at that interval (5 s if left out) |
 | `search q { [ ... ] }` | adds rows to the search card for the typed text `q`: return a string, an array of strings, or maps `#{title: "...", subtitle: "...", copy: "..."}` / `#{title: "...", open: "https://..."}` |
 | `expand ";mail" { "me@example.com" }` | typing the trigger replaces it with the block's text · needs `keyboard` |
@@ -65,8 +67,8 @@ The head comment (`name`, `author`, `description`, `permissions`) is shown in th
 | `say(text)`, `say(title, text)` | a message box | |
 | `open(target)` | a web page (`https://...`), a Settings page (`ms-settings:...`), a shell folder (`shell:Downloads`, a name only), a folder or a document. Never a program or a script: returns `false` | |
 | `now()`, `today()`, `time()` | `"2026-11-29 12:34:56"`, `"2026-11-29"`, `"12:34"` | |
-| `setting(key, default)` | a value the user can change: the store's settings button opens the mod's settings file | |
-| `save(key, value)`, `load(key, default)` | the mod's own memory, kept between restarts | |
+| `setting(key, default)` | a value the user can change: the store's settings button opens the mod's settings file. It comes back as the kind of value `default` is: a number, `true` / `false`, an array or a map, else text. So compare it with `5` or `true`, not with `"5"` or `"true"`. Where a number or `true` / `false` is expected and the user wrote something else, it stays text | |
+| `save(key, value)`, `load(key, default)` | the mod's own memory, kept between restarts; `load` goes by the kind of `default` too | |
 | `print(x)` | a line in the mod's log | |
 | `copy(text)`, `paste()` | the clipboard | `clipboard` |
 | `windows()`, `active()` | the open windows / the one in front: `w.title`, `w.app` (`"chrome"`), `w.pid` | `windows` |

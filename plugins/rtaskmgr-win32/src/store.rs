@@ -122,7 +122,7 @@ pub fn parse(text: &str) -> Settings {
                 // «страница:ширина,ширина,...»
                 if let Some((p, ws)) = v.split_once(':') {
                     if let Ok(p) = p.parse::<usize>() {
-                        let w: Vec<f64> = ws.split(',').filter_map(|x| x.parse::<f64>().ok()).collect();
+                        let w: Vec<f64> = ws.split(',').map(|x| x.parse().ok().filter(|w| (0.0..=10_000.0).contains(w)).unwrap_or(0.0)).collect();
                         if w.iter().any(|w| *w > 0.0) {
                             s.colw.insert(p, w);
                         }
@@ -133,7 +133,10 @@ pub fn parse(text: &str) -> Settings {
                 let p: Vec<&str> = v.split('|').collect();
                 // the fork's rule format (no trailing enable flag): upstream's "disable a rule" switch is not ported
                 if let [name, cpu, secs, act, hits] = p[..]
-                    && let (Ok(cpu), Ok(secs)) = (cpu.parse(), secs.parse()) {
+                    && let (Ok(cpu), Ok(secs)) = (cpu.parse::<f32>(), secs.parse()) {
+                    if !cpu.is_finite() || cpu < 0.0 || name.trim().is_empty() {
+                        continue; // a rule that never holds, or always: ignored, as upstream does
+                    }
                         let parsed_act = match act {
                             "lower" => Some(RuleAct::Lower),
                             "notify" => Some(RuleAct::Notify),
@@ -170,7 +173,7 @@ pub fn parse(text: &str) -> Settings {
     }
     // защита от мусора в файле: окно не должно быть крошечным или улетать за экран
     s.size = (s.size.0.clamp(640, 4000), s.size.1.clamp(480, 3000));
-    s.pos = (s.pos.0.clamp(-200, 6000), s.pos.1.clamp(-50, 4000));
+    s.pos = (s.pos.0.clamp(-16000, 16000), s.pos.1.clamp(-16000, 16000));
     s
 }
 
@@ -238,12 +241,21 @@ mod tests {
     }
 
     #[test]
+    fn a_position_left_of_and_above_the_main_monitor_survives() {
+        let s = Settings { pos: (-1700, -900), ..Default::default() };
+        assert_eq!(parse(&render(&s)), s);
+    }
+
+    #[test]
     fn garbage_is_clamped_and_ignored() {
         let s = parse("w=1\nh=99999\nx=-99999\nrule=bad\nnonsense\nview=abc");
         assert_eq!(s.size, (640, 3000));
-        assert_eq!(s.pos.0, -200);
+        assert_eq!(s.pos.0, -16000);
         assert!(s.rules.is_empty());
         assert_eq!(s.view, 0);
+        let s = parse("rule=a|NaN|5|lower|0\nrule=b|-1|5|lower|0\nrule=c|inf|5|lower|0\nrule=d|0|5|lower|0\ncolw=1:80,NaN,inf,-5,90");
+        assert_eq!(s.rules.iter().map(|r| r.proc.as_str()).collect::<Vec<_>>(), ["d"]);
+        assert_eq!(s.colw[&1], [80.0, 0.0, 0.0, 0.0, 90.0]);
     }
 
     #[test]

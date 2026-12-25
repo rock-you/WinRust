@@ -8,28 +8,55 @@ Installing it **disables Windows Search** and blocks SearchHost. Do not run `rs 
 ## Two programs
 
 - `rs.exe` (`src/main.rs`): `rs <term>` searches file names. `rs --serve` keeps the index in memory, follows the USN journal and
-  answers queries over one named pipe per NTFS drive. `rs --install` makes the server a SYSTEM scheduled task. Index slot = MFT record number.
+  answers queries over one named pipe per NTFS drive (other volumes get a bounded directory walk and their own service).
+  `rs --install` makes the server a SYSTEM scheduled task. Index slot = MFT record number. `content:` searches inside text,
+  OOXML and PDF files; `mcp.rs` is the read-only MCP server behind `rs --mcp`.
 - `rs-launcher.exe` (`src/bin/rs-launcher.rs`): the Alt+Space search card, Run mode, the mod runtime and the mod store window.
+  Its parts are the flat files the `#[path]` lines at the top of `rs-launcher.rs` include, not upstream's `src/bin/rs-launcher/` folder.
 
-The client side of the pipe is in `common/src/search.rs`; topbar uses it too.
+The client side of the pipe is in `common/src/search/mod.rs`; topbar uses it too.
 
 | File under `src/` | What |
 |---|---|
 | `mcp.rs` | opt-in read-only stdio MCP server (`rs --mcp`) and JSON builders for `rs --status --json` / `rs --json <term>...` |
+| `bookmarks.rs` | offline Chromium bookmarks (`bm:` / `b:` rows of the search card) |
+| `content.rs` | `content:` search inside text, OOXML and PDF files (multi-threaded, OneDrive placeholders skipped) |
+| `expander.rs` | the text expander's dynamic macros (`{{date+Nd}}`, `{{uuid}}`, `{{clip}}`, …) and CJK trigger normalization |
 | `launcher_actions.rs` | `rs-launcher` right-click menu, rename, recycle, and purge actions (extracted from `src/bin/rs-launcher.rs`) |
 | `launcher_draw.rs` | `rs-launcher` icon resolution, IME placement, and GDI/GDI+ rendering (extracted from `src/bin/rs-launcher.rs`) |
-| `common.rs` | NTFS drive list and helpers shared by both programs |
-| `quick.rs` | instant rows above file results: calculator, Windows tools and settings by name |
-| `recent.rs` | search history |
-| `run.rs` | Run mode (Win+R through topbar) and its history; a missing command may stand in an installed app's display name |
+| `common.rs` | NTFS drive list, the pipe client, and helpers shared by both programs |
+| `quick.rs` | instant rows above file results: calculator, Windows tools and settings by name, the commands of the mods |
+| `recent.rs` | search history; `gone` / `drop_gone`: the recently opened files that are no longer there leave the card once a worker thread has asked the disks (#2152) |
+| `run.rs`, `run/suggest.rs` | Run mode (Win+R through topbar), its history and the suggestion ranking (upstream's split of `run.rs`; the typed-folder rows of `suggest` — `Folder`, `read_folder`, `typed_folder` — are not used by the fork's launcher yet) |
 | `regsweep.rs` | registry traces of a deleted file: scan, back up to a `.reg`, then delete |
-| `mods_rt.rs` | the runtime: `every` / `at` timers, `on` events, text expansion |
-| `script.rs`, `script_host.rs` | the Rhai mod language and its sandbox; the Win32 side of what a mod may do |
+| `mods_rt.rs`, `mods_rt/pace.rs` | the runtime: `every` / `at` timers, `on` events, text expansion. `pace.rs` keeps an `every` block on its interval and drops runs missed in a sleep (#2041); an `at` block is keyed by the minute, so one moved to a later time still runs that day (#1989) |
+| `script.rs`, `script/{host,syntax,engine}.rs`, `script_host.rs` | the Rhai mod language, syntax preprocessor, sandboxed engine, and Win32 host bindings (upstream's split) |
 | `signed.rs` | checks `mods/verified.txt` against `mods/verified.sig` ("checked by a moderator") |
 | `store_win.rs` | the mod store window, drawn by hand |
+| `watch.rs` | breaks off a pipe client that sends no request or does not read its answer (2 s and 10 s); both server loops of `main.rs` go through it |
+
+## Upstream files not wired into this fork
+
+Upstream split `rs.exe` and `rs-launcher.exe` into submodules (ADR-0001). The fork's server (`main.rs`, with its own index,
+query engine, memory governor and `WAKE` / `DIR_ONLY` / `CONTENT` protocol) and launcher are the fork's own, so upstream's
+parts sit in the tree as references only — they are not declared anywhere and do not compile against the fork's state:
+`index.rs`, `ntfs.rs`, `search.rs`, `install.rs` (the fork's `install()` / `uninstall()` are in `main.rs`),
+`launcher_edit.rs`, `apps_win.rs` + `apps_win/paint.rs` (the WinRust app store window), `issue_win.rs` (in-app issue reporting),
+`bin/rs-launcher/` (`main`, `state`, `lifecycle`, `launch`, `mods`, `hotkeys`, `input`, `wndproc`, `menu`, `purge`, `format`, `ime`,
+`render`, `render_purge`), `mods_rt/dispatch.rs`, `store_win/{wnd,paint}.rs`. Do not add a `mod.rs` / `main.rs` next to the fork's
+flat file of the same name (Rust reports E0761 for two candidates).
+
+Upstream changes in those parts that the fork has not ported: the typed-folder rows of Run (`C:\Us` lists `C:\Users\`, read off the
+card's thread), `on search_opened` / `on search_closed` mod events (#2165), the hotkey that opens the card on its first press (#2161),
+Enter right after typing opening the typed text's result (#2043), copying the highlighted path with Ctrl+Shift+C (#1908), the
+calculation preview and complete-equation copy (#1843), recalling earlier queries without retyping (#1849), the time budget that ends
+a long query, the poisoned-index recovery ("a panic under the index lock no longer ends the search"), the geometric index buffers and
+allocation-free ASCII ranking (#1886, #1887), and the store window's "report an issue" button. Ported in the v0.8.9 merge: the pipe
+watchdog, the timer pacing and `at` keying, a leading `*` that anchors a name suffix (#1387), the calculator's full-width digits,
+percent terms and precedence, the Ukrainian count forms, and the gone recent files.
 
 ## Mods
 
-`.rhai` mods run in a sandbox (`script.rs` decides what they may do); `.txt` mods (`common/src/mods.rs`) can run any command.
+`.rhai` mods run in a sandbox (`script.rs` and `script/{host,engine}.rs` decide what they may do); `.txt` mods (`common/src/mods.rs`) can run any command.
 `mods/index.txt` must list every mod. Files in `mods/` are signed by the owner only after review: do not edit `verified.*` or run `scripts\sign-mods.ps1`.
 `rs-launcher --check mods/<mod>.rhai` loads a mod in a do-nothing sandbox and prints what it registers (exit code 0 = fine).

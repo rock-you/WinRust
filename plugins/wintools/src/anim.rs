@@ -3,6 +3,7 @@ use crate::gui::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Instant;
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 
 const OPEN_MS: f32 = 220.0;
 const HOVER_MS: f32 = 140.0;
@@ -35,18 +36,44 @@ fn alpha(h: HWND, a: u8) {
     unsafe { SetLayeredWindowAttributes(h, 0, a, LWA_ALPHA) };
 }
 
-unsafe extern "system" fn open_step(h: HWND, _: u32, id: usize, _: u32) {
+const T_OPEN: usize = 0xA11;
+const T_HOVER: usize = 0xA12;
+
+/// Steps come with the screen's frames as plain WM_TIMERs, which these windows and controls know nothing of.
+fn frame(h: HWND, id: usize) {
+    unsafe {
+        SetWindowSubclass(h, Some(step_proc), T_OPEN, 0); // asked again it only stays
+        winrust_common::frames::next(h, id);
+    }
+}
+
+unsafe extern "system" fn step_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    match (msg, wp) {
+        (WM_TIMER, T_OPEN) => open_step(h),
+        (WM_TIMER, T_HOVER) => hover_step(h),
+        _ => {
+            if msg == WM_NCDESTROY {
+                unsafe { RemoveWindowSubclass(h, Some(step_proc), T_OPEN) };
+            }
+            return unsafe { DefSubclassProc(h, msg, wp, lp) };
+        }
+    }
+    0
+}
+
+fn open_step(h: HWND) {
     let Some((start, x, y)) = OPENING.with_borrow(|m| m.get(&(h as isize)).copied()) else { return };
     let t = ease(start.elapsed().as_secs_f32() * 1000.0 / OPEN_MS);
     alpha(h, (t * 255.0) as u8);
     unsafe {
         SetWindowPos(h, std::ptr::null_mut(), x, y + ((1.0 - t) * px(18) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         if t >= 1.0 {
-            KillTimer(h, id);
             // video and caret draw faster on a plain window
             SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) & !(WS_EX_LAYERED as isize));
             RedrawWindow_(h);
             OPENING.with_borrow_mut(|m| m.remove(&(h as isize)));
+        } else {
+            frame(h, T_OPEN);
         }
     }
 }
@@ -69,10 +96,10 @@ pub fn open(h: HWND) {
     }
     alpha(h, 0);
     OPENING.with_borrow_mut(|m| m.insert(h as isize, (Instant::now(), r.left, r.top)));
-    unsafe { SetTimer(h, 0xA11, 10, Some(open_step)) };
+    frame(h, T_OPEN);
 }
 
-unsafe extern "system" fn hover_step(h: HWND, _: u32, id: usize, _: u32) {
+fn hover_step(h: HWND) {
     let done = HOVER.with_borrow_mut(|m| {
         let Some(v) = m.get_mut(&(h as isize)) else { return true };
         let d = v.2.elapsed().as_secs_f32() * 1000.0 / HOVER_MS;
@@ -80,11 +107,9 @@ unsafe extern "system" fn hover_step(h: HWND, _: u32, id: usize, _: u32) {
         v.0 = if v.1 > v.0 { (v.0 + d).min(v.1) } else { (v.0 - d).max(v.1) };
         v.0 == v.1
     });
-    unsafe {
-        windows_sys::Win32::Graphics::Gdi::InvalidateRect(h, std::ptr::null(), 0);
-        if done {
-            KillTimer(h, id);
-        }
+    unsafe { windows_sys::Win32::Graphics::Gdi::InvalidateRect(h, std::ptr::null(), 0) };
+    if !done {
+        frame(h, T_HOVER);
     }
 }
 
@@ -104,7 +129,7 @@ pub fn hover(h: HWND, hot: bool) -> f32 {
         (v.0, start)
     });
     if start {
-        unsafe { SetTimer(h, 0xA12, 10, Some(hover_step)) };
+        frame(h, T_HOVER);
     }
     level
 }

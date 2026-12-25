@@ -3,7 +3,9 @@
 # Close a running plugin-launcher.exe first.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
-& "$PSScriptRoot\build-plugins.ps1"
-Push-Location $root
-try { cargo build --release -p plugin-launcher; if ($LASTEXITCODE) { throw 'launcher build failed' } } finally { Pop-Location }
-Write-Host "done: $root\target\release\plugin-launcher.exe"
+. "$PSScriptRoot\build-plugins.ps1"
+$exe = Join-Path $root 'target\release\plugin-launcher.exe'
+if ((Build $root '-p', 'plugin-launcher') -notcontains $exe -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+    throw "Expected launcher build output not found: $exe"
+}
+Write-Host "done: $exe"

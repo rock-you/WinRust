@@ -13,13 +13,30 @@ thread_local! {
 }
 
 pub(super) unsafe fn clock_texts() -> (String, String) {
+    clock_texts_on(false)
+}
+
+/// `side`: without the week number, which the side bar shows on a line of its own.
+pub(super) unsafe fn clock_texts_on(side: bool) -> (String, String) {
     let (off, h24) = clock_prefs();
     let t = display_now();
     let seconds = if mac() { i18n::style::glass_cfg().seconds } else { SHOW_SECONDS.get() };
-    clock_texts_for(&t, 0x0400, h24.unwrap_or(off.is_some()), seconds)
+    let original = clock_texts_for(&t, 0x0400, h24.unwrap_or(off.is_some()), seconds);
+    settings::clock_format::render(&t, original, side)
+}
+
+/// How the user's region counts weeks (Windows' regional format). Monday and four days, as in ISO 8601, when Windows does not say.
+pub(super) fn week_rule() -> week::Rule {
+    let read = |what: u32, max: i32| {
+        let mut b = [0u16; 4];
+        let n = unsafe { GetLocaleInfoW(0x0400, what, b.as_mut_ptr(), 4) };
+        (n > 0).then(|| b[0] as i32 - '0' as i32).filter(|v| (0..=max).contains(v))
+    };
+    week::Rule { first_day: read(0x100C, 6).unwrap_or(0), first_week: read(0x100D, 2).unwrap_or(2) } // LOCALE_IFIRSTDAYOFWEEK, LOCALE_IFIRSTWEEKOFYEAR
 }
 
 pub(super) fn toggle_seconds() {
+    if settings::clock_format::custom_time() { return settings::clock_format::toggle_seconds(); }
     let show = !SHOW_SECONDS.get();
     if winrust_common::reg::set_dword(ADVANCED, SECONDS, u32::from(show)) {
         SHOW_SECONDS.set(show);

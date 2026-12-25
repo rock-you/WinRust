@@ -8,9 +8,9 @@ pub(super) fn rr(v: i32) -> i32 {
     if style().square() { 0 } else { sc(v) }
 }
 
-/// The bar sits at the top of the screen (by position setting or tiling theme).
+/// The bar sits at the top of the screen (by position setting, or the tiling style with no position chosen).
 pub(super) fn at_top() -> bool {
-    !vert() && (i18n::style::side() == i18n::style::Side::Top || (style() == Style::Tiling && !dock()))
+    !vert() && (i18n::style::side() == i18n::style::Side::Top || (i18n::style::tiling_top() && !dock()))
 }
 
 /// The bar stands on the left or right edge of the screen (its "width" is bar_h(), it spans the screen height).
@@ -91,10 +91,9 @@ pub(super) unsafe fn fit_content_w() -> Option<i32> {
     if !fit::keep_natural_widths(opt(Opt::FitContent) != 0, floating_bar()) || vert() {
         return None;
     }
-    let size = i18n::style::bar_size() as usize % 4;
-    let label_max = sc(160 + [-12, 0, 20, -24][size]);
+    let (_, icon_slot, label_max) = bar_button_limits();
     let start_left = i18n::style::start_left();
-    let gap = sc(4);
+    let gap = bar_gap();
     let (compact_n, labeled_n) = if show_labels() {
         let n = primary_n();
         BTNS.with_borrow(|buttons| {
@@ -106,16 +105,17 @@ pub(super) unsafe fn fit_content_w() -> Option<i32> {
     } else {
         ((primary_n() as i32 + lead_keys().len() as i32 - i32::from(start_left)).max(0), 0)
     };
-    // An icon-only button is drawn at `icon_px() + 2 * sc(8)` (`layout()`'s pitch), not at the bar-size icon slot:
-    // the icon size setting moves that number, and reserving the fixed slot left the row wider than the bar — the
-    // last buttons ran under the tray chevron and the widget pills (#540). This applies to compact buttons even when
-    // labels are enabled; labeled buttons are accounted for separately by `labeled_n` and `label_max` below.
-    let compact_w = fit::compact_width(icon_px(), icon_air());
+    // What one icon-only button takes depends on the row: a row with labels draws them at the bar-size icon slot,
+    // a row without them at `icon_px() + 2 * sc(8)` (`layout()`'s pitch), which the icon size setting moves.
+    // Reserving the wrong one left the bar narrower than the row it holds and its last buttons under the tray
+    // chevron and the widget pills (#540, #1915). Labeled buttons are accounted for separately below.
+    let compact_w = fit::compact_reserve(show_labels(), icon_slot, fit::compact_width(icon_px(), icon_air()));
     let left = sc(GEAR_X.0)
         + if start_left { compact_w + gap } else { 0 }
-        + if opt(Opt::NoGear) == 0 { sc(GEAR_X.1 + 6) } else { 0 };
+        + if gear_on_bar() { sc(GEAR_X.1 + 6) } else { 0 };
     let right = sc(6) + clock_w() + sc(4) + sc(32) * power_keys().len() as i32
-        + sc(4) + sys_w() + widgets::width() + argus::width() + sc(24) * tray_count() as i32 + sc(16);
+        + sc(4) + sys_w() + widgets::width() + argus::width() + sc(24) * tray_count() as i32 + sc(16)
+        + sc(i32::from(win7() && !vert()) * showdesk_w()); // the strip is right of the clock (buttons.rs layout)
     Some(fit::content_width(compact_n, labeled_n, gap, compact_w, label_max, left, right))
 }
 
@@ -162,7 +162,7 @@ pub(super) fn bar_h() -> i32 {
         return mac::bar_height();
     }
     let d = [-6, 0, 8, -12][i18n::style::bar_size() as usize % 4]; // small / normal / large / very small
-    if vert() { sc(60 + d) } else { sc(BAR_H + d) }
+    if vert() { sc(fit::side_width(d, side_titles())) } else { sc(BAR_H + d) }
 }
 
 pub(super) fn lang_slot() -> i32 {
@@ -174,6 +174,11 @@ pub(super) fn lang_slot() -> i32 {
     if !vert() && !has_icon() && LANG_LABEL.with_borrow(|s| s.chars().count() == 1) { 28 } else { SYS_LANG }
 }
 
+/// The network icon's slot, 0 when it is hidden (topbar-no-network.txt).
+pub(super) fn net_slot() -> i32 {
+    if opt(Opt::NoNet) != 0 { 0 } else { SYS_WIFI }
+}
+
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
 /// volume icon and the clock (and a click on empty space opened the battery panel).
 pub(super) fn sys_w() -> i32 {
@@ -181,7 +186,7 @@ pub(super) fn sys_w() -> i32 {
         return unsafe { mac::status().0.w }; // the Oxid dock lays the group out by its symbols' ink
     }
     let devs = if vert() { 0 } else { SYS_DEV * devbat::list().len() as i32 }; // the side bar is too narrow for them
-    sc(lang_slot() + SYS_WIFI + SYS_VOL + SYS_END + devs + if BAT.get().0 >= 0 { SYS_BAT } else { 0 })
+    sc(lang_slot() + net_slot() + SYS_VOL + SYS_END + devs + if BAT.get().0 >= 0 { SYS_BAT } else { 0 })
 }
 
 /// Width and height of `s` in the font `f` of `dc`.
@@ -193,6 +198,9 @@ pub(super) unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
 /// The clock cell: the wider of the time and the date in the bar's own fonts (the ones it paints them with), with the
 /// same air on both sides, so a narrow clock ("9:05") and a wide date sit the same in it.
 pub(super) fn clock_w() -> i32 {
+    if second::hides().clock {
+        return 0;
+    }
     clock_width_for(mac_dock())
 }
 

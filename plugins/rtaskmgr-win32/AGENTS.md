@@ -20,5 +20,25 @@ Task Manager opens this one. Test with `scripts\check.ps1 -p rtaskmgr-win32`. Us
 | `store.rs` | settings, rules and history as plain text under `%APPDATA%\rtaskmgr` |
 | `sys.rs` | thin Win32 wrappers: services, priority, cores, suspend, run as administrator |
 | `single.rs`, `typeahead.rs` | one instance only; letter input on a list |
+| `history.rs`, `inspector.rs`, `leaks.rs` | the fork's own: a 5-second system history (the `WRH2` log) with per-process Watch tracking; on-demand process inspection (modules, threads, endpoints, token, open files); leak heuristics from live snapshots |
+| `unlock.rs` | the fork's File Locksmith dialog (`rtaskmgr-win32 --unlock <paths...>`) over `winrust_common::locksmith` |
 
 `rs-du.exe` (the disk cleaner, `plugins/rs-du`) is installed next to it and is read by this program as a child process (UTF-8 output over a pipe).
+
+## Upstream's files, not wired into this fork
+
+Upstream (v0.8.9) split the task manager into `app/`, `boost/`, `data/`, `draw/`, `hw/`, `model/`, `perf/`, `startup/`, `sys/` and
+`ui/` modules. The fork's task manager is its own (handle viewer, GPU and port pages in its own flat `model.rs`, `data.rs`, `draw.rs`,
+`hw.rs`, `sys.rs`), so those files are references only: nothing declares them. Where upstream's split has a file of the same name as a fork's flat file, the merge kept the fork's file and dropped the twin `mod.rs` / `main.rs`: Rust reports E0761 for two candidates, so resolve such a conflict with the fork's file and remove the twin again. Upstream's `gpu/npu.rs` went too:
+the fork has its own NPU list (`gpu.rs`: `npus()`).
+
+Not reached from the crate root (`python -X utf8 scripts\unwired-modules.py plugins\rtaskmgr-win32 --md` prints this line): the 2 files at the top of `src/` (`events.rs`, `restart.rs`); `app/` (`clicks`, `keyboard`, `layout`, `lifecycle`, `menus`, `mouse`, `row_actions`); `boost/` (`profiles`, `shell`); `data/` (`assess`, `gather`, `hints`, `refresh`, `slow`, `warm`); `draw/` (`graph`, `overlays`, `perf_items`, `perf_layout`, `perf_npu`, `perf_view`, `table`); `hw/` (`disk`, `gpu`, `mem`); `model/` (`build`, `rows`); `perf/` (`gpu`, `sysinfo`); `startup/` (`boot_log`, `sources`); `sys/` (`diag`, `launch`, `process`); `ui/` (`canvas`).
+
+Upstream changes not ported: NPU adapters on the Performance page (#2171), "Restart" for Windows Explorer (#2086, `restart.rs`),
+startup entries written with `%ProgramFiles%` (#2039) and every action of a startup task shown, the scheduled tasks and services of the
+Startup page (`startup/sources.rs`), the boot log impact (`startup/boot_log.rs`), processes, network and PDH counters read on a thread
+(#1790, #1896), the selected refresh speed honored (#1918), reopening on a monitor left of or above the main one (#1994), the reuse of
+process details and assessments while their inputs are unchanged (#1870 to #1873, #1794), cached lowercase keys and graph point buffers
+(#1806, #1807), the Game profile changes of the review pass, the Windows 98 / 7 looks, #1488 and #1486.
+Ported in the v0.8.9 merge: a tray flag left behind no longer hides every later launch (`main.rs`), the settings' column widths and rules are
+validated and clamped (`store.rs`), GPU adapters are freed again after they were read (`gpu.rs`: the leaked `FreeLibrary`, `devices(class)`).

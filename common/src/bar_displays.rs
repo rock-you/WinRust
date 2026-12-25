@@ -3,7 +3,7 @@
 //! %APPDATA%\topbar-hidden-monitors.txt has one monitor per line: its device path ("\\?\DISPLAY#DEL4321#5&1a2b&0&UID4353#{e6f0..}"),
 //! which stays the same when the displays are rearranged, renumbered or made the main one. A listed display that becomes
 //! the main one keeps its bar and is without one again once another display is the main one.
-use std::{io, path::PathBuf};
+use std::{io, path::{Path, PathBuf}};
 use windows_sys::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
 
 fn file() -> Option<PathBuf> {
@@ -52,14 +52,14 @@ fn with(list: &str, key: &str, hidden: bool) -> String {
 }
 
 pub fn set_hidden(key: &str, hidden: bool) -> io::Result<()> {
-    let f = file().ok_or(io::ErrorKind::NotFound)?;
-    match with(&list(), key, hidden) {
+    set_hidden_at(&file().ok_or(io::ErrorKind::NotFound)?, key, hidden)
+}
+
+fn set_hidden_at(f: &Path, key: &str, hidden: bool) -> io::Result<()> {
+    match with(&crate::style::read_or_missing(f)?, key, hidden) {
         s if s.is_empty() => std::fs::remove_file(f).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
-        s => {
-            // topbar reads the file once a second: it must see the old list or the new one, never a half-written one
-            let tmp = f.with_extension(format!("{}.tmp", std::process::id()));
-            std::fs::write(&tmp, s).and_then(|()| std::fs::rename(&tmp, &f)).inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })
-        }
+        // topbar reads the file once a second: it must see the old list or the new one, never a half-written one
+        s => crate::style::write_atomic_bytes(f, s.as_bytes()),
     }
 }
 
@@ -84,5 +84,22 @@ mod tests {
         assert_eq!(with(&l, A, true), format!("{B}\n{A}\n")); // listed once
         assert_eq!(with(&l, &A.to_lowercase(), false), format!("{B}\n"));
         assert_eq!(with(&format!("{A}\r\n\r\n"), A, false), "");
+    }
+
+    #[test]
+    fn an_unreadable_list_is_neither_replaced_nor_deleted() {
+        let f = std::env::temp_dir().join(format!("winrust-bar-displays-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&f);
+        set_hidden_at(&f, A, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), format!("{A}\n"), "a missing file is created");
+
+        let other = b"\xff\xfeA\0"; // UTF-16
+        for hidden in [true, false] {
+            std::fs::write(&f, other).unwrap();
+            let res = set_hidden_at(&f, B, hidden);
+            assert_eq!(std::fs::read(&f).ok().as_deref(), Some(&other[..]), "hidden: {hidden}");
+            assert!(res.is_err());
+        }
+        let _ = std::fs::remove_file(&f);
     }
 }

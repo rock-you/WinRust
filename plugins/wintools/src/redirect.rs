@@ -1,7 +1,10 @@
 //! Standing in for Windows' programs (IFEO Debugger): which tool opens, and passing everything else to the real one.
 use crate::gui::*;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::System::{Diagnostics::Debug::DebugActiveProcessStop, Diagnostics::Debug::DebugSetProcessKillOnExit, Environment::GetCommandLineW, Threading::*};
+use windows_sys::Win32::{
+    System::{Diagnostics::Debug::DebugActiveProcessStop, Diagnostics::Debug::DebugSetProcessKillOnExit, Environment::GetCommandLineW, Threading::*},
+    UI::Shell::*,
+};
 
 #[derive(PartialEq, Debug)]
 pub enum To {
@@ -52,6 +55,33 @@ pub fn tail(line: &str) -> &str {
     line[end..].trim_start()
 }
 
+/// The caller waits on us (`regedit /s`, `start /wait`): wait too and hand on the exit code.
+fn wait(process: HANDLE) -> u32 {
+    let mut code = 0;
+    unsafe {
+        WaitForSingleObject(process, INFINITE);
+        GetExitCodeProcess(process, &mut code);
+        CloseHandle(process);
+    }
+    code
+}
+
+/// Starts `exe` through the shell ("runas" asks UAC) and waits for it: its exit code, or the Win32 error if it did not start.
+fn run_and_wait(verb: &str, exe: &str, args: &str, show: i32) -> Result<u32, u32> {
+    let (verb, exe, args) = (w(verb), w(exe), w(args));
+    unsafe {
+        let mut sei: SHELLEXECUTEINFOW = std::mem::zeroed();
+        sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI; // the caller reports the error
+        (sei.lpVerb, sei.lpFile, sei.lpParameters, sei.nShow) = (verb.as_ptr(), exe.as_ptr(), args.as_ptr(), show);
+        if ShellExecuteExW(&mut sei) == 0 {
+            return Err(GetLastError());
+        }
+        // the shell may start something without giving us a process to wait for
+        Ok(if sei.hProcess.is_null() { 0 } else { wait(sei.hProcess) })
+    }
+}
+
 /// Starts the real program with the same command line. A process created for debugging skips IFEO.
 pub fn pass_through(program: &str) {
     let line = unsafe {
@@ -69,21 +99,36 @@ pub fn pass_through(program: &str) {
             DebugSetProcessKillOnExit(0);
             DebugActiveProcessStop(pi.dwProcessId);
             CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-        } else if GetLastError() == ERROR_ELEVATION_REQUIRED {
+            std::process::exit(wait(pi.hProcess) as i32);
+        }
+        let mut error = GetLastError();
+        if error == ERROR_ELEVATION_REQUIRED {
             // ask UAC for ourselves with the same arguments; elevated, the start above succeeds
             if let Ok(me) = std::env::current_exe() {
-                windows_sys::Win32::UI::Shell::ShellExecuteW(null_mut(), w("runas").as_ptr(), w(&me.display().to_string()).as_ptr(), cmd.as_ptr(), null(), SW_SHOW);
+                match run_and_wait("runas", &me.display().to_string(), tail, SW_SHOW) {
+                    Ok(code) => std::process::exit(code as i32),
+                    Err(e) => error = e,
+                }
             }
-        } else {
-            os_error(null_mut(), program, GetLastError());
         }
+        if error != ERROR_CANCELLED { // "No" in the UAC prompt needs no message
+            os_error(null_mut(), program, error);
+        }
+        std::process::exit(error as i32); // a script must not take this for success
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shell_start_is_waited_for_and_hands_on_its_exit_code() {
+        let cmd = std::env::var("ComSpec").unwrap();
+        assert_eq!(run_and_wait("open", &cmd, "/c exit 7", SW_HIDE), Ok(7));
+        let missing = std::env::temp_dir().join(format!("wintools-missing-{}.exe", std::process::id()));
+        assert_eq!(run_and_wait("open", &missing.display().to_string(), "", SW_HIDE), Err(ERROR_FILE_NOT_FOUND));
+    }
 
     #[test]
     fn only_what_we_replace_is_taken_over() {

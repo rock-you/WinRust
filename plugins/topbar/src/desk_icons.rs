@@ -85,8 +85,11 @@ unsafe fn is_explorer(hwnd: HWND) -> bool {
 /// The work area the desktop icon list should have: the one the bar reserves while a fixed bar stands on the top
 /// edge, the whole monitor otherwise (undoing our top-bar work area after the bar went to another edge or auto-hide
 /// was switched on).
-fn list_area(work: RECT, full: RECT, top_bar: bool) -> RECT {
-    if top_bar { work } else { full }
+fn list_area(work: RECT, full: RECT, top_bar: bool) -> Option<RECT> {
+    // Explorer's grid uses primary-screen coordinates; ignore secondary and uninitialized areas.
+    (full.left <= work.left && work.left < work.right && work.right <= full.right
+        && full.top <= work.top && work.top < work.bottom && work.bottom <= full.bottom)
+        .then_some(if top_bar { work } else { full })
 }
 
 /// Tells Explorer's desktop icon list the work area for the bar's current placement (see `list_area`). Icons that
@@ -94,13 +97,13 @@ fn list_area(work: RECT, full: RECT, top_bar: bool) -> RECT {
 /// list picked inside the work area. Cached only after the list was really given the work area, so an empty list,
 /// a process that could not be opened or an allocation that failed is tried again on the next tick.
 pub(super) unsafe fn apply(work: RECT) {
+    let (cx, cy) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+    let full = RECT { left: 0, top: 0, right: cx, bottom: cy };
+    let Some(want) = list_area(work, full, at_top() && !i18n::style::autohide()) else { return };
     let lv = desktop_list();
     if lv.is_null() {
         return;
     }
-    let (cx, cy) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-    let full = RECT { left: 0, top: 0, right: cx, bottom: cy };
-    let want = list_area(work, full, at_top() && !i18n::style::autohide());
     let key = [want.left, want.top, want.right, want.bottom];
     let done = DONE.get();
     if done == (lv, key) {
@@ -158,9 +161,6 @@ pub(super) unsafe fn apply(work: RECT) {
 /// restart), since the list exists only after the shell came up.
 pub(super) unsafe fn ensure() {
     let (left, top, right, bottom) = BAR_WORK.get();
-    if left < 0 {
-        return;
-    }
     apply(RECT { left, top, right, bottom });
 }
 
@@ -178,9 +178,13 @@ mod tests {
         let top = RECT { left: 0, top: 60, right: 1920, bottom: 1080 };
         let bottom = RECT { left: 0, top: 0, right: 1920, bottom: 1020 };
         let left = RECT { left: 60, top: 0, right: 1920, bottom: 1080 };
-        assert_eq!(t(list_area(top, full, true)), t(top)); // fixed top bar: the reserved strip
-        assert_eq!(t(list_area(bottom, full, false)), t(full)); // bar on another edge: undo the top-bar area
-        assert_eq!(t(list_area(left, full, false)), t(full)); // side bar: same
-        assert_eq!(t(list_area(full, full, false)), t(full)); // auto-hide switched on: same
+        for (x, y) in [(-1920, 0), (1920, 0), (0, -1080), (0, 1080)] {
+            let other = RECT { left: x, top: y, right: x + 1920, bottom: y + 1080 };
+            assert!(list_area(other, full, true).is_none());
+        }
+        assert_eq!(t(list_area(top, full, true).unwrap()), t(top)); // fixed top bar: the reserved strip
+        assert_eq!(t(list_area(bottom, full, false).unwrap()), t(full)); // bar on another edge: undo the top-bar area
+        assert_eq!(t(list_area(left, full, false).unwrap()), t(full)); // side bar: same
+        assert_eq!(t(list_area(full, full, false).unwrap()), t(full)); // auto-hide switched on: same
     }
 }

@@ -121,11 +121,30 @@ pub(super) fn query_char(c: u32) -> bool {
     })
 }
 
+/// Ctrl+V in the owner-drawn search field: collapse line breaks to spaces, drop other control chars.
+pub(super) fn query_paste(text: &str) -> bool {
+    let one_line = text.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
+    let clean: String = one_line.chars().filter(|ch| !ch.is_control()).collect();
+    if clean.is_empty() { return false }
+    QUERY.with_borrow_mut(|q| {
+        insert(q, &clean);
+        true
+    })
+}
+
 fn compose(result: Option<String>, preedit: String, cursor: i32) -> bool {
     CURSOR.set(usize::try_from(cursor).unwrap_or(usize::MAX));
     PREEDIT.set(preedit);
     let Some(result) = result.filter(|s| !s.is_empty()) else { return false };
-    QUERY.with_borrow_mut(|q| insert(q, &result));
+    if FLY.get() == Some(Kind::Cal) {
+        REM_PAST.set(false);
+        REM_TEXT.with_borrow_mut(|t| {
+            let left = 80usize.saturating_sub(t.chars().count());
+            t.extend(result.chars().take(left));
+        });
+    } else {
+        QUERY.with_borrow_mut(|q| insert(q, &result));
+    }
     true
 }
 
@@ -133,7 +152,7 @@ pub(super) unsafe fn message(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Opti
     match msg {
         WM_SETFOCUS => {
             // A hidden system caret gives TSF clients the same position we paint.
-            CreateCaret(hw, null_mut(), 1, sc(if crate::mac() { 24 } else { 20 }));
+            CreateCaret(hw, null_mut(), 1, sc(if FLY.get() == Some(Kind::Cal) { 16 } else if crate::mac() { 24 } else { 20 }));
             position(hw);
             return None;
         }
@@ -158,7 +177,7 @@ pub(super) unsafe fn message(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Opti
             let cursor = ImmGetCompositionStringW(ctx, GCS_CURSORPOS, null_mut(), 0);
             ImmReleaseContext(hw, ctx);
             if flags & GCS_RESULTSTR != 0 && result.is_none() { return None }
-            if compose(result, preedit, cursor) {
+            if compose(result, preedit, cursor) && FLY.get() != Some(Kind::Cal) {
                 query_changed(hw);
                 repaint_bar();
             }
@@ -212,62 +231,106 @@ pub(super) unsafe fn paint(dc: HDC, query: &str, field: RECT) -> bool {
     len != 0
 }
 
-#[test]
-fn search_edits_at_unicode_boundaries_without_changing_the_suffix() {
-    reset();
-    SELALL.set(false);
-    QUERY.set("A\u{4e2d}\u{1f600}Z".into());
-    assert!(!query_key(VK_LEFT));
-    assert!(!query_key(VK_LEFT));
-    assert!(query_char('x' as u32));
-    assert_eq!(QUERY.with_borrow(Clone::clone), "A\u{4e2d}x\u{1f600}Z");
-    assert!(query_key(VK_DELETE));
-    assert_eq!(QUERY.with_borrow(Clone::clone), "A\u{4e2d}xZ");
-    assert!(query_char(8));
-    assert_eq!(QUERY.with_borrow(Clone::clone), "A\u{4e2d}Z");
-    assert!(!query_key(VK_HOME));
-    assert!(!query_char(8));
-    assert!(!query_key(VK_RIGHT));
-    assert!(compose(Some("\u{65b0}".into()), String::new(), 0));
-    assert_eq!(QUERY.with_borrow(Clone::clone), "A\u{65b0}\u{4e2d}Z");
-    assert!(!query_key(VK_END));
-    assert!(!query_key(VK_DELETE));
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[test]
-fn selection_survives_cancel_and_is_replaced_only_by_the_result() {
-    QUERY.set("old".into());
-    SELALL.set(true);
-    assert!(!compose(None, "ㄓㄨ".into(), 2));
-    reset();
-    assert!(SELALL.get());
-    assert_eq!(QUERY.with_borrow(Clone::clone), "old");
-    assert!(compose(Some("中文".into()), "ㄕ".into(), 1));
-    assert_eq!(QUERY.with_borrow(Clone::clone), "中文");
-    assert_eq!(PREEDIT.with_borrow(Clone::clone), "ㄕ");
-    assert!(!SELALL.get());
-    assert!(compose(Some("𠮷".into()), String::new(), 0));
-    assert_eq!(QUERY.with_borrow(Clone::clone), "中文𠮷");
-}
-
-#[test]
-fn preedit_moves_the_caret_inside_the_field_without_committing() {
-    unsafe {
-        let dc = CreateCompatibleDC(null_mut());
-        assert!(!dc.is_null());
-        let field = r(64, 20, 420, 56);
-        assert!(!paint(dc, "", field));
-        let start = ANCHOR.get().unwrap();
-        assert!(!compose(None, "ㄓㄨㄥ".into(), 2));
-        assert!(paint(dc, "", field));
-        let mid = ANCHOR.get().unwrap();
-        assert!(mid.0 > start.0 && mid.1 == start.1 && mid.2 == start.2);
-        assert!(!compose(None, "中文".repeat(80), 160));
-        assert!(paint(dc, "", field));
-        let end = ANCHOR.get().unwrap();
-        assert!(end.0 > mid.0 && end.0 < field.right);
-        assert!(QUERY.with_borrow(String::is_empty));
+    #[test]
+    fn search_edits_at_unicode_boundaries_without_changing_the_suffix() {
         reset();
-        DeleteDC(dc);
+        SELALL.set(false);
+        QUERY.set("A\u{4e2d}\u{1f600}Z".into());
+        assert!(!query_key(VK_LEFT));
+        assert!(!query_key(VK_LEFT));
+        assert!(query_char('x' as u32));
+        assert_eq!(QUERY.with_borrow(Clone::clone), "A\u{4e2d}x\u{1f600}Z");
+        assert!(query_key(VK_DELETE));
+        assert_eq!(QUERY.with_borrow(Clone::clone), "A\u{4e2d}xZ");
+        assert!(query_char(8));
+        assert_eq!(QUERY.with_borrow(Clone::clone), "A\u{4e2d}Z");
+        assert!(!query_key(VK_HOME));
+        assert!(!query_char(8));
+        assert!(!query_key(VK_RIGHT));
+        assert!(compose(Some("\u{65b0}".into()), String::new(), 0));
+        assert_eq!(QUERY.with_borrow(Clone::clone), "A\u{65b0}\u{4e2d}Z");
+        assert!(!query_key(VK_END));
+        assert!(!query_key(VK_DELETE));
+    }
+
+    #[test]
+    fn selection_survives_cancel_and_is_replaced_only_by_the_result() {
+        QUERY.set("old".into());
+        SELALL.set(true);
+        assert!(!compose(None, "ㄓㄨ".into(), 2));
+        reset();
+        assert!(SELALL.get());
+        assert_eq!(QUERY.with_borrow(Clone::clone), "old");
+        assert!(compose(Some("中文".into()), "ㄕ".into(), 1));
+        assert_eq!(QUERY.with_borrow(Clone::clone), "中文");
+        assert_eq!(PREEDIT.with_borrow(Clone::clone), "ㄕ");
+        assert!(!SELALL.get());
+        assert!(compose(Some("𠮷".into()), String::new(), 0));
+        assert_eq!(QUERY.with_borrow(Clone::clone), "中文𠮷");
+    }
+
+    #[test]
+    fn paste_inserts_at_caret_as_single_line_and_replaces_selection() {
+        reset();
+        SELALL.set(false);
+        QUERY.set("abZ".into());
+        assert!(!query_key(VK_LEFT)); // caret before Z
+        assert!(query_paste("hi\r\nthere\u{7f}\u{1}"));
+        assert_eq!(QUERY.with_borrow(Clone::clone), "abhi thereZ");
+        assert!(!query_paste("\u{7f}\u{1}")); // no printable text in the clipboard
+        assert_eq!(QUERY.with_borrow(Clone::clone), "abhi thereZ");
+        QUERY.set("old".into());
+        SELALL.set(true);
+        assert!(query_paste("new"));
+        assert_eq!(QUERY.with_borrow(Clone::clone), "new");
+        assert!(!SELALL.get());
+    }
+
+    #[test]
+    fn preedit_moves_the_caret_inside_the_field_without_committing() {
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            assert!(!dc.is_null());
+            let field = r(64, 20, 420, 56);
+            assert!(!paint(dc, "", field));
+            let start = ANCHOR.get().unwrap();
+            assert!(!compose(None, "ㄓㄨㄥ".into(), 2));
+            assert!(paint(dc, "", field));
+            let mid = ANCHOR.get().unwrap();
+            assert!(mid.0 > start.0 && mid.1 == start.1 && mid.2 == start.2);
+            assert!(!compose(None, "中文".repeat(80), 160));
+            assert!(paint(dc, "", field));
+            let end = ANCHOR.get().unwrap();
+            assert!(end.0 > mid.0 && end.0 < field.right);
+            assert!(QUERY.with_borrow(String::is_empty));
+            reset();
+            DeleteDC(dc);
+        }
+    }
+
+    #[test]
+    fn calendar_ime_commits_into_rem_text_without_touching_query() {
+        reset();
+        FLY.set(Some(Kind::Cal));
+        QUERY.set("keep".into());
+        REM_TEXT.set("15:30 ".into());
+        REM_PAST.set(true);
+        assert!(!compose(None, "dadian".into(), 6));
+        assert_eq!(REM_TEXT.with_borrow(Clone::clone), "15:30 ");
+        assert!(REM_PAST.get());
+        assert!(compose(Some("打电话".into()), String::new(), 0));
+        assert_eq!(REM_TEXT.with_borrow(Clone::clone), "15:30 打电话");
+        assert!(!REM_PAST.get());
+        assert_eq!(QUERY.with_borrow(Clone::clone), "keep");
+        REM_TEXT.set("a".repeat(78));
+        assert!(compose(Some("中文字".into()), String::new(), 0));
+        assert_eq!(REM_TEXT.with_borrow(|t| t.chars().count()), 80);
+        assert!(REM_TEXT.with_borrow(|t| t.ends_with("中文")));
+        FLY.set(None);
+        reset();
     }
 }

@@ -29,11 +29,11 @@ def check():
     for key in ('Text file', 'Media file'):
         if f'"{key}"' not in keys:
             yield f'Missing file association label: {key}'
-    data = (ROOT / 'plugins/rtaskmgr-win32/src/data.rs').read_text(encoding='utf-8')
+    data = (ROOT / 'plugins/rtaskmgr-win32/src/data/hints.rs').read_text(encoding='utf-8')
     disk = next(m for m in CALL.finditer(data) if 'The disk responds slowly' in m[2])
     if '{:.0} ms' not in dict(ARM.findall(disk[3])).get('tw', '').split('%')[0]:
         yield 'Disk response time must precede the busy percentage.'
-    actions = (ROOT / 'common/src/shortcuts.rs').read_text(encoding='utf-8').split('actions! {', 1)[1].split('\n}', 1)[0]
+    actions = (ROOT / 'common/src/shortcuts/catalog.rs').read_text(encoding='utf-8').split('actions! {', 1)[1].split('\n}', 1)[0]
     for row in actions.splitlines():
         fields = re.findall(STRING, row)
         if fields and (len(fields) < 7 or fields[6] == '""'):
@@ -42,10 +42,10 @@ def check():
     groups = {
         'plugins/topbar/src/emoji.rs': ('const CATS:', '\n];', 1),
         'src/main.rs': ('const PLUGINS:', '\n];', 1),
-        'common/src/style.rs': ('pub const START_LINKS:', '\n];', 2),
+        'common/src/style/glass.rs': ('pub const START_LINKS:', '\n];', 2),
         'plugins/rust-search/src/run.rs': ('pub const KNOWN:', '\n];', 2),
-        'plugins/oxid-settings/src/main.rs': ('const ACCENTS:', '\n];', 1),
-        'plugins/wintools/src/gui.rs': ('const TOOLS:', '\n];', 2),
+        'plugins/oxid-settings/src/accent.rs': ('const ACCENTS:', '\n];', 1),
+        'plugins/wintools/src/gui/mod.rs': ('const TOOLS:', '\n];', 2),
         'src/install/wintools_links.rs': ('pub(crate) const WT_LINKS:', '\n];', 1),
     }
     for name, (start, end, index) in groups.items():

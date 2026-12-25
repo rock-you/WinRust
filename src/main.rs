@@ -10,10 +10,12 @@ extern crate winrust_common;
 use winrust_common as i18n;
 mod cli;
 mod install;
+mod notify_ui;
 mod selection;
 mod task;
 mod ui;
 mod update;
+mod updater_ui;
 use {cli::*, install::*, selection::*, ui::*, update::*};
 use std::{
     cell::Cell,
@@ -36,15 +38,15 @@ use windows_sys::Win32::{
         Dwm::DwmSetWindowAttribute,
         Gdi::*,
         GdiPlus::{
-            FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipFillPath,
-            GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpPath, GpSolidFill, SmoothingModeAntiAlias,
+            FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreateLineBrushFromRect, GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDrawLines, GdipFillPath, GdipFillPolygon, GdipFillRectangle,
+            GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpLineGradient, GpPath, GpPen, GpSolidFill, LinearGradientModeForwardDiagonal, PointF, RectF, SmoothingModeAntiAlias, UnitPixel, WrapModeTileFlipXY,
         },
     },
     System::{Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE}, LibraryLoader::GetModuleHandleW},
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-const BG: u32 = rgb(32, 32, 32); // a dark setup wizard: charcoal page, near-black header, one lime accent
+const BG: u32 = rgb(32, 32, 32); // the dialogs, charcoal
 const PANEL: u32 = rgb(40, 40, 40);
 const BORDER: u32 = rgb(62, 62, 62);
 const TEXT: u32 = rgb(240, 240, 240);
@@ -94,7 +96,7 @@ const PLUGINS: &[Plugin] = &[
         warn: Tr("Служба поиска Windows (WSearch) будет ОТКЛЮЧЕНА, SearchHost.exe заблокирован, строка поиска на панели задач скрыта: поиск в Пуске, Проводнике и Outlook перестанет работать.", "The Windows Search service (WSearch) will be DISABLED, SearchHost.exe blocked and the taskbar search box hidden: search in Start, Explorer and Outlook will stop working.", "Windows Search サービス (WSearch) が無効になり、SearchHost.exe がブロックされ、タスクバーの検索ボックスが非表示になります。スタート、エクスプローラー、Outlook での検索は動作しなくなります。", "O serviço Pesquisa do Windows (WSearch) será DESATIVADO, o SearchHost.exe bloqueado e a caixa de pesquisa da barra de tarefas ocultada: a pesquisa no Iniciar, no Explorer e no Outlook vai parar de funcionar.", "Windows 搜索服务（WSearch）将被停用，SearchHost.exe 被拦截，任务栏搜索框被隐藏：开始菜单、资源管理器和 Outlook 里的搜索将不再可用。"),
         installed: || prog_dir().join("rs.exe").is_file(),
         actions: Some((install, uninstall)),
-        settings: false,
+        settings: true,
         bulk: true,
         glyph: "\u{E721}", // search
     },
@@ -235,9 +237,14 @@ const PLUGINS: &[Plugin] = &[
 static BUSY: AtomicBool = AtomicBool::new(false);
 static JOB: AtomicUsize = AtomicUsize::new(usize::MAX); // what BUSY is working on: plugin index, or PLUGINS.len() = rollback
 static INSTALLED: [AtomicBool; PLUGINS.len()] = [const { AtomicBool::new(false) }; PLUGINS.len()];
+/// Installed components whose files differ from the copies this installer carries: the Update page offers only these (#1411).
+static STALE: [AtomicBool; PLUGINS.len()] = [const { AtomicBool::new(false) }; PLUGINS.len()];
 fn refresh() {
-    for (p, f) in PLUGINS.iter().zip(&INSTALLED) {
-        f.store((p.installed)(), Relaxed);
+    let mut check = update::StaleCheck::new();
+    for ((p, f), stale) in PLUGINS.iter().zip(&INSTALLED).zip(&STALE) {
+        let on = (p.installed)();
+        f.store(on, Relaxed);
+        stale.store(on && p.actions.is_some() && p.bulk && check.is_stale(p.name), Relaxed);
     }
 }
 // Initialized when the window opens. Refreshing installed state preserves the user's checkbox choices.
@@ -247,7 +254,26 @@ thread_local! { static SETTINGS: Cell<Option<usize>> = const { Cell::new(None) }
 thread_local! { static HOVER: Cell<Option<usize>> = const { Cell::new(None) }; }
 
 fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let args: Vec<String> = winrust_common::launch::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--apply-uri") {
+        let raw = args.get(1).map(String::as_str).unwrap_or("");
+        if let Some(ver) = notify_ui::parse_apply_uri(raw) {
+            notify_ui::launch_update(&ver);
+        }
+        return;
+    }
+    if args.first().map(String::as_str) == Some("--notify") {
+        let ver = args.get(1).map(String::as_str).unwrap_or("latest");
+        let force = cfg!(debug_assertions) && args.iter().any(|a| a == "--force");
+        if !notify_ui::show(ver, force) { std::process::exit(NOTIFY_SUPPRESSED as i32); }
+        return;
+    }
+    if args.first().map(String::as_str) == Some("--updater") {
+        let demo = cfg!(debug_assertions) && args.iter().any(|a| a == "--demo-update");
+        let apply = args.iter().position(|a| a == "--apply").and_then(|i| args.get(i + 1)).cloned();
+        updater_ui::run(demo, apply);
+        return;
+    }
     if !args.is_empty() {
         std::process::exit(cli(&args));
     }
@@ -277,7 +303,7 @@ fn main() {
         DwmSetWindowAttribute(hwnd, 20, &1i32 as *const i32 as *const _, 4); // dark title bar
         DwmSetWindowAttribute(hwnd, 35, &ui::HEAD as *const u32 as *const _, 4); // caption colour = the header's (Win11; ignored on Win10)
         let mut m: MSG = zeroed();
-        while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+        while winrust_common::msg::next(&mut m) {
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }

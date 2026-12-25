@@ -170,3 +170,35 @@ fn manual_check_requires_consent_and_pins_the_version() {
     assert!(!work.join("version.txt").exists());
     fs::remove_dir_all(work).unwrap();
 }
+
+#[test]
+fn plugin_staleness_compares_installed_files_with_the_installer_payload() {
+    let root = temp_root("plugin-stale");
+    let (installed, gone) = (root.join("topbar.exe"), root.join("oxid-settings.exe"));
+    let mut expected = |n: &str| match n {
+        "topbar.exe" | "oxid-settings.exe" => Some(sha256_hex(b"new")),
+        _ => None,
+    };
+    let mut on_disk = |p: &Path| fs::read(p).ok().map(|b| sha256_hex(&b));
+    // same bytes as the payload: nothing to update, so a finished update is not offered again (#1411)
+    fs::write(&installed, b"new").unwrap();
+    assert!(!engine::plugin_stale(&[("topbar.exe", installed.clone())], &mut expected, &mut on_disk));
+    // a missing companion next to its host is stale
+    assert!(engine::plugin_stale(&[("topbar.exe", installed.clone()), ("oxid-settings.exe", gone.clone())], &mut expected, &mut on_disk));
+    // an older installed copy is stale
+    fs::write(&installed, b"old").unwrap();
+    assert!(engine::plugin_stale(&[("topbar.exe", installed.clone())], &mut expected, &mut on_disk));
+    // missing primary binary for an installed plugin (e.g. legacy wiztree or IFEO-only rtaskmgr) is stale so Update repairs/migrates it
+    let other = root.join("elsewhere");
+    fs::create_dir_all(&other).unwrap();
+    assert!(engine::plugin_stale(&[("topbar.exe", other.join("topbar.exe"))], &mut expected, &mut on_disk));
+    // a file absent from the installer payload is ignored so it cannot loop forever
+    assert!(!engine::plugin_stale(&[("absent.exe", other.join("absent.exe"))], &mut expected, &mut on_disk));
+    // a file that cannot be read is offered for repair
+    fs::create_dir_all(root.join("locked.exe")).unwrap();
+    assert!(engine::plugin_stale(&[("topbar.exe", root.join("locked.exe"))], &mut expected, &mut on_disk));
+    // an older installer must not offer its payload as an update (#836)
+    assert!(manifest::marker_outdated("v0.8.8", "v0.8.9"));
+    assert!(!manifest::marker_outdated("v0.8.9", "v0.8.9"));
+    let _ = fs::remove_dir_all(&root);
+}

@@ -97,6 +97,10 @@ fn is_divider(l: &str) -> bool {
 /// are dropped only on the way to the screen ([`shown`]) and when writing back ([`serialize`]), so the file
 /// keeps what the user saved.
 pub(crate) fn parse(text: &str) -> Vec<Entry> {
+    // no file reads as empty text: that is the default with its breaks, not the bare catalog
+    if text.trim().is_empty() {
+        return default_order();
+    }
     let mut named: Vec<(bool, &str)> = Vec::new();
     let mut divs: Vec<usize> = Vec::new(); // the file's divider lines, counted in `named` positions
     for l in text.lines() {
@@ -289,6 +293,7 @@ mod tests {
             assert!(s.iter().find(|(x, _)| *x == i).unwrap().1, "{i:?} keeps its break");
         }
         assert!(!s[0].1); // no divider over the first row
+        assert_eq!(parse(""), default_order()); // no file: the breaks are there
     }
 
     #[test]

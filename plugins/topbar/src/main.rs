@@ -2170,11 +2170,16 @@ pub(crate) unsafe fn restart_menu(x: i32) {
 }
 /// "Restart the bar": quit and come straight back — a detached twin waits for this process to let go of the
 /// single-instance mutex, then starts in its place, so a glitchy bar never leaves the desktop without one.
+/// The WM_CLOSE goes from a worker a second late, not at the click: a click leaves a COM worker mid-call as the
+/// flyout closes, and a close at that instant wedged the exit in TLS teardown (771 AccessError panics, a hung bar).
 pub(crate) fn restart_bar() {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = Command::new(exe).arg("--await-restart").creation_flags(NO_WINDOW).spawn(); // outlives us
-    }
-    unsafe { PostMessageW(BAR.load(Relaxed) as HWND, WM_CLOSE, 0, 0) };
+    thread::spawn(|| {
+        thread::sleep(std::time::Duration::from_secs(1)); // let the flyout's close and its WinRT calls finish
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = Command::new(exe).arg("--await-restart").creation_flags(NO_WINDOW).spawn(); // outlives us
+        }
+        unsafe { PostMessageW(BAR.load(Relaxed) as HWND, WM_CLOSE, 0, 0) };
+    });
 }
 
 /// Draws the touch keyboard button; the closure is the button's rectangle along the bar.
@@ -5408,6 +5413,7 @@ fn main() {
         let again = std::env::args().any(|a| a == "--await-restart");
         let mut m: HANDLE = null_mut();
         let mut tries = 0;
+        let mut kills = 0;
         let ours = loop {
             if !m.is_null() {
                 CloseHandle(m); // the last try's handle keeps the held mutex alive, and it would never look gone
@@ -5421,7 +5427,22 @@ fn main() {
             }
             tries += 1;
             if tries == 40 {
-                break false; // the old bar never quit in 10 s: leave the hung bar alone
+                if kills == 2 {
+                    break false; // two ends were not enough: leave the hung bar alone
+                }
+                kills += 1;
+                tries = 20; // 5 s fresh after the kill, then the next one
+                let old = FindWindowW(wide("topbar").as_ptr(), null());
+                if !old.is_null() {
+                    let mut pid = 0;
+                    GetWindowThreadProcessId(old, &mut pid);
+                    // a hung bar means no taskbar at all: the restart ends it and takes its place
+                    let p = OpenProcess(0x0001, 0, pid); // PROCESS_TERMINATE
+                    if !p.is_null() {
+                        TerminateProcess(p, 1);
+                        CloseHandle(p);
+                    }
+                }
             }
             thread::sleep(std::time::Duration::from_millis(250));
         };

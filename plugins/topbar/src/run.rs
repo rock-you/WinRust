@@ -143,12 +143,19 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             // a lost release leaves Win held: typing G then opened the Game Bar (#308)
             let sys = (GetAsyncKeyState(VK_LWIN as i32) < 0) as u8 | ((GetAsyncKeyState(VK_RWIN as i32) < 0) as u8) << 1;
             let stuck = stuck_win(WIN_DOWN.load(Relaxed), sys);
-            for (bit, vk) in [(1, VK_LWIN), (2, VK_RWIN)] {
-                if stuck & bit != 0 {
-                    queue_release_win(vk);
+            if stuck != 0 {
+                let mut healed = true;
+                for (bit, vk) in [(1, VK_LWIN), (2, VK_RWIN)] {
+                    if stuck & bit != 0 && !queue_release_win(vk) {
+                        healed = false;
+                    }
                 }
+                if healed {
+                    return 1; // the keystroke that caught the stuck Win key is swallowed (#1430)
+                }
+                // the heal could not go out (SendInput keeps failing, queue full): per the queue contract the real
+                // key goes through, or this branch would eat every ordinary key until topbar restarts
             }
-            return 1; // the keystroke that caught the stuck Win key is swallowed (#1430)
         }
         if k.flags & LLKHF_INJECTED == 0 {
             let held = |vk: u16| GetAsyncKeyState(vk as i32) < 0;

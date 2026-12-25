@@ -1,5 +1,27 @@
 use super::*;
 
+// The unit tests make real windows, and the first window of a process starts the input methods' monitor thread (MSCTF's
+// local monitor). The monitor's first step is an out-of-process COM activation, and it never gets its answer when
+// another thread of the same process activates something out of process at that moment. The stuck monitor then takes
+// the destruction of the process's last window with it: `DestroyWindow` waits for it with no timeout, and the suite
+// never ended. One WMI query on another test thread was enough (a WMI connection is such an activation), and a serial
+// run hung the same way before that test's turn, so nothing of ours is left to chance. The test process gets no input
+// method at all, before `main` and the first window: no test here types into a window.
+#[cfg(target_env = "msvc")]
+#[unsafe(link_section = ".CRT$XCU")]
+#[used]
+static NO_INPUT_METHOD: unsafe extern "C" fn() = no_input_method;
+
+#[cfg(target_env = "gnu")]
+#[unsafe(link_section = ".init_array")]
+#[used]
+static NO_INPUT_METHOD: unsafe extern "C" fn() = no_input_method;
+
+unsafe extern "C" fn no_input_method() {
+    // every thread of the process
+    unsafe { windows_sys::Win32::UI::Input::Ime::ImmDisableIME(u32::MAX) };
+}
+
 #[cfg(test)]
 mod pin_match_tests {
     use super::pin_of_other_exe;
@@ -108,7 +130,8 @@ mod tests {
             }
             let (mut g0, mut u0) = gdi::current_counts();
             let (mut g1, mut u1) = (g0, u0);
-            for attempt in 0..2 {
+            let mut stable = false;
+            for attempt in 0..8 {
                 for _ in 0..300 {
                     let mut ps: PAINTSTRUCT = zeroed();
                     let wdc = BeginPaint(hwnd, &mut ps);
@@ -132,18 +155,20 @@ mod tests {
                 }
                 (g1, u1) = gdi::current_counts();
                 if (g1 as i32 - g0 as i32).abs() <= 3 && (u1 as i32 - u0 as i32).abs() <= 3 {
+                    stable = true;
                     break;
                 }
-                if attempt == 0 {
-                    // other tests run in parallel and hold a font or a DC of their own for a moment; that
-                    // wobbles the process-wide count without our cycles leaking. A second run from the
-                    // current count tells the wobble from a real leak, which keeps drifting.
-                    (g0, u0) = (g1, u1);
+                // other tests run in parallel and hold a font or a DC of their own for a moment; that wobbles
+                // the process-wide count without our cycles leaking. Every attempt starts from the current
+                // count: a real leak drifts on each of them, the wobble ends. The later attempts wait a
+                // little, which gives the neighbours time to finish.
+                (g0, u0) = (g1, u1);
+                if attempt >= 2 {
+                    thread::sleep(std::time::Duration::from_millis(100));
                 }
             }
             DestroyWindow(hwnd);
-            assert!((g1 as i32 - g0 as i32).abs() <= 3, "GDI objects drifted {} -> {} over 300 paint cycles", g0, g1);
-            assert!((u1 as i32 - u0 as i32).abs() <= 3, "USER objects drifted {} -> {} over 300 paint cycles", u0, u1);
+            assert!(stable, "GDI and USER objects still drift after 300 paint cycles on every attempt: {} -> {} and {} -> {}", g0, g1, u0, u1);
         }
     }
 

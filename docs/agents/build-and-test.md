@@ -38,6 +38,7 @@ Every workspace exe lands in `target\release`. Close a running `plugin-launcher.
 - Plain `cargo test` at the root runs only the installer's extra test targets (see `docs/agents/gotchas.md`).
 - Put logic that needs no Windows call in small pure modules with tests (examples: `plugins/topbar/src/fit.rs`, `slider.rs`).
 - Tests expect Russian texts: use `lang!()` / `en!()`.
+- A test process that makes windows while another of its threads activates COM objects out of process (a WMI query is one) hangs forever in `DestroyWindow` when its last window goes: the input methods' monitor never finishes starting behind such a race. topbar's unit tests disable the input method before `main` (`main_tests.rs`) and must keep doing so; the details are in `plugins/topbar/AGENTS.md`.
 
 ## Look at a window
 

@@ -1,6 +1,7 @@
 // topbar: replaces the Windows taskbar with a panel on the chosen screen edge,
 // drawn in the Windows 11 taskbar palette: Start, pinned apps and open windows in the center; tray apps, language, wifi,
-// volume, battery and date/time on the right. `--restore` brings the normal taskbar back (used by uninstall).
+// volume, battery and date/time on the right. `--restore` brings the normal taskbar back (used by uninstall);
+// `--await-restart` waits for the running bar to quit, then starts in its place (the bar restarting itself).
 #![windows_subsystem = "windows"]
 #![allow(unsafe_op_in_unsafe_fn)]
 use std::{
@@ -2167,27 +2168,13 @@ pub(crate) unsafe fn restart_menu(x: i32) {
         }
     });
 }
-/// "Close the bar" (#302): under rs-shell the bar came straight back, and without Explorer there was no taskbar to go back to.
-pub(crate) fn close_bar() {
-    thread::spawn(|| unsafe {
-        use winrust_common::{launch, proc, settings};
-        let with = |exe: &str, arg: &str| proc::pids(exe).into_iter().filter(|&p| proc::cmdline(p).is_some_and(|c| c.contains(arg))).collect::<Vec<_>>();
-        with("rs-shell.exe", "--overlay").into_iter().for_each(proc::kill); // it restarts a missing bar
-        if find_other("Shell_TrayWnd").is_null() {
-            with("rust-explorer.exe", "--desktop").into_iter().for_each(proc::kill); // Explorer does not become the shell next to it
-            settings::mark_autostart_done();
-            if !(proc::elevated() && launch::program(r"C:\Windows\explorer.exe")) {
-                let _ = proc::start_shell_explorer();
-            }
-            for _ in 0..100 {
-                if !find_other("Shell_TrayWnd").is_null() {
-                    break;
-                }
-                thread::sleep(std::time::Duration::from_millis(100));
-            }
-        }
-        PostMessageW(BAR.load(Relaxed) as HWND, WM_CLOSE, 0, 0);
-    });
+/// "Restart the bar": quit and come straight back — a detached twin waits for this process to let go of the
+/// single-instance mutex, then starts in its place, so a glitchy bar never leaves the desktop without one.
+pub(crate) fn restart_bar() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = Command::new(exe).arg("--await-restart").creation_flags(NO_WINDOW).spawn(); // outlives us
+    }
+    unsafe { PostMessageW(BAR.load(Relaxed) as HWND, WM_CLOSE, 0, 0) };
 }
 
 /// Draws the touch keyboard button; the closure is the button's rectangle along the bar.
@@ -5417,9 +5404,29 @@ fn main() {
             return;
         }
         // Atomic single-instance guard (FindWindow alone raced when two launchers started us at once); the handle lives until exit.
-        let m = windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, wide("Local\\topbar-single").as_ptr());
-        if m.is_null() || GetLastError() == ERROR_ALREADY_EXISTS || !FindWindowW(wide("topbar").as_ptr(), null()).is_null() {
-            return; // already running
+        // --await-restart (the bar restarting itself) waits here for the running bar to quit instead of leaving at once.
+        let again = std::env::args().any(|a| a == "--await-restart");
+        let mut m: HANDLE = null_mut();
+        let mut tries = 0;
+        let ours = loop {
+            if !m.is_null() {
+                CloseHandle(m); // the last try's handle keeps the held mutex alive, and it would never look gone
+            }
+            m = windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, wide("Local\\topbar-single").as_ptr());
+            if !m.is_null() && GetLastError() != ERROR_ALREADY_EXISTS && FindWindowW(wide("topbar").as_ptr(), null()).is_null() {
+                break true; // ours alone and no bar window: this instance runs
+            }
+            if !again {
+                return; // already running
+            }
+            tries += 1;
+            if tries == 40 {
+                break false; // the old bar never quit in 10 s: leave the hung bar alone
+            }
+            thread::sleep(std::time::Duration::from_millis(250));
+        };
+        if !ours {
+            return;
         }
         // our Shell_TrayWnd up before Explorer's kept a sign-in Explorer from becoming the shell (no Settings, no Win+I)
         winrust_common::settings::wait_for_explorer(std::time::Duration::from_secs(45));

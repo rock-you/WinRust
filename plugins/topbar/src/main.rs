@@ -1,7 +1,6 @@
 // topbar: replaces the Windows taskbar with a panel on the chosen screen edge,
 // drawn in the Windows 11 taskbar palette: Start, pinned apps and open windows in the center; tray apps, language, wifi,
-// volume, battery and date/time on the right. `--restore` brings the normal taskbar back (used by uninstall);
-// `--await-restart` waits for the running bar to quit, then starts in its place (the bar restarting itself).
+// volume, battery and date/time on the right. `--restore` brings the normal taskbar back (used by uninstall).
 #![windows_subsystem = "windows"]
 #![allow(unsafe_op_in_unsafe_fn)]
 use std::{
@@ -2168,22 +2167,6 @@ pub(crate) unsafe fn restart_menu(x: i32) {
         }
     });
 }
-/// "Restart the bar": quit and come straight back — a detached twin waits for this process to let go of the
-/// single-instance mutex, then starts in its place, so a glitchy bar never leaves the desktop without one.
-/// The old process ends with `exit`, not the graceful WM_CLOSE close: that one stops the language watcher and
-/// the tray host on the way out, which wedged the process in TLS teardown (600+ AccessError panics, twice, where
-/// only a sign-out could clear it). Nothing needs saving here — settings and pins are written as they change,
-/// and the twin re-hides the taskbar and re-reserves the work area as it starts.
-pub(crate) fn restart_bar() {
-    thread::spawn(|| {
-        thread::sleep(std::time::Duration::from_millis(300)); // let the menu's click settle
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = Command::new(exe).arg("--await-restart").creation_flags(NO_WINDOW).spawn(); // outlives us
-        }
-        std::process::exit(0);
-    });
-}
-
 /// Draws the touch keyboard button; the closure is the button's rectangle along the bar.
 unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl Fn(i32, i32) -> RECT) {
     let pill = cell(l.power.0, l.power.1 - l.power.0);
@@ -5411,45 +5394,9 @@ fn main() {
             return;
         }
         // Atomic single-instance guard (FindWindow alone raced when two launchers started us at once); the handle lives until exit.
-        // --await-restart (the bar restarting itself) waits here for the running bar to quit instead of leaving at once.
-        let again = std::env::args().any(|a| a == "--await-restart");
-        let mut m: HANDLE = null_mut();
-        let mut tries = 0;
-        let mut kills = 0;
-        let ours = loop {
-            if !m.is_null() {
-                CloseHandle(m); // the last try's handle keeps the held mutex alive, and it would never look gone
-            }
-            m = windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, wide("Local\\topbar-single").as_ptr());
-            if !m.is_null() && GetLastError() != ERROR_ALREADY_EXISTS && FindWindowW(wide("topbar").as_ptr(), null()).is_null() {
-                break true; // ours alone and no bar window: this instance runs
-            }
-            if !again {
-                return; // already running
-            }
-            tries += 1;
-            if tries == 40 {
-                if kills == 2 {
-                    break false; // two ends were not enough: leave the hung bar alone
-                }
-                kills += 1;
-                tries = 20; // 5 s fresh after the kill, then the next one
-                let old = FindWindowW(wide("topbar").as_ptr(), null());
-                if !old.is_null() {
-                    let mut pid = 0;
-                    GetWindowThreadProcessId(old, &mut pid);
-                    // a hung bar means no taskbar at all: the restart ends it and takes its place
-                    let p = OpenProcess(0x0001, 0, pid); // PROCESS_TERMINATE
-                    if !p.is_null() {
-                        TerminateProcess(p, 1);
-                        CloseHandle(p);
-                    }
-                }
-            }
-            thread::sleep(std::time::Duration::from_millis(250));
-        };
-        if !ours {
-            return;
+        let m = windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, wide("Local\\topbar-single").as_ptr());
+        if m.is_null() || GetLastError() == ERROR_ALREADY_EXISTS || !FindWindowW(wide("topbar").as_ptr(), null()).is_null() {
+            return; // already running
         }
         // our Shell_TrayWnd up before Explorer's kept a sign-in Explorer from becoming the shell (no Settings, no Win+I)
         winrust_common::settings::wait_for_explorer(std::time::Duration::from_secs(45));

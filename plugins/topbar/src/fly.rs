@@ -1306,7 +1306,6 @@ pub fn context_menu(x: i32) {
         MItem::new(t!("Чистильщик диска", "Disk Cleaner", ja: "ディスク クリーナー", pt: "Limpador de Disco", zh: "磁盘清理", es: "Limpiador de disco", de: "Datenträgerbereinigung", fr: "Nettoyage de disque", tr: "Disk Temizleyici", tw: "磁碟清理工具")),
         MItem::new(t!("Безопасное извлечение устройств", "Safely remove hardware", ja: "ハードウェアの安全な取り外し", pt: "Remover hardware com segurança", zh: "安全删除硬件", es: "Quitar hardware de forma segura", de: "Hardware sicher entfernen", fr: "Retirer le périphérique en toute sécurité", tr: "Donanımı güvenle kaldır", tw: "安全地移除硬體")),
         MItem::new(t!("Настройки панели", "Bar settings", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置", es: "Configuración de la barra", de: "Leisteneinstellungen", fr: "Paramètres de la barre", tr: "Çubuk ayarları", tw: "工作列設定", ko: "작업 표시줄 설정")),
-        MItem::new(t!("Перезапустить панель", "Restart the bar", ja: "バーを再起動", pt: "Reiniciar a barra", zh: "重启任务栏", es: "Reiniciar la barra", de: "Leiste neu starten", fr: "Redémarrer la barre", tr: "Çubuğu yeniden başlat", tw: "重新啟動工作列")).sep(),
     ];
     // one click steps the bar through 100 / 85 / 70 / 55 / 40 %, no need to open the settings
     let op = i18n::style::bar_opacity();
@@ -1332,7 +1331,7 @@ pub fn context_menu(x: i32) {
             // Explorer's tray icon is gone with its taskbar; this is the dialog behind it (#303)
             4 => _ = Command::new(winrust_common::sys_exe("rundll32.exe")).args(["shell32.dll,Control_RunDLL", "hotplug.dll"]).spawn(),
             5 => crate::bar_settings(),
-            _ => crate::restart_bar(), // quits the bar; a twin waiting on the single-instance mutex starts in its place
+            _ => {}
         }
     });
 }

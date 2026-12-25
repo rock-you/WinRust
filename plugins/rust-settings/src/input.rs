@@ -454,7 +454,7 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                             say(t!("Характеристики скопированы в буфер обмена", "System specs copied to clipboard", ja: "システム仕様をクリップボードにコピーしました", pt: "Especificações copiadas para a área de transferência", zh: "已复制系统配置到剪贴板").into());
                         }
                     }
-                    Cmd::Uninstall(..) | Cmd::BtUnpair(_) | Cmd::BtDevice(_) | Cmd::Restore(_) | Cmd::RemoveExclusion(_) => {}
+                    Cmd::Uninstall(..) | Cmd::BtUnpair(_) | Cmd::BtDevice(_) | Cmd::Restore(_) | Cmd::RemoveExclusion(_) | Cmd::WinSettings => {}
                 }
             }
         }

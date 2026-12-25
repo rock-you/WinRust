@@ -212,6 +212,8 @@ enum Cmd {
     ResetUiFont,
     /// Opens Windows Settings > Default apps on the page of this registered app; `true`: it is already the default.
     DefaultApps(String, bool),
+    /// Opens Windows' own Settings: the way out of this window for the pages it does not cover.
+    WinSettings,
     /// Defender's command line tool with these arguments.
     Defender(&'static [&'static str]),
     /// Opens a Windows Security (`windowsdefender://`) page directly.
@@ -1129,6 +1131,13 @@ fn slider_value(x: i32, l: i32, r: i32) -> f32 {
     (((x - l) as f32 / (r - l).max(1) as f32).clamp(0.0, 1.0) * 100.0).round() / 100.0
 }
 
+/// The "Windows Settings" entry pinned to the bottom of the sidebar (device px): None when the list of pages leaves no room.
+fn win_settings_rect(n_pages: usize, ch: i32, dpi: i32) -> Option<RECT> {
+    let p = |v: i32| v * dpi / 96;
+    let (top, bottom) = (ch - p(12) - p(NAV_H - 2), ch - p(12));
+    (top >= p(NAV_TOP + NAV_H * n_pages as i32) + p(4)).then_some(RECT { left: p(10), top, right: p(SIDE - 10), bottom })
+}
+
 /// Desktop pixels <-> device pixels of the arrangement picture.
 struct Map {
     s: f32,
@@ -1249,6 +1258,19 @@ unsafe fn paint(hwnd: HWND) {
                     text(mem, icon_s, glyph, tr, rgb(255, 255, 255), DT_CENTER);
                 }
                 text(mem, body, &pg.title, RECT { left: tr.right + p(12), ..r }, if sel { t.fg } else { mix(t.dim, t.fg, 0.55) }, DT_LEFT);
+            }
+            // at the bottom of the sidebar: the way into Windows' own Settings for the pages this window does not cover
+            if let Some(r) = win_settings_rect(a.pages.len(), ch, a.dpi) {
+                let s = p(26);
+                let tr = RECT { left: r.left + p(8), top: (r.top + r.bottom - s) / 2, right: r.left + p(8) + s, bottom: (r.top + r.bottom + s) / 2 };
+                if t.square {
+                    text(mem, icon_s, "\u{E713}", tr, mix(t.dim, t.fg, 0.55), DT_CENTER);
+                } else {
+                    shape(mem, tr, rgb(0, 120, 215), p(14));
+                    text(mem, icon_s, "\u{E713}", tr, rgb(255, 255, 255), DT_CENTER);
+                }
+                text(mem, body, t!("Настройки Windows", "Windows Settings", ja: "Windows の設定", pt: "Configurações do Windows", zh: "Windows 设置", es: "Configuración de Windows", de: "Windows-Einstellungen", fr: "Paramètres Windows", tr: "Windows Ayarları", tw: "Windows 設定", ko: "Windows 설정"), RECT { left: tr.right + p(12), ..r }, mix(t.dim, t.fg, 0.55), DT_LEFT);
+                text(mem, icon_s, "\u{E8A7}", r, t.dim, DT_RIGHT); // opens in a window of its own
             }
             let Some(pg) = a.pages.get(a.page) else { return };
             let (cl, cr) = col(cw, a.dpi);
@@ -1560,11 +1582,12 @@ enum Act {
     SecCard(usize),
 }
 
-fn click(x: i32, y: i32, cw: i32) -> Option<Act> {
+fn click(x: i32, y: i32, cw: i32, ch: i32) -> Option<Act> {
     APP.with_borrow(|a| {
         let p = |v: i32| (v as f64 * (a.dpi as f64 / 96.0)) as i32;
         if x < p(SIDE) {
-            return row_at(y, p(NAV_TOP), p(NAV_H), a.pages.len()).map(Act::Page);
+            let over = win_settings_rect(a.pages.len(), ch, a.dpi).is_some_and(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom);
+            return if over { Some(Act::Cmd(Cmd::WinSettings)) } else { row_at(y, p(NAV_TOP), p(NAV_H), a.pages.len()).map(Act::Page) };
         }
         let rows = &a.pages.get(a.page)?.rows;
         match rows.get(row_at_scrolled(a, cw, x, y)?)? {
@@ -1884,6 +1907,10 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         }
                     }
                     Cmd::DefaultApps(app, _) => default_apps::open(hwnd, &app),
+                    Cmd::WinSettings => {
+                        say(t!("Открываю настройки Windows…", "Opening Windows Settings…", ja: "Windows の設定を開いています…", pt: "Abrindo as Configurações do Windows…", zh: "正在打开 Windows 设置…", es: "Abriendo la Configuración de Windows…", de: "Windows-Einstellungen werden geöffnet …", fr: "Ouverture des Paramètres Windows…", tr: "Windows Ayarları açılıyor…", tw: "正在開啟 Windows 設定…", ko: "Windows 설정을 여는 중…").into());
+                        winrust_common::settings::open_native_detached("ms-settings:");
+                    }
                     Cmd::OpenShortcuts(tool) => {
                         if !winrust_common::shortcuts::open_tool(tool) {
                             if winrust_common::shortcuts::open_file_in_notepad() {
@@ -2465,7 +2492,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         a.msg = None;
                     }
                 });
-                match click((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32, rc.right) {
+                match click((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32, rc.right, rc.bottom) {
                     Some(Act::Do(Op::Radio)) => {
                         wifi::set_radio(!RADIO.get().is_some_and(|r| r.0));
                         SetTimer(hwnd, 2, 1500, None);
@@ -2742,6 +2769,17 @@ mod tests {
     fn every_page_has_its_keys() {
         assert_eq!(pages().len(), PAGE_KEYS.len());
         assert_eq!(page_for("ms-settings:network-status"), 3);
+    }
+
+    #[test]
+    fn the_windows_settings_entry_sits_at_the_sidebar_bottom_and_hides_when_the_pages_reach_it() {
+        for dpi in [96, 144] {
+            let r = win_settings_rect(11, 620 * dpi / 96, dpi).expect("fits the default window");
+            assert!(r.top >= (NAV_TOP + NAV_H * 11 + 4) * dpi / 96 && r.bottom <= 620 * dpi / 96);
+            assert_eq!(r.left, 10 * dpi / 96);
+            assert_eq!(r.right, (SIDE - 10) * dpi / 96);
+        }
+        assert!(win_settings_rect(11, NAV_TOP + NAV_H * 11 + 20, 96).is_none());
     }
 
     #[test]

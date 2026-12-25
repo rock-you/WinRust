@@ -169,6 +169,18 @@ pub fn open_native(uri: &str) {
     open_with(uri, false);
 }
 
+/// [`open_native`] for a caller that may quit before Settings closes (rust-settings): the lend-and-restore runs in
+/// rust-explorer's `--settings` helper, which lives until Settings is closed and ends the lent Explorer without the caller.
+/// Falls back to [`open_native`] when the helper is not installed.
+pub fn open_native_detached(uri: &str) {
+    let rx = rust_explorer_exe();
+    if rx.is_file() {
+        let _ = Command::new(rx).args(["--settings", uri]).stdin(Stdio::null()).creation_flags(0x0800_0000).spawn();
+        return;
+    }
+    open_native(uri);
+}
+
 fn open_with(uri: &str, own: bool) {
     if let (true, Some(target), Some(exe)) = (own, own_page(uri), own_exe()) {
         let mut cmd = Command::new(exe);

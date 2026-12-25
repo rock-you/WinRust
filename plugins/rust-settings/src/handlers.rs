@@ -101,7 +101,7 @@ pub(super) unsafe fn on_lbuttondown(hwnd: HWND, lp: LPARAM) -> LRESULT {
             home::FX.with_borrow_mut(|f| f.pressed = Some(i));
             SetCapture(hwnd);
         }
-        match click(x, y, rc.right) {
+        match click(x, y, rc.right, rc.bottom) {
             Some(Act::Do(Op::Radio)) => {
                 wifi::set_radio(!RADIO.get().is_some_and(|r| r.0));
                 SetTimer(hwnd, 2, 1500, None);

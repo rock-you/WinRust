@@ -365,6 +365,18 @@ fn base_mhz() -> u32 {
     reg_dword(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "~MHz").unwrap_or(0)
 }
 
+/// Работает ли Windows поверх гипервизора (CPUID.1:ECX[31]); см. perf/sysinfo.rs (не подключён) — тот же смысл.
+#[cfg(target_arch = "x86_64")]
+fn under_hypervisor() -> bool {
+    (std::arch::x86_64::__cpuid(1).ecx >> 31) & 1 == 1
+}
+
+/// ARM64 has no CPUID.
+#[cfg(not(target_arch = "x86_64"))]
+fn under_hypervisor() -> bool {
+    false
+}
+
 pub fn static_info() -> SysInfo {
     let (sockets, cache) = processor_info();
     let class = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
@@ -379,8 +391,8 @@ pub fn static_info() -> SysInfo {
         l1: cache[0],
         l2: cache[1],
         l3: cache[2],
-        // «Виртуализация включена»: прошивка разрешила её либо уже работает гипервизор (CPUID.1:ECX[31])
-        virt: unsafe { winapi::um::processthreadsapi::IsProcessorFeaturePresent(21) } != 0 || (std::arch::x86_64::__cpuid(1).ecx >> 31) & 1 == 1,
+        // «Виртуализация включена»: прошивка разрешила её либо уже работает гипервизор
+        virt: unsafe { winapi::um::processthreadsapi::IsProcessorFeaturePresent(21) } != 0 || under_hypervisor(),
         gpu_name: gpus.into_iter().next().unwrap_or_default(),
     }
 }

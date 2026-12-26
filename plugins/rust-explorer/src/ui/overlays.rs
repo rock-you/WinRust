@@ -3,7 +3,7 @@
 use super::*;
 
 /// The rows that can be on screen now, by number.
-unsafe fn in_view(list: HWND) -> std::ops::Range<isize> {
+pub(super) unsafe fn in_view(list: HWND) -> std::ops::Range<isize> {
     let n = SendMessageW(list, LVM_GETITEMCOUNT, 0, 0);
     let top = SendMessageW(list, LVM_GETTOPINDEX, 0, 0).max(0);
     let per_page = SendMessageW(list, LVM_GETCOUNTPERPAGE, 0, 0).max(16);
@@ -11,7 +11,7 @@ unsafe fn in_view(list: HWND) -> std::ops::Range<isize> {
 }
 
 /// The square of item `i`'s picture in the icon views, while a part of it shows. The grouped view puts transparent rows above it.
-unsafe fn picture(list: HWND, i: usize, cr: RECT) -> Option<RECT> {
+pub(super) unsafe fn picture(list: HWND, i: usize, cr: RECT) -> Option<RECT> {
     let mut r = RECT { left: LVIR_ICON as i32, ..std::mem::zeroed() };
     if SendMessageW(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize) == 0 { return None; }
     if r.bottom <= 0 || r.right <= 0 || r.top >= cr.bottom || r.left >= cr.right { return None; }

@@ -264,6 +264,7 @@ pub(super) unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: 
                         }
                         GdipDisposeImageAttributes(ia);
                     }
+                    if let Some([l, t, r, b]) = ghost.insert { draw_rounded_rect(g, RECT { left: l, top: t, right: r, bottom: b }, 3.0, argb(235, accent), Some((0xFFFFFFFF, 1.0))); }
                 }
                 if let Some((br, ref txt, s0, s1)) = edit_snap {
                     draw_rounded_rect(g, br, 3.0, 0xEE1E_1E1E, Some((argb(235, accent), 1.5)));

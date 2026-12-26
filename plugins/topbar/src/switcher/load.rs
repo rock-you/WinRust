@@ -25,7 +25,7 @@ pub(super) unsafe fn card(sw: HWND, k: usize, era: isize) {
     let Some(r) = SW_CARDS.with_borrow(|(r, _)| r.get(k).copied()) else { return };
     let Some(thumb) = thumbs::next_card(sw, w, &r, current) else { return };
     SW_CARDS.with_borrow_mut(|(_, ids)| ids[k] = thumb);
-    InvalidateRect(sw, null(), 0);
+    invalidate_sw_cards(sw, &[Some(k)]);
     if now_ms().saturating_sub(SW_ERA.get().1) > 50 { UpdateWindow(sw); } // slow: show what there is, a paint would wait for the last card
     PostMessageW(sw, SW_LOAD, k + 1, era);
 }

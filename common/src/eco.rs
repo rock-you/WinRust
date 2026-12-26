@@ -11,10 +11,10 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
 };
 
-const TICK: Duration = Duration::from_secs(5);
+pub(crate) const TICK: Duration = Duration::from_secs(5);
 
 /// Never touched: what keeps sound, the screen, voice chat and streaming smooth, and the shell itself.
-const KEEP: &[&str] = &[
+pub(crate) const KEEP: &[&str] = &[
     "system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe", "dwm.exe",
     "audiodg.exe", "fontdrvhost.exe", "svchost.exe", "msmpeng.exe", "topbar.exe", "reshell.exe", "rs-shell.exe", "task manager.exe", "rtaskmgr-win32.exe",
     "discord.exe", "obs64.exe", "obs32.exe", "streamlabs obs.exe", "teamspeak.exe", "ts3client_win64.exe", "mumble.exe",
@@ -30,7 +30,7 @@ pub fn game_on() -> bool {
 }
 
 /// Used over half a core on average during the last tick (CPU time in 100 ns units).
-fn hog(cpu_delta: u64) -> bool {
+pub(crate) fn hog(cpu_delta: u64) -> bool {
     cpu_delta > TICK.as_nanos() as u64 / 100 / 2
 }
 
@@ -43,18 +43,18 @@ fn ft(t: FILETIME) -> u64 {
 }
 
 /// (creation time, user + kernel time) of an open process.
-unsafe fn times(h: HANDLE) -> Option<(u64, u64)> {
+pub(crate) unsafe fn times(h: HANDLE) -> Option<(u64, u64)> {
     let z = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
     let (mut c, mut e, mut k, mut u) = (z, z, z, z);
     (unsafe { GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u) } != 0).then(|| (ft(c), ft(k) + ft(u)))
 }
 
-fn throttle(h: HANDLE, on: bool) {
+pub(crate) fn throttle(h: HANDLE, on: bool) {
     let s = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 }, StateMask: if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 } };
     unsafe { SetProcessInformation(h, ProcessPowerThrottling, (&s as *const PROCESS_POWER_THROTTLING_STATE).cast(), size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32) };
 }
 
-fn processes() -> Vec<(u32, String)> {
+pub(crate) fn processes() -> Vec<(u32, String)> {
     let mut v = vec![];
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -74,7 +74,7 @@ fn processes() -> Vec<(u32, String)> {
     v
 }
 
-fn open(pid: u32) -> Option<HANDLE> {
+pub(crate) fn open(pid: u32) -> Option<HANDLE> {
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION, 0, pid) };
     (!h.is_null()).then_some(h)
 }

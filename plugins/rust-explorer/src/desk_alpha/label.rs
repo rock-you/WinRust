@@ -171,6 +171,7 @@ pub(super) fn drag_ghost_bounds(g: &DragGhost, px: i32) -> Option<RECT> {
         let r = RECT { left: icon.x - 2, top: icon.y - 2, right: icon.x + px + 2, bottom: icon.y + px + 2 };
         bounds = rect_union(bounds, r);
     }
+    if let Some([left, top, right, bottom]) = g.insert { bounds = rect_union(bounds, RECT { left, top, right, bottom }); }
     (!rect_empty(bounds)).then_some(bounds)
 }
 

@@ -54,7 +54,8 @@ pub fn gather(src: &Mutex<Sources>) -> Gathered {
     s.read_processes(usage);
     let sample = s.perf.as_mut().map(|p| p.sample()).unwrap_or_default();
     s.read_nets(sample.net.is_none());
-    Gathered { dt, real, cpu, sample, slow: s.slow.read(dt, &s.sys) }
+    let slow = s.slow.read(dt, &s.sys, &sample.disks);
+    Gathered { dt, real, cpu, sample, slow }
 }
 
 impl Sources {

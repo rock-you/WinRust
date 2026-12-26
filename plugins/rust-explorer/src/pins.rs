@@ -22,6 +22,8 @@ pub fn known_folders() -> Vec<KnownFolder> {
     }).collect()
 }
 
+
+
 fn file() -> io::Result<PathBuf> {
     env::var_os("APPDATA").map(|a| PathBuf::from(a).join(r"WinRust\rust-explorer-pins.txt"))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "APPDATA is not available"))
@@ -139,8 +141,10 @@ impl Action {
 pub(crate) struct EditLock(HANDLE);
 
 impl EditLock {
-    pub(crate) fn acquire() -> io::Result<Self> {
-        let name = crate::w(r"Local\WinRust.RustExplorer.QuickAccessEdit");
+    pub(crate) fn acquire() -> io::Result<Self> { Self::named(r"Local\WinRust.RustExplorer.QuickAccessEdit") }
+
+    pub(crate) fn named(name: &str) -> io::Result<Self> {
+        let name = crate::w(name);
         let handle = unsafe { CreateMutexW(ptr::null(), 0, name.as_ptr()) };
         if handle.is_null() { return Err(io::Error::last_os_error()); }
         match unsafe { WaitForSingleObject(handle, 2_000) } {

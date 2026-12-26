@@ -1,5 +1,5 @@
 use super::*;
-use super::winfilter::{hidden_app_score, is_tray_main_window, too_small, visible_listable, WinFacts};
+use super::winfilter::{hidden_app_score, is_tray_main_window, is_vcl_proxy_window, too_small, visible_listable, WinFacts};
 
 pub(crate) unsafe fn exe_of(h: HWND) -> String {
     let mut pid = 0u32;
@@ -52,6 +52,13 @@ unsafe fn window_title(h: HWND) -> String {
     String::from_utf16_lossy(&buf[..n.min(buf.len())])
 }
 
+/// Whether `owner` is VCL's hidden `TApplication` window: Delphi/C++Builder forms are owned by that visible,
+/// zero-height `WS_EX_APPWINDOW` proxy, so the forms themselves must stand for the app on the bar (`TFormMain`
+/// has a real frame and rect). The proxy class is rejected as a helper in `winfilter::is_helper_window`.
+unsafe fn owner_is_vcl_proxy(owner: HWND) -> bool {
+    !owner.is_null() && is_vcl_proxy_window(&window_class(owner), GetWindowLongW(owner, GWL_EXSTYLE) as u32)
+}
+
 pub(crate) unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
     if IsWindowVisible(h) == 0 {
         return 1;
@@ -62,13 +69,15 @@ pub(crate) unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
     let class = window_class(h);
     let title_len = GetWindowTextLengthW(h);
     let title = if title_len > 0 { window_title(h) } else { String::new() };
+    let owner = GetWindow(h, GW_OWNER);
     let facts = WinFacts {
         class: &class,
         title: &title,
         has_title: title_len > 0,
         ex,
         style: GetWindowLongW(h, GWL_STYLE) as u32,
-        owned: !GetWindow(h, GW_OWNER).is_null(),
+        owned: !owner.is_null(),
+        owner_vcl_proxy: owner_is_vcl_proxy(owner),
         cloaked: cloaked != 0,
         skipped: SKIP.with_borrow(|s| s.contains(&h)),
         iconic: IsIconic(h) != 0,
@@ -124,13 +133,15 @@ pub(crate) unsafe fn hidden_window_of(exe: &str) -> Option<(HWND, bool)> {
         } else {
             (0, 0)
         };
+        let owner = GetWindow(h, GW_OWNER);
         let facts = WinFacts {
             class: &class,
             title: &title,
             has_title: title_len > 0,
             ex,
             style: GetWindowLongW(h, GWL_STYLE) as u32,
-            owned: !GetWindow(h, GW_OWNER).is_null(),
+            owned: !owner.is_null(),
+            owner_vcl_proxy: owner_is_vcl_proxy(owner),
             cloaked: cloaked != 0,
             skipped: SKIP.with_borrow(|s| s.contains(&h)),
             iconic: IsIconic(h) != 0,

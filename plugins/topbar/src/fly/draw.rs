@@ -1,8 +1,8 @@
 //! topbar flyouts: drawing the flyouts.
 //! (split out of fly.rs; shares its items through `super::*`).
-
 mod pages;
 use pages::*;
+pub(in crate::fly) use pages::{volume_key_delta, volume_rects, volume_size};
 mod mac;
 use mac::*;
 pub(crate) mod win7;
@@ -113,7 +113,7 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     BUSY.set(false);
     // Keep the many antialiased GDI+ writes in a CPU-accessible DIB.
     let glass = fly_glass(k);
-    let needs_dib = matches!(k, Kind::Start | Kind::Menu | Kind::Quick) || glass;
+    let needs_dib = matches!(k, Kind::Start | Kind::Menu | Kind::Quick | Kind::Volume) || glass;
     let mut canvas = CANVAS.take();
     if !canvas.resize(wdc, cr.right, cr.bottom, needs_dib) {
         EndPaint(hw, &ps);
@@ -128,7 +128,7 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     PatBlt(dc, 0, 0, cr.right, cr.bottom, BLACKNESS); // the smooth corners blend with what is under them
     // rounded shapes go straight into the pixels: GDI+ took most of a frame for the tiles of the quick panel, which
     // clips nothing (the direct fill knows no clip region)
-    let _frame = (glass || k == Kind::Quick).then(|| crate::liquid::frame(dc, bits, cr.right, cr.bottom));
+    let _frame = (glass || matches!(k, Kind::Quick | Kind::Volume)).then(|| crate::liquid::frame(dc, bits, cr.right, cr.bottom));
     let _pb = crate::liquid::Span::new("  p-base");
     if glass {
         crate::liquid::base(hw, bits, cr.right, cr.bottom, glass_radius(k), crate::liquid::Mat::Panel, false);
@@ -144,7 +144,7 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     SetBkMode(dc, TRANSPARENT as i32);
     let (face, gface) = (ui_face(), winrust_common::style::icon_face());
     let mut font = |f, px, wt| canvas.font(f, sc(if k == Kind::Cal { mz(px) } else { px }), wt);
-    let (f_txt, f_small, f_glyph, f_title, _f_big) = (font(face, 13, 400), font(face, 12, 400), font(gface, 16, 400), font(face, 15, 600), font(face, 34, 600));
+    let (f_txt, f_small, f_glyph, f_title, f_big) = (font(face, 13, 400), font(face, 12, 400), font(gface, 16, 400), font(face, 15, 600), font(face, 30, 600));
     let (f_semi, _f_head, f_gs, f_label, f_tiny) = (font(face, 13, 600), font(face, 18, 700), font(gface, 11, 400), font(face, 12, 600), font(face, 11, 400));
     let of = SelectObject(dc, f_txt);
     let (w, h) = size(k);
@@ -157,9 +157,10 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     match k {
         Kind::Quick if crate::mac() => mac_quick(dc, w, h, &hot, [f_txt, f_small, f_glyph, f_gs, f_semi]),
         Kind::Quick => paint_quick(dc, k, w, h, f_txt, f_small, f_glyph, f_semi, f_gs, f_tiny),
+        Kind::Volume => paint_volume(dc, w, h, f_txt, f_small, f_glyph, f_semi, f_gs),
         Kind::Cal => {
             winrust_common::dwrite::begin_text_frame(dc, cr.right, cr.bottom);
-            paint_cal(dc, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs, f_label, f_tiny);
+            paint_cal(dc, w, f_txt, f_small, f_glyph, f_title, f_big, f_semi, f_gs, f_label, f_tiny);
             winrust_common::dwrite::finish_text_frame();
             quick_time::paint(dc, f_glyph, f_txt);
         }

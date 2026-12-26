@@ -17,7 +17,6 @@ pub(super) fn rm(l: i32, t: i32, rr: i32, b: i32) -> RECT {
 }
 pub(super) const REM_ROWS: usize = 3; // the reminders of the picked day that fit under the month
 pub(super) const REM_H: i32 = 76 + 30 * REM_ROWS as i32 + 8; // the reminders: title, input, rows
-pub(super) const NOTE_Y: i32 = CAL_H + REM_H; // the notifications start below the reminders
 pub(super) const NOTES_H: i32 = 40 + 56 * crate::notif::ROWS as i32 + 8; // the notifications below it (#126)
 
 /// Wi-Fi panel rows in logical px: (top, bottom) per network (the connected one is a taller card),
@@ -285,7 +284,7 @@ pub(super) fn flyout_x(k: Kind, w: i32, sw: i32, bar_x: i32, bar_w: i32, start_l
         Kind::Start | Kind::Tools if start_left => bar_x,
         Kind::Start | Kind::Tools => bar_x + (bar_w - w) / 2,
         Kind::Menu => menu_x,
-        Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Cal => bar_x + bar_w - w,
+        Kind::Quick | Kind::Volume | Kind::Wifi | Kind::Bt | Kind::Cal => bar_x + bar_w - w,
     };
     raw.min(hi).max(margin)
 }

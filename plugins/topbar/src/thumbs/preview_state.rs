@@ -40,7 +40,7 @@ pub(super) struct PvState {
     pub(super) media: Vec<bool>,
     pub(super) media_hot: Option<(usize, u8)>,
     pub(super) tb: Vec<Vec<TbButton>>,
-    pub(super) cx: i32,
+    pub(super) cx: i32, // the button's screen x or y, before the popup is clamped to its monitor
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

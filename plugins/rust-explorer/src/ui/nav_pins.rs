@@ -18,7 +18,7 @@ pub(crate) fn clamp_nav_w(dip: i32, cw: i32, scale: f32) -> i32 {
 }
 
 #[derive(PartialEq)]
-pub(crate) struct NavItem { pub(crate) title: String, pub(crate) path: PathBuf, pub(crate) glyph: &'static str, pub(crate) cap: Option<(u64, u64)> } // empty path = section heading; cap = (free, total) bytes of a drive
+pub(crate) struct NavItem { pub(crate) title: String, pub(crate) path: PathBuf, pub(crate) glyph: &'static str, pub(crate) cap: Option<(u64, u64)>, pub(crate) sec: Option<Section> } // empty path = section heading (`sec` says which); cap = (free, total) bytes of a drive
 
 pub(crate) const NAV_DRIVE: i32 = 52; // a drive row also shows how full it is
 
@@ -123,13 +123,11 @@ pub(crate) fn pin_rows() -> Vec<NavItem> {
     KNOWN_FOLDERS.with(|cell| {
         let folders = cell.get_or_init(pins::known_folders);
         pins::load(folders).into_iter().map(|path| {
-            let known = folders.iter().find(|f| pins::same_path(&f.path, &path));
-            let (title, glyph) = match known {
-                Some(f) => (f.label.into(), f.glyph),
-                None => (path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(),
-                    if path.to_string_lossy().starts_with(r"\\") { "\u{E8CE}" } else { "\u{E718}" }),
+            let glyph = match folders.iter().find(|f| pins::same_path(&f.path, &path)) {
+                Some(f) => f.glyph,
+                None => if path.to_string_lossy().starts_with(r"\\") { "\u{E8CE}" } else { "\u{E718}" },
             };
-            NavItem { title, path, glyph, cap: None }
+            NavItem { title: pins::title(&path, folders), path, glyph, cap: None, sec: None }
         }).collect()
     })
 }
@@ -181,6 +179,7 @@ pub fn nav_refresh_pins() {
         if !tabs.is_null() { unsafe { InvalidateRect(tabs, ptr::null(), 0); } }
         return;
     }
+    if section_folded(Section::Quick) { return; } // the Quick access rows are hidden: nothing in them shows, hides or moves
     // another window hid or showed the OneDrive row: rebuild the pane (only the fixed row counts, not a pin of that folder);
     // so does Windows' switch for recent items
     let (shown, files) = NAV.with_borrow(|nav| (nav.iter().any(|x| x.glyph == ONEDRIVE_GLYPH), nav.iter().any(|x| x.path.as_os_str() == RECENT)));
@@ -214,7 +213,12 @@ pub fn nav_window() -> isize { NAVWND.get() }
 pub fn nav_at(y: i32) -> Option<(usize, PathBuf)> { nav_hit(y).and_then(|i| nav_path(i).map(|p| (i, p))) }
 
 /// A folder dropped on an empty part of the pane (the Quick access heading, the space around the items) is pinned there.
-pub fn nav_pin_zone(y: i32) -> bool { y >= 0 && nav_hit(y).is_none() }
+pub fn nav_pin_zone(y: i32) -> bool {
+    y >= 0 && match nav_row_at(y) {
+        None => true,
+        Some(i) => NAV.with_borrow(|n| n.get(i).is_some_and(|it| it.sec == Some(Section::Quick))),
+    }
+}
 
 /// Lights the Quick access heading while a folder is dragged over the pane.
 pub fn nav_pin_hot(on: bool) {

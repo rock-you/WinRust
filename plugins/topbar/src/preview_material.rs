@@ -48,22 +48,52 @@ impl Drop for Buffer {
     }
 }
 
-pub(super) struct Frame {
+struct CachedBuffers {
     color: Buffer,
     coverage: Option<Buffer>,
+    w: i32,
+    h: i32,
+    color_dib: bool,
+}
+
+thread_local! {
+    static FRAME_CACHE: RefCell<HashMap<usize, CachedBuffers>> = RefCell::new(HashMap::new());
+}
+
+
+pub(super) struct Frame {
+    host: usize,
+    buffers: Option<CachedBuffers>,
     bounds: RECT,
+    paint: RECT,
     alpha: bool,
 }
 
 impl Frame {
-    pub(super) unsafe fn new(host: HWND, dc: HDC, bounds: RECT, glass: bool) -> Option<Self> {
-        let old = GetWindowLongPtrW(host, GWLP_USERDATA) != 0;
-        let (w, h) = (bounds.right, bounds.bottom);
-        let color = Buffer::new(dc, w, h, glass || old)?;
-        let coverage = if glass { Buffer::new(dc, w, h, true) } else { None };
+    pub(super) unsafe fn new(host: HWND, dc: HDC, bounds: RECT, rc_paint: RECT, glass: bool) -> Option<Self> {
+        let (w, h) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+        if w <= 0 || h <= 0 { return None; }
+        let old = !host.is_null() && GetWindowLongPtrW(host, GWLP_USERDATA) != 0;
+        let full = RECT { left: 0, top: 0, right: w, bottom: h };
+        if glass == old && thumbs::clamp_paint_rect(rc_paint, full).is_none() {
+            return None;
+        }
+        let need_dib = glass || old;
+        let cached = if host.is_null() { None } else { FRAME_CACHE.with_borrow_mut(|c| c.remove(&(host as usize))) };
+        let (color, mut coverage) = match cached {
+            Some(c) if c.w == w && c.h == h && c.color_dib == need_dib => {
+                let cov = if glass { c.coverage.or_else(|| Buffer::new(dc, w, h, true)) } else { None };
+                (c.color, cov)
+            }
+            _ => {
+                let color = Buffer::new(dc, w, h, need_dib)?;
+                let cov = if glass { Buffer::new(dc, w, h, true) } else { None };
+                (color, cov)
+            }
+        };
         let want = coverage.is_some();
-        let mut alpha = old;
-        if want != old {
+        let mut alpha = if host.is_null() { want } else { old };
+        if !host.is_null() && want != old {
             // The DWM API retains its original name, but on modern Windows it honours alpha without blur.
             let effect = DWM_BLURBEHIND { dwFlags: DWM_BB_ENABLE, fEnable: want as i32, hRgnBlur: null_mut(), fTransitionOnMaximized: 0 };
             if DwmEnableBlurBehindWindow(host, &effect) >= 0 {
@@ -71,37 +101,70 @@ impl Frame {
                 alpha = want;
             }
         }
-        let coverage = coverage.filter(|_| alpha);
+        if !alpha { coverage = None; }
+        let paint = if !host.is_null() && alpha != old { full } else { thumbs::clamp_paint_rect(rc_paint, full)? };
+        SelectClipRgn(color.dc, null_mut());
+        IntersectClipRect(color.dc, paint.left, paint.top, paint.right, paint.bottom);
+        PatBlt(color.dc, paint.left, paint.top, paint.right - paint.left, paint.bottom - paint.top, BLACKNESS);
         if let Some(mask) = &coverage {
-            fill(mask.dc, bounds, rgb(224, 224, 224), 0);
+            SelectClipRgn(mask.dc, null_mut());
+            IntersectClipRect(mask.dc, paint.left, paint.top, paint.right, paint.bottom);
+            fill(mask.dc, full, rgb(224, 224, 224), 0);
             let rim = sc(7);
             let interior = RECT { left: rim, top: rim, right: w - rim, bottom: h - rim };
             // Keep the interior quiet, even when the window behind the preview is full of text.
             fill(mask.dc, interior, rgb(251, 251, 251), sc(6));
         }
-        Some(Self { color, coverage, bounds, alpha })
+        Some(Self {
+            host: host as usize,
+            buffers: Some(CachedBuffers { color, coverage, w, h, color_dib: need_dib }),
+            bounds: full,
+            paint,
+            alpha,
+        })
     }
 
-    pub(super) fn dc(&self) -> HDC { self.color.dc }
+    pub(super) fn dc(&self) -> HDC { self.buffers.as_ref().unwrap().color.dc }
+
 
     pub(super) unsafe fn opaque(&self, r: RECT, radius: i32) {
-        if let Some(mask) = &self.coverage { fill(mask.dc, r, rgb(255, 255, 255), radius); }
+        if let Some(mask) = &self.buffers.as_ref().unwrap().coverage {
+            fill(mask.dc, r, rgb(255, 255, 255), radius);
+        }
     }
 
     pub(super) unsafe fn present(&self, dc: HDC) {
+        let buf = self.buffers.as_ref().unwrap();
         let (w, h) = (self.bounds.right, self.bounds.bottom);
+        let p = self.paint;
         if self.alpha {
             GdiFlush();
             let len = w as usize * h as usize * 4;
-            let pixels = std::slice::from_raw_parts_mut(self.color.bits, len);
-            if let Some(mask) = &self.coverage {
-                premultiply(pixels, std::slice::from_raw_parts(mask.bits, len));
+            let pixels = std::slice::from_raw_parts_mut(buf.color.bits, len);
+            if let Some(mask) = &buf.coverage {
+                premultiply_rect(pixels, std::slice::from_raw_parts(mask.bits, len), w as usize, h as usize, p);
             } else {
                 // If DWM refused to disable alpha, a fully opaque alpha channel still draws solid.
-                for a in pixels.iter_mut().skip(3).step_by(4) { *a = 255; }
+                opaque_alpha_rect(pixels, w as usize, h as usize, p);
             }
         }
-        BitBlt(dc, 0, 0, w, h, self.color.dc, 0, 0, SRCCOPY);
+        BitBlt(dc, p.left, p.top, p.right - p.left, p.bottom - p.top, buf.color.dc, p.left, p.top, SRCCOPY);
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        if let Some(buf) = self.buffers.take() {
+            unsafe {
+                SelectClipRgn(buf.color.dc, null_mut());
+                if let Some(mask) = &buf.coverage {
+                    SelectClipRgn(mask.dc, null_mut());
+                }
+            }
+            if self.host != 0 {
+                FRAME_CACHE.with_borrow_mut(|cache| { cache.insert(self.host, buf); });
+            }
+        }
     }
 }
 
@@ -114,14 +177,62 @@ fn premultiply(pixels: &mut [u8], mask: &[u8]) {
     }
 }
 
+/// Premultiplies only the rows and columns inside `rect` of a top-down 32-bit DIB (`biHeight: -h`).
+fn premultiply_rect(pixels: &mut [u8], mask: &[u8], w: usize, h: usize, rect: RECT) {
+    let Some(r) = thumbs::clamp_paint_rect(rect, RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 }) else { return; };
+    let row_bytes = w * 4;
+    let (x0, x1) = (r.left as usize * 4, r.right as usize * 4);
+    for y in r.top as usize..r.bottom as usize {
+        let base = y * row_bytes;
+        premultiply(&mut pixels[base + x0..base + x1], &mask[base + x0..base + x1]);
+    }
+}
+
+fn opaque_alpha_rect(pixels: &mut [u8], w: usize, h: usize, rect: RECT) {
+    let Some(r) = thumbs::clamp_paint_rect(rect, RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 }) else { return; };
+    let row_bytes = w * 4;
+    let (x0, x1) = (r.left as usize * 4, r.right as usize * 4);
+    for y in r.top as usize..r.bottom as usize {
+        let base = y * row_bytes;
+        for a in pixels[base + x0..base + x1].iter_mut().skip(3).step_by(4) { *a = 255; }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::premultiply;
+    use super::{opaque_alpha_rect, premultiply, premultiply_rect};
+    use windows_sys::Win32::Foundation::RECT;
 
     #[test]
     fn popup_alpha_only_blends_the_background() {
         let mut pixels = [200, 100, 0, 0, 0, 90, 215, 7];
         premultiply(&mut pixels, &[128, 128, 128, 0, 255, 255, 255, 0]);
         assert_eq!(pixels, [100, 50, 0, 128, 0, 90, 215, 255]);
+    }
+
+    #[test]
+    fn premultiply_rect_touches_only_top_down_subrect() {
+        // 4x3 top-down DIB: row 0 is y=0, row 2 is y=2.
+        let (w, h) = (4usize, 3usize);
+        let mut pixels = vec![200u8; w * h * 4];
+        let mask = vec![128u8; w * h * 4];
+        let sub = RECT { left: 1, top: 1, right: 3, bottom: 3 };
+        premultiply_rect(&mut pixels, &mask, w, h, sub);
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                let inside = (1..3).contains(&x) && (1..3).contains(&y);
+                let expected = if inside { [100, 100, 100, 128] } else { [200, 200, 200, 200] };
+                assert_eq!(&pixels[i..i + 4], &expected, "pixel ({x}, {y})");
+            }
+        }
+        let mut opaque = vec![10u8; w * h * 4];
+        opaque_alpha_rect(&mut opaque, w, h, RECT { left: 2, top: 0, right: 4, bottom: 2 });
+        for y in 0..h {
+            for x in 0..w {
+                let a = opaque[(y * w + x) * 4 + 3];
+                assert_eq!(a, if (2..4).contains(&x) && (0..2).contains(&y) { 255 } else { 10 });
+            }
+        }
     }
 }

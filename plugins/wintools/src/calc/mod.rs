@@ -8,10 +8,19 @@ mod num;
 mod ui;
 
 use ui::{proc, set_mode};
-use winrust_common::t;
+use winrust_common::{Lang, lang};
+
+pub(super) fn title_for(l: Lang) -> &'static str {
+    match l {
+        Lang::Ru => "Калькулятор", Lang::En => "Calculator", Lang::Ja => "電卓", Lang::Pt => "Calculadora",
+        Lang::Zh => "计算器", Lang::Cs => "Kalkulačka", Lang::Es => "Calculadora", Lang::De => "Rechner",
+        Lang::Fr => "Calculatrice", Lang::Tr => "Hesap Makinesi", Lang::ZhTw => "小算盤", Lang::Ko => "계산기", Lang::Uk => "Калькулятор", Lang::Ar => "الحاسبة",
+    }
+}
 
 pub fn run() {
-    let h = window("wintools-calc", t!("Калькулятор", "Calculator", ar: "الحاسبة", tw: "小算盤", uk: "Калькулятор", es: "Calculadora", fr: "Calculatrice", de: "Rechner", tr: "Hesap Makinesi"), 560, 500, proc, MAIN, 0);
+    let h = window("wintools-calc", title_for(lang!()), 560, 500, proc, MAIN, 0);
+    keep_focus(h);
     set_mode(h, last::mode());
     let ctrl = |k: u8, id| (true, k as u16, id);
     crate::gui::run(h, &[(false, VK_RETURN, 8), (false, VK_ESCAPE, 9), ctrl(b'1', 10), ctrl(b'2', 11), ctrl(b'3', 12), ctrl(b'4', 13)]);
@@ -199,5 +208,21 @@ mod tests {
         let sum = memory_step(Num::from(10), Num::from(3), true);
         assert_eq!(sum.show(), "13");
         assert_eq!(memory_step(sum, Num::from(5), false).show(), "8");
+    }
+
+    #[test]
+    fn calculator_title_is_localized_across_all_ui_languages() {
+        use winrust_common::{Lang::*, lang};
+        assert_eq!(super::title_for(lang!()), "Калькулятор");
+        assert_eq!(super::title_for(En), "Calculator");
+        assert_eq!(super::title_for(Pt), "Calculadora");
+        assert_eq!(super::title_for(Ja), "電卓");
+        assert_eq!(super::title_for(Zh), "计算器");
+        assert_eq!(super::title_for(ZhTw), "小算盤");
+        assert_eq!(super::title_for(Ko), "계산기");
+        assert_eq!(super::title_for(Cs), "Kalkulačka");
+        for l in [Ru, Ja, Pt, Zh, Cs, Es, De, Fr, Tr, ZhTw, Ko, Uk] {
+            assert_ne!(super::title_for(l), "Calculator", "missing calculator title for {l:?}");
+        }
     }
 }

@@ -15,7 +15,7 @@ use windows::*;
 use windows::give_back; // the taskbar has one of the same name
 use places::*;
 use actions::*;
-pub(crate) use actions::{adopt, dropped, follow, settle, under_pointer};
+pub(crate) use actions::{adopt, dropped, follow, released, settle, under_pointer};
 pub(crate) use anim::{cancel, glide};
 pub(crate) use windows::{Aware, put};
 
@@ -173,7 +173,8 @@ pub(crate) unsafe fn sync(open: &[HWND]) {
         let places = targets(s, open);
         let moves: Vec<(HWND, Rect)> = places.into_iter().filter(|&(w, to)| {
             let Some(win) = s.order.iter_mut().find(|o| o.w == w) else { return false };
-            if win.sent == Some(to) {
+            // the one in the user's hand (a maximized window pulled off the top is restored mid-drag) waits for `dropped`
+            if w == held() || win.sent == Some(to) {
                 return false;
             }
             win.sent = Some(to);
@@ -188,7 +189,7 @@ pub(crate) unsafe fn sync(open: &[HWND]) {
     for (w, to) in moves {
         if Some(w) == opened { put_now(w, to) } else { put(w, to) }
     }
-    anim::ring(framed.filter(|_| ringed()).map(|w| (w, pal().accent)));
+    anim::ring(framed.filter(|&w| ringed() && w != held()).map(|w| (w, pal().accent)));
     if added {
         save();
     }
@@ -245,11 +246,13 @@ pub(crate) fn owns(w: HWND) -> bool {
     on() && STATE.with_borrow(|s| s.order.iter().any(|o| o.w == w))
 }
 
-/// The user took hold of a tile: it stops gliding and loses the ring until it is dropped.
+/// The user took hold of a window: it stops gliding, and a tile loses the ring, until `released`.
 pub(crate) fn grabbed(w: HWND) {
     anim::cancel(w);
     unsafe { actions::taken(w) };
-    anim::ring(None);
+    if owns(w) {
+        anim::ring(None);
+    }
 }
 
 /// Changes a setting, keeps it and lays everything out again.

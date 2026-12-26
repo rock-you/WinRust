@@ -3,6 +3,12 @@ fn power_off_marker() -> PathBuf {
     appdata_file("topbar-no-power.txt")
 }
 
+/// Whether the taskbar power pill includes Hibernate: Windows must support hibernation
+/// and `Opt::NoBarHibernate` must be 0 (default = shown).
+pub(crate) fn show_pill_hibernate(can_hibernate: bool, hide_opt: u32) -> bool {
+    can_hibernate && hide_opt == 0
+}
+
 /// The buttons of the pill; none when switched off in the bar's settings (#208), and the pill takes no room then.
 /// The Windows 7 style shows only the touch keyboard here: Restart and Shut down live in Start's shut-down button.
 pub(crate) fn power_keys() -> Vec<i32> {
@@ -10,7 +16,8 @@ pub(crate) fn power_keys() -> Vec<i32> {
         return if opt(Opt::Keyboard) != 0 { vec![KEYB] } else { Vec::new() };
     }
     static HIB: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    pill_keys(opt(Opt::Keyboard) != 0, power_shown(), *HIB.get_or_init(winrust_common::power::can_hibernate), opt(Opt::PowerOrder))
+    let show_hib = show_pill_hibernate(*HIB.get_or_init(winrust_common::power::can_hibernate), opt(Opt::NoBarHibernate));
+    pill_keys(opt(Opt::Keyboard) != 0, power_shown(), show_hib, opt(Opt::PowerOrder))
 }
 
 /// The pill's keys: `keyboard` adds the touch keyboard, `shown` the power buttons, `hibernate` the Hibernate button,
@@ -134,8 +141,19 @@ pub(crate) fn power_cancel() -> &'static str {
 }
 
 
+pub(crate) fn should_ask_power(confirm_on: bool) -> bool {
+    confirm_on
+}
+
+pub(crate) fn power_confirm() -> bool {
+    opt(Opt::NoPowerConfirm) == 0
+}
+
 /// Topbar, Win+X and the secondary power menus share the same modal prompt.
 pub(crate) unsafe fn ask_power(p: u8) -> bool {
+    if !should_ask_power(power_confirm()) {
+        return true;
+    }
     dialog::confirm(fly::power_face(p).0, power_question(p).to_string(), power_verb(p), matches!(p, 2 | 3))
 }
 
@@ -250,5 +268,46 @@ mod tests {
         // Out-of-range id is a safe no-op.
         assert_eq!(toggle_power_bit(0b101, 32), 0b101);
         assert!(start_power_shown(u32::MAX, 32));
+    }
+
+    #[test]
+    fn should_ask_power_follows_confirmation_setting() {
+        assert!(super::should_ask_power(true));
+        assert!(!super::should_ask_power(false));
+    }
+
+    #[test]
+    fn hide_bar_hibernate_omits_only_hibernate_across_all_power_orders() {
+        assert!(show_pill_hibernate(true, 0));
+        assert!(!show_pill_hibernate(true, 1));
+        assert!(!show_pill_hibernate(true, 42));
+        assert!(!show_pill_hibernate(false, 0));
+        assert!(!show_pill_hibernate(false, 1));
+
+        let with_hib = [
+            [POW_R, POW_H, POW_S],
+            [POW_R, POW_S, POW_H],
+            [POW_H, POW_R, POW_S],
+            [POW_H, POW_S, POW_R],
+            [POW_S, POW_H, POW_R],
+            [POW_S, POW_R, POW_H],
+        ];
+        for (i, want) in with_hib.iter().enumerate() {
+            let order = i as u32;
+            assert_eq!(pill_keys(false, true, show_pill_hibernate(true, 0), order), *want);
+            let expected_no_hib = if i < 3 { [POW_R, POW_S] } else { [POW_S, POW_R] };
+            assert_eq!(pill_keys(false, true, show_pill_hibernate(true, 1), order), expected_no_hib);
+            assert_eq!(pill_keys(true, true, show_pill_hibernate(true, 1), order), [KEYB, expected_no_hib[0], expected_no_hib[1]]);
+            assert_eq!(pill_keys(false, true, show_pill_hibernate(false, 0), order), expected_no_hib);
+            assert_eq!(pill_keys(false, true, show_pill_hibernate(false, 1), order), expected_no_hib);
+            // Independent of hiding the entire power pill.
+            assert!(pill_keys(false, false, show_pill_hibernate(true, 1), order).is_empty());
+            assert_eq!(pill_keys(true, false, show_pill_hibernate(true, 1), order), [KEYB]);
+        }
+        // Completely independent of Start menu's HideStartPower bitmask (bit 4 = Hibernate).
+        let start_full = start_power(true, true);
+        assert!(visible_start_power(&start_full, 0).contains(&4));
+        assert!(!visible_start_power(&start_full, 1u32 << 4).contains(&4));
+        assert!(pill_keys(false, true, show_pill_hibernate(true, 0), 0).contains(&POW_H));
     }
 }

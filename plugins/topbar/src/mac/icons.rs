@@ -89,6 +89,7 @@ unsafe fn forget_icons_in(m: &mut HashMap<isize, (usize, Vec<u8>)>) {
         GdipDisposeImage(*b as *mut GpImage);
     }
     m.clear();
+    m.shrink_to_fit();
 }
 
 /// Drops the cached bitmaps (the icons were loaded again: their handles may be reused).

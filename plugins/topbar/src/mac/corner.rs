@@ -29,6 +29,14 @@ pub(crate) unsafe fn corner_hide() {
     }
 }
 
+/// Destroys the hidden desktop hot-corner window when leaving Oxid so its USER handle is not retained.
+pub(crate) unsafe fn corner_destroy() {
+    let c = CORNER.swap(0, Relaxed) as HWND;
+    if !c.is_null() && IsWindow(c) != 0 {
+        DestroyWindow(c);
+    }
+}
+
 /// Puts the corner where it belongs (made on first use): right of the bar, in the strip the bar keeps free. Hidden
 /// while something fills the whole screen (a film, a game): its corner is its own.
 pub(crate) unsafe fn corner_place(bar: HWND) {

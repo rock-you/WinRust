@@ -78,9 +78,7 @@ pub(crate) fn power_face(p: u8) -> (&'static str, &'static str) {
 /// A right click while a menu is open replaces it.
 pub fn menu(cx: i32, head: Option<(HICON, &'static str, String, String)>, items: Vec<MItem>, pick: impl FnOnce(usize) + 'static) {
     MENU_ADD.set((0, MENU_ADD.get().0));
-    if is_open(Kind::Menu) {
-        close_now();
-    }
+    let old = detach_for_replace();
     MITEMS.set(items);
     MHEAD.set(head);
     MHEAD_ACT.set(None);
@@ -88,7 +86,7 @@ pub fn menu(cx: i32, head: Option<(HICON, &'static str, String, String)>, items:
     MCLOSE.set(None);
     MKEYS.set((String::new(), Vec::new()));
     MENU_X.set(cx); // center x along a horizontal bar, center y along a side bar
-    toggle(Kind::Menu);
+    open_panel_replacing(Kind::Menu, old);
 }
 
 /// Moves the mark of the current choice in the open menu to row `on`.
@@ -242,7 +240,10 @@ pub fn context_menu(x: i32) {
         ids.push(Some(i));
     }
     menu(x, None, items, move |i| unsafe {
-        match ids.get(i).copied().flatten() {
+        let choice = ids.get(i).copied().flatten();
+        // The isolated preview can show the confirmation, but never perform a command.
+        if PREVIEW.load(Relaxed) && choice != Some(B::CloseBar) { return; }
+        match choice {
             None => crate::arrange::undo(), // the undo row at the top
             Some(B::Cascade) => crate::arrange::arrange(B::Cascade),
             Some(B::Stacked) => crate::arrange::arrange(B::Stacked),

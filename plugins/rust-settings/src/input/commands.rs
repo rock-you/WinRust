@@ -213,6 +213,11 @@ pub(crate) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         wu::install(matches!(c, Cmd::InstallPicked), ping);
                         ping();
                     }
+                    Cmd::Reveal(path) => {
+                        if !winrust_common::launch::explorer_select(&path) {
+                            say(t!("Не удалось открыть проводник", "Could not open File Explorer", ar: "تعذر فتح مستكشف الملفات", ja: "エクスプローラーを開けませんでした", pt: "Não foi possível abrir o Explorador de Arquivos", zh: "无法打开文件资源管理器", es: "No se pudo abrir el Explorador de archivos", de: "Datei-Explorer konnte nicht geöffnet werden", fr: "Impossible d’ouvrir l’Explorateur de fichiers", tr: "Dosya Gezgini açılamadı", tw: "無法開啟檔案總管", ko: "파일 탐색기를 열 수 없습니다", uk: "Не вдалося відкрити Провідник").into());
+                        }
+                    }
                     Cmd::PickUpdate(id) => wu::pick(&id),
                     Cmd::Uninstall(..) | Cmd::BtDevice(_) | Cmd::Restore(_) | Cmd::RemoveExclusion(_) | Cmd::RemoveVideo(_) => {}
                 }

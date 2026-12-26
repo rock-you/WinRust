@@ -80,7 +80,7 @@ fn resolve_program(prog: &str) -> String {
 }
 
 fn run(prog: &str, args: &[&str]) -> (bool, String) {
-    match Command::new(resolve_program(prog)).args(args).output() {
+    match Command::new(resolve_program(prog)).args(args).env("PSModulePath", winrust_common::launch::system_modules()).output() {
         Ok(o) => (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned()),
         Err(e) => (false, e.to_string()),
     }
@@ -238,7 +238,7 @@ fn apply(od: bool, edge: bool, all: bool) -> Result<(), String> {
 }
 
 fn main() {
-    winrust_common::crash::install("purge");
+    winrust_common::crash::install("purge");    winrust_common::launch::trust_env();
     winrust_common::utf8_console();
     let a: Vec<String> = winrust_common::launch::args().skip(1).collect();
     let has = |f: &str| a.iter().any(|x| x == f);

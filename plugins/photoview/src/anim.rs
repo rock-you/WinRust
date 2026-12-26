@@ -99,7 +99,11 @@ impl Gif {
             let (mut fw, mut fh) = (0, 0);
             src.GetSize(&mut fw, &mut fh)?;
             let part = (number(&q, w!("/imgdesc/Left")), number(&q, w!("/imgdesc/Top")), fw as usize, fh as usize);
-            let mut px = vec![0; part.2 * part.3 * 4]; // at most 65535 x 65535, and the file has that many pixels
+            // only what the file says: a few bytes may claim gigabytes, and a failed allocation ends the program
+            if fw as u64 * fh as u64 > MAX_PIXELS / 8 {
+                return Err(windows::Win32::Foundation::E_OUTOFMEMORY.into());
+            }
+            let mut px = vec![0; part.2 * part.3 * 4];
             src.CopyPixels(std::ptr::null(), fw * 4, &mut px)?;
             // what the canvas is afterwards: this picture stays (0, 1), its place is empty (2), or as it was before (3)
             let after = number(&q, w!("/grctlext/Disposal"));
@@ -198,6 +202,17 @@ mod tests {
             assert_eq!(next(), ("rrrrrbbr".into(), 100));
             assert_eq!(next(), ("grrrr..r".into(), 200));
         }
+    }
+
+    #[test]
+    fn a_frame_that_claims_to_be_huge_is_refused() {
+        crate::decode::com_init();
+        let mut file = FILE.to_vec();
+        let at = file.windows(9).position(|w| w == [44, 1, 0, 1, 0, 2, 0, 1, 0]).unwrap(); // the second picture: left, top, width, height
+        file[at + 5..at + 9].copy_from_slice(&[0x20, 0x4E, 0x20, 0x4E]); // 20000 x 20000
+        let mut gif = Gif::open(file).unwrap();
+        assert!(gif.step([9, 9, 9]).is_ok());
+        assert_eq!(gif.step([9, 9, 9]).err().map(|e| e.code()), Some(windows::Win32::Foundation::E_OUTOFMEMORY));
     }
 
     #[test]

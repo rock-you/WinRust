@@ -3,6 +3,7 @@
 //! A program started from the desktop runs with the token of sihost.exe (or Explorer when it is missing), which is
 //! never elevated: an elevated bar or installer must not hand admin rights to the apps it opens. With UAC turned off
 //! every process of an administrator is elevated, so then there is no such token to borrow.
+#![allow(dead_code)] // upstream's session module: as_user uses its token helpers; the fork's launch flow has its own as_session_user
 
 use std::path::Path;
 use windows_sys::Win32::Foundation::CloseHandle;
@@ -48,7 +49,7 @@ pub(super) fn session_donors() -> Vec<u32> {
 
 /// Whether the token is elevated (an administrator's full token, as every process has with UAC turned off); None when
 /// Windows would not say.
-fn token_elevation(tok: windows_sys::Win32::Foundation::HANDLE) -> Option<bool> {
+pub(super) fn token_elevation(tok: windows_sys::Win32::Foundation::HANDLE) -> Option<bool> {
     use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TokenElevation};
     let mut elev = TOKEN_ELEVATION { TokenIsElevated: 0 };
     let mut len = 0u32;

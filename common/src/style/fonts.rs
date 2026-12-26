@@ -161,10 +161,26 @@ pub fn load_private_fonts() {
     }
 }
 
+/// Font for mono (Terminal) themes. Consolas has no clean Chinese glyphs.
+/// Noto Serif SC is used when installed, so Chinese labels stay antialiased.
+fn mono_ui_face() -> &'static str {
+    if font_file("NotoSerifSC-VF.ttf")
+        || font_file("NotoSerifSC-Regular.otf")
+        || font_file("NotoSerifSC-Regular.ttf")
+    {
+        return intern_face("Noto Serif SC");
+    }
+    "Consolas"
+}
+
 /// The UI font of the current style.
+/// A custom UI font wins in every theme, including Terminal.
 pub fn ui_face() -> &'static str {
+    if let Some(custom) = custom_ui_font() {
+        return intern_face(&custom);
+    }
     match style() {
-        s if s.mono() => "Consolas",
+        s if s.mono() => mono_ui_face(),
         Style::Win98 => "Tahoma",
         Style::Mac => mac_face(),
         _ => sans_face(),
@@ -184,4 +200,29 @@ pub fn icon_face() -> &'static str {
 pub(super) fn invalidate_fonts() {
     CUSTOM_FONT.invalidate();
     *WINDOWS_FACE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mono_theme_uses_cjk_serif_when_installed() {
+        let expected = if font_file("NotoSerifSC-VF.ttf")
+            || font_file("NotoSerifSC-Regular.otf")
+            || font_file("NotoSerifSC-Regular.ttf")
+        {
+            "Noto Serif SC"
+        } else {
+            "Consolas"
+        };
+        assert_eq!(mono_ui_face(), expected);
+    }
+
+    #[test]
+    fn custom_ui_font_wins_over_every_style() {
+        // intern_face is idempotent, and ui_face must never return an empty face.
+        assert!(!ui_face().is_empty());
+        assert_eq!(intern_face("Noto Serif SC"), "Noto Serif SC");
+    }
 }

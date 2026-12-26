@@ -53,7 +53,7 @@ pub unsafe fn restyle(h: HWND) {
     else {
         style_browser_list(list, edit);
         measure_columns(list, false);
-        if ST.with_borrow(|s| s.thumbs && !s.grouped_icons) { thumb_spacing(list); InvalidateRect(list, ptr::null(), 1); }
+        if ST.with_borrow(|s| s.thumbs && !s.grouped_icons) { if !viewmode::list() { thumb_spacing(list); } InvalidateRect(list, ptr::null(), 1); }
         if !glist.is_null() {
             style_browser_list(glist, edit);
             // a new style or DPI changes the row height (and the border's colour): re-fit the date group boxes

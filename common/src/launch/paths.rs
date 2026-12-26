@@ -94,7 +94,7 @@ fn known_folder_opt(id: &windows_sys::core::GUID) -> Option<String> {
     Some(s)
 }
 
-fn known_folder(id: &windows_sys::core::GUID, fallback: &str) -> String {
+pub(super) fn known_folder(id: &windows_sys::core::GUID, fallback: &str) -> String {
     known_folder_opt(id).unwrap_or_else(|| fallback.into())
 }
 
@@ -204,7 +204,7 @@ pub(super) fn line_params(line: &str) -> String {
 /// Strips quotes (invalid in Windows paths) and trims trailing backslashes so nothing escapes the closing quote;
 /// a bare drive root (`C:\`) stays unquoted since it ends in `\` and has no spaces or commas.
 /// Windows doubles backslashes before a literal quote or the closing quote of an argument.
-pub(super) fn quoted_arg(arg: &str) -> String {
+pub fn quoted_arg(arg: &str) -> String {
     let mut out = String::from("\"");
     let mut slashes = 0;
     for c in arg.chars() {

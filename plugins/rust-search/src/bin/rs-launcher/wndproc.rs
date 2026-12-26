@@ -219,15 +219,16 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
             }
             0
         }
-        WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION => {
-            place_ime(h);
-            DefWindowProcW(h, m, wp, lp)
-        }
+        // the field draws the composition itself: none of the three may reach DefWindowProc, which opens a window for it
+        WM_IME_STARTCOMPOSITION => { place_ime(h); 0 }
+        WM_IME_COMPOSITION => if compose(h, lp as u32) { 0 } else { DefWindowProcW(h, m, wp, lp) },
+        WM_IME_ENDCOMPOSITION => { compose_step(h, &[], &[], 0); 0 }
         // the input method changed (a different IME, a different keyboard layout, or the IME was switched on again): the old
         // position is gone with it, so state it once more. Without this the candidate list of the newly picked IME opened at
         // the screen's top-left corner, because a popup with no child controls has nothing for the IME to anchor to.
         WM_INPUTLANGCHANGE | WM_IME_SETCONTEXT | WM_SETFOCUS => {
             ime_follow(h);
+            let lp = if m == WM_IME_SETCONTEXT { lp & !(windows_sys::Win32::UI::Input::Ime::ISC_SHOWUICOMPOSITIONWINDOW as isize) } else { lp };
             DefWindowProcW(h, m, wp, lp)
         }
         // TSF input methods ask the window where the composition and the candidate list go instead of being told

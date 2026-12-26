@@ -74,10 +74,17 @@ pub(crate) fn bar_idx() -> Vec<usize> {
         return Vec::new();
     }
     with_tray(|t, shown, all| {
-        let mut v: Vec<usize> = t.iter().enumerate().filter(|(_, x)| !x.hidden && kept(x, shown, all)).map(|(i, _)| i).collect();
-        // the saved list is also the order (#821); icons not in it keep the order they registered in, after the others
-        v.sort_by_key(|&i| shown.iter().position(|k| *k == t[i].key).unwrap_or(usize::MAX));
-        v
+        let visible = t.iter().enumerate().filter(|(_, icon)| !icon.hidden);
+        if shown.is_empty() {
+            return if all { visible.map(|(i, _)| i).collect() } else { Vec::new() };
+        }
+        // Look up each rank once. The registration index breaks ties for duplicate and unsaved keys.
+        let mut ranked: Vec<_> = visible.filter_map(|(i, icon)| {
+            let rank = shown.iter().position(|key| *key == icon.key);
+            (all || rank.is_some()).then_some((rank.unwrap_or(usize::MAX), i))
+        }).collect();
+        ranked.sort_unstable();
+        ranked.into_iter().map(|(_, i)| i).collect()
     })
 }
 

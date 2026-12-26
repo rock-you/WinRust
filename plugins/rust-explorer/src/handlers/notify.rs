@@ -22,7 +22,7 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                 // a request that arrives while ST is borrowed is skipped; icon extraction runs outside the borrow (#722)
                 let need_icon = ST.with(|c| {
                     let Ok(mut st) = c.try_borrow_mut() else { return None };
-                    let State { dir, rows, labels, thumbs, himl, grouped_icons, .. } = &mut *st;
+                    let State { dir, rows, labels, thumbs, himl, ghiml, grouped_icons, .. } = &mut *st;
                     let drives = this_pc(dir) && !ui::searching();
                     let i = usize::try_from(it.iItem).ok()?;
                     let n = rows.len();
@@ -30,7 +30,7 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                     if it.mask & LVIF_TEXT != 0 && it.cchTextMax > 0 {
                         let s = if drives { ui::drive_text(&r.name, it.iSubItem) }
                             else if r.hdr { if it.iSubItem == 0 { r.name[1..].to_string() } else { String::new() } }
-                            else { match it.iSubItem { 0 if *thumbs && !viewmode::small() => {
+                            else { match it.iSubItem { 0 if *thumbs && !viewmode::compact_icon() => {
                                 // thumbnail labels are built only for the items the list asks for (visible ones)
                                 if labels.len() != n { labels.resize(n, String::new()); }
                                 if labels[i].is_empty() { labels[i] = ui::thumb_label(list, &shown_name(&r.name, false)); }
@@ -43,14 +43,18 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                     if r.hdr { if it.mask & LVIF_IMAGE != 0 { it.iImage = I_IMAGENONE; } return None; }
                     // the thumbnail view's own drawing dims a cut file's picture (LVIS_CUT); the details rows are painted by hand (ui.rs)
                     if it.mask & LVIF_STATE != 0 && it.stateMask & LVIS_CUT != 0 && !drives && clipcue::state(&crate::exact::row_path(dir, &r.name)) == clipcue::CUT { it.state |= LVIS_CUT; }
-                    if it.mask & LVIF_IMAGE != 0 && *thumbs && !drives && !viewmode::small() {
-                        if r.thumb < 0 { look_soon(list, i); }
-                        ask_picture(dir, r, i);
-                        it.iImage = if r.thumb >= 0 { r.thumb } else { I_IMAGENONE };
-                        // until the picture comes: the file type's icon, not an empty square (made below, outside the borrow).
-                        // Not in the date-grouped icon view: its pictures sit in their own, taller image list (ghiml).
-                        if r.thumb < 0 && !*grouped_icons {
-                            return Some((r.icon, (r.icon < 0).then(|| (dir.clone(), r.name.clone(), r.dir)), i, Some(*himl)));
+                    if it.mask & LVIF_IMAGE != 0 && *thumbs && !drives && !viewmode::compact_icon() {
+                        let no_thumbs = icons_only::on();
+                        if !no_thumbs {
+                            if r.thumb < 0 { look_soon(list, i); }
+                            ask_picture(dir, r, i);
+                        }
+                        it.iImage = if !no_thumbs && r.thumb >= 0 { r.thumb } else { I_IMAGENONE };
+                        // until the picture comes (or when thumbnails are off): the file type's HD icon,
+                        // made below outside the borrow (#722), padded for ghiml in the grouped icon view.
+                        if no_thumbs || r.thumb < 0 {
+                            let target = if *grouped_icons { Some((*ghiml, true)) } else { Some((*himl, false)) };
+                            return Some((r.icon, (r.icon < 0).then(|| (dir.clone(), r.name.clone(), r.dir)), i, target));
                         }
                     } else if it.mask & LVIF_IMAGE != 0 {
                         return Some((r.icon, (r.icon < 0).then(|| (dir.clone(), r.name.clone(), r.dir)), i, None));
@@ -68,7 +72,8 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                         None => cached,
                     };
                     it.iImage = match thumb_list {
-                        Some(himl) => thumb_icon(himl, sys).unwrap_or(I_IMAGENONE),
+                        Some((himl, false)) => thumb_icon(himl, sys).unwrap_or(I_IMAGENONE),
+                        Some((ghiml, true)) => thumb_icon_grouped(ghiml, sys).unwrap_or(I_IMAGENONE),
                         None if desk() => desktop_icon(sys),
                         None => sys,
                     };

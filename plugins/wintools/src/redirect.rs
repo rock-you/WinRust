@@ -5,7 +5,7 @@ use windows_sys::Win32::{
     System::{Diagnostics::Debug::DebugActiveProcessStop, Diagnostics::Debug::DebugSetProcessKillOnExit, Environment::GetCommandLineW, Threading::*},
     UI::Shell::*,
 };
-use winrust_common::{assoc::WT_REPLACES, launch};
+use winrust_common::{assoc::WT_REPLACES, launch, wintools::{WtSelection, WtTool}};
 
 #[derive(PartialEq, Debug)]
 pub enum To {
@@ -151,27 +151,36 @@ fn full_path(program: &str) -> Option<String> {
     full_path_with(program, &TrustedDirs::system(), |p| std::path::Path::new(p).is_file())
 }
 
+#[cfg(test)]
 pub fn route(program: &str, args: &[String]) -> To {
+    route_with(program, args, WtSelection::ALL)
+}
+
+pub fn route_with(program: &str, args: &[String], enabled: WtSelection) -> To {
     let name = |p: &str| p.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
     match name(program).as_str() {
         // Notepad takes an unquoted path with spaces; its switches (/p prints) stay Windows'
-        "notepad.exe" if !args.iter().any(|a| a.starts_with('/')) => To::Tool("notepad", (!args.is_empty()).then(|| args.join(" "))),
-        "calc.exe" => To::Tool("calc", None),
+        "notepad.exe" if enabled.has(WtTool::Notepad) && !args.iter().any(|a| a.starts_with('/')) => {
+            To::Tool("notepad", (!args.is_empty()).then(|| args.join(" ")))
+        }
+        "calc.exe" if enabled.has(WtTool::Calc) => To::Tool("calc", None),
         // silent imports and exports (/s, /e, file.reg) must keep working
-        "regedit.exe" if args.iter().all(|a| a.eq_ignore_ascii_case("-m") || a.eq_ignore_ascii_case("/m")) => To::Tool("regedit", None),
+        "regedit.exe" if enabled.has(WtTool::Regedit) && args.iter().all(|a| a.eq_ignore_ascii_case("-m") || a.eq_ignore_ascii_case("/m")) => {
+            To::Tool("regedit", None)
+        }
         // another computer, or eventvwr's switches for a saved log (/l: opens an .evtx file), a channel or a query: ours has none of these
         "mmc.exe" if !args.iter().any(|a| ["/computer", "/l:", "/c:", "/f:", "/q:", "/v:"].iter().any(|s| a.to_lowercase().starts_with(s))) => {
             match args.iter().map(|a| name(a)).find(|a| a.ends_with(".msc")).as_deref() {
-                Some("eventvwr.msc") => To::Tool("events", None),
-                Some("devmgmt.msc") => To::Tool("devices", None),
-                Some("diskmgmt.msc") => To::Tool("disks", None),
+                Some("eventvwr.msc") if enabled.mmc_snapin_enabled("eventvwr.msc") => To::Tool("events", None),
+                Some("devmgmt.msc") if enabled.mmc_snapin_enabled("devmgmt.msc") => To::Tool("devices", None),
+                Some("diskmgmt.msc") if enabled.mmc_snapin_enabled("diskmgmt.msc") => To::Tool("disks", None),
                 _ => To::Windows,
             }
         }
         // Windows also starts Media Player as its OLE server (`wmplayer.exe /Play -Embedding`) for its own
         // file types: the file is not on the command line, it comes through COM. wintools cannot be that
         // server, and an empty Player window would leave the program that asked for it waiting.
-        "wmplayer.exe" => {
+        "wmplayer.exe" if enabled.has(WtTool::Player) => {
             let embedding = args.iter().any(|a| matches!(a.to_ascii_lowercase().as_str(), "-embedding" | "/embedding" | "-automation" | "/automation"));
             match args.iter().find(|a| std::path::Path::new(a).is_file()) {
                 _ if embedding => To::Exit,
@@ -505,5 +514,26 @@ mod tests {
         assert_eq!(r("wmplayer.exe", &[]), To::Tool("player", None));
         assert_eq!(tail(r#""C:\a b\wintools.exe"  "C:\x\mmc.exe" gpedit.msc"#), r#""C:\x\mmc.exe" gpedit.msc"#);
         assert_eq!(tail("w.exe"), "");
+    }
+
+    #[test]
+    fn deselected_mmc_snapins_and_tools_pass_through_to_windows() {
+        let rw = |p: &str, a: &[&str], sel: WtSelection| {
+            route_with(p, &a.iter().map(|s| s.to_string()).collect::<Vec<_>>(), sel)
+        };
+        let events_only = WtSelection::EMPTY.with(WtTool::Events, true);
+        assert_eq!(rw("mmc.exe", &["eventvwr.msc"], events_only), To::Tool("events", None));
+        assert_eq!(rw("mmc.exe", &["devmgmt.msc"], events_only), To::Windows);
+        assert_eq!(rw("mmc.exe", &["diskmgmt.msc"], events_only), To::Windows);
+        assert_eq!(rw("notepad.exe", &["a.txt"], events_only), To::Windows);
+        assert_eq!(rw("calc.exe", &[], events_only), To::Windows);
+        assert_eq!(rw("regedit.exe", &[], events_only), To::Windows);
+        assert_eq!(rw("wmplayer.exe", &[], events_only), To::Windows);
+        assert_eq!(rw("wmplayer.exe", &["/Play", "-Embedding"], events_only), To::Windows);
+
+        let dev_disk = WtSelection::EMPTY.with(WtTool::Devices, true).with(WtTool::Disks, true);
+        assert_eq!(rw("mmc.exe", &["eventvwr.msc"], dev_disk), To::Windows);
+        assert_eq!(rw("mmc.exe", &[r"C:\Windows\System32\DEVMGMT.MSC"], dev_disk), To::Tool("devices", None));
+        assert_eq!(rw("mmc.exe", &["diskmgmt.msc"], dev_disk), To::Tool("disks", None));
     }
 }

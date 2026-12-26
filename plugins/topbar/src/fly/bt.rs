@@ -53,7 +53,7 @@ pub(super) fn bt_rows() -> (Vec<(i32, i32)>, Option<i32>, i32) {
 fn bt_api_available() -> bool {
     static OK: OnceLock<bool> = OnceLock::new();
     *OK.get_or_init(|| unsafe {
-        let h = windows_sys::Win32::System::LibraryLoader::LoadLibraryW(wide("bluetoothapis.dll").as_ptr());
+        let h = windows_sys::Win32::System::LibraryLoader::LoadLibraryExW(wide("bluetoothapis.dll").as_ptr(), null_mut(), 0x800 /* System32 only */);
         if !h.is_null() {
             windows_sys::Win32::Foundation::FreeLibrary(h);
             true

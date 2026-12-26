@@ -13,7 +13,7 @@ pub(super) fn label(row: &Row) -> Option<&str> {
         Row::Menu(e) => Some(&e.name),
         Row::Optional(_, title, _) => Some(title),
         Row::Hint(inner, _) => label(inner),
-        Row::Arrange(_) | Row::Styles(_) | Row::Walls(..) | Row::Swatches(_) | Row::Preview(_) | Row::BarPreview(..) | Row::BarPosition(_) | Row::PowerOrder | Row::BarMenuItem(..) => None,
+        Row::Detail(_) | Row::Arrange(_) | Row::Styles(_) | Row::Walls(..) | Row::Swatches(_) | Row::Preview(_) | Row::BarPreview(..) | Row::BarPosition(_) | Row::PowerOrder | Row::BarMenuItem(..) => None,
     }
 }
 
@@ -118,9 +118,12 @@ pub(super) unsafe fn open(hwnd: HWND, page: usize, section: String, name: String
             if section.is_empty() { return; }
         }
         APP.with_borrow_mut(|a| {
-            if let Some(i) = a.pages.get(page).and_then(|p| place(&p.rows, &section, &name)).filter(|_| !name.is_empty()) {
-                a.scroll = ROW_H * (i as i32 - 1).max(0); // the row above it, often its header, shows too
-                a.found = Some((section, name));
+            if !name.is_empty() {
+                let top = a.pages.get(page).and_then(|p| place(&p.rows, &section, &name).map(|i| row_top(&p.rows, i.saturating_sub(1))));
+                if let Some(top) = top {
+                    a.scroll = top; // the row above it, often its header, shows too
+                    a.found = Some((section, name));
+                }
             }
         });
         fx::FX.with_borrow_mut(|f| f.jump());

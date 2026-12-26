@@ -112,7 +112,7 @@ pub(super) unsafe fn wheel_start(hw: HWND, delta: i16) {
         if changed {
             InvalidateRect(hw, null(), 0);
         }
-    } else {
+    } else if !start_letters_active() {
         let px = start_wheel_px(delta);
         if px == 0 {
             return;

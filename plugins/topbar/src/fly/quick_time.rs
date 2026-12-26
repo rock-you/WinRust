@@ -72,12 +72,12 @@ pub(super) fn activate(choice: Option<usize>) {
     }
 }
 
-const TOP: i32 = CAL_H + 28 - CTX_ROW * TIMES.len() as i32;
+fn top() -> i32 { cal_metrics().rem_y + 28 - CTX_ROW * TIMES.len() as i32 }
 
-fn button() -> RECT { r(CAL_W - 102, CAL_H + 38, CAL_W - 72, CAL_H + 68) }
+fn button() -> RECT { let y = cal_metrics().rem_y; r(CAL_W - 102, y + 38, CAL_W - 72, y + 68) }
 
 fn row(i: usize) -> RECT {
-    let y = TOP + i as i32 * CTX_ROW;
+    let y = top() + i as i32 * CTX_ROW;
     r(CAL_W - 211, y, CAL_W - 72, y + CTX_ROW)
 }
 
@@ -87,6 +87,7 @@ fn enabled() -> bool {
 }
 
 pub(super) fn hit(x: i32, y: i32) -> Option<(RECT, Act)> {
+    if !cal_reminders_on() { return None; }
     let contains = |rc: RECT| x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom;
     if OPEN.get() {
         let i = (0..TIMES.len()).find(|&i| contains(row(i)))?;
@@ -98,7 +99,7 @@ pub(super) fn hit(x: i32, y: i32) -> Option<(RECT, Act)> {
 pub(super) fn open() -> bool { OPEN.get() }
 
 pub(super) unsafe fn paint(dc: HDC, glyph: HFONT, label: HFONT) {
-    if CAL_MINI.get() { return; }
+    if !cal_reminders_on() { return; }
     let hot = |choice| OVER.get() == Some(Act::RemTime(choice));
     let base = card();
     let accent = mix(base, pal().accent, 0.18);
@@ -108,7 +109,7 @@ pub(super) unsafe fn paint(dc: HDC, glyph: HFONT, label: HFONT) {
     text(dc, "\u{E823}", button(), if enabled() { pal().text } else { pal().dim }, DT_CENTER);
     if !open() { return; }
     // The grid text batch has already been flushed, so its numbers stay under this surface.
-    draw::surface(dc, r(CAL_W - 217, TOP - 6, CAL_W - 66, CAL_H + 34), base, sc(12));
+    draw::surface(dc, r(CAL_W - 217, top() - 6, CAL_W - 66, cal_metrics().rem_y + 34), base, sc(12));
     SelectObject(dc, label);
     for (i, preset) in TIMES.iter().enumerate() {
         let rc = row(i);

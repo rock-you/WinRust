@@ -26,10 +26,11 @@ pub(crate) unsafe fn paint_start_win7(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: 
     fill(dc, RECT { left: pw - t, top: 0, right: pw, bottom: ph }, line, 0);
 
     let sy = SCROLL_Y.get();
-    // Get filtered list BEFORE locking to avoid reentrant lock deadlock
+    // Get filtered list and warm UWP pin names BEFORE locking APPS to avoid reentrant lock deadlock
     let f = crate::fly::filtered();
-    let apps = lock_apps();
     let pin_items = lock_pins().items.clone();
+    warm_pin_names(&pin_items);
+    let apps = lock_apps();
     // Pins show in the list only while nothing is typed: a search lists matches alone.
     let pin_n = visible_pin_count(q_empty).min(pin_items.len());
 
@@ -129,7 +130,7 @@ pub(crate) unsafe fn paint_start_win7(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: 
 
     // An open Pinned Group card sits over both columns, as it does over the tile grid in the other styles.
     if q_empty {
-        paint_open_group(dc, w, h, apps.as_slice(), card(), f_small, f_txt, f_title, icon_px(), None);
+        paint_open_group(dc, w, h, apps.as_slice(), card(), f_small, f_txt, f_title, start_icon_sizes().pin, None);
     }
 }
 
@@ -169,7 +170,7 @@ unsafe fn draw_row(dc: HDC, rc: RECT, sel: bool, hot: bool, p: &Pal) {
 /// Draw icon + label for a pinned item row. A group row shows its own name, the first member's icon and a chevron:
 /// a click on it opens the group card.
 unsafe fn draw_pinned_item(dc: HDC, rc: RECT, item: &crate::start_pins::StartItem, apps: &[crate::fly::start::AppEntry], f_txt: HFONT, f_glyph: HFONT) {
-    let px = icon_px();
+    let px = start_icon_sizes().list;
     let icon_of = |path: &str| -> HICON {
         apps.iter().find(|a| a.path_str.eq_ignore_ascii_case(path)).map_or_else(|| cached_icon(&wide(path), px), |a| cached_icon(&a.path, px))
     };
@@ -204,7 +205,7 @@ unsafe fn draw_row_icon(dc: HDC, rc: RECT, ic: HICON, px: i32) {
 
 /// Draw an app row: icon + name.
 unsafe fn draw_app_row(dc: HDC, rc: RECT, app: &crate::fly::start::AppEntry) {
-    let px = icon_px();
+    let px = start_icon_sizes().list;
     draw_row_icon(dc, rc, cached_icon(&app.path, px), px);
     text(dc, &app.name, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(12), bottom: rc.bottom }, pal().text, DT_LEFT | DT_VCENTER);
 }

@@ -1,7 +1,7 @@
 //! A button released over the previews: drop a dragged card, a media or thumbnail button, close, or bring forward.
 
 use super::*;
-use super::preview_state::{DRAG_CARD, PV, PV_AWAY, PV_BAR, PV_HOLD, PreviewCard, PreviewHold, move_card};
+use super::preview_state::{DRAG_CARD, PV, PV_AWAY, PV_HOLD, PreviewCard, PreviewHold, move_card};
 use super::preview_wnd::layout_cards;
 use super::thumbbar;
 
@@ -58,7 +58,7 @@ pub(super) unsafe fn release(hwnd: HWND, msg: u32, x: i32, y: i32) {
                 for &w in &member_hwnds {
                     close_window(w);
                 }
-                let mut rest = PV.with_borrow(|p| p.cards.clone());
+                let (mut rest, anchor) = PV.with_borrow(|p| (p.cards.clone(), p.cx));
                 if k < rest.len() && rest[k].is_group() {
                     rest.remove(k);
                 }
@@ -69,9 +69,7 @@ pub(super) unsafe fn release(hwnd: HWND, msg: u32, x: i32, y: i32) {
                 if rest.is_empty() {
                     hide_preview();
                 } else {
-                    let mut wr: RECT = zeroed();
-                    GetWindowRect(hwnd, &mut wr);
-                    layout_cards(hwnd, rest, if vert() && PV_BAR.get().is_null() { (wr.top + wr.bottom) / 2 } else { (wr.left + wr.right) / 2 });
+                    layout_cards(hwnd, rest, anchor);
                 }
             } else {
                 hide_preview();
@@ -81,7 +79,7 @@ pub(super) unsafe fn release(hwnd: HWND, msg: u32, x: i32, y: i32) {
         PreviewCard::Window(w) => {
             if is_close {
                 close_window(w);
-                let mut rest = PV.with_borrow(|p| p.cards.clone());
+                let (mut rest, anchor) = PV.with_borrow(|p| (p.cards.clone(), p.cx));
                 if rest.is_empty() {
                     return;
                 }
@@ -106,9 +104,7 @@ pub(super) unsafe fn release(hwnd: HWND, msg: u32, x: i32, y: i32) {
                 if pruned.is_empty() {
                     hide_preview();
                 } else {
-                    let mut wr: RECT = zeroed();
-                    GetWindowRect(hwnd, &mut wr);
-                    layout_cards(hwnd, pruned, if vert() && PV_BAR.get().is_null() { (wr.top + wr.bottom) / 2 } else { (wr.left + wr.right) / 2 });
+                    layout_cards(hwnd, pruned, anchor);
                 }
             } else {
                 hide_preview();

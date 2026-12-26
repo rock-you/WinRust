@@ -85,6 +85,11 @@ pub(crate) fn needs_poll() -> bool {
     !INSTALLED.get()
 }
 
+/// True only while an elevated bar needs fast drag-hover polling because the left mouse button is held outside bar clicks.
+pub(crate) unsafe fn drag_active() -> bool {
+    needs_poll() && GetAsyncKeyState(VK_LBUTTON as i32) < 0 && !OWN_PRESS.get() && BUTTON_DRAG.with_borrow(|d| d.is_none())
+}
+
 /// Drag hover for a bar that is no OLE drop target (an elevated bar refuses OLE drags from normal-rights apps):
 /// called on the language timer's tick, it watches the held mouse itself, so the bring still works at any
 /// integrity level. A bar with a live drop target does not need this (OLE asks DragOver on every move).

@@ -58,7 +58,7 @@ pub(crate) fn sort_column(h: HWND, list: HWND, c: usize, asc: bool) {
     unsafe { ui::measure_columns(list, true) }; // the sort arrow moved: keep the widths the user set, widen if the arrow needs it
     // a new era would also stop a search still streaming in
     if !search_live() { pictures::renumber(); }
-    if ST.with_borrow(|st| st.thumbs) { unsafe { ui::thumb_spacing(list) }; } // rows moved: fit their labels again
+    if ST.with_borrow(|st| st.thumbs) && !viewmode::list() { unsafe { ui::thumb_spacing(list) }; } // rows moved: fit their labels again
     put(list, LVM_REDRAWITEMS, 0, n as isize - 1);
     if c == 3 && !desk() { calc_dir_folder_sizes(h, true, None); }
 }

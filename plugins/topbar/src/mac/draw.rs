@@ -9,6 +9,9 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     winrust_common::dwrite::begin_text_frame(dc, cr.right, h); // one pass for all the labels: each on its own cost 2 ms
     let _l = liquid::Span::new("    layout");
     let l = layout(cr.right);
+    if !second::lent() {
+        tray::note_notify_span(argus::tray_start(l.apps.0, l.sys.0), l.clock.1, cr.right, false);
+    }
     drop(_l);
     let fg = GetForegroundWindow();
     let hot = HOT.get();

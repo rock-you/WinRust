@@ -9,8 +9,27 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
+thread_local! {
+    static PAUSED_POLL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
+        match msg {
+            WM_DISPLAYCHANGE | WM_DEVICECHANGE | WM_SETTINGCHANGE => frame::forget_rate(),
+            WM_SIZE if wp as u32 == SIZE_MINIMIZED => {
+                // There may be no final paint to stop the animation thread.
+                // Leave the display rollback countdown and operation timeouts alone.
+                frame::set_animating(hwnd, 60, false);
+                KillTimer(hwnd, 2);
+                PAUSED_POLL.set(true);
+            }
+            WM_SIZE if PAUSED_POLL.replace(false) => {
+                // Refresh once after restore. The handler restores its 4 s interval.
+                SetTimer(hwnd, 2, 50, None);
+            }
+            _ => {}
+        }
         if let Some(r) = chrome::message(hwnd, msg, wp, lp) {
             return r;
         }
@@ -170,8 +189,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 0
             }
             frame::WM_ANIM_TICK => {
-                frame::ack_tick();
-                InvalidateRect(hwnd, null(), 0);
+                if frame::ack_tick() { InvalidateRect(hwnd, null(), 0); }
                 0
             }
             WM_TIMER if wp == MSG_TIMER => {
@@ -221,9 +239,13 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             WM_MOUSEMOVE => on_mousemove(hwnd, lp),
             WM_MOUSELEAVE => {
                 let back = fx::FX.with_borrow_mut(|f| std::mem::take(&mut f.back_hover));
-                let cleared = APP.with_borrow_mut(|a| a.hover.take().is_some() | a.nav_hover.take().is_some());
+                let (cleared, nav) = APP.with_borrow_mut(|a| (a.hover.take().is_some(), a.nav_hover.take().is_some()));
                 if cleared || back {
                     InvalidateRect(hwnd, null(), 0);
+                } else if nav {
+                    let mut rc = RECT::default();
+                    GetClientRect(hwnd, &mut rc);
+                    draw::invalidate_sidebar(hwnd, rc);
                 }
                 0
             }

@@ -13,6 +13,17 @@ HKLM is real.
 - The installer itself runs elevated and may run as another administrator: `src/install/session.rs` finds the real user and writes
   their HKCU through `reg.exe` with the right hive (`i18n::reg::user_args`).
 
+## Programs that run elevated
+
+topbar and the task manager are started elevated by a task, with no UAC prompt, but with the user's environment and files:
+
+- `main` starts with `launch::trust_env()`: a user's own `SystemRoot`, `ProgramFiles` or `COR_PROFILER` would otherwise choose
+  what runs as administrator. PowerShell for our own work gets `PSModulePath` = `launch::system_modules()`.
+- A DLL that may be missing is loaded with `LOAD_LIBRARY_SEARCH_SYSTEM32`: a bare name is looked for in the user's `PATH` too.
+- `curl.exe` gets `-q` first, or it obeys the user's `.curlrc`.
+- The installer and the updater write, rename and delete in the user's profile only inside `launch::as_user`: a junction there
+  can lead to a system folder.
+
 ## The installer cannot run its own tests
 
 `plugin-launcher.exe` has `test = false`: its manifest demands admin, so a test exe could not start from a normal shell. Testable

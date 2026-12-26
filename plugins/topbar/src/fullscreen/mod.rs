@@ -7,6 +7,7 @@ thread_local! {
     pub(super) static AUTOHIDE: Cell<autohide::AutoHideState> = const { Cell::new(autohide::AutoHideState::new()) }; // primary bar auto-hide countdown state
     pub(super) static FS_OFF: Cell<u64> = const { Cell::new(0) }; // when a fullscreen window was last missing, ms (0 = it is there)
     pub(super) static FS_POLL: Cell<bool> = const { Cell::new(true) }; // timer 3 runs (set in main)
+    pub(super) static BAR_REVEAL: Cell<bool> = const { Cell::new(false) }; // explicit taskbar reveal shortcut hold (#2950)
     static FS_FRONT: Cell<(isize, u64)> = const { Cell::new((0, 0)) }; // the window that holds the front and since when, ms
 }
 
@@ -27,7 +28,7 @@ pub(crate) use rules::{needs_fs_poll, shell_hook_checks_fullscreen};
 pub(crate) use rules::{back_to_own_window, left_for_real};
 #[cfg(test)]
 pub(crate) use exclusive::{quns_is_exclusive_fullscreen, quns_is_fullscreen};
-pub(crate) use dock::{front_covers, fs_update, hide_delay, keep_in_place};
+pub(crate) use dock::{bar_revealed, clear_bar_reveal, front_covers, fs_update, hide_delay, keep_in_place, toggle_bar_reveal};
 #[cfg(test)]
 pub(crate) use dock::{in_the_way, hide_for_fullscreen};
 

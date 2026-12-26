@@ -121,12 +121,23 @@ pub(crate) unsafe fn icon_of(h: HWND) -> HICON {
     exe_icon_of(h)
 }
 
+thread_local! {
+    static FALLBACK_EXE_ICONS: RefCell<HashMap<String, usize>> = RefCell::new(HashMap::new());
+}
+
+/// Destroys fallback SHGetFileInfo icons cached by `exe_icon_of` when icons reload.
+pub(crate) unsafe fn clear_exe_icons() {
+    FALLBACK_EXE_ICONS.with_borrow_mut(|cache| {
+        for (_, ic) in cache.drain() {
+            if ic != 0 { DestroyIcon(ic as HICON); }
+        }
+        cache.shrink_to_fit();
+    });
+}
+
 unsafe fn exe_icon_of(h: HWND) -> HICON {
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
     use windows_sys::Win32::UI::Shell::{SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW};
-    thread_local! {
-        static EXE_ICONS: RefCell<HashMap<String, usize>> = RefCell::new(HashMap::new());
-    }
     let mut pid = 0u32;
     GetWindowThreadProcessId(h, &mut pid);
     if pid == 0 {
@@ -144,7 +155,7 @@ unsafe fn exe_icon_of(h: HWND) -> HICON {
         return null_mut();
     }
     let key = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
-    EXE_ICONS.with_borrow_mut(|cache| {
+    FALLBACK_EXE_ICONS.with_borrow_mut(|cache| {
         if let Some(&ic) = cache.get(&key) {
             return ic as HICON;
         }

@@ -146,12 +146,24 @@ pub(crate) unsafe fn paint(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[Opt
 }
 
 /// Extended card painting supporting hover close box, an optional top search/status header, and `[1..9]` quick-jump badges.
+/// The paint rectangle clipped to `bounds`; None when empty, so the caller skips the repaint entirely
+/// (upstream's dirty-rect helper, ported with the preview material's partial repaints).
+pub(crate) fn clamp_paint_rect(paint: RECT, bounds: RECT) -> Option<RECT> {
+    let r = RECT {
+        left: paint.left.max(bounds.left),
+        top: paint.top.max(bounds.top),
+        right: paint.right.min(bounds.right),
+        bottom: paint.bottom.min(bounds.bottom),
+    };
+    (r.left < r.right && r.top < r.bottom).then_some(r)
+}
+
 pub(crate) unsafe fn paint_ext(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[Option<Thumbnail>], sel: Option<usize>, hover: Option<usize>, header: Option<&str>, number_badges: bool) {
     let mut ps: PAINTSTRUCT = zeroed();
     let dc = BeginPaint(host, &mut ps);
     let mut r: RECT = zeroed();
     GetClientRect(host, &mut r);
-    let Some(frame) = preview_material::Frame::new(host, dc, r, opt(Opt::PreviewGlass) != 0) else {
+    let Some(frame) = preview_material::Frame::new(host, dc, r, ps.rcPaint, opt(Opt::PreviewGlass) != 0) else {
         EndPaint(host, &ps);
         return;
     };
@@ -391,5 +403,22 @@ mod tests {
     #[test]
     fn grid_of_nothing_is_empty() {
         assert_eq!(grid(0, 100, 100, 10, 10, 1).0.len(), 0);
+    }
+}
+
+#[cfg(test)]
+mod clamp_tests {
+    use super::*;
+
+    fn rc(l: i32, t: i32, r: i32, b: i32) -> RECT { RECT { left: l, top: t, right: r, bottom: b } }
+
+    #[test]
+    fn clamp_paint_rect_clips_and_rejects_empty() {
+        // windows-sys's RECT has no PartialEq/Debug: compare field by field
+        let eq = |a: RECT, b: RECT| a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+        let bounds = rc(0, 0, 400, 300);
+        assert!(eq(clamp_paint_rect(rc(-10, 5, 500, 250), bounds).unwrap(), rc(0, 5, 400, 250)));
+        assert!(clamp_paint_rect(rc(400, 0, 450, 100), bounds).is_none());
+        assert!(clamp_paint_rect(rc(10, 10, 10, 20), bounds).is_none());
     }
 }

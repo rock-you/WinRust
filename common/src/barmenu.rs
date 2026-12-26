@@ -40,7 +40,7 @@ pub const CATALOG: [Item; 16] = [
 ];
 
 /// Not on the menu until the user adds them in "Bar menu" (the window arrangers take their "Undo" row with them).
-pub const OFF: [Item; 6] = [Cascade, Stacked, SideBySide, ShowDesktop, Lock, Opacity];
+pub const OFF: [Item; 7] = [Cascade, Stacked, SideBySide, ShowDesktop, Lock, Opacity, CloseBar];
 
 /// Stable key stored in `topbar-barmenu.txt`.
 pub fn key(i: Item) -> &'static str {
@@ -94,8 +94,9 @@ pub fn label(i: Item, op: u8) -> String {
 pub fn default_order() -> Vec<Entry> {
     let mut v = Vec::new();
     for i in CATALOG {
-        if matches!(i, Lock | BarSettings | Purge | CloseBar) && v.last() != Some(&Entry::Divider) { v.push(Entry::Divider); }
-        if !OFF.contains(&i) { v.push(Entry::Item(i)); }
+        if OFF.contains(&i) { continue; }
+        if matches!(i, BarSettings | Purge) { v.push(Entry::Divider); }
+        v.push(Entry::Item(i));
     }
     v
 }

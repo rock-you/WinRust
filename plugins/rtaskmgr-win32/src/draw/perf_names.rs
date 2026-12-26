@@ -20,3 +20,10 @@ pub(super) fn disk_title(number: u32, letters: &str) -> String {
     if letters.is_empty() { title.truncate(title.trim_end_matches([' ', '(', ')', '（', '）']).len()); }
     title
 }
+
+/// "Pool (H:)" across all UI languages; drops the brackets when the pool has no drive letter.
+pub(super) fn pool_title(letters: &str) -> String {
+    let mut title = tf!("Пул ({})", "Pool ({})", ja: "プール ({})", pt: "Pool ({})", zh: "存储池（{}）", cs: "Fond ({})", es: "Grupo ({})", de: "Pool ({})", fr: "Pool ({})", tr: "Havuz ({})", tw: "集區（{}）", ko: "풀 ({})", uk: "Пул ({})", letters);
+    if letters.is_empty() { title.truncate(title.trim_end_matches([' ', '(', ')', '（', '）']).len()); }
+    title
+}

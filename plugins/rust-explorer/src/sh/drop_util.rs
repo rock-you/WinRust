@@ -1,6 +1,7 @@
 use std::{ffi::c_void, os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
-use windows::{core::*, Win32::{Foundation::*, System::{Com::*, Ole::*, SystemServices::{MK_RBUTTON, MODIFIERKEYS_FLAGS}}, UI::{Shell::*, WindowsAndMessaging::*}}};
+use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::RegisterClipboardFormatW, Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE}, Ole::*, SystemServices::{MK_RBUTTON, MODIFIERKEYS_FLAGS}}, UI::{Shell::*, WindowsAndMessaging::*}}};
 use super::clip::ui;
+use winrust_common::t;
 
 /// Starts an OLE drag of `paths`. A non-null `list` supplies the shell's default drag image; desktop icon drags
 /// pass null and draw their own live, snapped target preview.
@@ -161,6 +162,58 @@ fn drag_data(hwnd: HWND, paths: &[PathBuf]) -> Result<IDataObject> {
     }
     Ok(data)
 }
+#[repr(C)]
+struct DropDesc { kind: i32, message: [u16; 260], insert: [u16; 260] }
+
+fn drop_desc_format() -> FORMATETC {
+    unsafe { FORMATETC { cfFormat: RegisterClipboardFormatW(w!("DropDescription")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 } }
+}
+
+/// Remember the source's own drag caption (for example 移动) so it can be restored after leaving an insertion gap.
+pub(super) fn take_drop_description(o: &IDataObject) -> Option<Vec<u8>> {
+    unsafe {
+        let mut m = o.GetData(&drop_desc_format()).ok()?;
+        let p = GlobalLock(m.u.hGlobal) as *const u8;
+        if p.is_null() { ReleaseStgMedium(&mut m); return None; }
+        let n = GlobalSize(m.u.hGlobal);
+        let out = std::slice::from_raw_parts(p, n).to_vec();
+        let _ = GlobalUnlock(m.u.hGlobal);
+        ReleaseStgMedium(&mut m);
+        Some(out)
+    }
+}
+
+fn put_drop_desc(o: &IDataObject, bytes: &[u8]) -> bool {
+    unsafe {
+        let Ok(hg) = GlobalAlloc(GMEM_MOVEABLE, bytes.len()) else { return false; };
+        let p = GlobalLock(hg) as *mut u8;
+        if p.is_null() { let _ = GlobalFree(Some(hg)); return false; }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+        let _ = GlobalUnlock(hg);
+        let mut med = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: hg }, pUnkForRelease: std::mem::ManuallyDrop::new(None) };
+        let ok = o.SetData(&drop_desc_format(), &med, true).is_ok();
+        if !ok { ReleaseStgMedium(&mut med); }
+        ok
+    }
+}
+
+/// Set the shell's little drag caption to "插入" while the pointer is in an insertion gap; restore the original
+/// caption elsewhere. Only the target has the live pointer position, so it updates this on the drag IDataObject.
+pub(super) fn set_drop_description(o: &IDataObject, inserting: bool, original: Option<&[u8]>) -> bool {
+    if !inserting {
+        if let Some(bytes) = original { return put_drop_desc(o, bytes); }
+    }
+    let msg = if inserting {
+        t!("Вставить", "Insert", ar: "إدراج", ja: "挿入", pt: "Inserir", zh: "插入", es: "Insertar", de: "Einfügen", fr: "Insérer", tr: "Ekle", tw: "插入", ko: "삽입", uk: "Вставити")
+    } else {
+        t!("Переместить", "Move", ja: "移動", pt: "Mover", zh: "移动", es: "Mover", de: "Verschieben", fr: "Déplacer", tr: "Taşı", tw: "移動", ko: "이동", uk: "Перемістити")
+    };
+    let mut d = DropDesc { kind: 2, message: [0; 260], insert: [0; 260] };
+    for (slot, ch) in d.message.iter_mut().zip(msg.encode_utf16()) { *slot = ch; }
+    let bytes = unsafe { std::slice::from_raw_parts(&d as *const _ as *const u8, std::mem::size_of::<DropDesc>()) };
+    put_drop_desc(o, bytes)
+}
+
 #[cfg(test)]
 use super::{clip::preferred_drop_effect, fileop::{drop_onto_folder, item}};
 #[test]
@@ -210,5 +263,25 @@ fn chat_drag_shell_receiver_keeps_sources_and_copies_exact_files() {
     }
     std::fs::remove_dir(dest).unwrap();
     std::fs::remove_dir(root).unwrap();
+    unsafe { OleUninitialize() };
+}
+
+#[test]
+fn drop_description_turns_into_insert_and_restores() {
+    unsafe { OleInitialize(None).unwrap() };
+    let p = std::env::temp_dir().join(format!("wr-dropdesc-{}.txt", std::process::id()));
+    std::fs::write(&p, b"x").unwrap();
+    let data = drag_data(HWND::default(), std::slice::from_ref(&p)).unwrap();
+    let orig = take_drop_description(&data);
+    assert!(set_drop_description(&data, true, orig.as_deref()));
+    let raw = take_drop_description(&data).unwrap();
+    let d = unsafe { &*(raw.as_ptr() as *const DropDesc) };
+    let want: Vec<u16> = t!("Вставить", "Insert", ar: "إدراج", ja: "挿入", pt: "Inserir", zh: "插入", es: "Insertar", de: "Einfügen", fr: "Insérer", tr: "Ekle", tw: "插入", ko: "삽입", uk: "Вставити").encode_utf16().collect();
+    assert_eq!(d.kind, 2);
+    assert_eq!(&d.message[..want.len()], &want[..]);
+    assert!(set_drop_description(&data, false, orig.as_deref()));
+    let after = take_drop_description(&data).unwrap();
+    assert!(orig.as_ref().is_none_or(|o| *o == after));
+    let _ = std::fs::remove_file(&p);
     unsafe { OleUninitialize() };
 }

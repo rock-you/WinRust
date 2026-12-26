@@ -25,7 +25,11 @@ pub(super) unsafe fn notice_geo(dc: HDC) -> NoticeGeo {
     let copy_w = sc(14) + sc(5) + text_w(dc, &notice_label(shot::NoticeBtn::Copy)) + sc(20);
     let edit_w = sc(14) + sc(5) + text_w(dc, &notice_label(shot::NoticeBtn::Edit)) + sc(20);
     let video = shot::notice_video(); // a recording: nothing to copy, so no Copy button
-    let actions = if video { 0 } else { copy_w + sc(6) } + edit_w + sc(6) + icon_w + sc(6) + xbtn;
+    let (show_copy, show_edit, show_folder) = match shot::notice_auto() {
+        Some((copied, has_bmp)) => shot::auto_copy::notice_actions(copied, has_bmp),
+        None => (!video, true, true),
+    };
+    let actions = if show_copy { copy_w + sc(6) } else { 0 } + if show_edit { edit_w + sc(6) } else { 0 } + if show_folder { icon_w + sc(6) } else { 0 } + xbtn;
     let arrows_w = if n > 1 { ar_w * 2 + sc(10) } else { 0 };
     let fixed = pad + arrows_w + thumb_w + gap + actions + pad;
     // the count ("2/2") rides the title's row after its word; both rows keep their insets (the dot's 14 on
@@ -56,16 +60,20 @@ pub(super) unsafe fn notice_geo(dc: HDC) -> NoticeGeo {
     let mut rx = w - pad;
     let close = RECT { left: rx - xbtn, top: (h - xbtn) / 2, right: rx, bottom: (h + xbtn) / 2 };
     rx -= xbtn + sc(6);
-    let folder = RECT { left: rx - icon_w, top: (h - btn_h) / 2, right: rx, bottom: (h + btn_h) / 2 };
-    rx -= icon_w + sc(6);
-    let edit = RECT { left: rx - edit_w, top: (h - btn_h) / 2, right: rx, bottom: (h + btn_h) / 2 };
-    rx -= edit_w + sc(6);
-    if !video {
+    if show_folder {
+        let folder = RECT { left: rx - icon_w, top: (h - btn_h) / 2, right: rx, bottom: (h + btn_h) / 2 };
+        btns.push((folder, shot::NoticeBtn::Folder));
+        rx -= icon_w + sc(6);
+    }
+    if show_edit {
+        let edit = RECT { left: rx - edit_w, top: (h - btn_h) / 2, right: rx, bottom: (h + btn_h) / 2 };
+        btns.push((edit, shot::NoticeBtn::Edit));
+        rx -= edit_w + sc(6);
+    }
+    if show_copy {
         let copy = RECT { left: rx - copy_w, top: (h - btn_h) / 2, right: rx, bottom: (h + btn_h) / 2 };
         btns.push((copy, shot::NoticeBtn::Copy));
     }
-    btns.push((edit, shot::NoticeBtn::Edit));
-    btns.push((folder, shot::NoticeBtn::Folder));
     btns.push((close, shot::NoticeBtn::Close));
     let track = RECT { left: 1, top: h - sc(3), right: w - 1, bottom: h };
     NoticeGeo { w, h, thumb, title, count, sub, btns, track }
@@ -94,9 +102,10 @@ pub(super) unsafe fn paint_notice_bar(dc: HDC, r: RECT) {
     fill(dc, r, pal().line, sc(14));
     fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, sc(14));
     draw_thumb(dc, geo.thumb, &thumb_path);
-    // the green dot: the save went well
+    // the status dot: green on success, red when auto-copy failed to write to the clipboard
     let (cx, cy) = (geo.title.left - sc(10), (geo.title.top + geo.title.bottom) / 2);
-    fill(dc, RECT { left: cx - sc(3), top: cy - sc(3), right: cx + sc(3), bottom: cy + sc(3) }, rgb(16, 185, 148), sc(6));
+    let dot_c = if matches!(shot::notice_auto(), Some((false, _))) { rgb(239, 68, 68) } else { rgb(16, 185, 148) };
+    fill(dc, RECT { left: cx - sc(3), top: cy - sc(3), right: cx + sc(3), bottom: cy + sc(3) }, dot_c, sc(6));
     text(dc, &title, geo.title, pal().text, DT_LEFT);
     if n > 1 {
         let lbl = format!("{sel}/{n}");

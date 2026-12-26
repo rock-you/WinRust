@@ -53,10 +53,29 @@ fn search_pill(dpi: i32) -> RECT {
     RECT { left: p(16), top: p(SEARCH.0), right: p(SIDE - 16), bottom: p(SEARCH.1) }
 }
 
+fn search_placeholder_for(l: winrust_common::Lang) -> &'static str {
+    use winrust_common::Lang::*;
+    match l {
+        Ru => "Поиск настроек", En => "Search settings", Ja => "設定を検索", Pt => "Buscar configurações",
+        Zh => "搜索设置", Cs => "Hledat v nastavení", Es => "Buscar ajustes", De => "Einstellungen suchen",
+        Fr => "Rechercher", Tr => "Ayarlarda ara", ZhTw => "搜尋設定", Ko => "설정 검색", Uk => "Пошук налаштувань", Ar => "البحث في الإعدادات",
+    }
+}
+
+fn search_placeholder_rect(dpi: i32) -> RECT {
+    let (sp, p) = (search_pill(dpi), |v: i32| v * dpi / 96);
+    RECT { left: sp.left + p(30), right: sp.right - p(52), ..sp }
+}
+
+fn search_hint_rect(dpi: i32) -> RECT {
+    let (sp, p) = (search_pill(dpi), |v: i32| v * dpi / 96);
+    RECT { left: sp.right - p(50), right: sp.right - p(10), ..sp }
+}
+
 /// The text field inside the pill.
 fn field(dpi: i32) -> RECT {
     let (r, p) = (search_pill(dpi), |v: i32| v * dpi / 96);
-    RECT { left: r.left + p(32), top: r.top + p(6), right: r.right - p(12), bottom: r.bottom - p(5) }
+    RECT { left: r.left + p(30), top: r.top + p(6), right: r.right - p(12), bottom: r.bottom - p(5) }
 }
 
 fn user_pill(ch: i32, dpi: i32) -> RECT {
@@ -211,10 +230,10 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
         let tx = lg.left + p(52);
         ink.bold(14.0, t!("Параметры", "Settings", ar: "الإعدادات", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定", ko: "설정", uk: "Параметри"), RECT { left: tx, top: lg.top + p(9), right: lg.right - p(8), bottom: lg.top + p(29) }, t.fg, DT_LEFT);
         ink.body(12.0, t!("Обзор системы", "System overview", ar: "نظرة عامة على النظام", ja: "システムの概要", pt: "Visão geral do sistema", zh: "系统概览", cs: "Přehled systému", es: "Resumen del sistema", de: "Systemübersicht", fr: "Vue d’ensemble", tr: "Sisteme genel bakış", tw: "系統概觀", ko: "시스템 개요", uk: "Огляд системи"), RECT { left: tx, top: lg.top + p(28), right: lg.right - p(8), bottom: lg.top + p(47) }, t.dim, DT_LEFT);
-        ink.icon(14.0, "\u{E721}", RECT { right: sp.left + p(32), ..sp }, t.dim, DT_CENTER);
+        ink.icon(14.0, "\u{E721}", RECT { right: sp.left + p(30), ..sp }, t.dim, DT_CENTER);
         if !searching {
-            ink.body(13.5, t!("Поиск настроек", "Search settings", ar: "البحث في الإعدادات", ja: "設定を検索", pt: "Buscar configurações", zh: "搜索设置", cs: "Hledat v nastavení", es: "Buscar ajustes", de: "Einstellungen suchen", fr: "Rechercher", tr: "Ayarlarda ara", tw: "搜尋設定", ko: "설정 검색", uk: "Пошук налаштувань"), RECT { left: sp.left + p(34), right: sp.right - p(54), ..sp }, t.dim, DT_LEFT);
-            ink.body(12.0, "Ctrl+K", RECT { right: sp.right - p(12), ..sp }, t.dim, DT_RIGHT);
+            ink.body(13.5, search_placeholder_for(lang!()), search_placeholder_rect(a.dpi), t.dim, DT_LEFT);
+            ink.body(12.0, "Ctrl+K", search_hint_rect(a.dpi), t.dim, DT_RIGHT);
         }
         let user = user_name();
         let face = RECT { left: us.left + p(6), top: us.top + p(5), right: us.left + p(28), bottom: us.top + p(27) };
@@ -325,6 +344,35 @@ mod tests {
             let a = App { nav_scroll: max_scroll(n, 440), ..a };
             assert!(a.nav_scroll > 0);
             assert_eq!(at(&a, p(SIDE / 2), p(440 - FOOT - 10), p(440)), Some(Nav::Item(n - 1)));
+        }
+    }
+
+    #[test]
+    fn sidebar_search_placeholder_fits_all_locales_without_clipping_across_dpi() {
+        use winrust_common::Lang::*;
+        let langs = [En, Ru, Ja, Pt, Zh, Cs, Es, De, Fr, Tr, ZhTw, Ko, Uk];
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            for dpi in [96, 120, 144, 192] {
+                let pr = search_placeholder_rect(dpi);
+                let hr = search_hint_rect(dpi);
+                assert!(pr.right <= hr.left, "placeholder overlaps Ctrl+K at dpi={dpi}");
+                let body_px = (13.5 * dpi as f32 / 96.0).round() as i32;
+                let hint_px = (12.0 * dpi as f32 / 96.0).round() as i32;
+                let body_font = CreateFontW(-body_px, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr()) as isize;
+                let hint_font = CreateFontW(-hint_px, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr()) as isize;
+                let hint_w = text_width(dc, hint_font, "Ctrl+K");
+                assert!(hint_w <= hr.right - hr.left, "Ctrl+K clipped at dpi={dpi}: {hint_w} > {}", hr.right - hr.left);
+                for l in langs {
+                    let s = search_placeholder_for(l);
+                    let w = text_width(dc, body_font, s);
+                    let avail = pr.right - pr.left;
+                    assert!(w <= avail, "{l:?} ({s:?}) clipped at dpi={dpi}: {w}px > {avail}px");
+                }
+                DeleteObject(body_font as _);
+                DeleteObject(hint_font as _);
+            }
+            DeleteDC(dc);
         }
     }
 }

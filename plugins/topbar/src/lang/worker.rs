@@ -96,11 +96,22 @@ pub(crate) fn is_chinese(layout: HKL) -> bool {
     layout as usize & 0x3ff == LANG_CHINESE as usize // PRIMARYLANGID
 }
 
-/// LANG_TIMER's period. Shift switches a Chinese IME between 中 and 英 without changing the layout or the focus, and the
-/// drag hover of `drop_target::poll` follows the mouse: both need the fast tick. Everybody else only waits for a new layout.
+/// LANG_TIMER's period. Shift switches a Chinese IME between 中 and 英 without changing the layout or the focus, and an
+/// active drag hover on an elevated bar follows the held mouse: only those need the 80 ms tick; idle rests at 500 ms.
 pub(crate) const LANG_FAST_MS: u32 = 80;
-pub(crate) fn poll_ms(chinese: bool, drag_poll: bool) -> u32 {
-    if chinese || drag_poll { LANG_FAST_MS } else { 250 }
+pub(crate) const LANG_IDLE_MS: u32 = 500;
+pub(crate) fn poll_ms(chinese: bool, drag_active: bool) -> u32 {
+    if chinese || drag_active { LANG_FAST_MS } else { LANG_IDLE_MS }
+}
+
+/// Adjusts `LANG_TIMER` between fast (80 ms) and idle (500 ms) cadences without re-arming when unchanged.
+pub(crate) unsafe fn sync_poll_rate(bar: HWND) {
+    let target = lang_target();
+    let layout = GetKeyboardLayout(input_thread(target));
+    let ms = poll_ms(is_chinese(layout), drop_target::drag_active());
+    if LANG_POLL.replace(ms) != ms {
+        SetTimer(bar, LANG_TIMER, ms, None);
+    }
 }
 
 unsafe fn lang_name(target: HWND, layout: HKL) -> Option<String> {
@@ -166,7 +177,7 @@ pub(crate) unsafe fn lang_ready(bar: HWND) {
     };
     let target = lang_target();
     let layout = GetKeyboardLayout(input_thread(target));
-    let ms = poll_ms(is_chinese(layout), drop_target::needs_poll());
+    let ms = poll_ms(is_chinese(layout), drop_target::drag_active());
     if LANG_POLL.replace(ms) != ms {
         SetTimer(bar, LANG_TIMER, ms, None);
     }
@@ -186,7 +197,7 @@ pub(crate) unsafe fn lang_ready(bar: HWND) {
 thread_local! {
     pub(crate) static LANG_LABEL: RefCell<String> = const { RefCell::new(String::new()) };
     pub(super) static LANG_SOURCE: Cell<Option<(isize, isize)>> = const { Cell::new(None) };
-    static LANG_POLL: Cell<u32> = const { Cell::new(LANG_FAST_MS) }; // the period LANG_TIMER runs at
+    static LANG_POLL: Cell<u32> = const { Cell::new(LANG_IDLE_MS) }; // the period LANG_TIMER runs at
     static LANG_MISSES: Cell<u32> = const { Cell::new(0) }; // consecutive label-less queries for LANG_SOURCE
     pub(crate) static SIG: Cell<(u64, u32)> = const { Cell::new((0, 0)) }; // (hash of the last painted state, ticks since the last repaint)
 }

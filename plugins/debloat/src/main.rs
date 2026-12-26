@@ -26,7 +26,7 @@ use undo::undo;
 use winrust_common::{t, tf};
 
 fn main() {
-    winrust_common::crash::install("debloat");
+    winrust_common::crash::install("debloat");    winrust_common::launch::trust_env();
     winrust_common::utf8_console();
     let args: Vec<String> = winrust_common::launch::args().skip(1).collect();
     let names: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();

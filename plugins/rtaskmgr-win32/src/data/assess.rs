@@ -10,25 +10,26 @@ struct Seen {
     parent: Option<String>,
     exists: bool,
     sig: Sig,
+    is_self: bool,
     lang: Lang,
     reasons: Vec<Reason>,
 }
 
 /// `suspect::assess` lowercases the name, parent and paths of a process and scans them on every call, and most processes
 /// do not change from one tick to the next: their last reasons are kept. The reasons depend only on the facts and on the
-/// language of their texts, so both are compared; `windir` is the same for the whole run.
+/// language of their texts, so both are compared; `windir` and `progfiles` are the same for the whole run.
 #[derive(Default)]
 pub(super) struct Assessed(HashMap<u32, Seen>);
 
 impl Assessed {
     pub(super) fn reasons(&mut self, pid: u32, f: &Facts, lang: Lang, assess: impl FnOnce(&Facts) -> Vec<Reason>) -> Vec<Reason> {
         if let Some(s) = self.0.get(&pid) {
-            if s.name == f.name && s.exe.as_deref() == f.exe && s.parent.as_deref() == f.parent && s.exists == f.exists && s.sig == f.sig && s.lang == lang {
+            if s.name == f.name && s.exe.as_deref() == f.exe && s.parent.as_deref() == f.parent && s.exists == f.exists && s.sig == f.sig && s.is_self == f.is_self && s.lang == lang {
                 return s.reasons.clone();
             }
         }
         let reasons = assess(f);
-        let seen = Seen { name: f.name.into(), exe: f.exe.map(Into::into), parent: f.parent.map(Into::into), exists: f.exists, sig: f.sig, lang, reasons: reasons.clone() };
+        let seen = Seen { name: f.name.into(), exe: f.exe.map(Into::into), parent: f.parent.map(Into::into), exists: f.exists, sig: f.sig, is_self: f.is_self, lang, reasons: reasons.clone() };
         self.0.insert(pid, seen);
         reasons
     }
@@ -46,7 +47,7 @@ mod tests {
     use std::cell::Cell;
 
     fn facts<'a>(name: &'a str, exe: &'a str, parent: Option<&'a str>, exists: bool, sig: Sig) -> Facts<'a> {
-        Facts { name, exe: Some(exe), parent, exists, sig, windir: r"C:\Windows" }
+        Facts { name, exe: Some(exe), parent, exists, sig, windir: r"C:\Windows", progfiles: r"C:\Program Files", is_self: false }
     }
 
     #[test]

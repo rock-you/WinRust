@@ -186,8 +186,12 @@ pub(crate) unsafe fn handle_list_key(h: HWND, vk: u32, mods: u32) -> bool {
         return true;
     }
     if mods == (sc::MOD_CONTROL | sc::MOD_SHIFT) {
-        if !desk() && matches!(vk, 0x31..=0x34 | 0x36) {
-            if vk == 0x36 { set_thumbs(h, false); } else { set_thumb_size(h, [256, 96, 48, viewmode::SMALL][vk as usize - 0x31]); }
+        if !desk() && matches!(vk, 0x31..=0x36) {
+            match vk {
+                0x35 => set_list(h),
+                0x36 => set_thumbs(h, false),
+                _ => set_thumb_size(h, [256, 96, 48, viewmode::SMALL][vk as usize - 0x31]),
+            }
             return true;
         }
         if desk() && matches!(vk, 0x32..=0x34) {

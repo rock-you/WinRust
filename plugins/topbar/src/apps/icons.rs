@@ -239,7 +239,10 @@ unsafe fn reload_icons_now() {
             if !icon.is_null() { DestroyIcon(*icon); }
         }
         icons.clear();
+        icons.shrink_to_fit();
     });
+    paint::clear_exe_icons();
+    thumbs::clear_exe_cards();
     AUMID_FAILS.with_borrow_mut(|m| m.clear());
     META.with_borrow_mut(|m| m.clear());
     fly::clear_icons();

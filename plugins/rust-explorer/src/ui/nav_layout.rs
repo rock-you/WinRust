@@ -106,15 +106,20 @@ pub(crate) unsafe fn nav_scroll(hwnd: HWND, by: i32) {
     if NAVSCROLL.replace(s) != s { InvalidateRect(hwnd, ptr::null(), 0); }
 }
 
-/// Item under y (None over headings or empty space).
-pub(crate) fn nav_hit(y: i32) -> Option<usize> {
+/// Any row under y: a section heading too.
+pub(crate) fn nav_row_at(y: i32) -> Option<usize> {
     let mut top = sc(8) - NAVSCROLL.get();
     NAV.with_borrow(|n| {
         for (i, it) in n.iter().enumerate() {
             let hgt = nav_h(it);
-            if y >= top && y < top + hgt { return (!it.path.as_os_str().is_empty()).then_some(i); }
+            if y >= top && y < top + hgt { return Some(i); }
             top += hgt;
         }
         None
     })
+}
+
+/// Item under y (None over headings or empty space).
+pub(crate) fn nav_hit(y: i32) -> Option<usize> {
+    nav_row_at(y).filter(|&i| NAV.with_borrow(|n| n.get(i).is_some_and(|it| !it.path.as_os_str().is_empty())))
 }

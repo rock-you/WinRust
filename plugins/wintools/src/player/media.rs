@@ -43,9 +43,7 @@ fn open(h: HWND, track: Track) {
     };
     let p = &track.path;
     if let Some(old) = PLAYER.take() {
-        unsafe {
-            let _ = old.Shutdown();
-        }
+        let _ = unsafe { old.Shutdown() };
     }
     let url = w(&p.display().to_string());
     let mut raw: *mut std::ffi::c_void = std::ptr::null_mut();
@@ -59,9 +57,7 @@ fn open(h: HWND, track: Track) {
         return info(h, &format!("{}: {e}", p.display()));
     }
     if let Some(n) = &new {
-        unsafe {
-            let _ = n.SetVolume(volume());
-        }
+        let _ = unsafe { n.SetVolume(volume()) };
     }
     PLAYER.set(new);
     PLAYED.set(false);
@@ -158,9 +154,7 @@ pub(super) fn save_list(h: HWND) {
 pub(super) fn set_rate(rate: f32) {
     RATE.set(rate);
     if let Some(p) = player() {
-        unsafe {
-            let _ = p.SetRate(rate);
-        }
+        let _ = unsafe { p.SetRate(rate) };
     }
 }
 
@@ -291,9 +285,7 @@ pub(super) fn seek_to(f: f32) {
     POS.set(to);
     if let Some(p) = player() {
         if len > 0 {
-            unsafe {
-                let _ = p.SetPosition(&MFP_POSITIONTYPE_100NS, &PROPVARIANT::from(to));
-            }
+            let _ = unsafe { p.SetPosition(&MFP_POSITIONTYPE_100NS, &PROPVARIANT::from(to)) };
         }
     }
 }

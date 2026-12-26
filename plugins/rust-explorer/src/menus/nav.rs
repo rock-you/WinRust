@@ -3,21 +3,28 @@ use super::{cmd_label, copy_path_label, more_label, open_cmd, open_label, open_t
 use crate::*;
 
 pub(crate) fn edit_pin(h: HWND, path: &Path, action: pins::Action) {
-    pins_saved(h, ui::save_pin(path, action));
+    pins_saved(h, ui::save_pin(path, action), matches!(action, pins::Action::Pin));
 }
 
 /// A Quick access pin dragged to place `to` of the list without it.
 pub(crate) fn move_pin(h: HWND, path: &Path, to: usize) {
-    pins_saved(h, ui::save_pin_place(path, to));
+    pins_saved(h, ui::save_pin_place(path, to), false);
 }
 
 /// After a change of the Quick access list: this pane and every other window show the new list, or the error.
-fn pins_saved(h: HWND, saved: std::io::Result<()>) {
+/// A folder just pinned to a folded Quick access unfolds it, so the new pin is seen.
+fn pins_saved(h: HWND, saved: std::io::Result<()>, unfold: bool) {
     if let Err(e) = saved {
         warn(h, &tf!("Не удалось сохранить быстрый доступ: {}", "Couldn't save Quick access: {}", ar: "تعذر حفظ الوصول السريع: {}", ja: "クイック アクセスを保存できませんでした: {}", pt: "Não foi possível salvar o Acesso rápido: {}", zh: "无法保存快速访问：{}", es: "No se pudo guardar Acceso rápido: {}", tw: "無法儲存快速存取：{}", uk: "Не вдалося зберегти швидкий доступ: {}", fr: "Impossible d’enregistrer l’Accès rapide : {}", de: "Der Schnellzugriff konnte nicht gespeichert werden: {}", tr: "Hızlı erişim kaydedilemedi: {}", e));
         return;
     }
-    ui::nav_refresh_pins();
+    if unfold && ui::section_folded(ui::Section::Quick) {
+        ui::set_section_folded(ui::Section::Quick, false);
+        ui::nav_refresh();
+    } else {
+        ui::nav_refresh_pins();
+    }
+    jump_list::refresh();
     let message = pins::changed_msg();
     if message != 0 { unsafe { PostMessageW(HWND_BROADCAST, message, h as usize, 0); } }
 }

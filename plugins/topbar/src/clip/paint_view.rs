@@ -36,8 +36,13 @@ pub(super) unsafe fn paint(hw: HWND) {
                 for st in s.strokes.iter().filter(|_| !s.video) {
                     draw_stroke(hdc, mem, st, 0, 0, s.scale, st.ink);
                 }
-                if let Some(st) = &s.active_stroke {
-                    draw_stroke(hdc, mem, st, 0, 0, s.scale, st.ink);
+                if !s.video
+                    && let Some(st) = &s.active_stroke
+                {
+                    match &st.stroke {
+                        Stroke::Text(pos, text) => text_tool::draw(hdc, *pos, text, 0, 0, s.scale, st.ink, true),
+                        _ => draw_stroke(hdc, mem, st, 0, 0, s.scale, st.ink),
+                    }
                 }
                 if !s.video {
                     redact::masks(hdc, s, 0, 0);

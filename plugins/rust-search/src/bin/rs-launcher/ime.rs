@@ -36,6 +36,7 @@ pub(crate) static ICONS_DONE: std::sync::Mutex<Vec<(String, isize)>> = std::sync
 pub(crate) unsafe fn place_ime(h: HWND) {
     use windows_sys::Win32::UI::Input::Ime::{CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT, COMPOSITIONFORM, ImmGetContext, ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow};
     let (scale, font, text, cursor, extra) = st(|s| (s.scale, s.fonts[F_INPUT], s.text.clone(), s.cursor(), history_h(s)));
+    let start = st(|s| s.edit.composing.as_ref().map_or(cursor, |c| c.shown.start)); // the list stays under the start of the word
     let p = |v: i32| (v as f32 * scale).round() as i32;
     let mut rc: RECT = zeroed();
     if GetClientRect(h, &mut rc) == 0 {
@@ -48,7 +49,7 @@ pub(crate) unsafe fn place_ime(h: HWND) {
         s.edit.offset = editor::scroll(s.edit.offset, widths[cursor], *widths.last().unwrap(), rc.right - p(86));
         s.edit.offset
     });
-    let x = p(58) + widths[cursor] - left + p(2);
+    let x = p(58) + (widths[start] - left).max(0) + p(2);
     // the composition runs at the input row's baseline; the candidate list opens just under the whole input row, so neither
     // the card nor the typed text hides it (it used to start inside the input box, which read as "jumping to the top")
     let (top, bottom) = (p(extra + INPUT_H / 2 - 12), p(extra + INPUT_H + 6));
@@ -74,6 +75,56 @@ pub(crate) unsafe fn ime_follow(h: HWND) {
     // only while the card is on screen and no dialog of ours has it: a hidden card has no caret to point at
     if IsWindowVisible(h) != 0 && st(|s| s.ta > 0.0) {
         place_ime(h);
+    }
+}
+
+/// `WM_IME_COMPOSITION`: takes the text into the field, which draws it in its own font (#3236). False = not read, Windows
+/// has to handle the message. True must not reach DefWindowProc: that sends the confirmed text again as WM_CHAR.
+pub(crate) unsafe fn compose(h: HWND, flags: u32) -> bool {
+    use windows_sys::Win32::UI::Input::Ime::{GCS_COMPATTR, GCS_COMPCLAUSE, GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, HIMC, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext};
+    unsafe fn read(imc: HIMC, kind: u32) -> Option<Vec<u16>> {
+        let bytes = usize::try_from(ImmGetCompositionStringW(imc, kind, null_mut(), 0)).ok()?;
+        let mut text = vec![0u16; bytes / 2];
+        let got = usize::try_from(ImmGetCompositionStringW(imc, kind, text.as_mut_ptr().cast(), (text.len() * 2) as u32)).ok()?;
+        text.truncate(got / 2);
+        Some(text)
+    }
+    let imc = ImmGetContext(h);
+    if imc.is_null() {
+        return false;
+    }
+    let result = if flags & GCS_RESULTSTR != 0 { read(imc, GCS_RESULTSTR) } else { Some(vec![]) };
+    let unfinished = if flags & (GCS_COMPSTR | GCS_CURSORPOS | GCS_COMPATTR | GCS_COMPCLAUSE) != 0 { read(imc, GCS_COMPSTR).unwrap_or_default() } else { vec![] };
+    let caret = usize::try_from(ImmGetCompositionStringW(imc, GCS_CURSORPOS, null_mut(), 0)).unwrap_or(usize::MAX);
+    ImmReleaseContext(h, imc);
+    let Some(result) = result else { return false };
+    compose_step(h, &result, &unfinished, caret);
+    true
+}
+
+/// One step of the composition; all empty = it is over, and what was not confirmed goes.
+pub(crate) unsafe fn compose_step(h: HWND, result: &[u16], unfinished: &[u16], caret: usize) {
+    if st(|s| s.menu.is_some() || s.purge.is_some()) {
+        return; // the field takes no typing under them
+    }
+    if st(|s| { s.caret = true; s.compose(result, unfinished, caret) }) {
+        text_changed(h);
+    } else {
+        ime_follow(h);
+        InvalidateRect(h, null(), 0);
+    }
+}
+
+/// Has the input method confirm its unfinished text, before the caret goes elsewhere or the card closes.
+pub(crate) unsafe fn finish_ime(h: HWND) {
+    use windows_sys::Win32::UI::Input::Ime::{CPS_COMPLETE, ImmGetContext, ImmNotifyIME, ImmReleaseContext, NI_COMPOSITIONSTR};
+    if st(|s| s.edit.composing.is_none()) {
+        return;
+    }
+    let imc = ImmGetContext(h);
+    if !imc.is_null() {
+        ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_COMPLETE, 0);
+        ImmReleaseContext(h, imc);
     }
 }
 

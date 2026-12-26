@@ -38,14 +38,29 @@ fn page_file_is_found_on_its_own_disk() {
     assert!(!page_file_on(&[], "C:"));
 }
 
-fn open_device(path: &str) -> Option<winapi::um::winnt::HANDLE> {
+pub(super) fn open_device(path: &str) -> Option<winapi::um::winnt::HANDLE> {
     let h = unsafe { CreateFileW(wide(path).as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null_mut(), OPEN_EXISTING, 0, null_mut()) };
     (h != INVALID_HANDLE_VALUE).then_some(h)
 }
 
-fn ioctl(h: winapi::um::winnt::HANDLE, code: u32, input: &[u8], out: &mut [u8]) -> bool {
+pub(super) fn ioctl(h: winapi::um::winnt::HANDLE, code: u32, input: &[u8], out: &mut [u8]) -> bool {
     let mut ret = 0u32;
     unsafe { DeviceIoControl(h, code, input.as_ptr() as *mut _, input.len() as u32, out.as_mut_ptr() as *mut _, out.len() as u32, &mut ret, null_mut()) != 0 }
+}
+
+/// Queries the raw vendor + product model string for physical disk `number` via `IOCTL_STORAGE_QUERY_PROPERTY`.
+pub(super) fn query_disk_model(number: u32) -> String {
+    let Some(h) = open_device(&format!(r"\\.\PhysicalDrive{number}")) else { return String::new() };
+    let q = [0u8; 12];
+    let mut dev = vec![0u8; 1024];
+    let ok = ioctl(h, 0x002D_1400 /*IOCTL_STORAGE_QUERY_PROPERTY*/, &q, &mut dev);
+    unsafe { CloseHandle(h) };
+    if !ok || dev.len() < 36 {
+        return String::new();
+    }
+    let off = |o: usize| u32::from_le_bytes([dev[o], dev[o + 1], dev[o + 2], dev[o + 3]]);
+    let (vendor, product) = (cstr_at(&dev, off(12)), cstr_at(&dev, off(16)));
+    if vendor.is_empty() || product.to_lowercase().starts_with(&vendor.to_lowercase()) { product } else { format!("{vendor} {product}") }
 }
 
 fn cstr_at(buf: &[u8], off: u32) -> String {
@@ -89,6 +104,12 @@ pub fn disk_info() -> DiskInfo {
 
 /// Модель, тип (SSD/HDD), шина и ёмкость физического диска по его номеру.
 pub fn disk_info_for(number: u32) -> DiskInfo {
+    let formatted = super::drivepool::disk_formatted_bytes(number, &super::drivepool::enumerate_fixed_volumes());
+    disk_info_for_formatted(number, Some(formatted))
+}
+
+/// Same as `disk_info_for`, reusing an already-discovered per-disk formatted byte count when available.
+pub fn disk_info_for_formatted(number: u32, formatted: Option<u64>) -> DiskInfo {
     let mut d = DiskInfo { number, ..Default::default() };
     if let Some(h) = open_device(&format!(r"\\.\PhysicalDrive{}", d.number)) {
         // STORAGE_PROPERTY_QUERY { PropertyId, QueryType(0 = StandardQuery), 1 байт параметров }
@@ -125,17 +146,6 @@ pub fn disk_info_for(number: u32) -> DiskInfo {
         }
         unsafe { CloseHandle(h) };
     }
-    let (mut free, mut total, mut total_free) = (0u64, 0u64, 0u64);
-    unsafe {
-        use winapi::shared::ntdef::ULARGE_INTEGER;
-        let (mut a, mut b, mut c): (ULARGE_INTEGER, ULARGE_INTEGER, ULARGE_INTEGER) = (std::mem::zeroed(), std::mem::zeroed(), std::mem::zeroed());
-        if GetDiskFreeSpaceExW(wide(r"C:\").as_ptr(), &mut a, &mut b, &mut c) != 0 {
-            free = *a.QuadPart();
-            total = *b.QuadPart();
-            total_free = *c.QuadPart();
-        }
-    }
-    let _ = (free, total_free);
-    d.formatted = total;
+    d.formatted = formatted.unwrap_or(0);
     d
 }

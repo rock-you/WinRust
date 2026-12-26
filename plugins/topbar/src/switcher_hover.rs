@@ -108,7 +108,10 @@ pub(super) unsafe fn left(sw: HWND) {
 pub(super) unsafe fn fired(sw: HWND) {
     let Some(k) = ALT_HOVER.with_borrow_mut(|h| h.due(now_ms())) else { return; };
     KillTimer(sw, SW_HOVER_TIMER);
-    if SW.with_borrow_mut(|(_, i)| std::mem::replace(i, k)) != k { InvalidateRect(sw, null(), 0); }
+    let old = SW.with_borrow_mut(|(_, i)| std::mem::replace(i, k));
+    if old != k {
+        invalidate_sw_cards(sw, &[Some(old), Some(k)]);
+    }
 }
 
 #[cfg(test)]

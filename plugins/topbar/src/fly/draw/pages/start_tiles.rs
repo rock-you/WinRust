@@ -3,15 +3,16 @@
 use super::*;
 
 pub(in crate::fly::draw) unsafe fn cached_icon(wpath: &[u16], px: i32) -> HICON {
+    let load_px = px.max(sc(48));
     ICONS.with_borrow_mut(|m| {
         if let Some(&ic) = m.get(wpath) {
             if ic.is_null() && ICON_RETRY.with_borrow_mut(|r| r.insert(wpath.to_vec())) {
-                enqueue_icon(wpath.to_vec(), px);
+                enqueue_icon(wpath.to_vec(), load_px);
             }
             ic
         } else {
             m.insert(wpath.to_vec(), null_mut());
-            enqueue_icon(wpath.to_vec(), px);
+            enqueue_icon(wpath.to_vec(), load_px);
             null_mut()
         }
     })
@@ -40,22 +41,66 @@ pub(super) unsafe fn draw_stack_on_outline(dc: HDC, target_rc: RECT) {
     fill_outline_alpha(dc, inset(target_rc, sc(4)), accent_argb(0x26), accent_argb(0xCC), sc(2).max(1) as f32, sc(8));
 }
 
+/// Draws a centered, up-to-2-line wrapped label inside a Pinned/All-grid tile with ellipsis trimming.
+pub(super) unsafe fn draw_tile_label(dc: HDC, label: &str, rc: RECT) {
+    winrust_common::dwrite::draw_text(dc, label, rc, pal().text, DT_CENTER | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+}
+
+/// Draws an All-apps or search row label, reserving right-hand space for `kind` only when `kind` is non-empty.
+pub(super) unsafe fn draw_list_row_text(dc: HDC, rc: RECT, text_left: i32, name: &str, kind: &str, f_txt: HFONT, f_small: HFONT) {
+    let right_pad = sc(12);
+    let badge_w = if kind.is_empty() {
+        0
+    } else {
+        SelectObject(dc, f_small);
+        winrust_common::dwrite::measure_text(dc, kind, 0, DT_SINGLELINE | DT_NOPREFIX).0
+    };
+    let (name_right, badge_left) = row_text_bounds(rc.right, text_left, badge_w, right_pad, sc(8), sc(60));
+    SelectObject(dc, f_txt);
+    text(dc, name, RECT { left: text_left, top: rc.top, right: name_right, bottom: rc.bottom }, pal().text, DT_LEFT);
+    if let Some(bl) = badge_left {
+        SelectObject(dc, f_small);
+        text(dc, kind, RECT { left: bl, top: rc.top, right: rc.right - right_pad, bottom: rc.bottom }, pal().dim, DT_RIGHT);
+        SelectObject(dc, f_txt);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn draw_store_banner(dc: HDC, w: i32, card: u32, hot: bool, f_glyph: HFONT, f_txt: HFONT, f_small: HFONT) {
+    let sr = r(20, start_top(), w - 20, start_top() + 52);
+    if RectVisible(dc, &sr) == 0 {
+        return;
+    }
+    let tint = mix(card, pal().accent, 0.16);
+    glow(dc, sr.top * 4096 + sr.left + 1_000_000, hot, sr, tint, mix(tint, pal().accent, 0.12), sc(12));
+    fill(dc, RECT { left: sr.left, top: sr.top + sc(12), right: sr.left + sc(3), bottom: sr.bottom - sc(12) }, pal().accent, sc(3));
+    SelectObject(dc, f_glyph);
+    text(dc, "\u{E719}", RECT { left: sr.left + sc(14), right: sr.left + sc(46), ..sr }, pal().accent, DT_CENTER);
+    SelectObject(dc, f_txt);
+    text(dc, t!("Магазин модов", "Mod store", ja: "MOD ストア", pt: "Loja de mods", zh: "模组商店", es: "Tienda de mods", de: "Mod-Store", fr: "Boutique de mods", tr: "Mod mağazası", tw: "模組商店", uk: "Магазин модів"), RECT { left: sr.left + sc(56), top: sr.top + sc(6), right: sr.right - sc(40), bottom: sr.top + sc(28) }, pal().text, DT_LEFT);
+    SelectObject(dc, f_small);
+    text(dc, t!("Фишки от сообщества, проверенные модератором", "Features from the community, checked by a moderator", ja: "コミュニティ製の機能、モデレーター確認済み", pt: "Recursos da comunidade, verificados por um moderador", zh: "社区制作的功能，经审核员审核", es: "Funciones de la comunidad, revisadas por un moderador", de: "Funktionen aus der Community, von einem Moderator geprüft", fr: "Fonctionnalités proposées par la communauté et vérifiées par un modérateur", tr: "Topluluk özellikleri, moderatör kontrolünden geçmiş", tw: "社群製作的功能，經審核員審查", uk: "Фішки від спільноти, перевірені модератором"), RECT { left: sr.left + sc(56), top: sr.top + sc(27), right: sr.right - sc(40), bottom: sr.bottom - sc(6) }, pal().dim, DT_LEFT);
+    SelectObject(dc, f_txt);
+    text(dc, "›", RECT { left: sr.right - sc(36), right: sr.right - sc(12), ..sr }, pal().dim, DT_CENTER);
+}
+
 pub(super) unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::StartItem, apps: &[AppEntry], card: u32, f_small: HFONT, f_txt: HFONT, px: i32) {
     match item {
         crate::start_pins::StartItem::App(path) => {
             let wpath = wide(path);
             let ic = cached_icon(&wpath, px);
+            let icon_top = rc.top + sc(10);
             if !ic.is_null() {
-                crate::mac::draw_icon(dc, ic, ((rc.left + rc.right - px) / 2) as f32, (rc.top + sc(12)) as f32, px as f32, 0.0);
+                crate::mac::draw_icon(dc, ic, ((rc.left + rc.right - px) / 2) as f32, icon_top as f32, px as f32, 0.0);
             }
             SelectObject(dc, f_small);
-            text(dc, &app_name_for_path(apps, path), RECT { left: rc.left + sc(6), top: rc.top + sc(16) + px, right: rc.right - sc(6), bottom: rc.bottom - sc(6) }, pal().text, DT_CENTER);
+            draw_tile_label(dc, &app_name_for_path(apps, path), RECT { left: rc.left + sc(4), top: icon_top + px + sc(4), right: rc.right - sc(4), bottom: rc.bottom - sc(4) });
             SelectObject(dc, f_txt);
         }
         crate::start_pins::StartItem::Group { name, apps: members } => {
             let box_sz = (px + sc(8)).clamp(sc(36), sc(46));
             let bx = (rc.left + rc.right - box_sz) / 2;
-            let by = rc.top + sc(8);
+            let by = rc.top + sc(6);
             let box_rc = RECT { left: bx, top: by, right: bx + box_sz, bottom: by + box_sz };
             surface(dc, box_rc, mix(card, pal().text, 0.04), sc(10));
             let pad = sc(4);
@@ -72,7 +117,7 @@ pub(super) unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::
                 }
             }
             SelectObject(dc, f_small);
-            text(dc, name, RECT { left: rc.left + sc(6), top: box_rc.bottom + sc(4), right: rc.right - sc(6), bottom: rc.bottom - sc(6) }, pal().text, DT_CENTER);
+            draw_tile_label(dc, name, RECT { left: rc.left + sc(4), top: box_rc.bottom + sc(3), right: rc.right - sc(4), bottom: rc.bottom - sc(4) });
             SelectObject(dc, f_txt);
         }
     }

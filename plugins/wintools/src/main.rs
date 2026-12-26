@@ -31,7 +31,8 @@ fn main() {
     let mut file = rest.first().map(std::path::PathBuf::from);
     // started by Windows in place of one of its own programs (IFEO): the first argument is that program
     let tool = if let Some(program) = redirect::program(&tool) {
-        match redirect::route(&program, &rest_strings) {
+        let enabled = winrust_common::wintools::load_beside_exe();
+        match redirect::route_with(&program, &rest_strings, enabled) {
             redirect::To::Tool(t, f) => {
                 file = f.map(Into::into);
                 t.to_string()

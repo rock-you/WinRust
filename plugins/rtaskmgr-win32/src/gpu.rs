@@ -2,7 +2,7 @@
 //! версия DirectX через D3D12 и физическое расположение через SetupAPI.
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
-use winapi::um::libloaderapi::{FreeLibrary, GetProcAddress, LoadLibraryW};
+use winapi::um::libloaderapi::{FreeLibrary, GetProcAddress, LoadLibraryExW, LoadLibraryW};
 
 
 fn wide(s: &str) -> Vec<u16> {
@@ -80,7 +80,7 @@ unsafe fn release(obj: *mut c_void) {
 /// Наивысший поддерживаемый уровень возможностей Direct3D для адаптера.
 fn directx_level(adapter: *mut c_void) -> String {
     unsafe {
-        let lib = LoadLibraryW(wide("d3d12.dll").as_ptr());
+        let lib = LoadLibraryExW(wide("d3d12.dll").as_ptr(), null_mut(), 0x800 /* System32 only */);
         if lib.is_null() {
             return "DirectX 11".into();
         }

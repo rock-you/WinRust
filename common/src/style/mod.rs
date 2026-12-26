@@ -219,6 +219,7 @@ pub fn set_style(s: Style) {
 
 /// Notify windows after the effective look changes.
 pub fn broadcast() {
+    crate::terminal::sync();
     unsafe { PostMessageW(HWND_BROADCAST, msg(), 0, 0) };
 }
 

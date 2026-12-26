@@ -2,7 +2,7 @@
 
 use super::*;
 use super::desktops::lock_pressed;
-use super::hook_match::{InjectedAction, held_after, match_touchpad_gesture, step_injected_gesture};
+use super::hook_match::{InjectedAction, held_after, match_touchpad_gesture, step_injected_gesture, volume_key};
 use super::hook_shortcuts::handle_shortcuts;
 use super::synth::{
     dispatch_touchpad_gesture, mask_injected_win_release, note_suppress, queue_alt_up, queue_enter_switch, queue_mask,
@@ -38,8 +38,8 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
         // without explorer nobody handles the volume keys, and Surface's power + volume-up arrives as an injected Win+PrtSc
         // (the injected events are skipped below, so these two are taken before that check)
         if !EXPLORER_UP.load(Relaxed) {
-            let vol = [(VK_VOLUME_UP, 0), (VK_VOLUME_DOWN, 1), (VK_VOLUME_MUTE, 2)].into_iter().find(|&(vk, _)| k.vkCode == vk as u32);
-            if let Some((_, v)) = vol {
+            // let through, a key nobody took comes back as a shell APPCOMMAND and still changes the volume (`handle_appcommand`)
+            if let Some(v) = volume_key(k.vkCode, opt(Opt::NoVolKeys) != 0) {
                 if down0 {
                     crate::popups::request_vol_osd();
                     PostMessageW(BAR.load(Relaxed) as HWND, VOLKEY, v, 0);
@@ -222,10 +222,12 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 if matches!(k.vkCode as u16, VK_LMENU | VK_RMENU | VK_MENU) && !down {
                     SWITCHING.store(false, Relaxed);
                     // Swallow the real Alt release only when kb-synth queues [0xE8, Alt-up] before ALT_UP (#2952).
-                    if queue_alt_up(k.vkCode as u16, bar) {
-                        return 1;
-                    }
+                    if queue_alt_up(k.vkCode as u16, bar) { return 1; }
                 }
+            }
+            if down && k.vkCode == VK_ESCAPE as u32 && held_mods(k) == 0 {
+                let fly = crate::fly::active_hwnd();
+                if !fly.is_null() && GetForegroundWindow() != fly && PostMessageW(fly, WM_KEYDOWN, VK_ESCAPE as usize, 0) != 0 { SWALLOWED_KEYS.with_borrow_mut(|keys| if !keys.contains(&k.vkCode) { keys.push(k.vkCode); }); return 1; }
             }
             if win_bit != 0 {
                 if down {
@@ -293,8 +295,5 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
 /// The modifiers held as the key `k` comes, as `sc::MOD_*` bits (Alt also from the key's own flag, set before Alt's state is).
 pub(super) unsafe fn held_mods(k: &KBDLLHOOKSTRUCT) -> u32 {
     let held = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
-    (if held(VK_MENU) || k.flags & LLKHF_ALTDOWN != 0 { sc::MOD_ALT } else { 0 })
-        | (if held(VK_CONTROL) { sc::MOD_CONTROL } else { 0 })
-        | (if held(VK_SHIFT) { sc::MOD_SHIFT } else { 0 })
-        | (if held(VK_LWIN) || held(VK_RWIN) || WIN_DOWN.load(Relaxed) != 0 { sc::MOD_WIN } else { 0 })
+    (if held(VK_MENU) || k.flags & LLKHF_ALTDOWN != 0 { sc::MOD_ALT } else { 0 }) | (if held(VK_CONTROL) { sc::MOD_CONTROL } else { 0 }) | (if held(VK_SHIFT) { sc::MOD_SHIFT } else { 0 }) | (if held(VK_LWIN) || held(VK_RWIN) || WIN_DOWN.load(Relaxed) != 0 { sc::MOD_WIN } else { 0 })
 }

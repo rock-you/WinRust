@@ -15,11 +15,17 @@ impl App {
             let it = &items[i];
             let sel = sel_idx == i;
             let hov = ui.hit == Hit::PerfItem(i);
+            let dx = if it.indent > 0 { g.px(18.0) * it.indent as i32 } else { 0 };
+            if it.indent > 0 {
+                g.vline(r.l + g.px(10.0), r.t, r.b, th.border);
+            }
+            let box_r = R::new(r.l + dx, r.t, r.r, r.b);
             if sel || hov {
-                g.round(r.inset(g.px(2.0)), g.px(6.0), Some(if sel { th.sel } else { th.hover }), None);
+                g.round(box_r.inset(g.px(2.0)), g.px(6.0), Some(if sel { th.sel } else { th.hover }), None);
             }
             let pad = g.px(10.0).min(r.h() / 7);
-            let thumb = R::new(r.l + g.px(10.0), r.t + pad, r.l + g.px(10.0) + g.px(72.0), r.b - pad);
+            let tw = if it.indent > 0 { g.px(56.0) } else { g.px(72.0) };
+            let thumb = R::new(box_r.l + g.px(10.0), r.t + pad, box_r.l + g.px(10.0) + tw, r.b - pad);
             buffers.draw(g, thumb, it.thumb.as_deref().unwrap_or(&it.graphs[0].series), None, it.graphs[0].ymax, false, None);
             let tx = thumb.r + g.px(10.0);
             let details: Vec<&str> = [it.line1.as_str(), &it.line2].into_iter().filter(|s| !s.is_empty()).collect();

@@ -19,6 +19,7 @@ pub(crate) unsafe fn paint(h: HWND) {
             cursor: s.cursor(),
             range: s.range(),
             offset: s.edit.offset,
+            composing: s.edit.composing.as_ref().map_or(0..0, |c| c.shown.clone()),
             history: if s.run { Vec::new() } else { s.edit.history.clone() },
         renaming: s.rename.is_some(),
         menu: s.menu.as_ref().map(|m| {
@@ -142,6 +143,9 @@ pub(crate) unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
             if count > 0 {
                 text(dc, v.fonts[F_INPUT], c_faint(), RECT { left: origin + widths[v.text.len()] + p(4), ..area }, &")".repeat(count), DT_SINGLELINE | DT_VCENTER);
             }
+        }
+        if !v.composing.is_empty() {
+            fill(dc, origin + widths[v.composing.start], mid + p(14), origin + widths[v.composing.end], mid + p(15), c_text()); // underlined until confirmed
         }
         let at = origin + widths[v.cursor];
         if v.caret && v.range.is_empty() {

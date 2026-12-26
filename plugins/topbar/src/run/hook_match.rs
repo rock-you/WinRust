@@ -140,6 +140,12 @@ pub(super) fn matches_win_q_fallback(table: &i18n::shortcuts::Table, cur: u32, v
         && !sc::ALL.iter().any(|&a| a.global() && table[a as usize].matches(sc::MOD_WIN, 0x51))
 }
 
+/// The volume step (`VOLKEY`'s wParam) of a key the bar takes for itself without Explorer; None leaves the key to other programs.
+pub(super) fn volume_key(vk: u32, disabled: bool) -> Option<usize> {
+    if disabled { return None; }
+    [VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE].iter().position(|&v| v as u32 == vk)
+}
+
 pub(super) fn matches_emoji_hook(table: &i18n::shortcuts::Table, cur: u32, vk: u32, explorer_up: bool, disabled: bool) -> bool {
     if disabled {
         return false;
@@ -155,6 +161,10 @@ pub(super) fn matches_emoji_hook(table: &i18n::shortcuts::Table, cur: u32, vk: u
         && cur == sc::MOD_WIN
         && vk == VK_OEM_1 as u32
         && !sc::ALL.iter().any(|&a| a.global() && table[a as usize].matches(sc::MOD_WIN, VK_OEM_1 as u32))
+}
+
+pub(super) fn matches_bar_toggle(table: &i18n::shortcuts::Table, cur: u32, vk: u32) -> bool {
+    table[Action::BarToggle as usize].matches(cur, vk)
 }
 
 /// Whether this event is a new press of a Win+key shortcut, not the auto-repeat of the key in `held`.

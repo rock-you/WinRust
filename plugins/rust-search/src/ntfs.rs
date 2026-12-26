@@ -220,16 +220,16 @@ pub(crate) fn index_path(drive: char) -> Option<PathBuf> {
 /// The saved index and the journal position to resume from, if it still fits this volume's journal.
 pub(crate) fn load_saved(drive: char, j: &USN_JOURNAL_DATA_V0) -> Option<(Index, i64)> {
     let (idx, jid, usn) = Index::read_from(&fs::read(index_path(drive)?).ok()?)?;
-    (jid == j.UsnJournalID && usn >= j.FirstUsn && usn <= j.NextUsn).then_some((idx, usn))
+    (jid != refs::REFS_JID && jid == j.UsnJournalID && usn >= j.FirstUsn && usn <= j.NextUsn).then_some((idx, usn))
 }
 
 /// Only the periodic writer calls this. The position is noted while it and the names are consistent, so journal events
 /// that come during the write count towards the next snapshot. A failed write leaves `saved` at None: tried again.
-pub(crate) fn save_with(sh: &Mutex<Shared>, persist: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<()> {
+pub(crate) fn save_with_step(sh: &Mutex<Shared>, step: i64, persist: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<()> {
     let mut bytes = Vec::new();
     {
         let mut g = lock(sh);
-        if g.idx.lost || g.saved.is_some_and(|at| g.usn - at < SAVE_STEP) {
+        if g.idx.lost || g.saved.is_some_and(|at| g.usn - at < step) {
             return Ok(());
         }
         // Reserve exactly one snapshot, transiently. A failed allocation leaves `saved` as it was.
@@ -240,10 +240,15 @@ pub(crate) fn save_with(sh: &Mutex<Shared>, persist: impl FnOnce(&[u8]) -> io::R
     persist(&bytes).inspect_err(|_| lock(sh).saved = None)
 }
 
+#[cfg(test)]
+pub(crate) fn save_with(sh: &Mutex<Shared>, persist: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<()> {
+    save_with_step(sh, SAVE_STEP, persist)
+}
+
 /// Queries and journal updates can run while the filesystem writes and renames the snapshot.
-pub(crate) fn save(drive: char, sh: &Mutex<Shared>) {
+pub(crate) fn save_drive(drive: char, sh: &Mutex<Shared>, step: i64) {
     let Some(path) = index_path(drive) else { return };
-    let r = save_with(sh, |bytes| {
+    let r = save_with_step(sh, step, |bytes| {
         let tmp = path.with_extension("tmp");
         fs::create_dir_all(path.parent().unwrap())?;
         fs::write(&tmp, bytes)?;
@@ -252,6 +257,10 @@ pub(crate) fn save(drive: char, sh: &Mutex<Shared>) {
     if let Err(e) = r {
         eprintln!("{}", winrust_common::tf!("не удалось сохранить индекс в {}: {e}", "cannot save index to {}: {e}", ar: "تعذر حفظ الفهرس في {}: {e}", zh: "无法将索引保存到 {}：{e}", ja: "索引を {} に保存できません：{e}", pt: "Não foi possível salvar o índice em {}: {e}", cs: "Index nelze uložit do {}: {e}", de: "Index kann nicht unter {} gespeichert werden: {e}", fr: "Impossible d’enregistrer l’index dans {} : {e}", tr: "Dizin {} konumuna kaydedilemedi: {e}", ko: "{}에 색인을 저장할 수 없습니다: {e}", tw: "無法將索引儲存至 {}：{e}", uk: "не вдалося зберегти індекс до {}: {e}", es: "no se puede guardar el índice en {}: {e}", path.display()));
     }
+}
+
+pub(crate) fn save(drive: char, sh: &Mutex<Shared>) {
+    save_drive(drive, sh, SAVE_STEP);
 }
 
 pub(crate) const SAVE_EVERY: Duration = Duration::from_secs(600); // how often the writer looks whether a snapshot is due

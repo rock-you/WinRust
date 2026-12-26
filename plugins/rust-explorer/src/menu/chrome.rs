@@ -65,8 +65,12 @@ pub(super) unsafe fn prepare(m: HMENU) { pad_menu(m); }
 /// Called after a popup has its final window size: trims the native light frame and rounds its corners.
 pub(super) unsafe fn trim(hwnd: HWND, w: i32, h: i32) {
     let inset = frame_inset();
-    let d = sc(16); // the rounded corner diameter Windows 11 gives its menus
-    let rgn = CreateRoundRectRgn(inset, inset, w - inset, h - inset, d, d);
+    let d = if winrust_common::style::style().square() { 0 } else { sc(16) };
+    let rgn = if d == 0 {
+        CreateRectRgn(inset, inset, w - inset, h - inset)
+    } else {
+        CreateRoundRectRgn(inset, inset, w - inset, h - inset, d, d)
+    };
     if !rgn.is_null() { SetWindowRgn(hwnd, rgn, TRUE); } // the window owns the region on success, so it is not deleted
 }
 

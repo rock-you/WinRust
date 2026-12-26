@@ -37,7 +37,7 @@ fn load_with(h: HWND, dir: PathBuf, ready: Option<Ready>) {
     let seen = ready.as_ref().map_or_else(|| changed_at(&dir), |r| r.0); // taken before reading, so a change in between is not missed
     let sort = (SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
     let set_sort = |(col, asc)| { SORT_COL.store(col, Relaxed); SORT_ASC.store(asc, Relaxed); };
-    let view_before = (view_size(), ST.with_borrow(|st| st.thumbs));
+    let view_before = { let (t, s) = viewmode::current_view(); (s, t) };
     if !desk() {
         let (folder_sort, folder_view) = folders::for_dir(&dir); // each folder has its own sort and view
         set_sort(folder_sort);
@@ -98,9 +98,10 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
     let (same, thumbs, prev_collapsed, old_active) = ST.with_borrow(|st| (st.dir == dir, st.thumbs, st.collapsed.clone(), st.list));
     let collapsed = if same { prev_collapsed } else { Default::default() };
     let by = group_by(&dir);
-    let grouped_icons = thumbs && by.is_some();
+    let list_mode = thumbs && viewmode::list() && !this_pc(&dir);
+    let grouped_icons = thumbs && !list_mode && by.is_some();
     let groups = group_titles(&rows, by);
-    let hidden = if grouped_icons { vec![] } else { insert_headers(&mut rows, &groups, &collapsed) };
+    let hidden = if grouped_icons || list_mode { vec![] } else { insert_headers(&mut rows, &groups, &collapsed) };
     SEEN_CHANGE.set(seen);
     if !desk() { before_load(same); }
     ABSORB_POLLS.set(0);
@@ -139,6 +140,7 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
     if desk() {
         put(list, LVM_DELETEALLITEMS, 0, 0);
         desk::fill(list, n);
+        desk::autosort::after_reload(list);
     } else if grouped_icons {
         unsafe { fill_icon_groups(list, same && old_active == list); }
     } else if same {

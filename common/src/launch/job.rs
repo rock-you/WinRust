@@ -3,6 +3,7 @@
 //! CREATE_BREAKAWAY_FROM_JOB (Mod Organizer 2, some game launchers) got "access denied" (#2203). No task setting avoids it,
 //! and CreateProcessWithTokenW stays in the caller's job; a process created as a child of sihost.exe is in none.
 
+#![allow(dead_code)] // upstream's job module: session's spawn paths reference it; the fork's launch flow does not call every fn yet
 use super::{elevated, session::session_donors};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{

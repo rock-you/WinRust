@@ -52,6 +52,7 @@ pub(super) unsafe fn notice_as(bar: HWND, path: &str, plain: String, video: bool
         }
         return;
     }
+    super::auto_copy::forget();
     let size = std::fs::metadata(&file).map(|m| size_label(m.len())).unwrap_or_default();
     SHOTS.with_borrow_mut(|s| {
         s.insert(0, NoticeShot { path: file, time: now_hms(), size, title: video.then_some(plain), video });
@@ -63,7 +64,7 @@ pub(super) unsafe fn notice_as(bar: HWND, path: &str, plain: String, video: bool
 }
 
 /// Lays the notice's bar out again and starts its fade over.
-unsafe fn arm(bar: HWND) {
+pub(super) unsafe fn arm(bar: HWND) {
     if show_tip(String::new(), crate::barmon::left() + crate::barmon::width() / 2, true) {
         DEADLINE.set(Some(std::time::Instant::now() + std::time::Duration::from_millis(NOTICE_MS)));
         HELD.set(None);
@@ -76,18 +77,36 @@ unsafe fn arm(bar: HWND) {
 
 /// The tip on screen is the notice's bar, and it shows a picture.
 pub(crate) fn notice_on() -> bool {
-    SHOTS.with_borrow(|s| !s.is_empty())
+    SHOTS.with_borrow(|s| !s.is_empty()) || super::auto_copy::on()
 }
 
-/// The notice is over (something else is said in the tip's place, or every shot was dismissed).
-pub(crate) fn forget_notice() {
+pub(super) fn clear_saved_shots() {
     SHOTS.set(Vec::new());
     SEL.set(0);
     DEADLINE.set(None);
 }
 
+/// The notice is over (something else is said in the tip's place, or every shot was dismissed).
+pub(crate) fn forget_notice() {
+    clear_saved_shots();
+    super::auto_copy::forget();
+}
+
+/// Whether the active notice is an auto-copy capture: `Some((copied, has_bmp))`.
+pub(crate) fn notice_auto() -> Option<(bool, bool)> {
+    super::auto_copy::status()
+}
+
+/// In-memory bitmap owned by the active auto-copy notice, if any.
+pub(crate) fn notice_bmp() -> Option<HBITMAP> {
+    super::auto_copy::bmp()
+}
+
 /// The card the bar shows now is a screen recording: Open in place of Edit, and nothing to copy.
 pub(crate) fn notice_video() -> bool {
+    if super::auto_copy::on() {
+        return false;
+    }
     SHOTS.with_borrow(|s| s.get(SEL.get().min(s.len().saturating_sub(1))).is_some_and(|n| n.video))
 }
 
@@ -99,6 +118,9 @@ fn notice_sel_path() -> Option<PathBuf> {
 /// What the bar paints: its title, its sub-line (time · size · Click to edit), the shown picture's file,
 /// and which of how many.
 pub(crate) fn notice_data() -> (String, String, String, usize, usize) {
+    if let Some((title, sub)) = super::auto_copy::data() {
+        return (title, sub, String::new(), 1, 1);
+    }
     let title = t!("Скриншот сохранён", "Screenshot saved", ar: "حُفظت لقطة الشاشة", ja: "スクリーンショットを保存しました", pt: "Captura de tela salva", zh: "截图已保存", es: "Captura guardada", de: "Screenshot gespeichert", fr: "Capture d’écran enregistrée", tr: "Ekran görüntüsü kaydedildi", tw: "截圖已儲存", ko: "스크린샷 저장됨", uk: "Знімок екрана збережено").to_string();
     let click = t!("Нажмите, чтобы изменить", "Click to edit", ar: "انقر للتحرير", tw: "按一下以編輯", zh: "点击编辑", es: "Haz clic para editar", uk: "Натисніть, щоб змінити", fr: "Cliquez pour modifier", de: "Zum Bearbeiten klicken", tr: "Düzenlemek için tıklayın").to_string();
     SHOTS.with_borrow(|s| {
@@ -141,7 +163,7 @@ fn take_sel() -> Option<PathBuf> {
     })
 }
 
-fn now_hms() -> String {
+pub(super) fn now_hms() -> String {
     let mut t: SYSTEMTIME = unsafe { zeroed() };
     unsafe { GetLocalTime(&mut t) };
     format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond)
@@ -174,6 +196,10 @@ pub(crate) unsafe fn notice_tick(bar: HWND) {
     } else if let Some(t) = DEADLINE.get() {
         HELD.set(None);
         if std::time::Instant::now() >= t {
+            if super::auto_copy::on() {
+                super::auto_copy::dismiss(bar);
+                return;
+            }
             take_sel();
             if notice_on() {
                 arm(bar);
@@ -188,6 +214,10 @@ pub(crate) unsafe fn notice_tick(bar: HWND) {
 
 /// The notice's picture was clicked (its card or its text): it opens in an editor and leaves the bar.
 pub(crate) unsafe fn notice_click(bar: HWND) {
+    if super::auto_copy::on() {
+        super::auto_copy::edit(bar);
+        return;
+    }
     let Some(file) = take_sel() else { return };
     open_editor(&file);
     if notice_on() {
@@ -200,6 +230,15 @@ pub(crate) unsafe fn notice_click(bar: HWND) {
 /// A button on the notice's bar: copy the picture onto the clipboard again, open its folder, edit it, turn to
 /// the shot behind or before it, or close it — Shift+Close takes every shot the bar still holds, at once.
 pub(crate) unsafe fn notice_btn(bar: HWND, b: NoticeBtn) {
+    if super::auto_copy::on() {
+        match b {
+            NoticeBtn::Edit => super::auto_copy::edit(bar),
+            NoticeBtn::Copy => super::auto_copy::retry_copy(bar),
+            NoticeBtn::Close => super::auto_copy::dismiss(bar),
+            _ => {}
+        }
+        return;
+    }
     match b {
         NoticeBtn::Folder => {
             let Some(file) = notice_sel_path() else { return };

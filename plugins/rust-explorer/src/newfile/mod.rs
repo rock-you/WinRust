@@ -173,7 +173,7 @@ impl Choices {
 pub(super) fn create_kind(dir: &PathBuf, kind: &Kind) -> Option<String> {
     if !can_create(dir) { return None; }
     match try_create_kind(dir, kind) {
-        Ok(name) => Some(name),
+        Ok(name) => name,
         Err(e) => {
             let list = ST.with_borrow(|st| st.list);
             warn(unsafe { GetParent(list) }, &e);
@@ -182,7 +182,7 @@ pub(super) fn create_kind(dir: &PathBuf, kind: &Kind) -> Option<String> {
     }
 }
 
-fn try_create_kind(dir: &PathBuf, kind: &Kind) -> Result<String, String> {
+fn try_create_kind(dir: &PathBuf, kind: &Kind) -> Result<Option<String>, String> {
     use std::io::Write;
     match &kind.action {
         Action::Directory | Action::Empty => new_entry(dir, &kind.base, kind.is_folder()),
@@ -216,11 +216,11 @@ mod tests {
         let mut k = Kind { label: "Test".into(), ext: ".bin".into(), base: "Test.bin".into(), action: Action::Data(vec![1, 0, 2]) };
         let original = d.join("Test.bin");
         fs::write(&original, b"original").unwrap();
-        let data = try_create_kind(&d, &k).unwrap();
+        let data = try_create_kind(&d, &k).unwrap().unwrap();
         assert_eq!(data, "Test (2).bin");
         assert_eq!(fs::read(d.join(data)).unwrap(), [1, 0, 2]);
         k.action = Action::Template(original.to_string_lossy().into_owned());
-        let copy = try_create_kind(&d, &k).unwrap();
+        let copy = try_create_kind(&d, &k).unwrap().unwrap();
         assert_eq!(copy, "Test (3).bin");
         assert_eq!(fs::read(d.join(copy)).unwrap(), b"original");
         assert_eq!(fs::read(&original).unwrap(), b"original");

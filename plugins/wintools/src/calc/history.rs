@@ -1,5 +1,5 @@
 //! The calculator's history: the list at the right, how far it scrolls sideways, and its right-click menu.
-use super::ui::{HISTORY, LINES, item};
+use super::ui::{FIELD, HISTORY, LINES, item, put};
 use crate::gui::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 
@@ -36,6 +36,14 @@ pub(super) fn clear() {
 pub(super) fn chosen() -> Option<String> {
     let i = send(item(HISTORY), LB_GETCURSEL, 0, 0).max(0) as usize;
     LINES.with_borrow(|l| l.get(i).cloned())
+}
+
+/// Puts that result in the field, to go on with it.
+pub(super) fn take() {
+    if let Some(r) = chosen() {
+        put(&r);
+        unsafe { SetFocus(item(FIELD)) };
+    }
 }
 
 /// `lp`: the screen point, or -1 from the keyboard (the selected line then).

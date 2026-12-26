@@ -23,16 +23,9 @@ pub(in crate::fly) fn visible_pin_count(query_empty: bool) -> usize {
     crate::start_pins::visible_pin_count(crate::opt(crate::Opt::NoStartPins), query_empty, pin_count)
 }
 
-/// Apps listed under an expanded Start folder shift right by half an app icon, so the folder reads as their parent.
+/// Apps listed under an expanded Start folder shift right by half a Start list icon, so the folder reads as their parent.
 fn folder_indent() -> i32 {
-    (crate::app_icon::logical(i18n::style::bar_size(), i18n::style::icon_size(), crate::opt(crate::Opt::AppIconPx)) / 2).max(1)
-}
-
-fn letter_bucket(name: &str) -> String {
-    match name.trim_start().chars().next() {
-        Some(c) if c.is_alphabetic() => c.to_uppercase().to_string(),
-        _ => "#".to_string(),
-    }
+    (START_LIST_ICON_PX / 2).max(1)
 }
 
 // Keep the six columns aligned with Pinned and the optional All grid, even for one shortcut.
@@ -142,7 +135,7 @@ pub(in crate::fly) fn start_layout(w: i32) -> StartLayout {
         y += START_HEADER_H;
     }
 
-    if grid_all {
+    let all_cols = if grid_all {
         let cw = (w - 24) / GRID_COLS as i32;
         for idx in recent_count..app_count {
             let i = idx - recent_count;
@@ -157,36 +150,34 @@ pub(in crate::fly) fn start_layout(w: i32) -> StartLayout {
             });
         }
         y += (app_count - recent_count).div_ceil(GRID_COLS) as i32 * GRID_H;
+        GRID_COLS
     } else if query_empty {
         let apps = lock_apps();
         let open_folder = lock_open_group().clone();
         let indent = folder_indent();
-        let mut last_bucket: Option<String> = None;
-        for (idx, &ai) in f.iter().enumerate().skip(recent_count) {
-            let mut left = 12;
-            if let Some(app) = apps.get(ai) {
-                if is_open_folder_child(app, &open_folder) {
-                    left += indent;
-                } else {
-                    let bucket = letter_bucket(&app.name);
-                    if last_bucket.as_deref() != Some(bucket.as_str()) {
-                        nodes.push(StartNode::LetterHeader { label: bucket.clone(), top: y, bottom: y + LETTER_H });
-                        y += LETTER_H;
-                        last_bucket = Some(bucket);
-                    }
-                }
-            }
-            nodes.push(StartNode::AppRow { idx, left, top: y, right: w - 12, bottom: y + LIST_H, tile: false });
-            y += LIST_H;
-        }
+        let entries: Vec<all_list::AllListEntry<'_>> = f
+            .iter()
+            .enumerate()
+            .skip(recent_count)
+            .map(|(idx, &ai)| {
+                let (name, child) = apps
+                    .get(ai)
+                    .map_or(("", false), |app| (app.name.as_str(), is_open_folder_child(app, &open_folder)));
+                all_list::AllListEntry { idx, name, is_open_folder_child: child }
+            })
+            .collect();
+        let (next_y, cols) = all_list::layout_all_list(&entries, w, y, indent, &mut nodes);
+        y = next_y;
+        cols
     } else {
         for idx in 0..app_count {
             nodes.push(StartNode::AppRow { idx, left: 12, top: y, right: w - 12, bottom: y + LIST_H, tile: false });
             y += LIST_H;
         }
-    }
+        1
+    };
 
-    StartLayout { nodes, filtered: f, content_h: y, pin_count, recent_count, horizontal_recent, app_count, all_grid: grid_all }
+    StartLayout { nodes, filtered: f, content_h: y, pin_count, recent_count, horizontal_recent, app_count, all_cols }
 }
 
 pub(in crate::fly) fn start_node_rect(left: i32, top: i32, right: i32, bottom: i32, scroll_y: i32) -> RECT {

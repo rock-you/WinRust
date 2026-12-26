@@ -97,7 +97,7 @@ mod fly_tests {
         assert!(super::has_exe_suffix("tool.exe"));
     }
 
-    use super::{flip_layout, score, init, is_open, toggle, close_now, Kind, FLY, FH, GetModuleHandleW, GetUpdateRect, SetProcessDPIAware, null, null_mut, DestroyWindow, IsWindow};
+    use super::{flip_layout, score, init, is_open, toggle, toggle_click, close_now, should_suppress_toggle_click, start_hwnd, proc, wnd, Kind, FLY, FH, DEACT, now_ms, GetModuleHandleW, GetUpdateRect, SetProcessDPIAware, null, null_mut, DestroyWindow, IsWindow};
 
     #[test]
     fn outputs_mark_the_default_and_distinguish_identical_names() {
@@ -261,8 +261,12 @@ mod fly_tests {
 
     /// The Win button always opens Start: a press right after a close is not dropped, and a state left saying "open" with no
     /// window behind it (CreateWindowExW failed) does not turn the button into a close-only no-op.
+    // Both live Start-panel tests share process-global START_HW and Win32 foreground state.
+    static START_PANEL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn win_button_always_opens_start() {
+        let _guard = START_PANEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             SetProcessDPIAware();
             init(GetModuleHandleW(null()));
@@ -325,6 +329,93 @@ mod fly_tests {
             assert_eq!(IsWindow(stale), 0, "stale GHOST must be destroyed on close() in Oxid mode");
             assert!(GHOST.get().0.is_null());
             close_now();
+        }
+    }
+
+    #[test]
+    fn toggle_click_never_blocks_closing_a_live_open_panel() {
+        // Stale DEACT within 400ms must not block closing a live open Start panel.
+        assert!(!should_suppress_toggle_click(Some(Kind::Start), true, (Some(Kind::Start), 1_000), Kind::Start, false, 1_100));
+        // When already closed (or HWND dead), DEACT within 400ms still suppresses an accidental reopen.
+        assert!(should_suppress_toggle_click(None, false, (Some(Kind::Start), 1_000), Kind::Start, false, 1_100));
+        assert!(should_suppress_toggle_click(Some(Kind::Start), false, (Some(Kind::Start), 1_000), Kind::Start, false, 1_100));
+        // Past 400ms, for a different panel kind, or for the island mini-calendar, reopen is allowed.
+        assert!(!should_suppress_toggle_click(None, false, (Some(Kind::Start), 1_000), Kind::Start, false, 1_400));
+        assert!(!should_suppress_toggle_click(None, false, (Some(Kind::Quick), 1_000), Kind::Start, false, 1_100));
+        assert!(!should_suppress_toggle_click(None, false, (Some(Kind::Cal), 1_000), Kind::Cal, true, 1_100));
+    }
+
+    #[test]
+    fn toggle_click_and_dismiss_message_close_open_start_panel() {
+        let _guard = START_PANEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            SetProcessDPIAware();
+            init(GetModuleHandleW(null()));
+            toggle(Kind::Start);
+            assert!(is_open(Kind::Start));
+            // Simulate a stale DEACT left from an earlier dismissal within 400ms.
+            DEACT.set((Some(Kind::Start), now_ms()));
+            toggle_click(Kind::Start);
+            assert!(!is_open(Kind::Start), "clicking Start while open must close it even with a recent DEACT");
+            close_now();
+
+            toggle(Kind::Start);
+            let hw = FH.get();
+            assert!(is_open(Kind::Start) && start_hwnd() == hw);
+            proc(hw, wnd::FLY_DISMISS, 0, 0);
+            assert!(!is_open(Kind::Start) && start_hwnd().is_null(), "FLY_DISMISS must close Start and clear START_HW");
+            close_now();
+        }
+    }
+
+    #[test]
+    fn repeated_menu_replaces_previous_window_cleanly_and_dismisses_on_esc() {
+        let _guard = START_PANEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            SetProcessDPIAware();
+            init(GetModuleHandleW(null()));
+            super::menu(200, None, vec![super::MItem::new("First")], |_| {});
+            let hw1 = FH.get();
+            assert!(is_open(Kind::Menu) && !hw1.is_null() && IsWindow(hw1) != 0);
+            assert_eq!(super::active_hwnd(), hw1);
+
+            // Second right-click while the menu is already open replaces hw1 cleanly without leaving a ghost/orphan.
+            super::menu(260, None, vec![super::MItem::new("Second")], |_| {});
+            let hw2 = FH.get();
+            assert!(is_open(Kind::Menu) && !hw2.is_null() && IsWindow(hw2) != 0);
+            assert_ne!(hw1, hw2);
+            assert_eq!(IsWindow(hw1), 0, "previous menu window must be destroyed after handoff");
+            assert!(super::REPLACING.get().is_null());
+            assert!(super::GHOST.get().0.is_null());
+            assert_eq!(super::active_hwnd(), hw2);
+
+            // Bare Esc delivered to the menu window closes it and clears active_hwnd().
+            proc(hw2, super::WM_KEYDOWN, super::VK_ESCAPE as usize, 0);
+            assert!(!is_open(Kind::Menu));
+            assert!(super::active_hwnd().is_null());
+            close_now();
+        }
+    }
+
+    #[test]
+    fn orphaned_visible_flyout_window_self_destructs_on_click() {
+        let _guard = START_PANEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            SetProcessDPIAware();
+            init(GetModuleHandleW(null()));
+            close_now();
+            let cls = crate::wide("topbar_fly");
+            let orphan = super::CreateWindowExW(
+                super::WS_EX_TOOLWINDOW | super::WS_EX_NOACTIVATE,
+                cls.as_ptr(),
+                null(),
+                super::WS_POPUP | super::WS_VISIBLE,
+                -32000, -32000, 40, 40,
+                null_mut(), null_mut(), GetModuleHandleW(null()), null(),
+            );
+            assert!(!orphan.is_null() && IsWindow(orphan) != 0);
+            proc(orphan, super::WM_LBUTTONDOWN, 0, 0);
+            assert_eq!(IsWindow(orphan), 0, "orphaned visible flyout window must self-destruct on input");
         }
     }
 
@@ -416,6 +507,27 @@ mod tile_tests {
             unsafe { run_act(Act::PowerNo, cancel, cancel.left) };
             assert_eq!(CONFIRM.get(), -1);
             assert_eq!(rects(Kind::Start).iter().filter(|(_, a)| matches!(a, Act::Power(_))).count(), power_order().len());
+        }
+    }
+
+    #[test]
+    fn start_power_confirm_rule_respects_toggle_across_all_styles_and_actions() {
+        use super::actions_panel::needs_start_power_confirm;
+        for p in 0..=6u8 {
+            // Confirm ON, non-mac styles (Windows/Win7/Dock): every power button asks first.
+            assert!(needs_start_power_confirm(true, false, -1, p));
+            assert!(needs_start_power_confirm(true, false, p as i32, p));
+            // Confirm ON, macOS style: only restart (2), shut down (3), sign out (5) arm on first click.
+            let mac_arms = matches!(p, 2 | 3 | 5);
+            assert_eq!(needs_start_power_confirm(true, true, -1, p), mac_arms);
+            assert_eq!(needs_start_power_confirm(true, true, 99, p), mac_arms);
+            assert!(!needs_start_power_confirm(true, true, p as i32, p));
+            // Confirm OFF: never requires confirmation on any style, armed state, or action.
+            for mac in [false, true] {
+                for armed in [-1, 0, 2, 3, 5, p as i32] {
+                    assert!(!needs_start_power_confirm(false, mac, armed, p));
+                }
+            }
         }
     }
 
@@ -521,6 +633,7 @@ mod flyout_pos_tests {
     fn flyouts_align_with_full_width_dock_and_fitted_bars() {
         // Full-width bar [0, 1920): keeps the 8 px margin from screen edges
         assert_eq!(flyout_x(Kind::Quick, 360, 1920, 0, 1920, false, 0, 8), 1552);
+        assert_eq!(flyout_x(Kind::Volume, 360, 1920, 0, 1920, false, 0, 8), 1552);
         assert_eq!(flyout_x(Kind::Wifi, 360, 1920, 0, 1920, false, 0, 8), 1552);
         assert_eq!(flyout_x(Kind::Cal, 360, 1920, 0, 1920, false, 0, 8), 1552);
         assert_eq!(flyout_x(Kind::Start, 520, 1920, 0, 1920, true, 0, 8), 8);
@@ -530,6 +643,7 @@ mod flyout_pos_tests {
 
         // Floating Dock (60% width: [384, 1536))
         assert_eq!(flyout_x(Kind::Quick, 360, 1920, 384, 1152, false, 0, 8), 1176); // right edge = 1536
+        assert_eq!(flyout_x(Kind::Volume, 360, 1920, 384, 1152, false, 0, 8), 1176);
         assert_eq!(flyout_x(Kind::Wifi, 360, 1920, 384, 1152, false, 0, 8), 1176);
         assert_eq!(flyout_x(Kind::Cal, 360, 1920, 384, 1152, false, 0, 8), 1176);
         assert_eq!(flyout_x(Kind::Start, 520, 1920, 384, 1152, true, 0, 8), 384); // left edge = 384
@@ -612,5 +726,103 @@ mod disconnect_tests {
         set_wlan_radio(prev_radio);
         NETS.set(prev_nets);
         WIFI.set(prev_wifi);
+    }
+}
+
+#[cfg(test)]
+mod classic_flyout_tests {
+    use super::*;
+
+    fn overlaps(a: RECT, b: RECT) -> bool {
+        a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+    }
+
+    #[test]
+    fn volume_flyout_layout_and_hit_rects_exclude_quick_tiles() {
+        let (w, h) = size(Kind::Volume);
+        assert_eq!(w, 360);
+        assert!((100..=120).contains(&h));
+        let rs = rects(Kind::Volume);
+        assert_eq!(rs.len(), 3);
+        assert!(rs.iter().any(|(_, a)| *a == Act::Outputs));
+        assert!(rs.iter().any(|(_, a)| *a == Act::Mute));
+        assert!(rs.iter().any(|(_, a)| *a == Act::VolSlide));
+        assert!(rs.iter().all(|(_, a)| !matches!(a, Act::Tile(_) | Act::BrightSlide | Act::Media(_))));
+        let out = rs.iter().find(|(_, a)| *a == Act::Outputs).unwrap().0;
+        assert!(act_at(Kind::Volume, (out.left + out.right) / 2, (out.top + out.bottom) / 2).is_some_and(|(_, a)| a == Act::Outputs));
+        let mute = rs.iter().find(|(_, a)| *a == Act::Mute).unwrap().0;
+        assert!(act_at(Kind::Volume, (mute.left + mute.right) / 2, (mute.top + mute.bottom) / 2).is_some_and(|(_, a)| a == Act::Mute));
+    }
+
+    #[test]
+    fn calendar_rects_shift_with_clock_and_drop_hidden_sections() {
+        let vals = crate::options::opt_vals();
+        let prev = [
+            vals[Opt::CalClock as usize].load(Relaxed),
+            vals[Opt::CalNoReminders as usize].load(Relaxed),
+            vals[Opt::CalNoNotifs as usize].load(Relaxed),
+        ];
+        let prev_mini = CAL_MINI.replace(false);
+        let prev_cal = CAL.replace((2026, 6));
+        let prev_past = REM_PAST.replace(false);
+
+        let set_cal_opts = |clock: u32, no_rem: u32, no_notifs: u32| {
+            vals[Opt::CalClock as usize].store(clock, Relaxed);
+            vals[Opt::CalNoReminders as usize].store(no_rem, Relaxed);
+            vals[Opt::CalNoNotifs as usize].store(no_notifs, Relaxed);
+        };
+
+        // Baseline: default off
+        set_cal_opts(0, 0, 0);
+        let base_h = size(Kind::Cal).1;
+        let base_rs = rects(Kind::Cal);
+        let base_today = base_rs.iter().find(|(_, a)| *a == Act::CalToday).unwrap().0;
+        let base_day1 = base_rs.iter().find(|(_, a)| *a == Act::CalDay(1)).unwrap().0;
+        assert!(base_rs.iter().any(|(_, a)| *a == Act::RemAdd));
+
+        // Clock ON, reminders + notifs OFF: compact height, month shifted by CAL_CLOCK_H, zero reminder/notif rects
+        set_cal_opts(1, 1, 1);
+        let compact_h = size(Kind::Cal).1;
+        assert_eq!(compact_h, CAL_CLOCK_H + CAL_H);
+        assert!(compact_h < base_h);
+        let compact_rs = rects(Kind::Cal);
+        let shifted_today = compact_rs.iter().find(|(_, a)| *a == Act::CalToday).unwrap().0;
+        let shifted_day1 = compact_rs.iter().find(|(_, a)| *a == Act::CalDay(1)).unwrap().0;
+        assert_eq!(shifted_today.top - base_today.top, sc(CAL_CLOCK_H));
+        assert_eq!(shifted_day1.top - base_day1.top, sc(CAL_CLOCK_H));
+        assert!(compact_rs.iter().all(|(_, a)| !matches!(a, Act::RemEvery | Act::RemAdd | Act::RemDel(_) | Act::NoteClear | Act::NoteOpen(_) | Act::Note(_))));
+        for (i, &(a, _)) in compact_rs.iter().enumerate() {
+            for &(b, _) in &compact_rs[i + 1..] {
+                assert!(!overlaps(a, b), "calendar rects overlapped");
+            }
+        }
+
+        // Clock ON, reminders ON, notifs OFF: reminder rects shift too and do not overlap day cells
+        set_cal_opts(1, 0, 1);
+        assert_eq!(size(Kind::Cal).1, CAL_CLOCK_H + CAL_H + REM_H);
+        let rem_rs = rects(Kind::Cal);
+        let add_rc = rem_rs.iter().find(|(_, a)| *a == Act::RemAdd).unwrap().0;
+        assert!(add_rc.top >= sc(CAL_CLOCK_H + CAL_H));
+        assert!(rem_rs.iter().all(|(_, a)| !matches!(a, Act::NoteClear | Act::NoteOpen(_) | Act::Note(_))));
+        for (i, &(a, _)) in rem_rs.iter().enumerate() {
+            for &(b, _) in &rem_rs[i + 1..] {
+                assert!(!overlaps(a, b), "calendar+reminders rects overlapped");
+            }
+        }
+
+        // CAL_MINI stays unaffected even with all three options enabled
+        set_cal_opts(1, 0, 0);
+        CAL_MINI.set(true);
+        assert_eq!(size(Kind::Cal), (mz(CAL_W), mz(CAL_H)));
+        let mini_rs = rects(Kind::Cal);
+        assert!(mini_rs.iter().all(|(_, a)| !matches!(a, Act::RemAdd | Act::RemEvery | Act::NoteClear)));
+        let mini_today = mini_rs.iter().find(|(_, a)| *a == Act::CalToday).unwrap().0;
+        assert_eq!(mini_today.top, rm(16, 10, CAL_W - 100, 42).top);
+
+        // Restore thread-local / global test state
+        REM_PAST.set(prev_past);
+        CAL.set(prev_cal);
+        CAL_MINI.set(prev_mini);
+        set_cal_opts(prev[0], prev[1], prev[2]);
     }
 }

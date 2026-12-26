@@ -67,4 +67,4 @@ const DRAG_TICK_MS: u32 = 30;
 mod com;
 mod dwell;
 
-pub(crate) use dwell::{install, uninstall, bar_press, poll, needs_poll, bring_rest, drag_tick};
+pub(crate) use dwell::{install, uninstall, bar_press, poll, drag_active, bring_rest, drag_tick};

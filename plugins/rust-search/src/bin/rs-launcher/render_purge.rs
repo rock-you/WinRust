@@ -14,6 +14,7 @@ pub(crate) struct View {
     pub(crate) range: std::ops::Range<usize>,
     pub(crate) history: Vec<String>,
     pub(crate) offset: i32,
+    pub(crate) composing: std::ops::Range<usize>, // the input method's unfinished text
     pub(crate) renaming: bool,
     pub(crate) menu: Option<(i32, i32, usize, usize)>, // left, top, hot item, number of actions
     pub(crate) menu_items: Vec<usize>, // the actions, as indexes into menu_labels()

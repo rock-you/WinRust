@@ -4,8 +4,8 @@
 //! The whole menu is the user's to arrange: every item of the catalog can be shown or hidden, the shown ones
 //! stand in the saved order, and a divider can be put between any two rows. The order lives in
 //! `%APPDATA%\topbar-barmenu.txt`, one line per shown entry in menu order — an item's key (`close`), a run of
-//! dashes (`---`) for a divider, `-` before a key hides it (`-close`). A key the file does not mention stands
-//! last, shown: an item a new version brings is there without the user having to look for it. Without the file
+//! dashes (`---`) for a divider, `-` before a key hides it (`-close`). A missing key normally stands
+//! last. Opt-in commands such as closing the bar must be explicitly enabled. Without the file
 //! the menu is the Windows 10-like default below. Pure here: parsing, defaults, the order math and the
 //! on-screen collapse are tested on the host.
 
@@ -42,12 +42,23 @@ mod tests {
     }
 
     #[test]
-    fn default_order_is_the_whole_catalog_with_windows_breaks() {
+    fn close_requires_opt_in_and_survives_an_explicit_save() {
+        for text in ["", "  ", "bars\n", "# old profile\nbars\n", "-close\n"] {
+            assert!(!items(&of(text)).contains(&CloseBar));
+        }
+        let opted = of("close\n---\nbars\n");
+        assert_eq!(items(&opted)[0], CloseBar);
+        assert_eq!(parse(&serialize(&opted)), opted);
+        assert_ne!(default_order().last(), Some(&Entry::Divider));
+    }
+
+    #[test]
+    fn default_order_has_section_breaks() {
         let s = shown(&default_order(), |_| true);
         assert_eq!(items(&default_order()), CATALOG.iter().copied().filter(|i| !OFF.contains(i)).collect::<Vec<_>>());
-        // Windows 10's breaks: before Lock the taskbar, before the bar's own rows, before the danger rows
-        assert_eq!(s.iter().filter(|(_, sep)| *sep).count(), 3);
-        for i in [BarSettings, Purge, CloseBar] {
+        // Default breaks before bar settings and before the destructive tools.
+        assert_eq!(s.iter().filter(|(_, sep)| *sep).count(), 2);
+        for i in [BarSettings, Purge] {
             assert!(s.iter().find(|(x, _)| *x == i).unwrap().1, "{i:?} keeps its break");
         }
         assert!(!s[0].1); // no divider over the first row
@@ -67,7 +78,7 @@ mod tests {
         assert!(!shown_items.contains(&CloseBar));
         assert!(!shown_items.contains(&WinSettings));
         assert_eq!(shown_items[0], Lock);
-        assert_eq!(shown_items.len(), CATALOG.len() - 2 - (OFF.len() - 1)); // lock is named, so it is on
+        assert_eq!(shown_items.len(), CATALOG.len() - OFF.len()); // lock is named, so it is on
         // a later line wins: the same item hidden and then named is shown
         assert!(of("-close\nclose\n").iter().any(|e| matches!(e, Entry::Item(x) if *x == CloseBar)));
         assert!(!of("close\n-close\n").iter().any(|e| matches!(e, Entry::Item(x) if *x == CloseBar)));
@@ -95,10 +106,10 @@ mod tests {
         assert_eq!(parse(&text), v);
         assert!(text.starts_with("lock\n---\nbars\n"));
         assert!(text.contains("-oxid\n"));
-        assert_eq!(text.lines().last(), Some("-oxid"));
+        assert_eq!(text.lines().last(), Some("-close"));
         // an item the file never mentions stands last, shown (a version that adds one puts it on the menu)
         let mut v = of("lock\n");
-        assert_eq!(v.pop(), Some(Entry::Item(CloseBar)));
+        assert_eq!(v.pop(), Some(Entry::Item(Purge)));
         assert_eq!(v[0], Entry::Item(Lock));
     }
 

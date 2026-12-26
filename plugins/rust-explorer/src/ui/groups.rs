@@ -140,6 +140,7 @@ pub(crate) unsafe fn grouped_icons_draw(lp: LPARAM) -> LRESULT {
             let mut cr: RECT = std::mem::zeroed();
             GetClientRect(list, &mut cr);
             draw_link_arrows(list, dc, cr, false);
+            if !desk() && type_badges::on() { type_badges::draw_all(list, dc, cr); }
             checks::draw_all(list, dc);
             CDRF_DODEFAULT as isize
         }

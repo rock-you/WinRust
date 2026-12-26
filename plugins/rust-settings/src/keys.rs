@@ -14,6 +14,7 @@ fn acts(row: &Row) -> bool {
         Row::Hint(inner, _) => acts(inner),
         Row::Cycle(_, _, op) => !matches!(op, Op::Nop),
         Row::Toggle { .. } | Row::Slider(..) | Row::Item(..) | Row::Adapter(..) | Row::Switch(..) | Row::Wifi(..) | Row::Menu(_) | Row::Optional(..) => true,
+        Row::Detail(d) => matches!(d, menu::Detail::File { .. }),
         Row::Info(..) | Row::Progress(..) | Row::Arrange(_) | Row::Header(_) | Row::State(..) | Row::Styles(_) | Row::Walls(..) | Row::Swatches(_) | Row::Preview(_) | Row::BarPreview(..) | Row::BarPosition(_) | Row::PowerOrder | Row::BarMenuItem(..) => false,
     }
 }
@@ -52,8 +53,10 @@ fn place(a: &App, cw: i32, i: usize, scroll: i32) -> Option<RECT> {
         Some(topbar_opts::card_rect(i, cw, a.dpi, scroll))
     } else {
         let (left, right) = col(cw, a.dpi);
-        let top = p(ROWS_TOP + ROW_H * i as i32) - scroll;
-        Some(inset(RECT { left, top, right, bottom: top + p(ROW_H) }, p(4)))
+        let rows = &a.pages.get(a.page)?.rows;
+        let row = rows.get(i)?;
+        let top = p(ROWS_TOP + row_top(rows, i)) - scroll;
+        Some(inset(RECT { left, top, right, bottom: top + p(row_height(row)) }, p(4)))
     }
 }
 

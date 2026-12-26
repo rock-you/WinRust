@@ -7,6 +7,16 @@ thread_local! {
     static UNDER: Cell<(bool, [i32; 4])> = const { Cell::new((false, [0; 4])) }; // a window lies under the dock, and where
 }
 
+/// Releases Oxid-only GDI+ icon caches, bounce/seen maps, and hot-corner window when switching away from Oxid.
+pub(crate) unsafe fn release_unused() {
+    forget_icons();
+    forget_tray_icons();
+    corner::corner_destroy();
+    BOUNCE.with_borrow_mut(|m| { m.clear(); m.shrink_to_fit(); });
+    SEEN.with_borrow_mut(|m| { m.clear(); m.shrink_to_fit(); });
+    UNDER.set((false, [0; 4]));
+}
+
 /// The apps on the dock, written down for Oxid's settings app when they change (it lists them for the exceptions).
 unsafe fn seen_apps() {
     thread_local! { static LAST: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) }; }

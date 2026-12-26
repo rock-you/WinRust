@@ -136,6 +136,7 @@ pub(crate) unsafe fn show(h: HWND, run: bool) {
     mods_rt::search_card(!run);
 }
 pub(crate) unsafe fn hide(h: HWND) {
+    finish_ime(h);
     KillTimer(h, T_DEACTIVATE); // the card closes on its own now: a pending re-check must not hide it again
     QUERY_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst); // stops a content search nobody waits for
     content::release(); // the cache is hundreds of MB: not kept while the card is hidden

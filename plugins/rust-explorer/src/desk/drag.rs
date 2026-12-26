@@ -2,6 +2,8 @@ use crate::*;
 use super::{DRAG_FROM, DROP_AT, DragItem, DragPreview, Grid, PREVIEW, inset, origin, placed_targets, pos, save, set_pos, snapshot};
 use std::collections::HashSet;
 
+thread_local! { static INSERTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
 fn icon_top_left(list: HWND, row: usize, px: i32) -> (i32, i32) {
     let mut ri: RECT = unsafe { std::mem::zeroed() };
     ri.left = LVIR_ICON as i32;
@@ -15,6 +17,7 @@ fn icon_top_left(list: HWND, row: usize, px: i32) -> (i32, i32) {
 }
 
 pub(crate) fn hide_preview_ghost(list: HWND) {
+    INSERTING.set(false);
     if !list.is_null() { unsafe { desk_alpha::set_drag_ghost(list, None); } }
 }
 
@@ -68,7 +71,9 @@ pub(crate) fn drag_update_preview_at(at: (i32, i32)) {
     let mut ht: LVHITTESTINFO = unsafe { std::mem::zeroed() };
     ht.pt = pt;
     let tgt = put(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
-    if tgt >= 0 {
+    let ins = super::autosort::insertion_mark(list, (pt.x - origin().0, pt.y - origin().1));
+    INSERTING.set(ins.is_some());
+    if ins.is_none() && tgt >= 0 {
         let is_selected = (put(list, LVM_GETITEMSTATE, tgt as usize, LVIS_SELECTED as isize) as u32 & LVIS_SELECTED) != 0;
         if !is_selected {
             let target = ST.with_borrow(|st| st.rows.get(tgt as usize).is_some_and(|r| !r.hdr && (r.dir || r.name == BIN || sh::takes_files(Path::new(&r.name)))));
@@ -90,14 +95,18 @@ pub(crate) fn drag_update_preview_at(at: (i32, i32)) {
                 icons.push(desk_alpha::DragGhostIcon { sys_idx: item.sys_idx, link: item.link, x, y });
             }
         }
-        Some(desk_alpha::DragGhost { icons })
+        Some(desk_alpha::DragGhost { icons, insert: None })
     });
-    let ghost = ghost.filter(|g| !g.icons.is_empty());
+    let ghost = if let Some((_, line)) = ins {
+        let (ox, oy) = origin();
+        Some(desk_alpha::DragGhost { icons: Vec::new(), insert: Some([line[0] + ox, line[1] + oy, line[2] + ox, line[3] + oy]) })
+    } else { ghost.filter(|g| !g.icons.is_empty()) };
     unsafe { desk_alpha::set_drag_ghost(list, ghost); }
 }
 
 /// Our own drag of desktop icons starts (`from` in list coordinates).
 pub fn drag_start(from: (i32, i32)) {
+    INSERTING.set(false);
     DRAG_FROM.set(Some(from));
     DROP_AT.set(None);
     PREVIEW.with_borrow_mut(|p| { p.take(); });
@@ -130,6 +139,7 @@ pub fn forget_if_cancelled() {
     if DROP_AT.get().is_none() && (down(0x01) || down(0x02) || down(0x1B)) { DRAG_FROM.set(None); }
 }
 pub fn dragging() -> bool { DRAG_FROM.get().is_some() }
+pub(crate) fn inserting() -> bool { INSERTING.get() }
 /// Called by the drop target: the drag ended on the desktop itself at screen point `at`.
 pub fn dropped_here(at: (i32, i32)) { DROP_AT.set(Some(at)); }
 
@@ -161,6 +171,15 @@ pub fn drag_end(h: HWND, list: HWND) -> bool {
     let mut ht: LVHITTESTINFO = unsafe { std::mem::zeroed() };
     ht.pt = pt;
     let tgt = put(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
+    if let Some((boundary, _)) = super::autosort::insertion_mark(list, (pt.x - origin().0, pt.y - origin().1)) {
+        let before = snapshot(list).0;
+        if super::autosort::after_insert(list, &sel, boundary) {
+            let after = snapshot(list).0;
+            super::undo::record_layout(before, after);
+            unsafe { desk_alpha::request_render(list) };
+            return true;
+        }
+    }
     if winrust_common::shortcuts::current_mods() & winrust_common::shortcuts::MOD_ALT != 0 && !paths.is_empty() {
         // Alt+drag: a shortcut in the folder icon under the pointer, or in the desktop folder itself (#1017)
         let to = if tgt >= 0 && !sel.contains(&(tgt as usize)) {
@@ -205,6 +224,12 @@ pub fn drag_end(h: HWND, list: HWND) -> bool {
     let (dx, dy) = (pt.x - from.0, pt.y - from.1);
     let cells: Vec<(i32, i32)> = sel.iter().map(|&i| pos(list, i)).collect();
     let targets = placed_targets(&g, &cells, dx, dy, &mut taken);
+    if super::autosort::after_drop(list, &sel, &targets) {
+        let after = snapshot(list).0;
+        super::undo::record_layout(before, after);
+        unsafe { desk_alpha::request_render(list) };
+        return true;
+    }
     for (&i, cell) in sel.iter().zip(targets) {
         set_pos(list, i, g.at(cell));
     }

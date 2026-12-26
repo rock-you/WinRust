@@ -178,7 +178,7 @@ pub(crate) fn view_max(a: &App, cw: i32, ch: i32) -> i32 {
     } else if a.page == TOPBAR_PAGE && topbar_opts::is_home() {
         topbar_opts::home_max_scroll(cw, ch, a.dpi.max(1))
     } else {
-        max_scroll(a.pages.get(a.page).map_or(0, |p| p.rows.len()), ch * 96 / a.dpi.max(1))
+        max_scroll(a.pages.get(a.page).map_or(&[][..], |p| p.rows.as_slice()), ch * 96 / a.dpi.max(1))
     }
 }
 

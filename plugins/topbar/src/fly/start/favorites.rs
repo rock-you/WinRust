@@ -45,6 +45,9 @@ pub(in crate::fly) fn favorites() -> Vec<usize> {
 /// What a pinned file is called: a program by the name it goes by (its Start menu name, else what the file says of
 /// itself), anything else by its file name.
 pub(super) fn pin_name(p: &str) -> String {
+    if let Some(name) = crate::fly::resolve_uwp_pin_name(p) {
+        return name;
+    }
     let stem = std::path::Path::new(p).file_stem().unwrap_or_default().to_string_lossy().to_string();
     let plain: String = stem.chars().take(1).flat_map(char::to_uppercase).chain(stem.chars().skip(1)).collect();
     if !p.to_lowercase().ends_with(".exe") {

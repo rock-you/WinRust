@@ -3,13 +3,31 @@
 use super::*;
 
 pub(super) fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
-    show_panel(k, catalog, true);
+    show_panel(k, catalog, true, null_mut());
+}
+
+pub(super) fn open_panel_replacing(k: Kind, old: HWND) {
+    show_panel(k, None, true, old);
+}
+
+struct ReplaceGuard(HWND);
+impl Drop for ReplaceGuard {
+    fn drop(&mut self) {
+        let h = self.0;
+        if !h.is_null() {
+            if REPLACING.get() == h { REPLACING.set(null_mut()); }
+            unsafe {
+                crate::liquid::forget(h);
+                if IsWindow(h) != 0 { DestroyWindow(h); }
+            }
+        }
+    }
 }
 
 pub(crate) fn preview_start_settings() {
     if crate::BAR.load(Relaxed) == 0 { return; }
     close_now();
-    show_panel(Kind::Start, None, false);
+    show_panel(Kind::Start, None, false, null_mut());
     let hwnd = FH.get();
     if !hwnd.is_null() {
         unsafe { SetTimer(hwnd, START_PREVIEW_TIMER, 2400, None); }
@@ -18,7 +36,8 @@ pub(crate) fn preview_start_settings() {
 
 pub(super) const START_PREVIEW_TIMER: usize = 0x538;
 
-fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: bool) {
+fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: bool, old: HWND) {
+    let _old = ReplaceGuard(old);
     // The panel counts as open only while its window is alive: Alt+F4 (or anything else destroying the window behind our
     // back) leaves the state saying "open", and then every Win press would only "close" a dead window and never open a new
     // one — the button looks dead until the bar restarts.
@@ -28,6 +47,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
     // No debounce here: a Win press right after the panel closed (or while it is still fading out) must open it. The bar is
     // WS_EX_NOACTIVATE, so the click that closes the panel never comes back as a second toggle of its own.
     close();
+    DEACT.set((None, 0));
     crate::liquid::note("open: start");
     unsafe {
         HV.with_borrow_mut(|m| m.retain(|k, _| *k < 1_000_000)); // flyout keys are >= 1_000_000: no stale glow from the last panel
@@ -45,6 +65,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
         NOTE.set(String::new());
         CONFIRM.set(-1);
         POWER_MENU.set(false);
+        close_start_letters();
         OVER.set(None);
         if k == Kind::Cal {
             let t = display_now();
@@ -80,9 +101,10 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
                 crate::quick::take_radio_denied();
                 crate::quick::refresh();
             }
+            Kind::Volume => read_volume(),
             Kind::Cal => {
                 reset_notes();
-                crate::notif::opened();
+                if cal_notifs_on() { crate::notif::opened(); }
                 crate::days::refresh();
             }
             Kind::Start => {
@@ -167,7 +189,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
                 for m in [WM_DROPFILES, 0x49 /* WM_COPYGLOBALDATA */, WM_COPYDATA] {
                     ChangeWindowMessageFilterEx(hw, m, MSGFLT_ALLOW, null_mut());
                 }
-                START_HW.store(hw as isize, Relaxed);
+                START_HW.store(hw as isize, Release);
                 if catalog.is_none() {
                     drain_ready_icons(); // absorb icons pre-warmed at startup before the first paint
                     enqueue_missing_icons();
@@ -183,6 +205,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             }
             FH.set(hw);
             FLY.set(Some(k));
+            FLY_HW.store(hw as isize, Release);
             if k == Kind::Cal { refresh_calendar(); }
             if k == Kind::Start {
                 start_changed();
@@ -193,10 +216,12 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
         if hw.is_null() { return; }
         crate::liquid::note("open: window made");
         ShowWindow(hw, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
+        if FH.get() != hw || IsWindow(hw) == 0 { return; }
         if k == Kind::Cal { hover_calendar(hw); }
         crate::liquid::note("open: shown");
         if let Some(job) = catalog {
             job.join().unwrap();
+            if FH.get() != hw || IsWindow(hw) == 0 { return; }
             drain_ready_icons();
             enqueue_missing_icons();
             T0.set(now_ms()); // start the fade with the complete list
@@ -206,9 +231,15 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             // Glass: a layered window gets no paint message for being shown, so every panel but Start stayed empty
             // until its once-a-second refresh came round: up to a second of nothing after the click.
             RedrawWindow(hw, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);
+            if FH.get() != hw || IsWindow(hw) == 0 { return; }
         }
         if activate && !quiet {
             force_fg(hw);
+        }
+        drop(_old);
+        if FH.get() != hw || IsWindow(hw) == 0 { return; }
+        if activate && !quiet && GetForegroundWindow() != hw {
+            unfocused_watch();
         }
         crate::liquid::note("open: focused");
         if matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Cal) {

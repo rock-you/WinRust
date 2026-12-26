@@ -63,7 +63,7 @@ impl std::ops::Deref for Mark {
 pub(super) struct Palette { bar: Rect, cell: i32 }
 
 pub(super) fn palette(s: &St) -> Option<Palette> {
-    if s.video || !matches!(s.tool, Some(Tool::Pen | Tool::Rect | Tool::Ellipse | Tool::Arrow)) { return None; }
+    if s.video || !matches!(s.tool, Some(Tool::Pen | Tool::Rect | Tool::Ellipse | Tool::Arrow | Tool::Text)) { return None; }
     let sb = current_sel_bar(s)?;
     Some(Palette::at(sb.bar, sb.above, s.w, s.h, s.scale))
 }

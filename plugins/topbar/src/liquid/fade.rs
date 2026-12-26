@@ -117,6 +117,15 @@ pub(super) unsafe fn stop_if_idle() {
     }
 }
 
+/// Stops any active fade timer and destroys the hidden pacer window when leaving glass mode.
+pub(super) unsafe fn shutdown() {
+    let h = PACER.replace(null_mut());
+    if !h.is_null() && IsWindow(h) != 0 {
+        KillTimer(h, FADE_TIMER);
+        DestroyWindow(h);
+    }
+}
+
 unsafe extern "system" fn pacer_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_TIMER && wp == FADE_TIMER {
         fade_tick(h);

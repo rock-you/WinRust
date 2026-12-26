@@ -176,6 +176,7 @@ fn bring_running_forward(hidden: bool) -> bool {
 }
 
 fn main() {
+    winrust_common::launch::trust_env(); // upstream #3081: HKCU env vars must not hijack an elevated process
     winrust_common::crash::install("rtaskmgr-win32");
     if std::env::args().any(|a| a == "--diag-selftest") {
         std::process::exit(diag_selftest());

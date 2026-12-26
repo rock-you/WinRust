@@ -238,6 +238,8 @@ IFEO üzerinden Not Defteri, Hesap Makinesi, regedit, Olay Görüntüleyicisi, A
 
 Rust ile yazılmış Ayarlar uygulaması şu seçenekleri sunar.
 
+**WinRust görünümlü terminal:** Kişiselleştirme sayfasındaki anahtar, Windows Terminal’de cmd ve PowerShell’e stilinizin renklerini verir ve cmd açılınca logo ile sistem özeti gösterilir (AutoRun değeriyle; anahtarı kapatmak onu kaldırır).
+
 - Çözünürlük, yenileme hızı, gece ışığı, ekranları sürükleyerek düzenleme, ses düzeyi, uygulama başına ses ve cihaz seçimi, güç planı, sürücü alanı ve (`topbar` kuruluysa) **Topbar** ayarları.
 - Ağ bağdaştırıcıları, her bağdaştırıcı için Wi-Fi (parola veya 802.1X), VPN, ara sunucu, mobil etkin nokta adı ve parolası, Bluetooth ve Bluetooth ile dosya aktarımı. Her bağdaştırıcının aldığı ve gönderdiği veri miktarı da gösterilir.
 - Boyut ve yükleme tarihiyle uygulamalar, Windows Update, disk temizleme, tema, kısayolların özeti ve Hakkında sayfası.

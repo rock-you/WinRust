@@ -4,7 +4,7 @@ use crate::*;
 use std::{
     sync::{Condvar, Mutex, OnceLock, atomic::{AtomicBool, Ordering}},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo};
 
@@ -28,10 +28,41 @@ pub(crate) fn step_dt(elapsed_secs: Option<f32>, refresh_hz: u32) -> f32 {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Rate {
+    monitor: isize,
+    hz: u32,
+    sampled: Instant,
+}
+
+impl Rate {
+    fn current(self, monitor: isize, now: Instant) -> Option<u32> {
+        (self.monitor == monitor && now.saturating_duration_since(self.sampled) < Duration::from_secs(1))
+            .then_some(self.hz)
+    }
+}
+
+thread_local! {
+    static RATE: std::cell::Cell<Option<Rate>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn forget_rate() { RATE.set(None); }
+
 pub(crate) unsafe fn display_refresh_hz(hwnd: HWND) -> u32 {
+    // Keep tracking moves between displays on every frame. Re-query the driver
+    // on a monitor or mode change, with a lazy expiry for unannounced changes.
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let sampled = Instant::now();
+    if let Some(hz) = RATE.get().and_then(|r| r.current(monitor as isize, sampled)) {
+        return hz;
+    }
+    let hz = unsafe { read_rate(monitor) };
+    RATE.set(Some(Rate { monitor: monitor as isize, hz, sampled }));
+    hz
+}
+
+unsafe fn read_rate(monitor: HMONITOR) -> u32 {
     unsafe {
-        // The window can be on a different monitor from the one selected on the Display page.
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFOEXW::default();
         info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
         if !monitor.is_null() && GetMonitorInfoW(monitor, (&raw mut info).cast()) != 0 {
@@ -60,8 +91,8 @@ impl TickGate {
         !self.0.swap(true, Ordering::Relaxed)
     }
 
-    fn ack(&self) {
-        self.0.store(false, Ordering::Relaxed);
+    fn ack(&self) -> bool {
+        self.0.swap(false, Ordering::Relaxed)
     }
 }
 
@@ -76,10 +107,19 @@ static PACER: Mutex<PacerState> = Mutex::new(PacerState { active: false, stop: f
 static WAKE: Condvar = Condvar::new();
 static TICK_PENDING: TickGate = TickGate(AtomicBool::new(false));
 
+// A single short wait can land just before vblank. Repeated instant
+// successes mean DWM is not pacing us (e.g. on an inactive desktop).
+fn unpaced(previous_fast: &mut bool, elapsed: Duration) -> bool {
+    let fast = elapsed < Duration::from_millis(1);
+    std::mem::replace(previous_fast, fast) && fast
+}
+
 fn pace() {
     let mut state = PACER.lock().unwrap();
+    let mut previous_fast = false;
     loop {
         while !state.active && !state.stop {
+            previous_fast = false;
             state = WAKE.wait(state).unwrap();
         }
         if state.stop {
@@ -88,7 +128,8 @@ fn pace() {
         let fallback_ms = state.fallback_ms;
         // Keep both waits outside the lock so painting and shutdown never wait for vblank.
         drop(state);
-        if unsafe { DwmFlush() } != 0 {
+        let start = Instant::now();
+        if unsafe { DwmFlush() } != 0 || unpaced(&mut previous_fast, start.elapsed()) {
             thread::sleep(Duration::from_millis(fallback_ms as u64));
         }
         // Serialize the final check and asynchronous post with deactivation and shutdown.
@@ -121,8 +162,8 @@ pub(crate) fn set_animating(hwnd: HWND, hz: u32, active: bool) {
     }
 }
 
-pub(crate) fn ack_tick() {
-    TICK_PENDING.ack();
+pub(crate) fn ack_tick() -> bool {
+    TICK_PENDING.ack()
 }
 
 pub(crate) fn shutdown() {
@@ -139,6 +180,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pacing_allows_a_short_first_wait_but_does_not_spin() {
+        let mut fast = false;
+        assert!(!unpaced(&mut fast, Duration::ZERO));
+        assert!(!unpaced(&mut fast, Duration::from_micros(2700)));
+        assert!(!unpaced(&mut fast, Duration::from_micros(900)));
+        assert!(unpaced(&mut fast, Duration::ZERO));
+        assert!(unpaced(&mut fast, Duration::ZERO));
+        assert!(!unpaced(&mut fast, Duration::from_millis(7)));
+    }
+
+    #[test]
+    fn rate_cache_tracks_monitor_and_expires_without_a_timer() {
+        let sampled = Instant::now();
+        let rate = Rate { monitor: 1, hz: 144, sampled };
+        assert_eq!(rate.current(1, sampled + Duration::from_millis(999)), Some(144));
+        assert_eq!(rate.current(2, sampled), None);
+        assert_eq!(rate.current(1, sampled + Duration::from_secs(1)), None);
+        RATE.set(Some(rate));
+        forget_rate();
+        assert!(RATE.get().is_none());
+    }
+
+    #[test]
     fn frame_interval_tracks_refresh_without_exceeding_one_15_625_ms_tick() {
         for (hz, ms) in [(60, 15), (0, 15), (30, 15), (120, 8), (144, 7), (165, 6), (240, 4), (u32::MAX, 4)] {
             assert_eq!(frame_interval_ms(hz), ms, "{hz} Hz");
@@ -153,7 +217,8 @@ mod tests {
         let gate = TickGate(AtomicBool::new(false));
         assert!(gate.try_post());
         assert!(!gate.try_post());
-        gate.ack();
+        assert!(gate.ack());
+        assert!(!gate.ack()); // a queued tick arriving after animation stopped
         assert!(gate.try_post());
     }
 

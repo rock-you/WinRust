@@ -60,7 +60,7 @@ fn find(back: bool) -> bool {
 
 pub(super) fn search(back: bool) {
     if !find(back) {
-        info(main_h(), t!("Не найдено", "Not found", tw: "找不到", uk: "Не знайдено", ar: "غير موجود", es: "No encontrado", fr: "Introuvable", de: "Nicht gefunden", tr: "Bulunamadı"));
+        info(main_h(), t!("Не найдено", "Not found", ja: "見つかりませんでした", pt: "Não encontrado", zh: "未找到", cs: "Nenalezeno", ko: "찾을 수 없음", tw: "找不到", uk: "Не знайдено", ar: "غير موجود", es: "No encontrado", fr: "Introuvable", de: "Nicht gefunden", tr: "Bulunamadı"));
     }
 }
 

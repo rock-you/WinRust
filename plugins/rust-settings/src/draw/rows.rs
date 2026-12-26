@@ -1,6 +1,6 @@
 //! The rows of a page: their cards, texts, switches, sliders, fields and pictures.
 
-use super::cache::{preview_picture, program_icon};
+use super::cache::preview_picture;
 use super::values::{Value, groups, value, value_switch, value_text};
 use super::video::walls_row;
 use super::*;
@@ -19,7 +19,8 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
             glass::with_canvas(mem, |g| glass::switch(g, inner.right, (r.top + r.bottom) / 2, on.map(|_| at), &t, a.dpi, false));
         };
         let (cl, cr) = col(cw, a.dpi);
-        let row_y = |i: usize| p(ROWS_TOP + ROW_H * i as i32) - scroll;
+        let tops = row_tops(&pg.rows);
+        let row_y = |i: usize| p(ROWS_TOP + tops[i]) - scroll;
         let heads: Vec<bool> = pg.rows.iter().map(|r| matches!(r, Row::Header(_))).collect();
         glass::with_canvas(mem, |g| {
             for (from, end) in groups(&heads) {
@@ -33,13 +34,13 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
         let mut playing: Option<winrust_common::live_wallpaper::Live> = None;
         let mut preview: Option<(Option<std::path::PathBuf>, Option<std::time::SystemTime>)> = None;
         let found = a.found.as_ref().and_then(|(section, name)| find::place(&pg.rows, section, name));
-        let first_row = ((scroll + view.top - p(ROWS_TOP)) / p(ROW_H).max(1)).max(0) as usize;
+        let first_row = (0..pg.rows.len()).find(|&i| row_y(i) + p(row_height(&pg.rows[i])) > view.top).unwrap_or(pg.rows.len());
         for (i, row) in pg.rows.iter().enumerate().skip(first_row) {
             let y = row_y(i);
             if y > view.bottom {
                 break;
             }
-            let r = RECT { left: cl, top: y, right: cr, bottom: y + p(ROW_H) };
+            let r = RECT { left: cl, top: y, right: cr, bottom: y + p(row_height(row)) };
             let inner = RECT { left: r.left + p(18), right: r.right - p(18), ..r };
             if let Row::Header(s) = row {
                 ink.bold(14.5, s, RECT { top: r.top + p(HEAD_GAP + 4), ..inner }, t.fg, DT_LEFT);
@@ -47,7 +48,7 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
             }
             let first = i == 0 || heads[i - 1];
             glass::with_canvas(mem, |g| {
-                if !first && !matches!(row, Row::Styles(_) | Row::Walls(..) | Row::Swatches(_) | Row::Preview(1..) | Row::Arrange(1..) | Row::BarPreview(_, 1..) | Row::BarPosition(1..) | Row::BarMenuItem(_, true, _)) {
+                if !first && !matches!(row, Row::Styles(_) | Row::Walls(..) | Row::Swatches(_) | Row::Preview(1..) | Row::Arrange(1..) | Row::BarPreview(_, 1..) | Row::BarPosition(1..) | Row::BarMenuItem(_, true, _) | Row::Detail(_)) {
                     glass::fill_rounded_on(g, RECT { bottom: r.top + 1, ..inner }, t.fg, 0.09, 0);
                 }
                 if found == Some(i) {
@@ -64,9 +65,10 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
             match row {
                 Row::Header(_) | Row::Hint(..) => {}
                 Row::Menu(e) => {
-                    ink.body(14.5, &e.name, RECT { right: inner.right - p(60), ..inner }, t.fg, DT_LEFT);
+                    menu_row(ink, e, r, inner, &t, &p);
                     switch(i, inner, r, Some(e.on));
                 }
+                Row::Detail(d) => paint_detail(ink, mem, a, &t, d, r, inner, &p),
                 Row::Optional(_, title, on) => {
                     ink.body(14.5, title, RECT { right: inner.right - p(60), ..inner }, t.fg, DT_LEFT);
                     switch(i, inner, r, Some(*on));
@@ -177,33 +179,7 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
                         ink.icon(13.0, "\u{E72E}", inner, t.dim, DT_RIGHT);
                     }
                 }
-                Row::Item(label, value, cmd) => {
-                    let mut inner = inner;
-                    if let Cmd::Uninstall(_, src) = cmd {
-                        // the program's icon on the left, as in Windows' list
-                        let sz = p(24);
-                        let ic = program_icon(src, sz);
-                        DrawIconEx(mem, inner.left, (inner.top + inner.bottom - sz) / 2, ic, sz, sz, 0, null_mut(), DI_NORMAL);
-                        inner.left += sz + p(12);
-                    }
-                    let armed = a.armed.as_deref() == Some(label.as_str());
-                    let value = if armed { t!("Нажмите ещё раз", "Click again", ar: "انقر مرة أخرى", ja: "もう一度クリック", pt: "Clique de novo", zh: "再次点击", es: "Haz clic de nuevo", de: "Erneut klicken", fr: "Cliquez à nouveau", tr: "Tekrar tıkla", tw: "再按一下", uk: "Натисніть ще раз").to_string() } else { value.clone() };
-                    let avail = (inner.right - inner.left - p(38)).max(0);
-                    let vw = text_width(mem, body, &value).min(avail / 2);
-                    let lw = text_width(mem, body, label).min((avail - vw).max(avail / 2));
-                    let lr = RECT { right: if hint.is_some() { (inner.right - p(28) - vw).max(inner.left + lw) } else { inner.left + lw }, ..inner };
-                    row_label(ink, label, hint, r, lr, if armed { winrust_common::style::BAD } else { t.fg }, t.dim, &p);
-                    let default = match cmd { Cmd::DefaultApps(_, done) => Some(*done), _ => None };
-                    let color = if armed { winrust_common::style::BAD } else if default == Some(true) { sidebar::good(&t) } else if default == Some(false) || matches!(cmd, Cmd::Vpn(v) if v.on) || value == t!("Подключено", "Connected", ar: "متصل", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線", uk: "Підключено") { t.accent } else { t.dim };
-                    ink.body(14.5, &value, RECT { left: inner.left + lw + p(16), right: inner.right - p(22), ..inner }, color, DT_RIGHT);
-                    // a finished default shows a check; a row that still needs setup keeps the arrow
-                    let (glyph, icon_ink) = match default {
-                        Some(true) => ("\u{E73E}", color),
-                        Some(false) => ("\u{E76C}", color),
-                        None => ("\u{E76C}", t.dim),
-                    };
-                    ink.icon(13.0, glyph, inner, icon_ink, DT_RIGHT);
-                }
+                Row::Item(label, value, cmd) => paint_item(mem, ink, a, &t, r, inner, hint, label, value, cmd, &p),
                 Row::Preview(k) => {
                     let top = r.top - p(ROW_H * *k as i32);
                     let (h, mid) = (p(ROW_H * 4 - 20), (r.left + r.right) / 2);

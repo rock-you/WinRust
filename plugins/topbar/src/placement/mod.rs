@@ -72,7 +72,7 @@ pub(super) unsafe fn place(hwnd: HWND) {
     let dwm = DwmSetWindowAttribute(hwnd, 33, &corner as *const i32 as _, 4) == 0;
     mac_glass(hwnd);
     liquid::aside(hwnd, mac_dock());
-    SetWindowRgn(hwnd, if dock() && !style().square() && !dwm { CreateRoundRectRgn(0, 0, w + 1, bar_h() + 1, bar_h(), bar_h()) } else { null_mut() }, 1);
+    SetWindowRgn(hwnd, if bar_needs_rgn(dock(), mac(), style().square(), dwm) { CreateRoundRectRgn(0, 0, w + 1, bar_h() + 1, bar_h(), bar_h()) } else { null_mut() }, 1);
     if vert() {
         SetWindowPos(hwnd, HWND_TOPMOST, bar_x(), my, bar_h(), cy, SWP_NOACTIVATE | SWP_NOZORDER);
     } else {
@@ -93,7 +93,11 @@ pub(crate) unsafe fn mac_glass(hwnd: HWND) {
         let square: i32 = 1;
         DwmSetWindowAttribute(hwnd, 33, &square as *const i32 as _, 4);
         liquid::adopt(hwnd);
-        liquid::warm();
+        if liquid::enabled() {
+            liquid::warm();
+        } else {
+            liquid::sync_gpu();
+        }
     } else if !GetPropW(hwnd, wide("liquid").as_ptr()).is_null() {
         liquid::release(hwnd);
         settings::apply_opacity(hwnd);
@@ -204,9 +208,17 @@ pub(crate) use fit::{clamp_rect, fit_normal, fit_restored, keep_maximized_clear_
 #[cfg(test)]
 pub(crate) use fit::{frame_overhang, maximized_rect, trim_reserved_edges};
 
+/// Whether the bar window needs a 1-bit Win10 region fallback for rounded corners (Oxid glass cuts its own per-pixel alpha corners).
+fn bar_needs_rgn(dock: bool, mac: bool, square: bool, dwm: bool) -> bool {
+    dock && !mac && !square && !dwm
+}
+
 #[cfg(test)]
 #[test]
 fn negative_monitor_coordinates_are_not_an_empty_reservation() {
     assert!(cached_work((-1920, 40, 0, 1080)).is_some());
     assert!(cached_work((-1, -1, -1, -1)).is_none());
+    assert!(!bar_needs_rgn(true, true, false, false)); // Oxid glass never clips via SetWindowRgn on Win10
+    assert!(bar_needs_rgn(true, false, false, false)); // non-glass floating dock on Win10 still uses region fallback
+    assert!(!bar_needs_rgn(true, false, false, true)); // Win11 uses DWM corner preference
 }

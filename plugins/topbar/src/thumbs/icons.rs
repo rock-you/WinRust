@@ -63,6 +63,15 @@ pub(super) unsafe fn keep_exe_icon(key: ExeIcon, icon: HICON) {
     });
 }
 
+/// Drops cached card-size exe icons when style, DPI, or icon size changes so stale GDI handles are freed.
+pub(crate) unsafe fn clear_exe_cards() {
+    EXE_CARDS.with_borrow_mut(|m| {
+        for (_, old) in m.drain() { DestroyIcon(old); }
+        m.shrink_to_fit();
+    });
+    EXE_ASKED.with_borrow_mut(|a| { a.clear(); a.shrink_to_fit(); });
+}
+
 /// A card icon the shell renders the same way for every window that names `key`: from `EXE_CARDS` when an earlier
 /// popup loaded it, else `load()` now, kept for the next popups. The card holds a copy too, so a cache flush while the
 /// popup is open still leaves it an icon. None (nothing kept) when `load` finds none, so the next popup asks again.

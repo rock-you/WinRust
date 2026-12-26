@@ -137,6 +137,7 @@ pub(crate) unsafe fn hide_preview() {
         KillTimer(pv, 1);
         ShowWindow(pv, SW_HIDE);
     }
+    preview_material::release(pv);
     let mut old = PV.take();
     PV_GEN.set(PV_GEN.get().wrapping_add(1));
     release_pv(&mut old);
@@ -191,22 +192,22 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
             if msg == WM_CANCELMODE && GetCapture() == hwnd { ReleaseCapture(); }
         }
         WM_MOUSEMOVE => {
-            let changed = PV.with_borrow_mut(|p| {
+            let (old_sel, new_sel, old_mh, new_mh) = PV.with_borrow_mut(|p| {
+                let (old_sel, old_mh) = (p.sel, p.media_hot);
                 let k = card_at(&p.rects, x, y);
                 let mh = k.filter(|&idx| p.media.get(idx).copied().unwrap_or(false)).and_then(|idx| {
                     let n = p.tb.get(idx).map_or(0, Vec::len); // the app's own buttons replace the media glyphs
                     let hit = if n > 0 { tb_hit(&p.rects[idx], n, x, y).filter(|&j| p.tb[idx][j as usize].interactive()) } else { media_hit(&p.rects[idx], x, y) };
                     hit.map(|b| (idx, b))
                 });
-                let c = p.sel != k || p.media_hot != mh;
                 p.sel = k;
                 p.media_hot = mh;
-                c
+                (old_sel, k, old_mh, mh)
             });
             thread_local!(static ON_X: Cell<bool> = const { Cell::new(false) });
-            let on_x = PV.with_borrow(|p| card_at(&p.rects, x, y).is_some_and(|k| close_hot(hwnd, &p.rects[k])));
-            if ON_X.replace(on_x) != on_x || changed {
-                InvalidateRect(hwnd, null(), 0);
+            let on_x = PV.with_borrow(|p| new_sel.is_some_and(|k| close_hot(hwnd, &p.rects[k])));
+            if ON_X.replace(on_x) != on_x || old_sel != new_sel || old_mh != new_mh {
+                PV.with_borrow(|p| invalidate_cards(hwnd, &p.rects, &[old_sel, new_sel, old_mh.map(|m| m.0), new_mh.map(|m| m.0)]));
             }
         }
         WM_LBUTTONUP | WM_MBUTTONUP => release(hwnd, msg, x, y),

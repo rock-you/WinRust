@@ -172,24 +172,53 @@ pub(super) unsafe fn notice_icon(dc: HDC, i: NoticeIcon, r: RECT, c: u32) {
     GdipDeleteGraphics(g);
 }
 
+/// Aspect-preserving rectangle centered inside `(dw, dh)` for a source bitmap of size `(sw, sh)`.
+fn fit_thumb(sw: i32, sh: i32, dw: i32, dh: i32) -> (i32, i32, i32, i32) {
+    if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 {
+        return (0, 0, dw.max(0), dh.max(0));
+    }
+    let k = (dw as f64 / sw as f64).min(dh as f64 / sh as f64);
+    let w = (sw as f64 * k).round().max(1.0) as i32;
+    let h = (sh as f64 * k).round().max(1.0) as i32;
+    ((dw - w) / 2, (dh - h) / 2, w.min(dw), h.min(dh))
+}
+
+unsafe fn draw_bitmap_thumb(dc: HDC, r: RECT, hb: HBITMAP, preserve_aspect: bool) -> bool {
+    let mut bm: BITMAP = zeroed();
+    if GetObjectW(hb as _, size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut _) <= 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0 {
+        return false;
+    }
+    let (rw, rh) = (r.right - r.left, r.bottom - r.top);
+    let (dx, dy, dw, dh) = if preserve_aspect {
+        fill(dc, r, mix(pal().bg, pal().hover, 0.6), 0);
+        fit_thumb(bm.bmWidth, bm.bmHeight, rw, rh)
+    } else {
+        (0, 0, rw, rh)
+    };
+    let mdc = CreateCompatibleDC(dc);
+    if mdc.is_null() {
+        return false;
+    }
+    let old = SelectObject(mdc, hb as _);
+    SetStretchBltMode(dc, HALFTONE);
+    SetBrushOrgEx(dc, 0, 0, null_mut());
+    let ok = StretchBlt(dc, r.left + dx, r.top + dy, dw, dh, mdc, 0, 0, bm.bmWidth, bm.bmHeight, SRCCOPY) != 0;
+    SelectObject(mdc, old);
+    DeleteDC(mdc);
+    ok
+}
+
 /// The notice's picture card: the shot scaled into a rounded frame, or a camera glyph when the file is gone.
 pub(super) unsafe fn draw_thumb(dc: HDC, r: RECT, path: &str) {
     let rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, rr(8), rr(8));
     SelectClipRgn(dc, rgn);
-    let mut drew = false;
-    if let Some(hb) = thumb_of(path) {
-        let mut bm: BITMAP = zeroed();
-        if GetObjectW(hb as _, size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut _) > 0 && bm.bmWidth > 0 {
-            let mdc = CreateCompatibleDC(dc);
-            let old = SelectObject(mdc, hb as _);
-            SetStretchBltMode(dc, HALFTONE);
-            SetBrushOrgEx(dc, 0, 0, null_mut());
-            StretchBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, mdc, 0, 0, bm.bmWidth, bm.bmHeight, SRCCOPY);
-            SelectObject(mdc, old);
-            DeleteDC(mdc);
-            drew = true;
-        }
-    }
+    let drew = if let Some(hb) = shot::notice_bmp() {
+        draw_bitmap_thumb(dc, r, hb, true)
+    } else if let Some(hb) = thumb_of(path) {
+        draw_bitmap_thumb(dc, r, hb, false)
+    } else {
+        false
+    };
     SelectClipRgn(dc, null_mut());
     DeleteObject(rgn);
     if !drew {
@@ -206,5 +235,17 @@ pub(super) unsafe fn text_w(dc: HDC, s: &str) -> i32 {
     let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     DrawTextW(dc, wide(s).as_ptr(), -1, &mut r, DT_CALCRECT | DT_NOPREFIX | DT_SINGLELINE);
     r.right
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit_thumb;
+
+    #[test]
+    fn fit_thumb_preserves_aspect_ratio_and_centers() {
+        assert_eq!(fit_thumb(100, 100, 72, 44), (14, 0, 44, 44));
+        assert_eq!(fit_thumb(1920, 1080, 72, 44), (0, 1, 72, 41));
+        assert_eq!(fit_thumb(0, 100, 72, 44), (0, 0, 72, 44));
+    }
 }
 

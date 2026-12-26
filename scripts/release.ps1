@@ -13,6 +13,7 @@ if ($Version -notmatch '^v\d+\.\d+\.\d+$') { throw 'version must look like v0.2.
 $toml = Get-Content "$root\Cargo.toml" -Raw
 $toml = [regex]::Replace($toml, '(?m)^version = "[^"]*"', "version = `"$($Version.TrimStart('v'))`"", 1)
 [IO.File]::WriteAllText("$root\Cargo.toml", $toml)
+cargo update --workspace --offline; if ($LASTEXITCODE) { throw 'Cargo.lock update failed' } # the build is --locked
 & "$PSScriptRoot\build-all.ps1"
 cargo build --release -p winrust-sign; if ($LASTEXITCODE) { throw 'winrust-sign build failed' }
 # signed before anything is pushed or tagged: a missing key must not leave a half-made release

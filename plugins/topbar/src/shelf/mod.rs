@@ -8,6 +8,8 @@
 //! lower corners lie under the screen's edge, so the tab grows out of the edge. Two feet widen it where it meets the
 //! edge. The picture is kept; fading and rising cost one call a frame. The glass looks behind itself again now and
 //! then: the app under it scrolls and plays.
+//!
+//! The dock of another monitor leaves its own (second/notch.rs), with that dock's apps, scale and parts.
 use super::*;
 use std::hash::{Hash, Hasher};
 
@@ -21,35 +23,11 @@ const PAD: i32 = 13;
 const WORD_GAP: i32 = 9; // between the language, the battery and the time
 const FOOT: i32 = 9; // how far a foot reaches out along the edge, and up
 const MAX_APPS: usize = 12;
+const MIN_W: i32 = 48; // a dock without a clock and with no app running still leaves something to point at
 const RISE_MS: f32 = 150.0; // it comes out of the edge once the dock is down
 /// The glass looks behind itself again this often, as the dock's does (the setting; 0: only with a new picture).
 fn look_ms() -> u64 {
     i18n::style::glass_cfg().look as u64 * 1000
-}
-
-struct State {
-    hwnd: HWND,
-    dc: HDC, // belongs to render()
-    bits: *mut u32, // the picture's pixels
-    w: i32,
-    h: i32,
-    sig: u64,      // what the kept picture shows (0: none)
-    still: u64,    // the same without the time
-    v: f32,        // how far out it is, 0..1
-    at: u64,       // when v was last moved
-    look: u64,     // when the glass last looked behind itself
-    glass: bool,   // new glass is there, or a step nearer
-    drawn: (u8, i32), // the opacity and the place on screen now
-    shown: bool,
-    font: (HFONT, u32),
-    /// The picture on its way to one with new glass: where from, where to, since when (see fade.rs).
-    fade: Option<(Vec<u32>, Vec<u32>, u64)>,
-}
-
-thread_local! {
-    static ST: RefCell<State> = const { RefCell::new(State {
-        hwnd: null_mut(), dc: null_mut(), bits: null_mut(), w: 0, h: 0, sig: 0, still: 0, v: 0.0, at: 0, look: 0, glass: false, drawn: (0, 0), shown: false, font: (null_mut(), 0), fade: None,
-    }) };
 }
 
 /// The dock leaves a notch when it gets out of the way (the setting, and only for a dock at the bottom).
@@ -88,18 +66,28 @@ pub(crate) fn short_lang(label: &str) -> String {
 
 /// Where the notch's top edge is, while it is on screen.
 pub(crate) unsafe fn top() -> Option<i32> {
-    ST.with_borrow(|s| s.shown.then(|| crate::barmon::top() + crate::barmon::height() - s.h))
+    st(MAIN, |s| s.shown.then(|| crate::barmon::top() + crate::barmon::height() - s.h))
 }
 
 /// The pointer is on the notch: pointing at it stands the dock up, like the screen's edge under it.
 pub(crate) unsafe fn under(pt: POINT) -> bool {
-    ST.with_borrow(|s| {
-        if !s.shown || s.v < 1.0 {
-            return false;
-        }
-        let (left, sh) = (crate::barmon::left() + (crate::barmon::width() - s.w) / 2, crate::barmon::top() + crate::barmon::height());
-        pt.x >= left && pt.x < left + s.w && pt.y >= sh - s.h && pt.y < sh
-    })
+    under_at(MAIN, crate::barmon::rect(), pt)
+}
+
+/// The same for the notch `key` on the monitor `m`.
+pub(crate) unsafe fn under_at(key: isize, m: [i32; 4], pt: POINT) -> bool {
+    st(key, |s| s.shown && s.v >= 1.0 && on_tab(m, (s.w, s.h), (pt.x, pt.y)))
+}
+
+/// The point is on a notch `w` wide and `h` high, in the middle of the bottom edge of the monitor.
+fn on_tab([l, _, r, b]: [i32; 4], (w, h): (i32, i32), (x, y): (i32, i32)) -> bool {
+    let left = l + (r - l - w) / 2;
+    x >= left && x < left + w && y >= b - h && y < b
+}
+
+/// `update` for the notch `key`, as its own dock.
+unsafe fn step(key: isize) {
+    if key == MAIN { update() } else { second::notch(key as HWND) }
 }
 
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -108,15 +96,17 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         let mut ps: PAINTSTRUCT = zeroed();
         BeginPaint(h, &mut ps);
         EndPaint(h, &ps);
-        ST.with_borrow_mut(|s| s.glass = true);
-        update();
+        if let Some(key) = key_of(h) {
+            st(key, |s| s.glass = true);
+            step(key);
+        }
         return 0;
     }
     if msg == WM_TIMER {
-        if wp == 2 {
-            fade_step(); // on its way to new glass
-        } else {
-            update(); // on its way out of the edge
+        match key_of(h) {
+            Some(key) if wp == 2 => fade_step(key), // on its way to new glass
+            Some(key) => step(key), // on its way out of the edge
+            None => {}
         }
         return 0;
     }
@@ -127,9 +117,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
 /// time changed. Called on every step of the dock's way down or up, once a second, when another app comes to front,
 /// and by its own timer while it comes out.
 pub(crate) unsafe fn update() {
-    let (p, t) = (BAR_P.get(), now_ms());
-    let active = on() && !FULLSCREEN.load(Relaxed);
-    let (v, hwnd) = ST.with_borrow_mut(|s| {
+    update_at(MAIN, crate::barmon::rect(), BAR_P.get(), on() && !FULLSCREEN.load(Relaxed));
+}
+
+/// The notch `key` on the monitor `m`, whose dock stands `p` far (0: it is down). `active`: there may be one at all.
+pub(crate) unsafe fn update_at(key: isize, m: [i32; 4], p: f32, active: bool) {
+    let t = now_ms();
+    let (v, hwnd) = st(key, |s| {
         let dt = if s.v <= 0.0 { 15.0 } else { t.saturating_sub(s.at).min(50) as f32 };
         s.at = t;
         s.v = if winrust_common::motion::enabled() {
@@ -142,18 +136,10 @@ pub(crate) unsafe fn update() {
         (s.v, s.hwnd)
     });
     if v <= 0.0 {
-        if !hwnd.is_null() {
-            KillTimer(hwnd, 1);
-            KillTimer(hwnd, 2);
-            liquid::aside(hwnd, false);
-            // not merely hidden: a hidden window still gets WM_PAINT painted, and the flood starves the bar's timers
-            ST.with_borrow_mut(|s| {
-                s.hwnd = null_mut();
-                s.glass = false;
-                (s.shown, s.sig, s.drawn, s.fade) = (false, 0, (0, 0), None);
-            });
-            liquid::forget(hwnd); // its glass is made anew, for what is behind it then
-            DestroyWindow(hwnd);
+        if !on() {
+            gone(key);
+        } else if !hwnd.is_null() {
+            hide(key);
         }
         return;
     }
@@ -167,7 +153,7 @@ pub(crate) unsafe fn update() {
         if h.is_null() {
             return;
         }
-        ST.with_borrow_mut(|s| s.hwnd = h);
+        st(key, |s| s.hwnd = h);
         liquid::aside(h, true); // the dock's glass does not see it
         h
     } else {
@@ -192,21 +178,23 @@ pub(crate) unsafe fn update() {
     (apps.iter().map(|(i, f)| (*i as isize, *f)).collect::<Vec<_>>(), &words, SCALE.get().to_bits(), p_.accent, p_.text).hash(&mut hs);
     (g.liquid, g.tint, g.clarity, g.round, winrust_common::style::mac_light()).hash(&mut hs);
     let still = hs.finish();
-    time.hash(&mut hs);
+    if !second::hides().clock {
+        time.hash(&mut hs); // a dock without a clock leaves a notch without the time
+        words.push((time, p_.text));
+    }
     let sig = hs.finish() | 1;
-    words.push((time, p_.text));
     // the glass looks behind itself again when more than the time changed, and now and then while it rests (not on its
     // way: the dock is still in the picture then)
-    let (fresh, look) = ST.with_borrow(|s| (s.sig != sig, s.sig != 0 && looks_again(s.still != still, v >= 1.0 && p <= 0.0, t.saturating_sub(s.look), look_ms())));
-    let glass = ST.with_borrow_mut(|s| std::mem::take(&mut s.glass));
+    let (fresh, look) = st(key, |s| (s.sig != sig, s.sig != 0 && looks_again(s.still != still, v >= 1.0 && p <= 0.0, t.saturating_sub(s.look), look_ms())));
+    let glass = st(key, |s| std::mem::take(&mut s.glass));
     if fresh || look || glass {
         if look {
             liquid::refresh(hwnd);
         }
         // new glass alone (the same icons and words over it): the picture on screen goes over to the new one
-        let old = ST.with_borrow(|s| if !fresh && s.shown && !s.bits.is_null() { std::slice::from_raw_parts(s.bits, (s.w * s.h) as usize).to_vec() } else { Vec::new() });
-        render(hwnd, &apps, &words, p_.accent, p_.text);
-        ST.with_borrow_mut(|s| {
+        let old = st(key, |s| if !fresh && s.shown && !s.bits.is_null() { std::slice::from_raw_parts(s.bits, (s.w * s.h) as usize).to_vec() } else { Vec::new() });
+        render(key, m, hwnd, &apps, &words, p_.accent, p_.text);
+        st(key, |s| {
             s.look = if look || s.sig == 0 { t } else { s.look }; // a new second over the same glass is not a look
             (s.sig, s.still, s.fade) = (sig, still, None);
             if !old.is_empty() && old.len() == (s.w * s.h) as usize && !s.bits.is_null() {
@@ -220,15 +208,15 @@ pub(crate) unsafe fn update() {
             }
         });
     }
-    ST.with_borrow_mut(|s| {
+    st(key, |s| {
         if s.dc.is_null() {
             return;
         }
         let e = 1.0 - (1.0 - v) * (1.0 - v) * (1.0 - v);
-        let y = crate::barmon::top() + crate::barmon::height() - s.h + ((1.0 - e) * s.h as f32 * 0.8) as i32;
+        let y = m[3] - s.h + ((1.0 - e) * s.h as f32 * 0.8) as i32;
         let a = (v * 255.0) as u8;
         if fresh || look || glass || s.drawn != (a, y) || !s.shown {
-            let dst = POINT { x: crate::barmon::left() + (crate::barmon::width() - s.w) / 2, y };
+            let dst = POINT { x: m[0] + (m[2] - m[0] - s.w) / 2, y };
             let (size, src) = (SIZE { cx: s.w, cy: s.h }, POINT { x: 0, y: 0 });
             let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: a, AlphaFormat: AC_SRC_ALPHA as u8 };
             UpdateLayeredWindow(s.hwnd, null_mut(), &dst, &size, s.dc, &src, 0, &blend, ULW_ALPHA);
@@ -245,54 +233,12 @@ pub(crate) unsafe fn update() {
     }
 }
 
-/// A step of the notch's way to its new glass: the two pictures mixed and shown where the notch is.
-unsafe fn fade_step() {
-    ST.with_borrow_mut(|s| {
-        let n = (s.w * s.h) as usize;
-        let k = match &s.fade {
-            Some((from, to, t0)) if !s.bits.is_null() && from.len() == n => {
-                // Animation effects turned off mid-fade: jump to the final frame instead
-                // of freezing on the half-blended one. `mix(.., 256)` writes exactly `to`,
-                // which the tail below presents once before ending the way.
-                let k = if winrust_common::motion::enabled() {
-                    crate::fade::part(now_ms().saturating_sub(*t0) as u32, crate::fade::length_ms(i18n::style::glass_cfg().look))
-                } else {
-                    256
-                };
-                crate::fade::mix(from, to, std::slice::from_raw_parts_mut(s.bits, n), k);
-                k
-            }
-            _ => 256,
-        };
-        if s.fade.is_some() && s.shown {
-            let (size, src) = (SIZE { cx: s.w, cy: s.h }, POINT { x: 0, y: 0 });
-            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: s.drawn.0, AlphaFormat: AC_SRC_ALPHA as u8 };
-            UpdateLayeredWindow(s.hwnd, null_mut(), null(), &size, s.dc, &src, 0, &blend, ULW_ALPHA);
-        }
-        if k >= 256 || !s.shown || s.hwnd.is_null() {
-            s.fade = None;
-            if !s.hwnd.is_null() {
-                KillTimer(s.hwnd, 2);
-            }
-        } else {
-            winrust_common::frames::next(s.hwnd, 2);
-        }
-    });
-}
-
-/// Another app may have put itself over the notch: on top again (no move, no size, no activation).
-pub(crate) unsafe fn retop() {
-    ST.with_borrow(|s| {
-        if s.shown {
-            SetWindowPos(s.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-        }
-    });
-}
-
-
 mod render;
+mod state;
 
 use render::{render, running};
+pub(crate) use state::{gone, release, retop};
+use state::{MAIN, fade_step, hide, key_of, st};
 #[cfg(test)]
 use render::foot_cover;
 
@@ -311,6 +257,16 @@ mod tests {
         assert!(out(1.0, 0.05, 15.0, true) < 1.0); // the dock stands up: back in
         assert_eq!(out(1.0, 0.12, 15.0, true), 0.0); // and gone before the dock is seen
         assert_eq!(out(1.0, 0.0, 15.0, false), 0.0); // a fullscreen app, or the setting off
+    }
+
+    #[test]
+    fn a_notch_is_pointed_at_on_its_own_monitor_only() {
+        let (left, right) = ([-1920, 0, 0, 1080], [0, 0, 1920, 1080]);
+        assert!(on_tab(left, (300, 26), (-960, 1070)));
+        assert!(!on_tab(right, (300, 26), (-960, 1070)));
+        assert!(on_tab(right, (300, 26), (960, 1079)));
+        assert!(!on_tab(left, (300, 26), (-960, 1053))); // above it
+        assert!(!on_tab(left, (300, 26), (-1200, 1070))); // beside it
     }
 
     #[test]

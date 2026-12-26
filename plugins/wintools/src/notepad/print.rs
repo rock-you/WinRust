@@ -91,6 +91,10 @@ mod tests {
             let e = ctl(HWND_MESSAGE, "RICHEDIT50W", "", ES_MULTILINE as u32, 0, 1);
             assert!(!e.is_null());
             send(e, EM_SETTEXTMODE, TM_PLAINTEXT as usize, 0);
+            // big letters have solid black inside whatever the machine's font smoothing: thin ones at the default size need not
+            let mut big: CHARFORMATW = std::mem::zeroed();
+            (big.cbSize, big.dwMask, big.yHeight) = (size_of::<CHARFORMATW>() as u32, 0x8000_0000 /* CFM_SIZE */, 24 * 20);
+            send(e, EM_SETCHARFORMAT, SCF_DEFAULT as usize, &big as *const _ as isize);
             set_text(e, "MMMM MMMM");
             send(e, EM_SETBKGNDCOLOR, 0, 0x00FF_FFFF); // behind the text rich edit paints white on a printer, but this colour on a picture
             crate::theme::text_colour(e, LIGHT);
@@ -109,7 +113,9 @@ mod tests {
 
             assert_eq!(paper[paper.len() - 1] & 0xFF_FFFF, 0xFF_FFFF, "the paper stays white");
             let dark = paper.iter().filter(|&&p| p.to_le_bytes()[..3].iter().all(|&c| c < 0x80)).count();
-            assert!(dark > 0, "no dark pixel on the page");
+            // white here: nothing was drawn; grey: drawn, but not black
+            let darkest = paper.iter().map(|&p| p & 0xFF_FFFF).min_by_key(|p| p.to_le_bytes().iter().map(|&c| c as u32).sum::<u32>());
+            assert!(dark > 0, "no dark pixel on the page, darkest {darkest:06X?}");
             // on the screen everything is as before
             let mut f: CHARFORMATW = std::mem::zeroed();
             f.cbSize = size_of::<CHARFORMATW>() as u32;

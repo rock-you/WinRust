@@ -83,7 +83,7 @@ unsafe fn with_cells<R>(mon: isize, f: impl FnOnce(&[usize]) -> R) -> R {
 }
 
 /// `with_cells` for the dock `hwnd`, at its monitor's scale.
-unsafe fn as_dock<R>(hwnd: HWND, f: impl FnOnce(&[usize]) -> R) -> R {
+pub(super) unsafe fn as_dock<R>(hwnd: HWND, f: impl FnOnce(&[usize]) -> R) -> R {
     let mon = super::monitor_of(hwnd).unwrap_or_else(|| MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
     at_monitor(hwnd, || with_cells(crate::mon_id(mon), f))
 }

@@ -119,6 +119,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                 let mut cr: RECT = std::mem::zeroed();
                 GetClientRect(list, &mut cr);
                 draw_link_arrows(list, cd.nmcd.hdc, cr, false);
+                if !desk() && type_badges::on() { type_badges::draw_all(list, cd.nmcd.hdc, cr); }
                 checks::draw_all(list, cd.nmcd.hdc);
                 if let Some(mr) = marquee_rect_for(list) { draw_marquee(cd.nmcd.hdc, cr, mr); }
                 CDRF_DODEFAULT as isize

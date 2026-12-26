@@ -7,13 +7,14 @@ pub(super) const BUTTONS: &[(&str, SelAction)] = &[
     ("box", SelAction::Tool(Tool::Rect)),
     ("ellipse", SelAction::Tool(Tool::Ellipse)),
     ("arrow", SelAction::Tool(Tool::Arrow)),
+    ("type", SelAction::Tool(Tool::Text)),
     ("blur", SelAction::Tool(Tool::Blur)),
     ("redact", SelAction::Tool(Tool::Redact)),
     ("scroll", SelAction::Scroll),
     ("pin", SelAction::Pin),
     ("edit", SelAction::Edit),
     ("save", SelAction::Save),
-    ("text", SelAction::Text),
+    ("ocr", SelAction::Ocr),
     ("copy", SelAction::Copy),
 ];
 
@@ -30,7 +31,11 @@ fn tools(act: SelAction) -> bool {
 fn parse(text: &str) -> Order {
     let mut order = Order::new();
     for token in text.split_whitespace() {
-        let key = token.trim_start_matches('-');
+        let key = match token.trim_start_matches('-') {
+            // Preserve saved visibility/order from before OCR was renamed from "text".
+            "text" => "ocr",
+            other => other,
+        };
         let Some(&(_, act)) = BUTTONS.iter().find(|p| p.0 == key) else { continue };
         if !order.iter().any(|p| p.0 == act) {
             order.push((act, !token.starts_with('-')));
@@ -91,10 +96,12 @@ mod tests {
 
     #[test]
     fn order_round_trips_hidden_actions_and_keeps_groups_separate() {
-        let order = parse("copy -box pen -pin");
+        let order = parse("copy -box pen -pin -text");
         assert_eq!(order[0], (SelAction::Tool(Tool::Rect), false));
         assert_eq!(order[1], (SelAction::Tool(Tool::Pen), true));
         assert_eq!(order.iter().find(|p| !tools(p.0)), Some(&(SelAction::Copy, true)));
+        assert!(order.contains(&(SelAction::Ocr, false)));
+        assert!(order.contains(&(SelAction::Tool(Tool::Text), true)));
         assert_eq!(order.len(), BUTTONS.len());
         assert_eq!(parse(&encode(&order)), order);
     }

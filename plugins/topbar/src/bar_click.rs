@@ -44,7 +44,7 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
         // left: the language picker; right: straight to the next one (Win+Space is explorer's, gone under rs-shell)
         LANG if left => lang_menu(BAR.load(Relaxed) as HWND),
         LANG => next_lang(BAR.load(Relaxed) as HWND, false),
-        WIFI_I if left => fly::toggle_click(fly::Kind::Quick),
+        WIFI_I if left => if let Some(k) = tray_click_kind(WIFI_I, opt(Opt::ClassicFlyouts) != 0) { fly::toggle_click(k); },
         WIFI_I => match net_right_click(quick::has_wifi()) {
             NetRightClick::WifiFlyout => fly::toggle_click(fly::Kind::Wifi),
             NetRightClick::SettingsMenu => {
@@ -58,7 +58,6 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
             }
         },
         VOL_I if !left => {
-            fly::close_now();
             if mid {
                 fly::output_menu(false);
             } else {
@@ -66,7 +65,7 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
             }
         }
         DEV_I if !left => fly::toggle_click(fly::Kind::Bt),
-        VOL_I | BAT_I | DEV_I => fly::toggle_click(fly::Kind::Quick),
+        VOL_I | BAT_I | DEV_I => if let Some(k) = tray_click_kind(h, opt(Opt::ClassicFlyouts) != 0) { fly::toggle_click(k); },
         CLOCK | BELL if left => fly::toggle_click(fly::Kind::Cal), // the notifications are under the calendar
         CLOCK => clock_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), CLOCK)), // right click: date and time and notifications (#126)
         SHOWDESK if left => winrust_common::desktop::toggle(),
@@ -170,9 +169,10 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
                 (Some(&w), true) => {
                     // like the Windows taskbar: the active app's button minimizes it, a minimized one restores, any other raises
                     let fg = GetForegroundWindow();
-                    // the button's cached list can miss a window the app made or swapped while in front (#2211):
-                    // when it does, ask whether the foreground window is still the button's app by identity
-                    let active = wins.contains(&fg) || (!fg.is_null() && same_app_window(fg, w));
+                    let active = fg == w || (
+                        BTNS.with_borrow(|buttons| can_infer_active_window(fg, uncombine(), buttons))
+                        && same_app_window(fg, w)
+                    );
                     toggle_window(w, fg, active && IsIconic(fg) == 0);
                 }
                 _ => {}
@@ -182,9 +182,71 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
     }
 }
 
+/// A grouped button's cached list can miss a foreground window the app just made or swapped (#2211).
+/// A window with its own button, including on another monitor, already belongs to that button.
+fn can_infer_active_window(fg: HWND, uncombined: bool, buttons: &[Btn]) -> bool {
+    !fg.is_null() && !uncombined && !buttons.iter().any(|b| b.wins.contains(&fg))
+}
+
 /// Whether `fg` is a window of the app the button's `w` stands for (#2211): the same executable and, when a
 /// host process needs it to tell hosted apps apart, the same AppUserModelID — the rule the buttons group by
 /// (`grouping::same_app`). Read fresh rather than from the button's cached list, which is what can lag.
 unsafe fn same_app_window(fg: HWND, w: HWND) -> bool {
     grouping::same_app(&exe_of(fg), &win_meta(fg).0, &exe_of(w), &win_meta(w).0)
+}
+
+/// Which flyout a click on a system-tray icon opens.
+/// When `classic` is true (Windows 10 style, #2709), Volume/Devices open `Kind::Volume`,
+/// Network opens `Kind::Wifi`, and Battery still opens `Kind::Quick`.
+pub(crate) fn tray_click_kind(slot: i32, classic: bool) -> Option<fly::Kind> {
+    match slot {
+        VOL_I | DEV_I => Some(if classic { fly::Kind::Volume } else { fly::Kind::Quick }),
+        WIFI_I => Some(if classic { fly::Kind::Wifi } else { fly::Kind::Quick }),
+        BAT_I => Some(fly::Kind::Quick),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tray_click_tests {
+    use super::*;
+
+    #[test]
+    fn tray_click_dispatch_separates_flyouts_only_in_classic_mode() {
+        for slot in [VOL_I, DEV_I, WIFI_I, BAT_I] {
+            assert_eq!(tray_click_kind(slot, false), Some(fly::Kind::Quick));
+        }
+        assert_eq!(tray_click_kind(VOL_I, true), Some(fly::Kind::Volume));
+        assert_eq!(tray_click_kind(DEV_I, true), Some(fly::Kind::Volume));
+        assert_eq!(tray_click_kind(WIFI_I, true), Some(fly::Kind::Wifi));
+        assert_eq!(tray_click_kind(BAT_I, true), Some(fly::Kind::Quick));
+        assert_eq!(tray_click_kind(CLOCK, true), None);
+        assert_eq!(tray_click_kind(NONE, false), None);
+    }
+}
+
+#[cfg(test)]
+mod window_click_tests {
+    use super::*;
+
+    fn button(w: HWND, mon: isize) -> Btn {
+        Btn { pin: None, wins: vec![w], icon: null_mut(), mon, title: String::new() }
+    }
+
+    #[test]
+    fn a_foreground_window_on_another_button_cannot_activate_this_one() {
+        let clicked = 1usize as HWND;
+        let foreground = 2usize as HWND;
+        assert!(!can_infer_active_window(foreground, true, &[button(clicked, 0), button(foreground, 0)]));
+        assert!(!can_infer_active_window(foreground, false, &[button(clicked, 0), button(foreground, 1)]));
+    }
+
+    #[test]
+    fn only_grouped_buttons_can_infer_membership_of_unlisted_windows() {
+        let foreground = 2usize as HWND;
+        let buttons = [button(1usize as HWND, 0)];
+        assert!(can_infer_active_window(foreground, false, &buttons));
+        assert!(!can_infer_active_window(foreground, true, &buttons));
+        assert!(!can_infer_active_window(null_mut(), false, &buttons));
+    }
 }

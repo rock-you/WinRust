@@ -62,12 +62,18 @@ unsafe fn selection_pixels(s: &St) -> Option<(Vec<u8>, i32, i32)> {
 
 pub(super) enum CompleteKind {
     Copy,
+    AutoCopy,
     Save,
     Edit,
     Pin,
 }
 
+pub(super) fn auto_copy_on(video: bool) -> bool {
+    crate::shot::auto_copy::should_auto_copy(crate::opt(crate::Opt::ShotAutoCopy) != 0, video)
+}
+
 pub(super) unsafe fn complete(hw: HWND, kind: CompleteKind) {
+    ST.with_borrow_mut(|slot| if let Some(s) = slot.as_mut() { text_tool::commit(s); });
     let Some((piece, app, r, vx, vy)) = render_selection_bitmap() else {
         DestroyWindow(hw);
         return;
@@ -81,6 +87,9 @@ pub(super) unsafe fn complete(hw: HWND, kind: CompleteKind) {
                 }
                 PostMessageW(crate::BAR.load(Relaxed) as HWND, crate::SNIP, 2, 0);
             }
+        }
+        CompleteKind::AutoCopy => {
+            crate::shot::auto_copy::finish(piece);
         }
         CompleteKind::Save => {
             if let Some(path) = crate::save_bitmap(piece, &app, true) {
@@ -119,6 +128,7 @@ pub(super) unsafe fn set_video(hw: HWND, video: bool) {
         }
         s.video = video;
         s.video_anim = Some(Instant::now());
+        text_tool::commit(s);
         s.tool = None;
         s.tool_anim = None;
         if s.mode == Mode::Full {
@@ -184,6 +194,7 @@ pub(super) unsafe fn handle_sel_action(hw: HWND, act: SelAction) {
         SelAction::Tool(t) => {
             ST.with_borrow_mut(|slot| {
                 if let Some(s) = slot.as_mut() {
+                    text_tool::commit(s);
                     let prev = s.tool;
                     s.tool = if prev == Some(t) { None } else { Some(t) };
                     s.tool_anim = Some((prev, Instant::now()));
@@ -228,7 +239,7 @@ pub(super) unsafe fn handle_sel_action(hw: HWND, act: SelAction) {
         SelAction::Edit => complete(hw, CompleteKind::Edit),
         SelAction::Scroll => scroll::start(hw),
         SelAction::Pin => complete(hw, CompleteKind::Pin),
-        SelAction::Text => {
+        SelAction::Ocr => {
             let pixels = ST.with_borrow(|slot| slot.as_ref().and_then(|s| unsafe { selection_pixels(s) }));
             DestroyWindow(hw);
             if let Some((px, w, h)) = pixels {

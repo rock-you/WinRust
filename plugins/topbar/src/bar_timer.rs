@@ -3,6 +3,79 @@
 
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct StyleTransition {
+    pub(crate) style_changed: bool,
+    pub(crate) stop_liquid_all: bool,
+    pub(crate) stop_liquid_gpu: bool,
+    pub(crate) release_mac: bool,
+}
+
+/// Decides which Oxid/Liquid resources to tear down when `(style, glass_cfg.liquid)` changes.
+pub(crate) fn style_transition(prev: Option<(i18n::style::Style, bool)>, cur: (i18n::style::Style, bool)) -> StyleTransition {
+    let Some((old_style, old_liquid)) = prev else {
+        return StyleTransition { style_changed: false, stop_liquid_all: false, stop_liquid_gpu: false, release_mac: false };
+    };
+    let style_changed = old_style != cur.0;
+    let left_glass = old_style.glass() && !cur.0.glass();
+    let turned_off_liquid = cur.0.glass() && old_liquid && !cur.1;
+    StyleTransition {
+        style_changed,
+        stop_liquid_all: left_glass,
+        stop_liquid_gpu: !left_glass && turned_off_liquid,
+        release_mac: left_glass,
+    }
+}
+
+thread_local! {
+    static LAST_STYLE: Cell<Option<(i18n::style::Style, bool)>> = const { Cell::new(None) };
+}
+
+/// Releases Liquid GPU / Oxid-only resources whenever the active style or `liquid` toggle does not use them.
+pub(crate) unsafe fn cleanup_inactive_style() {
+    liquid::sync_gpu();
+    if !mac() {
+        shelf::release();
+        mac::release_unused();
+    }
+}
+
+/// Applies a full style transition (from a broadcast or a direct `style.txt` edit on disk).
+pub(crate) unsafe fn apply_style_change(hwnd: HWND) {
+    let cur = (style(), i18n::style::glass_cfg().liquid);
+    LAST_STYLE.set(Some(cur));
+    cleanup_inactive_style();
+    clear_clock_prefs();
+    reload_icons();
+    relook(true);
+    second::invalidate();
+    fly::invalidate();
+    island::update();
+    if !hwnd.is_null() {
+        InvalidateRect(hwnd, null(), 0);
+    }
+}
+
+/// Detects direct edits to `style.txt` or `glass.txt` that arrived without `WinRustStyleChanged`.
+unsafe fn poll_style_change(hwnd: HWND) {
+    let cur = (style(), i18n::style::glass_cfg().liquid);
+    let tr = style_transition(LAST_STYLE.get(), cur);
+    if LAST_STYLE.get().is_none() {
+        LAST_STYLE.set(Some(cur));
+        return;
+    }
+    if tr.style_changed {
+        apply_style_change(hwnd);
+    } else if tr.stop_liquid_gpu {
+        LAST_STYLE.set(Some(cur));
+        liquid::sync_gpu();
+        InvalidateRect(hwnd, null(), 0);
+        second::invalidate();
+    } else {
+        LAST_STYLE.set(Some(cur));
+    }
+}
+
 pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
     match wp {
         _ if wp == DIM_TIMER => dim::tick(hwnd),
@@ -115,11 +188,21 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             }
         }
         _ if wp == LANG_TIMER => {
-            refresh_lang();
+            if opt(Opt::NoLang) == 0 || mac_dock() {
+                refresh_lang();
+            }
             drop_target::poll(); // a drag held over a button of an elevated bar (no drop target there) brings its window forward
             popups::poll_brightness_osd();
+            lang::sync_poll_rate(hwnd);
         }
-        _ if wp == 9 => _ = InvalidateRect(hwnd, null(), 0), // the next charging bar
+        _ if wp == 9 => {
+            let (pct, ac) = BAT.get();
+            if IsWindowVisible(hwnd) == 0 || FULLSCREEN.load(Relaxed) || !winrust_common::motion::enabled() || !battery_moves(pct, ac) {
+                KillTimer(hwnd, 9);
+            } else {
+                InvalidateRect(hwnd, null(), 0); // the next charging pulse
+            }
+        }
         _ if wp == 4 => {
             InvalidateRect(hwnd, null(), 0);
         }
@@ -139,6 +222,7 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             repaint_if_changed(hwnd, false);
         }
         _ => {
+            poll_style_change(hwnd); // catches direct style.txt / glass.txt edits without broadcast
             second::follow_hidden(); // a display taken off or put back on the list in rust-settings
             outside_click::sweep(); // expire a swallowed outside-click whose button-up was lost
             if bar_sliding() {
@@ -158,10 +242,8 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
                 invalidate_widgets(BAR.load(Relaxed) as HWND); // this tick may run on another window
                 second::invalidate_widgets();
             }
-            if TICK.get().is_multiple_of(5) {
-                refresh_windows(); // safety net for a window event the hook did not report
-            }
             if TICK.get().is_multiple_of(30) {
+                refresh_windows(); // safety net for a window event the hook did not report
                 i18n::shortcuts::reload(); // a safety net for a missed broadcast, kept off the hook thread
                 quiet::reload(); // the same
             }
@@ -169,5 +251,54 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             keep_in_place(hwnd);
             repaint_if_changed(hwnd, true);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use i18n::style::Style;
+
+    #[test]
+    fn style_transition_tears_down_oxid_and_liquid_resources_cleanly() {
+        // First observation seeds state without triggering a style reload or teardown.
+        assert_eq!(
+            style_transition(None, (Style::Mac, true)),
+            StyleTransition { style_changed: false, stop_liquid_all: false, stop_liquid_gpu: false, release_mac: false }
+        );
+        // Steady state triggers nothing.
+        assert_eq!(
+            style_transition(Some((Style::Mac, true)), (Style::Mac, true)),
+            StyleTransition { style_changed: false, stop_liquid_all: false, stop_liquid_gpu: false, release_mac: false }
+        );
+        assert_eq!(
+            style_transition(Some((Style::Normal, false)), (Style::Normal, false)),
+            StyleTransition { style_changed: false, stop_liquid_all: false, stop_liquid_gpu: false, release_mac: false }
+        );
+        // Switching Oxid -> Normal releases all liquid glass buffers, GPU worker, and Oxid dock/shelf caches.
+        assert_eq!(
+            style_transition(Some((Style::Mac, true)), (Style::Normal, true)),
+            StyleTransition { style_changed: true, stop_liquid_all: true, stop_liquid_gpu: false, release_mac: true }
+        );
+        // Re-entering Oxid triggers style change without tearing down glass.
+        assert_eq!(
+            style_transition(Some((Style::Normal, true)), (Style::Mac, true)),
+            StyleTransition { style_changed: true, stop_liquid_all: false, stop_liquid_gpu: false, release_mac: false }
+        );
+        // Disabling liquid glass while staying in Oxid stops only the GPU worker.
+        assert_eq!(
+            style_transition(Some((Style::Mac, true)), (Style::Mac, false)),
+            StyleTransition { style_changed: false, stop_liquid_all: false, stop_liquid_gpu: true, release_mac: false }
+        );
+        // Re-enabling liquid glass while in Oxid requires no teardown.
+        assert_eq!(
+            style_transition(Some((Style::Mac, false)), (Style::Mac, true)),
+            StyleTransition { style_changed: false, stop_liquid_all: false, stop_liquid_gpu: false, release_mac: false }
+        );
+        // Switching between non-glass styles reloads the style without touching Oxid teardown.
+        assert_eq!(
+            style_transition(Some((Style::Normal, false)), (Style::Win11Dark, false)),
+            StyleTransition { style_changed: true, stop_liquid_all: false, stop_liquid_gpu: false, release_mac: false }
+        );
     }
 }

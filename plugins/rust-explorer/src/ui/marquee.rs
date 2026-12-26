@@ -192,15 +192,15 @@ pub(crate) unsafe fn move_margin_drag(h: HWND, pt: POINT) {
     let (n, hdrs) = ST.with(|c| c.try_borrow().map_or((0, vec![]), |s| (s.rows.len(), s.rows.iter().map(|r| r.hdr).collect::<Vec<_>>())));
     let mut wanted = vec![false; n];
     if n > 0 && grid_view(h) {
-        let sp = SendMessageW(h, LVM_GETITEMSPACING, (viewmode::small() && !showing_drives()) as usize, 0) as u32;
+        let sp = SendMessageW(h, LVM_GETITEMSPACING, (viewmode::compact_icon() && !showing_drives()) as usize, 0) as u32;
         let (cx, cy) = ((sp & 0xFFFF) as i32, ((sp >> 16) & 0xFFFF) as i32);
         let mut r0 = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
         if cx > 0 && cy > 0 && SendMessageW(h, LVM_GETITEMRECT, 0, &mut r0 as *mut _ as isize) != 0 {
-            let cols = ((cr.right / cx).max(1)) as usize;
+            let (is_list, span) = { let l = SendMessageW(h, LVM_GETVIEW, 0, 0) == LV_VIEW_LIST as isize; (l, (if l { cr.bottom / cy } else { cr.right / cx }).max(1) as usize) };
             let slack = sc(8); // a card can sit a few pixels past its cell
             for i in 0..n {
                 if hdrs.get(i).copied().unwrap_or(false) { continue; }
-                let (col, row) = (i % cols, i / cols);
+                let (col, row) = if is_list { (i / span, i % span) } else { (i % span, i / span) };
                 let cell = rc(r0.left + col as i32 * cx, r0.top + row as i32 * cy, r0.left + (col as i32 + 1) * cx, r0.top + (row as i32 + 1) * cy);
                 if cell.right < new_r.left - slack || cell.left > new_r.right + slack || cell.bottom < new_r.top - slack || cell.top > new_r.bottom + slack { continue; }
                 let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };

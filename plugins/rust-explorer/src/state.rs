@@ -30,6 +30,8 @@ pub(crate) const GROUP_HEAD_PAD: i32 = 20; // top padding of the grouped icon vi
 thread_local! {
     /// Thumbnail view: the file-type icon shown until an item's picture arrives, per system icon -> its thumbnail-list index.
     pub(crate) static THUMB_ICONS: RefCell<std::collections::HashMap<i32, i32>> = RefCell::new(std::collections::HashMap::new());
+    /// Grouped icon view: same cache for `ghiml` (padded at the top by `GROUP_HEAD_PAD`).
+    pub(crate) static THUMB_ICONS_GROUPED: RefCell<std::collections::HashMap<i32, i32>> = RefCell::new(std::collections::HashMap::new());
 }
 
 /// The thumbnail list's copy of system icon `sys` (made once per listing and size), shown while the item's picture
@@ -46,6 +48,24 @@ pub(crate) fn thumb_icon(himl: isize, sys: i32) -> Option<i32> {
     };
     (i >= 0).then(|| { THUMB_ICONS.with_borrow_mut(|m| { m.insert(sys, i); }); i })
 }
+
+/// Grouped icon view's copy of system icon `sys`, padded with `GROUP_HEAD_PAD` above it for `ghiml`.
+/// Not under an ST borrow: making the icon can pump messages (#722).
+pub(crate) fn thumb_icon_grouped(ghiml: isize, sys: i32) -> Option<i32> {
+    if sys < 0 || ghiml == 0 { return None; }
+    if let Some(i) = THUMB_ICONS_GROUPED.with_borrow(|m| m.get(&sys).copied()) { return Some(i); }
+    let i = unsafe {
+        let bmp = desk_icons::icon_hbitmap(sys, thumb());
+        if bmp.is_null() { return None; }
+        let padded = sh::pad_group(bmp as _);
+        windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp as _);
+        if padded.is_null() { return None; }
+        let i = ImageList_Add(ghiml as _, padded as _, ptr::null_mut());
+        windows_sys::Win32::Graphics::Gdi::DeleteObject(padded as _);
+        i
+    };
+    (i >= 0).then(|| { THUMB_ICONS_GROUPED.with_borrow_mut(|m| { m.insert(sys, i); }); i })
+}
 pub(crate) static EDIT_OLD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 pub(crate) static LABEL_OLD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0); // the rename box (only one exists at a time)
 
@@ -55,6 +75,7 @@ pub(crate) const BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 pub(crate) static BIN_FULL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 thread_local! { pub(crate) static BIN_SHOWN: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
 pub(crate) const SIZE_UNKNOWN: u64 = u64::MAX; // a folder whose size the background walk has not found yet
+#[derive(Clone)]
 pub(crate) struct Row { pub(crate) display_date: Option<u64>, pub(crate) name: String, pub(crate) dir: bool, pub(crate) size: u64, pub(crate) time: u64, pub(crate) icon: i32, pub(crate) thumb: i32, pub(crate) hdr: bool, pub(crate) grp: i32 } // size: SIZE_UNKNOWN = folder size not known yet; time: FILETIME ticks; thumb: -2 not asked, -1 asked, >=0 image-list index; grp: group number, -1 when not grouped (0..7 by date)
 
 impl Row {

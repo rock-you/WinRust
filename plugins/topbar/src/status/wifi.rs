@@ -4,7 +4,6 @@ static HAS_WLAN: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(
 static WLAN_RADIO: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1); // -1 unread/none, 0 all off, 1 at least one on
 
 static WLAN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0); // WLAN client handle, opened once (opening it talks to wlansvc every time)
-static READING: AtomicBool = AtomicBool::new(false);
 static READ: std::sync::Mutex<Option<(i32, bool, bool)>> = std::sync::Mutex::new(None); // the last answer: WIFI, INET, WIRED
 
 pub(crate) fn wlan_present() -> Option<bool> {
@@ -50,7 +49,8 @@ pub(crate) unsafe fn wlan_iface_radio_on(h: HANDLE, g: &windows_sys::core::GUID)
 // within a couple of seconds, then with a backoff that settles at one probe every 30 s; its last "yes"
 // (younger than 45 s) counts as online too, so the icon follows reality instead of a stale verdict.
 static PROBE_YES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); // unix ms of the last probe that reached the internet
-static PROBE_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // the hint is dark: go and ask
+static PROBE_STATE: std::sync::LazyLock<(std::sync::Mutex<bool>, std::sync::Condvar)> =
+    std::sync::LazyLock::new(|| (std::sync::Mutex::new(false), std::sync::Condvar::new()));
 static PROBE_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn unix_ms() -> u64 {
@@ -107,27 +107,49 @@ unsafe fn probe_once() -> bool {
     false
 }
 
-/// The probe thread: while the hint is dark, ask the internet itself — the first probe lands within a couple
-/// of seconds so a wrong verdict is corrected at once, and while the hint stays dark the probes back off to
-/// one every 30 s, so a dark hint costs the network at most two light TCP connects a minute. A "yes" lands
-/// in PROBE_YES; the bar's next status read picks it up there, and the icon turns honest at once.
+/// Updates whether the internet socket probe is needed. Lazily starts the probe worker only when the NCSI
+/// hint goes dark, and parks it on a condvar with zero wakeups while Windows reports online.
+fn set_probe_wanted(wanted: bool) {
+    let (lock, cvar) = &*PROBE_STATE;
+    {
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if *guard == wanted {
+            return;
+        }
+        *guard = wanted;
+    }
+    if wanted {
+        start_probe();
+        cvar.notify_one();
+    }
+}
+
+/// The probe thread: blocks with zero wakeups while online; when the NCSI hint goes dark, probes after 2 s,
+/// then backs off to 15 s and 30 s until online again.
 fn start_probe() {
     if PROBE_STARTED.swap(true, Relaxed) {
         return;
     }
     let started = crate::shared::spawn(|| {
-        let mut wait = 2u64; // seconds until the next probe; grows while the hint stays dark
+        let (lock, cvar) = &*PROBE_STATE;
+        let mut wait = 2u64;
         loop {
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if !*guard {
+                wait = 2;
+                guard = cvar.wait_while(guard, |w| !*w).unwrap_or_else(|e| e.into_inner());
+            }
+            drop(guard);
             std::thread::sleep(std::time::Duration::from_secs(wait));
-            if !PROBE_WANTED.load(Relaxed) {
-                wait = 2; // the hint says online: nothing to ask; the next dark spell probes close again
+            if !*lock.lock().unwrap_or_else(|e| e.into_inner()) {
+                wait = 2;
                 continue;
             }
             if unsafe { probe_once() } {
                 PROBE_YES.store(unix_ms(), Relaxed);
             }
             wait = match wait {
-                2 => 15,  // first verdict is in: settle toward a 30 s cadence
+                2 => 15,
                 _ => 30,
             };
         }
@@ -137,15 +159,38 @@ fn start_probe() {
     }
 }
 
-/// Asks Windows about the network again, on a worker: the WLAN service takes 6 to 26 ms, a dropped frame on the bar's own
-/// thread. `show_wifi` takes the answer. Only the first reading is waited for: the bar must not start with a crossed-out icon.
-pub(crate) fn read_wifi() {
-    fn read() {
-        let net = unsafe { ask_network() };
-        *READ.lock().unwrap() = Some(net);
+/// Wakes a single persistent worker thread to refresh network state (avoids creating/destroying an OS thread per poll).
+fn wake_wifi_worker() {
+    use std::sync::mpsc::{SyncSender, sync_channel};
+    static WORKER: std::sync::Mutex<Option<SyncSender<()>>> = std::sync::Mutex::new(None);
+    let mut slot = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        let (tx, rx) = sync_channel::<()>(1);
+        let started = crate::shared::spawn(move || {
+            while rx.recv().is_ok() {
+                let net = unsafe { ask_network() };
+                *READ.lock().unwrap_or_else(|e| e.into_inner()) = Some(net);
+            }
+        });
+        if started {
+            *slot = Some(tx);
+        }
     }
-    let first = READ.lock().unwrap().is_none();
-    if first { read(); } else { crate::shared::spawn_one(&READING, read); }
+    if let Some(tx) = slot.as_ref() {
+        let _ = tx.try_send(());
+    }
+}
+
+/// Asks Windows about the network again, on a persistent worker: the WLAN service takes 6 to 26 ms, a dropped frame
+/// on the bar's own thread. `show_wifi` takes the answer. Only the first reading is waited for.
+pub(crate) fn read_wifi() {
+    let first = READ.lock().unwrap_or_else(|e| e.into_inner()).is_none();
+    if first {
+        let net = unsafe { ask_network() };
+        *READ.lock().unwrap_or_else(|e| e.into_inner()) = Some(net);
+    } else {
+        wake_wifi_worker();
+    }
     show_wifi();
 }
 
@@ -214,8 +259,7 @@ unsafe fn ask_network() -> (i32, bool, bool) {
     };
     // the hint is Windows' own probe's verdict; while it is dark, our socket probe asks the internet itself,
     // so a verdict that is wrong or late does not hang on the icon (see the probe above)
-    PROBE_WANTED.store(!hint_online, Relaxed);
-    start_probe();
+    set_probe_wanted(!hint_online);
     (q, hint_online || probe_online(), wired_in_use())
 }
 

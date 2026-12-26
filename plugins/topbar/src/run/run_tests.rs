@@ -330,6 +330,17 @@ fn detects_remote_desktop_and_vm_windows_without_catching_dialogs_or_local_apps(
 }
 
 #[test]
+fn volume_keys_are_ours_until_turned_off() {
+    use super::hook_match::volume_key;
+    use super::{VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP};
+    for (i, vk) in [VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE].into_iter().enumerate() {
+        assert_eq!(volume_key(vk as u32, false), Some(i));
+        assert_eq!(volume_key(vk as u32, true), None);
+    }
+    assert_eq!(volume_key(b'A' as u32, false), None);
+}
+
+#[test]
 fn emoji_and_win_q_fallbacks_respect_remaps_and_disables() {
     use super::{VK_OEM_1, VK_OEM_PERIOD};
     use super::hook_match::{matches_emoji_hook, matches_win_q_fallback};
@@ -483,4 +494,20 @@ fn lock_key_repeat_and_release_do_not_retrigger() {
     assert!(!lock_pressed(&scroll, true));
     assert!(!lock_pressed(&num, false));
     assert!(lock_pressed(&num, true));
+}
+
+#[test]
+fn bar_toggle_shortcut_is_unbound_by_default_and_matches_custom_binding() {
+    use super::hook_match::matches_bar_toggle;
+    use crate::i18n::shortcuts::{defaults, Action, Shortcut, MOD_ALT, MOD_CONTROL, NONE};
+    let t = defaults();
+    assert_eq!(t[Action::BarToggle as usize], NONE);
+    assert!(!matches_bar_toggle(&t, 0, 0));
+    assert!(!matches_bar_toggle(&t, MOD_CONTROL | MOD_ALT, b'B' as u32));
+    let mut custom = t;
+    custom[Action::BarToggle as usize] = Shortcut::new(MOD_CONTROL | MOD_ALT, b'B' as u32);
+    assert!(matches_bar_toggle(&custom, MOD_CONTROL | MOD_ALT, b'B' as u32));
+    assert!(!matches_bar_toggle(&custom, MOD_CONTROL, b'B' as u32));
+    custom[Action::BarToggle as usize] = NONE;
+    assert!(!matches_bar_toggle(&custom, MOD_CONTROL | MOD_ALT, b'B' as u32));
 }

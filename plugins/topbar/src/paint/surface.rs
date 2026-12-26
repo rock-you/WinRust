@@ -108,17 +108,20 @@ pub(crate) unsafe fn bar_fonts() -> [HFONT; 4] {
     fonts
 }
 
-/// A layered window is driven either by SetLayeredWindowAttributes or by UpdateLayeredWindow; changing over takes a
-/// fresh WS_EX_LAYERED. GetLayeredWindowAttributes succeeds only in the first mode.
+/// Whether `hwnd`'s WS_EX_LAYERED mode matches `per_pixel` (GetLayeredWindowAttributes succeeds only in LWA mode).
+pub(super) unsafe fn layer_matches(hwnd: HWND, per_pixel: bool) -> bool {
+    (GetLayeredWindowAttributes(hwnd, null_mut(), null_mut(), null_mut()) != 0) != per_pixel
+}
+unsafe fn reset_layered(hwnd: HWND) {
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !(WS_EX_LAYERED as isize));
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED as isize);
+}
+pub(super) fn should_reset_layered_on_ulw_err(err: u32) -> bool { err == ERROR_INVALID_PARAMETER }
+/// Switches a layered window between SetLayeredWindowAttributes and UpdateLayeredWindow modes.
 pub(crate) unsafe fn layer(hwnd: HWND, per_pixel: bool) {
-    if (GetLayeredWindowAttributes(hwnd, null_mut(), null_mut(), null_mut()) != 0) == per_pixel {
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !(WS_EX_LAYERED as isize));
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED as isize);
-    }
-    if !per_pixel {
-        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
-    }
+    if !layer_matches(hwnd, per_pixel) { reset_layered(hwnd); }
+    if !per_pixel { SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA); }
     InvalidateRect(hwnd, null(), 0);
 }
 
@@ -195,6 +198,10 @@ pub(crate) fn composite_pixel(bg: u32, fg: u32, a: u8) -> u32 {
 /// Puts the back buffer on screen (plain copy or per-pixel `alpha`); `dim_amount > 0` darkens DIB pixels in place.
 pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: &[u32], cr: RECT, alpha: u8, per_pixel: bool, dim_amount: u8) -> bool {
     if !per_pixel || bits.is_null() {
+        if !layer_matches(hwnd, false) {
+            reset_layered(hwnd);
+            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        }
         if dim_amount > 0 && !bits.is_null() && cr.right > 0 && cr.bottom > 0 { GdiFlush(); crate::dim::darken_pixels(std::slice::from_raw_parts_mut(bits, (cr.right * cr.bottom) as usize), dim_amount); }
         return BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY) != 0;
     }
@@ -202,17 +209,20 @@ pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: 
     let px = std::slice::from_raw_parts_mut(bits, bg.len());
     px.iter_mut().zip(bg).for_each(|(p, &b)| *p = composite_pixel(b, *p, alpha));
     if dim_amount > 0 { crate::dim::darken_pixels(px, dim_amount); }
-    let size = SIZE { cx: cr.right, cy: cr.bottom };
-    let from = POINT { x: 0, y: 0 };
+    let (size, from) = (SIZE { cx: cr.right, cy: cr.bottom }, POINT { x: 0, y: 0 });
     let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-    UpdateLayeredWindow(hwnd, null_mut(), null(), &size, dc, &from, 0, &blend, ULW_ALPHA) != 0
+    let ulw = || UpdateLayeredWindow(hwnd, null_mut(), null(), &size, dc, &from, 0, &blend, ULW_ALPHA) != 0;
+    if ulw() { return true; }
+    if !should_reset_layered_on_ulw_err(GetLastError()) { return false; }
+    reset_layered(hwnd); // silent opacity refresh or dropped style broadcast left hwnd in LWA mode (err 87)
+    ulw()
 }
 
-/// The background's alpha for the chosen bar opacity. Never 0: a layered window's fully clear pixels let clicks
-/// through, and the bar's buttons must still take them at 0 %.
-pub(crate) fn bar_alpha() -> u8 {
-    ((255 * i18n::style::bar_opacity() as u32 / 100) as u8).max(1)
-}
+/// Converts opacity percent (`0..=100`) to background alpha, floored at `1` so clicks still hit the bar.
+pub(super) fn bar_alpha_of(opacity: u8) -> u8 { ((255 * opacity.min(100) as u32 / 100) as u8).max(1) }
+
+/// The background's alpha for the chosen bar opacity (never 0 so the bar stays clickable).
+pub(crate) fn bar_alpha() -> u8 { bar_alpha_of(i18n::style::bar_opacity()) }
 
 /// Vertical inset of the bar's buttons from the bar's top and bottom edges; the Windows 7 style is a little lower.
 pub(crate) fn bar_btn_inset() -> i32 {

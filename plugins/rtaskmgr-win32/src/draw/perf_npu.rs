@@ -30,5 +30,6 @@ pub(super) fn item(d: &Data, i: usize, color: Rgb, full: bool) -> PerfItem<'_> {
         thumb: None,
         composition: None,
         legend: vec![],
+        indent: 0,
     }
 }

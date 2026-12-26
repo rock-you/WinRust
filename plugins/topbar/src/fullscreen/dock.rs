@@ -95,9 +95,33 @@ unsafe fn bar_area() -> [i32; 4] {
     }
 }
 
-// Start is an explicit request to see the bar, even during the fullscreen settling delay.
-pub(crate) fn hide_for_fullscreen(fullscreen: bool, start_open: bool) -> bool {
-    fullscreen && !start_open
+pub(crate) fn bar_revealed() -> bool {
+    BAR_REVEAL.get()
+}
+
+pub(crate) fn clear_bar_reveal() {
+    BAR_REVEAL.set(false);
+}
+
+/// Explicit shortcut toggle to pop the taskbar/dock over a fullscreen app or auto-hide, or release it back (#2950).
+pub(crate) unsafe fn toggle_bar_reveal(hwnd: HWND) {
+    let show = !BAR_REVEAL.get();
+    BAR_REVEAL.set(show);
+    if !show {
+        AUTOHIDE.set(AutoHideState::new()); // the pop-up is dismissed: it hides again after the usual delay
+    }
+    fs_update(hwnd);
+    if show {
+        dim::wake(hwnd);
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | if BAR_P.get() > 0.0 { SWP_SHOWWINDOW } else { 0 };
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        second::raise();
+    }
+}
+
+// Start or an explicit bar-reveal shortcut overrides fullscreen hiding, even during the settling delay.
+pub(crate) fn hide_for_fullscreen(fullscreen: bool, revealed: bool) -> bool {
+    fullscreen && !revealed
 }
 
 #[cfg(test)]
@@ -117,7 +141,8 @@ pub(crate) fn hide_delay() -> u64 {
 pub(crate) unsafe fn fs_update(hwnd: HWND) {
     update_remote_fg(GetForegroundWindow());
     second::update(hwnd);
-    let fs = hide_for_fullscreen(fs_settled(fullscreen_now(hwnd)), fly::is_open(fly::Kind::Start));
+    let revealed = bar_revealed();
+    let fs = hide_for_fullscreen(fs_settled(fullscreen_now(hwnd)), fly::is_open(fly::Kind::Start) || revealed);
     // a fullscreen game keeps the screen: the pointer at the bottom edge does not bring the bar (games park it at the
     // edges all the time); Win opens Start, which brings the bar with it
     let mut pt = POINT { x: 0, y: 0 };
@@ -154,7 +179,7 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
         KillTimer(hwnd, 44);
         EDGE.set((false, 0));
     }
-    let desk = step_primary_autohide(fs, hides, keep, now, delay);
+    let desk = !revealed && step_primary_autohide(fs, hides, keep, now, delay);
     if DESK_HIDE.swap(desk, Relaxed) != desk {
         bar_anim(hwnd);
     }
@@ -232,5 +257,20 @@ pub(crate) unsafe fn keep_in_place(hwnd: HWND) {
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         place(hwnd);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn bar_reveal_overrides_fullscreen_until_cleared() {
+    clear_bar_reveal();
+    assert!(!bar_revealed());
+    assert!(hide_for_fullscreen(true, bar_revealed()));
+    BAR_REVEAL.set(true);
+    assert!(bar_revealed());
+    assert!(!hide_for_fullscreen(true, bar_revealed()));
+    assert!(!hide_for_fullscreen(false, bar_revealed()));
+    clear_bar_reveal();
+    assert!(!bar_revealed());
+    assert!(hide_for_fullscreen(true, bar_revealed()));
 }
 

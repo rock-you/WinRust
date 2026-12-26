@@ -60,7 +60,7 @@ pub(crate) fn task_script(drives: &[char], exe: &str, sid: &str) -> String {
     )
 }
 
-/// Runs `rs --serve` for every fixed NTFS drive at boot, as SYSTEM, from Program Files (admin-only writable:
+/// Runs `rs --serve` for every fixed NTFS or ReFS drive at boot, as SYSTEM, from Program Files (admin-only writable:
 /// a SYSTEM task must never run a binary from a user-writable folder). The installing user gets the pipes.
 pub(crate) fn install() -> Result<(), String> {
     // the installer passes the signed-in user's SID when UAC was answered with another administrator
@@ -74,9 +74,9 @@ pub(crate) fn install() -> Result<(), String> {
     if !winrust_common::reg::valid_sid(&sid) {
         return Err(winrust_common::tf!("не удалось определить ваш SID по данным: {who}", "cannot determine your SID from: {who}", ar: "تعذر تحديد SID الخاص بك من: {who}", zh: "无法从以下信息确定用户 SID：{who}", ja: "SID を特定できません：{who}", pt: "Não foi possível identificar seu SID em: {who}", cs: "Nelze určit SID uživatele z: {who}", de: "Benutzer-SID konnte nicht ermittelt werden: {who}", fr: "Impossible de déterminer votre SID à partir de : {who}", tr: "SID belirlenemedi: {who}", ko: "사용자 SID를 확인할 수 없습니다: {who}", tw: "無法從以下內容判斷你的 SID：{who}", uk: "не вдалося визначити ваш SID із: {who}", es: "no se puede determinar tu SID a partir de: {who}"));
     }
-    let drives = fixed_ntfs_drives();
+    let drives = fixed_indexed_drives();
     if drives.is_empty() {
-        return Err(winrust_common::t!("не найдены локальные диски NTFS", "no fixed NTFS drives found", ar: "لم يتم العثور على محركات NTFS ثابتة", zh: "未找到使用 NTFS 的固定磁盘", ja: "NTFS の固定ドライブが見つかりません", pt: "Nenhuma unidade fixa NTFS encontrada", cs: "Nenalezen žádný pevný disk NTFS", de: "Keine lokalen NTFS-Laufwerke gefunden", fr: "Aucun lecteur fixe NTFS trouvé", tr: "Sabit NTFS sürücüsü bulunamadı", ko: "NTFS 고정 드라이브를 찾을 수 없습니다", tw: "找不到使用 NTFS 的固定式磁碟機", uk: "не знайдено фіксованих дисків NTFS", es: "no se encontraron unidades NTFS fijas").into());
+        return Err(winrust_common::t!("не найдены локальные диски NTFS или ReFS", "no fixed NTFS or ReFS drives found", zh: "未找到使用 NTFS 或 ReFS 的固定磁盘", ja: "NTFS または ReFS の固定ドライブが見つかりません", pt: "Nenhuma unidade fixa NTFS ou ReFS encontrada", cs: "Nenalezen žádný pevný disk NTFS ani ReFS", de: "Keine lokalen NTFS- oder ReFS-Laufwerke gefunden", fr: "Aucun lecteur fixe NTFS ou ReFS trouvé", tr: "Sabit NTFS veya ReFS sürücüsü bulunamadı", ko: "NTFS 또는 ReFS 고정 드라이브를 찾을 수 없습니다", tw: "找不到使用 NTFS 或 ReFS 的固定式磁碟機", uk: "не знайдено фіксованих дисків NTFS або ReFS", es: "no se encontraron unidades NTFS o ReFS fijas").into());
     }
     let _ = ps(&format!("Get-ScheduledTask -TaskName '{TASK}*' -ErrorAction SilentlyContinue | Stop-ScheduledTask; Start-Sleep 1"));
     let dir = install_dir();
@@ -95,8 +95,12 @@ pub(crate) fn install() -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn uninstall_script() -> String {
+    format!("Get-ScheduledTask -TaskName '{TASK}*' -ErrorAction SilentlyContinue | ForEach-Object {{ Stop-ScheduledTask -InputObject $_; Unregister-ScheduledTask -InputObject $_ -Confirm:$false }}; Start-Sleep 1")
+}
+
 pub(crate) fn uninstall() -> Result<(), String> {
-    ps(&format!("Get-ScheduledTask -TaskName '{TASK}*' -ErrorAction SilentlyContinue | ForEach-Object {{ Stop-ScheduledTask -InputObject $_; Unregister-ScheduledTask -InputObject $_ -Confirm:$false }}; Start-Sleep 1"))?;
+    ps(&uninstall_script())?;
     let _ = std::fs::remove_dir_all(install_dir());
     // the service's saved indexes live in SYSTEM's profile
     let _ = std::fs::remove_dir_all(system_cache_dir());
@@ -130,6 +134,17 @@ mod tests {
     #[should_panic(expected = "invalid SID")]
     fn task_script_rejects_invalid_sid() {
         let _ = task_script(&['C'], r"C:\Program Files\rs-search\rs.exe", "S-1-5-21-1\"; calc");
+    }
+
+    #[test]
+    fn install_and_uninstall_scripts_cover_ntfs_and_refs_drives() {
+        let install = task_script(&['C', 'E'], r"C:\Program Files\rs-search\rs.exe", "S-1-5-21-1-2-3-1001");
+        assert!(install.contains("foreach ($d in 'C','E')"), "{install}");
+        assert!(install.contains(r#"$n = "rs-search-$d""#), "{install}");
+        assert!(install.contains(r#"-Argument "-d $d --serve --allow S-1-5-21-1-2-3-1001""#), "{install}");
+        let un = uninstall_script();
+        assert!(un.contains("Get-ScheduledTask -TaskName 'rs-search*'"), "{un}");
+        assert!(un.contains("Unregister-ScheduledTask"), "{un}");
     }
 
     #[test]

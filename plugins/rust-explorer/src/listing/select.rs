@@ -4,7 +4,8 @@ use crate::*;
 
 pub(crate) fn list_view(list: HWND, drives: bool) {
     unsafe { ui::margin_dirty(list) };
-    let icons = if viewmode::small() && !drives { LV_VIEW_SMALLICON } else { LV_VIEW_ICON };
+    let list_mode = viewmode::list() && !drives;
+    let icons = if list_mode { LV_VIEW_LIST } else if viewmode::small() && !drives { LV_VIEW_SMALLICON } else { LV_VIEW_ICON };
     if ST.with_borrow(|st| st.grouped_icons) {
         if put(list, LVM_GETVIEW, 0, 0) != icons as isize { put(list, LVM_SETVIEW, icons as usize, 0); }
         small_columns(list);
@@ -20,20 +21,27 @@ pub(crate) fn list_view(list: HWND, drives: bool) {
         put(list, LVM_SETVIEW, mode as usize, 0);
     }
     if thumbs { small_columns(list); }
-    if thumbs { unsafe { ui::thumb_spacing(list) }; } // labels and cell height follow this folder's names
+    if thumbs && !list_mode { unsafe { ui::thumb_spacing(list) }; } // labels and cell height follow this folder's names
 }
 
-/// "Small icons" stand in columns as wide as Explorer's. The list view goes back to its own guess, which cuts every name after a
+/// "Small icons" and "List" stand in columns as wide as Explorer's. The list view goes back to its own guess, which cuts every name after a
 /// few letters, when it gets a new size or row count: `list_sub` calls this again before it paints.
 pub(crate) fn small_columns(list: HWND) {
+    const LVSICF_NOSCROLL: isize = 2;
     thread_local!(static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    struct Reset;
+    impl Drop for Reset { fn drop(&mut self) { BUSY.set(false); } }
+    let view = put(list, LVM_GETVIEW, 0, 0) as u32;
     let wide = ui::sc(232) as isize;
-    if put(list, LVM_GETVIEW, 0, 0) != LV_VIEW_SMALLICON as isize || put(list, LVM_GETITEMSPACING, 1, 0) & 0xFFFF == wide || BUSY.replace(true) { return; }
+    let before = put(list, LVM_GETITEMSPACING, 1, 0) & 0xFFFF;
+    if (view != LV_VIEW_SMALLICON && view != LV_VIEW_LIST) || !(1..=0xFFFF).contains(&wide) || before == wide || BUSY.replace(true) { return; }
+    let _reset = Reset;
     put(list, LVM_SETCOLUMNWIDTH, usize::MAX, wide); // -1: the columns of this view
-    // only a fresh count makes the virtual list place its rows by the new width: it drew a few of them, some astray
-    if list == ST.with_borrow(|st| st.main_list) { put(list, LVM_SETITEMCOUNT, put(list, LVM_GETITEMCOUNT, 0, 0) as usize, 0); }
-    unsafe { InvalidateRect(list, ptr::null(), 0) };
-    BUSY.set(false);
+    let flags = if view == LV_VIEW_LIST { LVSICF_NOSCROLL } else { 0 };
+    if ST.with(|c| c.try_borrow().is_ok_and(|st| st.main_list == list)) {
+        put(list, LVM_SETITEMCOUNT, put(list, LVM_GETITEMCOUNT, 0, 0) as usize, flags);
+    }
+    if put(list, LVM_GETITEMSPACING, 1, 0) & 0xFFFF != before { unsafe { InvalidateRect(list, ptr::null(), 0) }; }
 }
 
 /// (list, current dir, full paths of the selected rows)

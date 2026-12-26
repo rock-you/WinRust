@@ -5300,6 +5300,7 @@ unsafe fn wndproc_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
 }
 
 fn main() {
+    winrust_common::launch::trust_env(); // upstream #3081: HKCU env vars must not hijack an elevated process
     winrust_common::crash::install("topbar");
     unsafe {
         if let Some(ws_name) = std::env::args().skip_while(|a| a != "--restore-workspace").nth(1) {

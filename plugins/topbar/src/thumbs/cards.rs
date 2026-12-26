@@ -15,17 +15,41 @@ unsafe fn paint_cards(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[Option<T
     let dc = BeginPaint(host, &mut ps);
     let mut r: RECT = zeroed();
     GetClientRect(host, &mut r);
-    let Some(frame) = preview_material::Frame::new(host, dc, r, opt(Opt::PreviewGlass) != 0) else {
-        EndPaint(host, &ps);
+    paint_cards_region(host, dc, r, ps.rcPaint, opt(Opt::PreviewGlass) != 0, wins, rects, ids, sel, hover, media, media_hot, |_, c| close_hot(host, c));
+    EndPaint(host, &ps);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn paint_cards_region(
+    host: HWND,
+    dc: HDC,
+    r: RECT,
+    rc_paint: RECT,
+    glass: bool,
+    wins: &[HWND],
+    rects: &[RECT],
+    ids: &[Option<Thumbnail>],
+    sel: Option<usize>,
+    hover: Option<usize>,
+    media: &[bool],
+    media_hot: Option<(usize, u8)>,
+    is_close_hot: impl Fn(usize, &RECT) -> bool,
+) {
+    let Some(frame) = preview_material::Frame::new(host, dc, r, rc_paint, glass) else {
         return;
     };
     let mem = frame.dc();
+    let paint = frame.paint();
+    let pad = card_paint_pad();
     fill(mem, r, pal().line, sc(18));
     fill(mem, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, sc(18));
     let f = CreateFontW(-sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr());
     let of = SelectObject(mem, f);
     SetBkMode(mem, TRANSPARENT as i32);
     for (k, (&w, c)) in wins.iter().zip(rects).enumerate() {
+        if !rects_intersect(inflate_rect(*c, pad), paint) {
+            continue;
+        }
         let on = sel == Some(k);
         let pointed = hover == Some(k);
         let media_here = media.get(k).copied().unwrap_or(false);
@@ -44,15 +68,15 @@ unsafe fn paint_cards(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[Option<T
         let t = sc(TITLE);
         DrawIconEx(mem, c.left + sc(8), c.top + (t - sc(16)) / 2, ic, sc(16), sc(16), 0, null_mut(), DI_NORMAL);
         let x = close_rect(c);
-        text(mem, &win_title(w), RECT { left: c.left + sc(30), top: c.top, right: x.left - sc(4), bottom: c.top + t }, pal().text, 0);
+        text_clipped(mem, &win_title(w), RECT { left: c.left + sc(30), top: c.top, right: x.left - sc(4), bottom: c.top + t }, paint, pal().text, 0);
         if on || pointed {
             // red under the pointer, like every Windows close box (#610)
-            let hot = close_hot(host, c);
+            let hot = is_close_hot(k, c);
             if hot {
                 fill(mem, x, 0x001C_2BC4, sc(4));
                 frame.opaque(x, sc(4));
             }
-            close_glyph(mem, x, if hot { 0x00FF_FFFF } else { pal().text });
+            close_glyph(mem, x, paint, if hot { 0x00FF_FFFF } else { pal().text });
         }
         // Some windows register a thumbnail without supplying pixels. Paint the large icon anyway,
         // entirely under the destination so a frame, when available, covers it without a second icon showing.
@@ -83,7 +107,7 @@ unsafe fn paint_cards(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[Option<T
                 }
                 let glyph = match j { 0 => "\u{E892}", 2 => "\u{E893}", _ if playing => "\u{E769}", _ => "\u{E768}" };
                 let ink = if hot_btn && j == 1 { on_accent() } else { pal().text };
-                text(mem, glyph, br, ink, DT_CENTER);
+                text_clipped(mem, glyph, br, paint, ink, DT_CENTER);
             }
             SelectObject(mem, f);
             DeleteObject(fg);
@@ -92,6 +116,5 @@ unsafe fn paint_cards(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[Option<T
     SelectObject(mem, of);
     DeleteObject(f);
     frame.present(dc);
-    EndPaint(host, &ps);
 }
 

@@ -21,7 +21,7 @@ pub fn row_height(list: HWND, on: bool) {
         let il = if on { ImageList_Create(1, sc(compact::cur().details_row_h), ILC_COLOR32, 1, 1) as isize } else { 0 };
         let old = SendMessageW(list, LVM_SETIMAGELIST, LVSIL_STATE as usize, il);
         if old != 0 { ImageList_Destroy(old as _); }
-        if !on && !desk() { thumb_spacing(list); }
+        if !on && !desk() && !viewmode::list() { thumb_spacing(list); }
     }
 }
 

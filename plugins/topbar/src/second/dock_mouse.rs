@@ -23,6 +23,7 @@ pub(super) unsafe fn press_at(hwnd: HWND, x: i32, msg: u32, wp: WPARAM) {
     let h = hit(hwnd, x);
     HELD.set(None);
     if h == NONE {
+        if msg == WM_LBUTTONDOWN && fly::any_open() { fly::close(); }
         return;
     }
     press(hwnd, h);
@@ -31,6 +32,7 @@ pub(super) unsafe fn press_at(hwnd: HWND, x: i32, msg: u32, wp: WPARAM) {
     }
     // a tray icon's click waits for the release, as on the main dock
     if let Some(key) = crate::tray_key(h).filter(|_| msg == WM_LBUTTONDOWN) {
+        if fly::any_open() { fly::close(); }
         return HELD.set(Some((hwnd as isize, key)));
     }
     click(h, msg == WM_LBUTTONDOWN, msg == WM_MBUTTONDOWN);
@@ -95,6 +97,7 @@ pub(super) unsafe fn wheel(hwnd: HWND, wp: WPARAM) {
     if !wins.is_empty() {
         return crate::wheel_window(&wins, steps);
     }
+    if !crate::bar_input::wheel_sets_volume(h, crate::opt(crate::Opt::WheelVolIcon) != 0) { return; }
     crate::status::add_volume(2 * steps);
     press(hwnd, VOL_I);
 }

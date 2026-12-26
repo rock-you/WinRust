@@ -54,7 +54,7 @@ a long query, the poisoned-index recovery ("a panic under the index lock no long
 allocation-free ASCII ranking (#1886, #1887), and the store window's "report an issue" button. The fourth merge added `links.rs` and `index/snapshot.rs` to the references and left unported: every name of a hard
 linked file in the index, the hardened `may_open` allowlist and URL permission checks (#2844), the mod engine's DoS
 guards (#2860 — its `search_rows_enforces_may_open_for` test came along and was removed again), and the COM STA
-uninitialization on worker exit (#2891). Ported in the v0.8.9 merge: the pipe
+uninitialization on worker exit (#2891). The fifth merge left unported: the input method's unfinished text drawn inside the search field (#3236/#3250). Ported in the v0.8.9 merge: the pipe
 watchdog, the timer pacing and `at` keying, a leading `*` that anchors a name suffix (#1387), the calculator's full-width digits,
 percent terms and precedence, the Ukrainian count forms, and the gone recent files.
 

@@ -103,7 +103,7 @@ pub(super) fn snapshot() -> Info {
         let display = shown_name(name, false);
         let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(display);
         // pictures and icons show their own image; never decode virtual (zip / portable) entries
-        let pic = !*is_dir && !in_zip() && !sh::is_portable(&dir) && is_picture(&path);
+        let pic = !icons_only::on() && !*is_dir && !in_zip() && !sh::is_portable(&dir) && is_picture(&path);
         let mut fields = vec![Field { cap: type_label(), val: type_text(name, *is_dir) }];
         if pic {
             if let Some((w, h)) = preview_dims(&path) { fields.push(Field { cap: resolution_label(), val: format!("{w} × {h}") }); }

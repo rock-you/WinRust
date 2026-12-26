@@ -30,13 +30,16 @@ pub(super) unsafe fn paint_buttons(dc: HDC, ink: &mut Ink, b: RECT, t: &Theme, p
     let al_t = fx::FX.with_borrow_mut(|f| f.preview(6, al as u8 as f32, 15.0));
     let mut gx = ctr_gx + ((left_gx - ctr_gx) as f32 * al_t).round() as i32;
     let rx_end = bar.right - p(8);
-    let pwr: Vec<(RECT, &str, u32)> = (0..3u8).map(|id| {
-        let target = order.iter().position(|&x| x == id).unwrap_or(0) as f32;
-        let cur = fx::FX.with_borrow_mut(|f| f.preview(11 + id as usize, target, 18.0));
-        let right = rx_end - ((2.0 - cur) * p(20) as f32).round() as i32;
+    let show_hib = read_opt("topbar-no-bar-hibernate.txt") == 0;
+    let vis_pwr: Vec<u8> = order.into_iter().filter(|&id| show_hib || id != 1).collect();
+    let pwr_n = vis_pwr.len() as i32;
+    let pwr: Vec<(RECT, &str, u32)> = vis_pwr.iter().map(|&id| {
+        let target = vis_pwr.iter().position(|&x| x == id).unwrap_or(0) as f32;
+        let cur = fx::FX.with_borrow_mut(|f| f.preview(11 + id as usize, target, 18.0)).clamp(0.0, (pwr_n - 1).max(0) as f32);
+        let right = rx_end - (((pwr_n - 1) as f32 - cur) * p(20) as f32).round() as i32;
         (RECT { left: right - p(18), top: cy - p(9), right, bottom: cy + p(9) }, p_glyphs[id as usize], if id == 2 { winrust_common::style::BAD } else { t.fg })
     }).collect();
-    let mut rx = rx_end - p(60);
+    let mut rx = rx_end - p(20 * pwr_n);
     let sep1 = rx - p(2);
     rx -= p(7);
     let mut sys_icons: Vec<(RECT, &str)> = Vec::new();

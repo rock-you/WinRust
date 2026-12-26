@@ -164,7 +164,7 @@ impl DockAnim {
 }
 
 thread_local! {
-    static ANIMS: RefCell<HashMap<isize, DockAnim>> = RefCell::new(HashMap::new());
+    pub(super) static ANIMS: RefCell<HashMap<isize, DockAnim>> = RefCell::new(HashMap::new());
 }
 
 /// Registers or updates the resting `home` rect of secondary dock `hwnd` and returns where its window belongs now.
@@ -226,11 +226,11 @@ pub(super) unsafe fn set_target(hwnd: HWND, monitor: [i32; 4], show: bool, fulls
     let is_visible = IsWindowVisible(hwnd) != 0;
     let motion = winrust_common::motion::enabled();
     let fallback = || dock::stands(hwnd);
-    let (start, canceled) = ANIMS.with_borrow_mut(|m| {
+    let (start, canceled, notch) = ANIMS.with_borrow_mut(|m| {
         let a = m.entry(hwnd as isize).or_insert_with(|| DockAnim::new(fallback(), monitor[3], is_visible));
-        let was_active = a.slide.is_some();
+        let (was_active, was_fullscreen) = (a.slide.is_some(), a.fullscreen);
         let start = a.set_target(show, fullscreen, is_visible, now, motion);
-        (start, was_active && a.slide.is_none())
+        (start, was_active && a.slide.is_none(), was_fullscreen != fullscreen)
     });
     if start {
         if motion {
@@ -240,6 +240,9 @@ pub(super) unsafe fn set_target(hwnd: HWND, monitor: [i32; 4], show: bool, fulls
         }
     } else if canceled {
         KillTimer(hwnd, ANIM_TIMER);
+    }
+    if notch {
+        super::notch(hwnd); // a dock that is down already takes no step: its notch goes and comes back here
     }
 }
 
@@ -279,6 +282,7 @@ pub(super) unsafe fn step(hwnd: HWND) {
         } else {
             winrust_common::frames::next(hwnd, ANIM_TIMER);
         }
+        super::notch(hwnd); // it comes as the dock goes
     });
 }
 
@@ -288,6 +292,7 @@ pub(super) unsafe fn forget(hwnd: HWND) {
     ANIMS.with_borrow_mut(|m| {
         m.remove(&(hwnd as isize));
     });
+    crate::shelf::gone(hwnd as isize);
 }
 
 #[cfg(test)]

@@ -19,6 +19,7 @@ pub(crate) fn renumber() {
 pub(crate) fn forget() {
     FREE.take();
     THUMB_ICONS.with_borrow_mut(HashMap::clear);
+    THUMB_ICONS_GROUPED.with_borrow_mut(HashMap::clear);
     ST.with_borrow_mut(|st| {
         let State { rows, hidden, .. } = st;
         rows.iter_mut().chain(hidden.iter_mut().flatten()).for_each(|r| r.thumb = -2);
@@ -61,7 +62,7 @@ pub(crate) unsafe fn arrived(era: u32, row: usize, bmp: isize) { unsafe {
     // a picture made for the size before a Ctrl+wheel step does not fit the new image list
     let mut bm: BITMAP = std::mem::zeroed();
     GetObjectW(bmp as _, size_of::<BITMAP>() as i32, &mut bm as *mut _ as _);
-    if !wm::LISTING.is_live(era) || bm.bmWidth != thumb() { return; }
+    if icons_only::on() || !wm::LISTING.is_live(era) || bm.bmWidth != thumb() { return; }
     let (list, images, grouped) = ST.with_borrow(|st| (st.list, if st.grouped_icons { st.ghiml } else { st.himl }, st.grouped_icons));
     // the grouped icon view has its own taller image list, which leaves room above the picture for the heading
     let pic = if grouped { sh::pad_group(bmp as _) as isize } else { bmp };

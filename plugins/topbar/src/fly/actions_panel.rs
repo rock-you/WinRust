@@ -2,6 +2,17 @@
 
 use super::*;
 
+pub(super) fn needs_start_power_confirm(confirm_on: bool, mac: bool, armed: i32, p: u8) -> bool {
+    if !confirm_on {
+        return false;
+    }
+    if mac {
+        matches!(p, 2 | 3 | 5) && armed != p as i32
+    } else {
+        true
+    }
+}
+
 pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
     match a {
         Act::CalPrev | Act::CalNext => {
@@ -102,6 +113,12 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
                 close();
             }
         }
+        Act::LetterHeader(_) => {
+            toggle_start_letters();
+        }
+        Act::JumpLetter(i) => {
+            jump_to_letter(size(Kind::Start).0, i);
+        }
         Act::Fav(ai) => {
             let Some(app) = APPS.lock().unwrap().get(ai).cloned() else { return };
             if app.is_store {
@@ -152,22 +169,22 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
             POWER_MENU.set(false);
             OVER.set(None);
         }
-        // lock, sleep, hibernate, restart and shut down ask first (two buttons in place of the icons); nothing happens
-        // before the red one is pressed
-        Act::Power(p) if !crate::start_mac() => {
-            POWER_MENU.set(false);
-            CONFIRM.set(p as i32);
-            OVER.set(None); // the question's buttons now sit where the icons were: no stale hover (and name hint) of the icon
-        }
         Act::PowerNo => {
             CONFIRM.set(-1);
             OVER.set(None);
         }
+        // lock, sleep, hibernate, restart, sign out, switch user and shut down ask first when confirmation is on
         Act::Power(p) | Act::PowerGo(p) => {
-            if a == Act::Power(p) && matches!(p, 2 | 3 | 5) && CONFIRM.get() != p as i32 {
-                CONFIRM.set(p as i32); // the macOS style: the first click only arms it
+            if a == Act::Power(p) && needs_start_power_confirm(crate::power_confirm(), crate::start_mac(), CONFIRM.get(), p) {
+                if !crate::start_mac() {
+                    POWER_MENU.set(false);
+                    OVER.set(None); // the question's buttons now sit where the icons were: no stale hover (and name hint) of the icon
+                }
+                CONFIRM.set(p as i32);
                 return;
             }
+            POWER_MENU.set(false);
+            CONFIRM.set(-1);
             close();
             match p {
                 0 => {

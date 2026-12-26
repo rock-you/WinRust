@@ -65,8 +65,11 @@ pub(crate) unsafe fn adopt(w: HWND) -> bool {
 }
 
 thread_local! {
-    /// The dragged tile's size when it was taken, and when its neighbours last followed it.
+    /// The dragged window's size when it was taken (zeros: it was maximized, so this can only be a move), and when its
+    /// neighbours last followed it.
     static GRAB: Cell<((i32, i32), u64)> = const { Cell::new(((0, 0), 0)) };
+    /// The window being dragged right now, tile or not.
+    static HELD: Cell<HWND> = const { Cell::new(null_mut()) };
 }
 
 /// How often the neighbours of a tile being resized are resized with it: each one has to lay itself out again.
@@ -80,7 +83,17 @@ unsafe fn size(w: HWND) -> (i32, i32) {
 
 pub(super) unsafe fn taken(w: HWND) {
     let _aware = Aware::new();
-    GRAB.set((size(w), 0));
+    GRAB.set((if IsZoomed(w) != 0 { (0, 0) } else { size(w) }, 0));
+    HELD.set(w);
+}
+
+pub(super) fn held() -> HWND {
+    HELD.get()
+}
+
+/// The drag is over, wherever the window ended up.
+pub(crate) fn released() {
+    HELD.set(null_mut());
 }
 
 /// Takes over the splits a resize of `w` has moved and returns where the tiles now go.
@@ -110,7 +123,7 @@ pub(crate) unsafe fn follow(w: HWND) -> bool {
     }
     let _aware = Aware::new();
     let (grabbed, last) = GRAB.get();
-    if size(w) == grabbed {
+    if grabbed == (0, 0) || size(w) == grabbed {
         return false;
     }
     let now = GetTickCount64();
@@ -136,7 +149,7 @@ pub(crate) unsafe fn follow(w: HWND) -> bool {
 /// a resized one takes the splits it touches with it, and its neighbours follow.
 pub(crate) unsafe fn dropped(w: HWND, moved: bool) {
     let _aware = Aware::new();
-    if moved {
+    if moved || GRAB.get().0 == (0, 0) {
         if let Some((other, _)) = under(w) {
             swap(w, other);
         }
@@ -207,6 +220,10 @@ pub(super) unsafe fn toggle_float() {
 /// Shortly after windows were moved: sends again the ones that did not go. One that stayed bigger than its tile has a
 /// minimum size: the grid is laid out again with room for it, and only if there is no such room does it leave the grid.
 pub(crate) unsafe fn settle() {
+    if !held().is_null() {
+        SetTimer(BAR.load(Relaxed) as HWND, SETTLE_TIMER, 500, None); // not out of the user's hand: look again later
+        return;
+    }
     let _aware = Aware::new();
     let sent: Vec<(HWND, Rect)> = STATE.with_borrow(|s| s.order.iter().filter_map(|o| Some((o.w, o.sent?))).collect());
     let mut learned = false;

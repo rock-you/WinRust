@@ -64,7 +64,13 @@ fn windows_recent(all: Vec<usize>) -> (Vec<usize>, Seg) {
     if WINDOWS_RECENT.with_borrow(Vec::is_empty) {
         return (all, Seg { at: 0, n: 0, new: 0 });
     }
-    let pinned_key = |p: &str| std::path::Path::new(p).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    let pinned_key = |p: &str| {
+        if let Some(name) = crate::fly::resolve_uwp_pin_name(p) {
+            name.to_lowercase()
+        } else {
+            std::path::Path::new(p).file_stem().unwrap_or_default().to_string_lossy().to_lowercase()
+        }
+    };
     let pins = if crate::opt(crate::Opt::NoStartPins) == 0 {
         lock_pins().all_paths().into_iter().map(|p| (p.to_lowercase(), pinned_key(p))).collect::<Vec<_>>()
     } else {

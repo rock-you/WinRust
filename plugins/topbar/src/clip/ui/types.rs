@@ -13,6 +13,7 @@ pub(crate) enum Tool {
     Rect,
     Ellipse,
     Arrow,
+    Text,
     Blur,
     Redact,
 }
@@ -34,7 +35,7 @@ pub(crate) enum SelAction {
     Pin,
     Edit,
     Save,
-    Text,
+    Ocr,
     Copy,
     Clear,
     Sound, // Video: record what the computer plays too
@@ -132,6 +133,7 @@ pub(crate) enum Stroke {
     Rect((i32, i32), (i32, i32)),
     Ellipse((i32, i32), (i32, i32)),
     Arrow((i32, i32), (i32, i32)),
+    Text((i32, i32), String),
     Blur((i32, i32), (i32, i32)),
     Redact((i32, i32), (i32, i32), std::hash::RandomState),
 }
@@ -143,6 +145,7 @@ impl Stroke {
             Tool::Rect => Self::Rect(p, p),
             Tool::Ellipse => Self::Ellipse(p, p),
             Tool::Arrow => Self::Arrow(p, p),
+            Tool::Text => Self::Text(p, String::new()),
             Tool::Blur => Self::Blur(p, p),
             Tool::Redact => Self::Redact(p, p, std::hash::RandomState::new()),
         }
@@ -164,6 +167,7 @@ impl Stroke {
             Self::Ellipse(_, b) => *b = p,
             Self::Pen(v) => v.push(p),
             Self::Rect(_, b) | Self::Arrow(_, b) | Self::Blur(_, b) => *b = p,
+            Self::Text(..) => {}
             Self::Redact(_, b, _) => *b = p,
         }
     }

@@ -19,6 +19,7 @@ pub mod borrowlog;
 pub mod config;
 pub mod brightness;
 pub mod bt;
+pub mod calm;
 pub mod crash;
 pub mod desktop;
 #[cfg(feature = "dwrite")]
@@ -72,6 +73,7 @@ pub mod store;
 pub mod binstore; // the fork's checked binary files (CRC, .bak, DPAPI); upstream's `store` is the WinRust Store
 pub mod style;
 pub mod tables;
+pub mod terminal;
 pub mod touch;
 pub mod tweaks;
 pub mod usage;
@@ -85,6 +87,7 @@ pub mod vulkan;
 pub mod wallpaper;
 pub mod zipx;
 pub mod window_list;
+pub mod wintools;
 
 pub use i18n::{Lang, lang, reload_lang, set_lang};
 #[cfg(test)]

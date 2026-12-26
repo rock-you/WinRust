@@ -9,7 +9,7 @@ use std::{
 use winrust_common::{reg, t};
 
 pub(crate) fn run(prog: &str, args: &[&str]) -> (bool, String) {
-    match Command::new(prog).args(args).output() {
+    match Command::new(winrust_common::launch::system_program(prog)).args(args).env("PSModulePath", winrust_common::launch::system_modules()).output() {
         Ok(o) => (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned()),
         Err(e) => (false, e.to_string()),
     }

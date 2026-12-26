@@ -5,12 +5,12 @@ use windows::{
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Media::Audio::{
-            DEVICE_STATE_ACTIVE, EDataFlow, IMMDevice, IMMDeviceEnumerator,
-            MMDeviceEnumerator, eCapture, eCommunications, eConsole, eMultimedia, eRender,
+            AudioSessionStateActive, DEVICE_STATE_ACTIVE, EDataFlow, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
+            MMDeviceEnumerator, eAll, eCapture, eCommunications, eConsole, eMultimedia, eRender,
         },
-        System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ},
+        System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, STGM_READ},
     },
-    core::{GUID, HRESULT, PCWSTR},
+    core::{GUID, HRESULT, Interface, PCWSTR},
 };
 
 fn enumerator() -> Option<IMMDeviceEnumerator> {
@@ -55,6 +55,25 @@ pub fn devices(mic: bool) -> Vec<Dev> {
 /// The default device's name ("—" without one).
 pub fn default_name(mic: bool) -> String {
     default_device(mic).map_or("—".into(), |d| dev_name(&d))
+}
+
+/// The processes that play or record sound now, on any device. None: Windows did not say. For a thread of its own: it initializes COM.
+pub fn playing() -> Option<std::collections::HashSet<u32>> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED); // again on every call: harmless
+        let devices = enumerator()?.EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE).ok()?;
+        let mut pids = std::collections::HashSet::new();
+        for d in 0..devices.GetCount().ok()? {
+            let sessions = devices.Item(d).ok()?.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None).ok()?.GetSessionEnumerator().ok()?;
+            for i in 0..sessions.GetCount().ok()? {
+                let Ok(s) = sessions.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
+                if s.GetState() == Ok(AudioSessionStateActive) {
+                    pids.extend(s.GetProcessId().ok());
+                }
+            }
+        }
+        Some(pids)
+    }
 }
 
 // The system's own switch of the default device. It has no documented API: this is the COM class Windows' sound panel and every

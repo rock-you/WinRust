@@ -2,6 +2,7 @@
 # file.txt | Name | What it does (one short English line) | Author (GitHub name)
 resource-monitor.rhai | Resource monitor | Shows CPU and memory usage on the taskbar and flags heavy load | YoungerHy
 agent-status.rhai | Agent status | Shows what Claude Code is doing (thinking, a tool, idle) on the bar | Tejas-MD
+antigravity-status.rhai | Antigravity status | Shows what Antigravity is doing (thinking, a tool, idle) on the bar | Kaankrby
 clipboard-history.rhai | Clipboard history | Keeps recent clipboard items searchable from Alt+Space | Resolutefemi
 window-snap.rhai | Window snapper | Global hotkeys to snap the active window left, right, or full screen | Resolutefemi
 media-widget.rhai | Media controller | Media playback hotkeys and quick commands for play/pause, next, previous, and mute | Resolutefemi

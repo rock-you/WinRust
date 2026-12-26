@@ -13,6 +13,7 @@ thread_local! {
 
 
 mod build;
+mod order;
 mod status;
 mod drag;
 mod layout;

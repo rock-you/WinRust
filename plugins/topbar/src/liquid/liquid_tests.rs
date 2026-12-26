@@ -1,7 +1,11 @@
 use super::*;
 use super::capture::{ASIDE, Area, AsideSet, CACHE, bar_capture_area, take_look};
 use super::fade::{Cache, fade_frame_with};
-use super::tilt_fill::{TILT, tilted};
+use super::tilt_fill::{TILT, Tilt, tilted};
+use super::gpu::{FAILS, PAUSED, READY, STATE, TX, stop_worker};
+
+
+static GPU_STATE_LOCK: Mutex<()> = Mutex::new(());
 
 /// The dock's frame over new glass: shown once more as it was, then on its way, then the new frame.
 #[test]
@@ -158,6 +162,7 @@ fn a_window_is_hidden_from_copies_by_another_thread() {
 /// A panel is a new window each time it opens: the pictures of the closed ones must not pile up.
 #[test]
 fn closed_windows_leave_no_pictures() {
+    let _guard = GPU_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut px = vec![0u32; 8 * 4];
     for id in [0x7771usize, 0x7772, 0x7773] {
         // no such windows; a label needs no GPU
@@ -250,6 +255,58 @@ fn gpu_miss_policy_prevents_wm_paint_storms_and_pauses_wedged_worker() {
 
     // Disconnected/unavailable worker pauses immediately without retrying.
     assert_eq!(miss_action(GpuMiss::Unavailable, 0, true, true), (0, true, false));
+}
+
+#[test]
+fn needs_gpu_requires_both_glass_style_and_liquid_flag() {
+    assert!(needs_gpu(true, true));
+    assert!(!needs_gpu(true, false));
+    assert!(!needs_gpu(false, true));
+    assert!(!needs_gpu(false, false));
+}
+
+/// Switching Oxid -> Normal -> Oxid drops the GPU channel, surface caches, and tilt frame, then re-enters cleanly.
+#[test]
+fn oxid_teardown_releases_gpu_cache_and_tilt_and_reenters_cleanly() {
+    let _guard = GPU_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Seed active GPU worker state, surface cache, and tilt frame buffer.
+    let (tx1, rx1) = sync_channel(1);
+    *TX.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx1);
+    STATE.store(2, Relaxed);
+    READY.store(true, Relaxed);
+    FAILS.store(400, Relaxed);
+    PAUSED.store(999_999, Relaxed);
+    let mut px = vec![0xFF11_2233u32; 8 * 4];
+    let id = 0x7788usize as HWND;
+    unsafe { base(id, px.as_mut_ptr(), 8, 4, 0, Mat::Label, false) };
+    TILT.with_borrow_mut(|m| m.insert(id as isize, Tilt { k: 0.5, frame: vec![0xFF44_5566; 32], w: 8, h: 4 }));
+
+    // Disabling liquid glass while staying in glass style drops only the GPU worker, keeping surface caches.
+    stop_worker();
+    assert!(matches!(rx1.try_recv(), Err(TryRecvError::Disconnected)), "stop_worker must drop the GPU channel sender");
+    assert_eq!(STATE.load(Relaxed), 0);
+    assert!(!READY.load(Relaxed));
+    assert_eq!(FAILS.load(Relaxed), 0);
+    assert_eq!(PAUSED.load(Relaxed), 0);
+    assert!(!CACHE.with_borrow(|c| c.is_empty()), "stop_worker keeps surface caches for non-liquid glass");
+
+    // Re-seed GPU worker and perform full Oxid -> Normal teardown via stop().
+    let (tx2, rx2) = sync_channel(1);
+    *TX.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx2);
+    STATE.store(2, Relaxed);
+    READY.store(true, Relaxed);
+    stop();
+    assert!(matches!(rx2.try_recv(), Err(TryRecvError::Disconnected)), "stop must drop the GPU channel sender");
+    assert_eq!(STATE.load(Relaxed), 0);
+    assert!(!READY.load(Relaxed));
+    assert!(CACHE.with_borrow(|c| c.is_empty()), "stop must clear cached glass surfaces");
+    assert!(TILT.with_borrow(|m| m.is_empty()), "stop must free the tilt frame buffer");
+
+    // Re-entering Oxid cleanly rebuilds surface cache without panicking.
+    unsafe { base(id, px.as_mut_ptr(), 8, 4, 0, Mat::Label, false) };
+    assert!(CACHE.with_borrow(|c| c.contains_key(&(id as isize))));
+    stop();
+    assert!(CACHE.with_borrow(|c| c.is_empty()));
 }
 
 /// Needs a graphics adapter: `cargo test -p topbar --bin topbar gpu_ -- --ignored`

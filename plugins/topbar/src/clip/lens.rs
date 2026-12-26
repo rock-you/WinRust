@@ -30,6 +30,7 @@ pub(super) unsafe fn nudge(hw: HWND, key: u16, ctrl: bool, shift: bool) {
                     Stroke::Pen(pts) => pts.iter_mut().for_each(offset),
                     Stroke::Ellipse(a, b) => { offset(a); offset(b); }
                     Stroke::Rect(a,b) | Stroke::Arrow(a,b) | Stroke::Blur(a,b) => { offset(a); offset(b); }
+                    Stroke::Text(p, _) => offset(p),
                     Stroke::Redact(a, b, _) => { offset(a); offset(b); }
                 }
             }

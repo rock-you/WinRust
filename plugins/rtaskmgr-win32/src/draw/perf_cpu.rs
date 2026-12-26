@@ -111,6 +111,7 @@ pub(super) fn item<'a>(d: &'a Data, dark: bool, full: bool) -> PerfItem<'a> {
         thumb: Some(vec![(&s.cpu, base_col)]),
         composition: None,
         legend,
+        indent: 0,
     }
 }
 

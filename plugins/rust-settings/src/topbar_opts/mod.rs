@@ -68,7 +68,16 @@ const FLAGS: &[(usize, &str, bool)] = &[
     (58, "topbar-no-sound.txt", true),
     (59, "topbar-no-clock.txt", true),
     (78, "topbar-no-emoji.txt", true),
+    (85, "topbar-no-volume-keys.txt", true),
     (79, "topbar-no-device-battery.txt", true),
+    (86, "topbar-wheel-volume-icon.txt", false),
+    (87, "topbar-no-power-confirm.txt", true),
+    (88, "topbar-classic-flyouts.txt", false),
+    (80, "topbar-cal-clock.txt", false),
+    (81, "topbar-cal-no-reminders.txt", false),
+    (82, "topbar-cal-no-notifs.txt", false),
+    (89, "topbar-shot-autocopy.txt", false),
+    (98, "topbar-no-bar-hibernate.txt", true),
 ];
 
 fn appdata_dir() -> Option<PathBuf> {
@@ -172,8 +181,13 @@ pub(super) fn set_clock_format(f: ClockFormat) {
     reload_topbar(0);
 }
 
+pub(super) const HIDE_SLIDE_FILE: &str = "topbar-hide-slide.txt";
 pub(super) const HIDE_START_POWER_FILE: &str = "topbar-hide-start-power.txt";
 pub(super) const START_POWER_FLAG_BASE: u8 = 90;
+
+pub(super) fn hide_slide_index(v: u32) -> usize {
+    match v { 1 => 1, 2 => 2, _ => 0 }
+}
 
 pub(super) fn start_power_shown_in(dir: &std::path::Path, power_id: u8) -> bool {
     let mask = read_opt_in(dir, HIDE_START_POWER_FILE).unwrap_or(0);
@@ -328,6 +342,22 @@ mod tests {
     }
 
     #[test]
+    fn shot_autocopy_flag_defaults_off_and_persists() {
+        let dir = std::env::temp_dir().join(format!("wr_shot_autocopy_opt_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let &(_, file, inv) = FLAGS.iter().find(|f| f.0 == 89).unwrap();
+        assert_eq!(file, "topbar-shot-autocopy.txt");
+        assert!(!inv);
+        assert_eq!(read_opt_in(&dir, file), None);
+        write_opt_in(&dir, file, 1);
+        assert_eq!(read_opt_in(&dir, file), Some(1));
+        write_opt_in(&dir, file, 0);
+        assert_eq!(read_opt_in(&dir, file), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn start_power_bitmask_persists_and_toggles_cleanly() {
         let dir = std::env::temp_dir().join(format!("wr_start_power_opt_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -353,6 +383,123 @@ mod tests {
         assert_eq!(toggle_start_power_in(&dir, 1), 0);
         assert_eq!(read_opt_in(&dir, HIDE_START_POWER_FILE), None);
         assert!(!dir.join(HIDE_START_POWER_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hide_slide_option_round_trips_and_normalizes_unknown_values() {
+        let dir = std::env::temp_dir().join(format!("wr_hide_slide_opt_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(hide_slide_index(read_opt_in(&dir, HIDE_SLIDE_FILE).unwrap_or(0)), 0);
+        write_opt_in(&dir, HIDE_SLIDE_FILE, 1);
+        assert_eq!(read_opt_in(&dir, HIDE_SLIDE_FILE), Some(1));
+        assert_eq!(hide_slide_index(read_opt_in(&dir, HIDE_SLIDE_FILE).unwrap_or(0)), 1);
+        write_opt_in(&dir, HIDE_SLIDE_FILE, 2);
+        assert_eq!(read_opt_in(&dir, HIDE_SLIDE_FILE), Some(2));
+        assert_eq!(hide_slide_index(read_opt_in(&dir, HIDE_SLIDE_FILE).unwrap_or(0)), 2);
+        write_opt_in(&dir, HIDE_SLIDE_FILE, 99);
+        assert_eq!(hide_slide_index(read_opt_in(&dir, HIDE_SLIDE_FILE).unwrap_or(0)), 0);
+        write_opt_in(&dir, HIDE_SLIDE_FILE, 0);
+        assert_eq!(read_opt_in(&dir, HIDE_SLIDE_FILE), None);
+        assert!(!dir.join(HIDE_SLIDE_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hide_slide_choice_id_is_unique_and_cleared_on_reset() {
+        use std::collections::HashSet;
+        let (list, sel) = choices(29);
+        assert_eq!(list, ["Обычная", "Быстрая", "Выкл."]);
+        assert!(sel.is_some_and(|i| i < 3));
+        // Choice 29 must not collide with any other BarOpt choice ID in sections, editors, or enhancements.
+        let mut seen = HashSet::new();
+        for view in [cards::TopbarView::Island, cards::TopbarView::Position, cards::TopbarView::Buttons, cards::TopbarView::Windows, cards::TopbarView::Shots, cards::TopbarView::Clock, cards::TopbarView::More, cards::TopbarView::Enhancements] {
+            for row in sections::rows_for(view) {
+                let inner = match row { Row::Hint(r, _) => *r, other => other };
+                if let Row::Cycle(_, _, Op::BarOpt(id)) = inner {
+                    assert!(seen.insert(id), "duplicate BarOpt id {id}");
+                }
+            }
+        }
+        assert!(editors::extra_choices(29).is_none());
+        assert!(include_str!("editors.rs").contains("\"topbar-hide-slide.txt\""));
+    }
+
+    #[test]
+    fn power_confirm_flag_is_unique_and_inverted() {
+        let mut seen = std::collections::HashSet::new();
+        for &(id, _, _) in FLAGS {
+            assert!(seen.insert(id), "duplicate flag id {id}");
+        }
+        assert!(FLAGS.contains(&(87, "topbar-no-power-confirm.txt", true)));
+    }
+
+    #[test]
+    fn start_logo_choices_match_persisted_values() {
+        let (labels, _) = choices(30);
+        assert_eq!(labels, vec!["Как в теме", "Windows 10", "Windows 11"]);
+        assert_eq!(sections::start_logo_index(0), 0);
+        assert_eq!(sections::start_logo_index(1), 1);
+        assert_eq!(sections::start_logo_index(2), 2);
+        assert_eq!(sections::start_logo_index(3), 0);
+        assert_eq!(sections::start_logo_index(u32::MAX), 0);
+        let dir = std::env::temp_dir().join(format!("wr_start_logo_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        write_opt_in(&dir, "topbar-start-icon.txt", 1);
+        assert_eq!(read_opt_in(&dir, "topbar-start-icon.txt"), Some(1));
+        write_opt_in(&dir, "topbar-start-icon.txt", 2);
+        assert_eq!(read_opt_in(&dir, "topbar-start-icon.txt"), Some(2));
+        write_opt_in(&dir, "topbar-start-icon.txt", 0);
+        assert_eq!(read_opt_in(&dir, "topbar-start-icon.txt"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classic_flyout_and_calendar_flags_exist_default_off_and_reset() {
+        let want = [
+            (88usize, "topbar-classic-flyouts.txt"),
+            (80, "topbar-cal-clock.txt"),
+            (81, "topbar-cal-no-reminders.txt"),
+            (82, "topbar-cal-no-notifs.txt"),
+        ];
+        for (id, file) in want {
+            assert!(FLAGS.contains(&(id, file, false)), "missing or inverted flag ({id}, {file})");
+        }
+        let buttons = sections::rows_for(cards::TopbarView::Buttons);
+        assert!(buttons.iter().any(|r| matches!(r, Row::Hint(inner, _) if matches!(inner.as_ref(), Row::Switch(_, _, Op::BarFlag(88))))));
+        let clock = sections::rows_for(cards::TopbarView::Clock);
+        for id in [80u8, 81, 82] {
+            assert!(clock.iter().any(|r| matches!(r, Row::Switch(_, _, Op::BarFlag(x)) if *x == id)), "missing clock toggle {id}");
+        }
+    }
+
+    #[test]
+    fn bar_hibernate_flag_is_unique_inverted_persists_and_resets() {
+        let mut seen = std::collections::HashSet::new();
+        for &(id, _, _) in FLAGS {
+            assert!(seen.insert(id), "duplicate flag id {id}");
+        }
+        assert!(FLAGS.contains(&(98, "topbar-no-bar-hibernate.txt", true)));
+        assert!(!(START_POWER_FLAG_BASE..=96).contains(&98));
+        assert_ne!(98, tiler::FLAG);
+        assert!(editors::extra_flag_state(98).is_none());
+        let buttons = sections::rows_for(cards::TopbarView::Buttons);
+        assert!(buttons.iter().any(|r| matches!(r, Row::Switch(_, _, Op::BarFlag(98)))));
+        // Reset in editors.rs deletes every file in FLAGS.
+        assert!(include_str!("editors.rs").contains("for &(_, f, _) in FLAGS"));
+        let dir = std::env::temp_dir().join(format!("wr_bar_hibernate_opt_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(read_opt_in(&dir, "topbar-no-bar-hibernate.txt"), None);
+        write_opt_in(&dir, "topbar-no-bar-hibernate.txt", 1);
+        assert_eq!(read_opt_in(&dir, "topbar-no-bar-hibernate.txt"), Some(1));
+        // Independent of Start menu power bitmask.
+        assert!(start_power_shown_in(&dir, 4));
+        write_opt_in(&dir, "topbar-no-bar-hibernate.txt", 0);
+        assert_eq!(read_opt_in(&dir, "topbar-no-bar-hibernate.txt"), None);
+        assert!(!dir.join("topbar-no-bar-hibernate.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

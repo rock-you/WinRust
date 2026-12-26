@@ -92,25 +92,28 @@ pub(crate) fn should_periodic_wifi_scan(iconic: bool, home: bool, page: usize, t
 /// Every 4 s: what changes by itself is read again.
 pub(crate) unsafe fn on_refresh_timer(hwnd: HWND) -> LRESULT {
     unsafe {
+        // KillTimer does not discard an already queued WM_TIMER.
+        let iconic = IsIconic(hwnd) != 0;
+        if iconic {
+            KillTimer(hwnd, 2);
+            return 0;
+        }
         let (page, home, n) = APP.with_borrow_mut(|a| {
             a.ticks += 1;
             (a.page, a.home, a.ticks)
         });
-        let iconic = IsIconic(hwnd) != 0;
-        if !iconic {
-            if should_periodic_wifi_scan(iconic, home, page, n) {
-                wifi::scan(); // about every 32 s; the result arrives as an event
-            }
-            if (page == BT_PAGE && !home) || n % 8 == 0 {
-                bt::refresh(ping);
-            }
-            if page == NET_PAGE && !home && n % 2 == 0 {
-                hotspot::poll(ping);
-            }
-            overview::refresh();
-            if display::internal() {
-                bright::refresh(ping); // the keys and the bar change it too; a monitor on a cable is not polled
-            }
+        if should_periodic_wifi_scan(iconic, home, page, n) {
+            wifi::scan(); // about every 32 s; the result arrives as an event
+        }
+        if (page == BT_PAGE && !home) || n % 8 == 0 {
+            bt::refresh(ping);
+        }
+        if page == NET_PAGE && !home && n % 2 == 0 {
+            hotspot::poll(ping);
+        }
+        overview::refresh();
+        if display::internal() {
+            bright::refresh(ping); // the keys and the bar change it too; a monitor on a cable is not polled
         }
         // not in the middle of a scroll: reading the rows would stall a frame
         if page != APPS_PAGE && !home && !fx::FX.with_borrow(|f| f.moving()) {

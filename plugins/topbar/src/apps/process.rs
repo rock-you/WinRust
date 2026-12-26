@@ -132,12 +132,32 @@ unsafe fn app_processes(wins: &[HWND]) -> (Vec<bool>, Vec<u32>) {
 
 unsafe fn confirm_end(n: usize) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW};
-    let text = tf!("Завершить все процессы приложения и всё, что они запустили ({})? Несохранённые данные пропадут.", "End all processes of this app and everything they started ({})? Unsaved data will be lost.", ja: "このアプリと、そこから起動されたすべてのプロセス ({}) を終了しますか? 保存していないデータは失われます。", pt: "Finalizar todos os processos deste app e tudo o que eles iniciaram ({})? Dados não salvos serão perdidos.", zh: "结束此应用及其启动的所有进程（{}）？未保存的数据将丢失。", es: "¿Finalizar todos los procesos de esta app y todo lo que iniciaron ({})? Se perderán los datos sin guardar.", de: "Alle Prozesse dieser App und alles, was sie gestartet haben ({}), beenden? Nicht gespeicherte Daten gehen verloren.", fr: "Terminer tous les processus de cette application et tout ce qu’ils ont lancé ({}) ? Les données non enregistrées seront perdues.", tr: "Bu uygulamanın tüm işlemleri ve başlattıkları her şey ({}) sonlandırılsın mı? Kaydedilmemiş veriler kaybolur.", tw: "結束此應用程式及其啟動的所有處理程序（{}）？未儲存的資料將遺失。", uk: "Завершити всі процеси програми та все, що вони запустили ({})? Незбережені дані буде втрачено.", n);
+    let text = tf!("Завершить все процессы приложения и всё, что они запустили ({})? Несохранённые данные пропадут.", "End all processes of this app and everything they started ({})? Unsaved data will be lost.", ar: "هل تريد إنهاء جميع عمليات هذا التطبيق وكل ما شغّلته ({})؟ ستُفقد البيانات غير المحفوظة.", ja: "このアプリと、そこから起動されたすべてのプロセス ({}) を終了しますか? 保存していないデータは失われます。", pt: "Finalizar todos os processos deste app e tudo o que eles iniciaram ({})? Dados não salvos serão perdidos.", zh: "结束此应用及其启动的所有进程（{}）？未保存的数据将丢失。", es: "¿Finalizar todos los procesos de esta app y todo lo que iniciaron ({})? Se perderán los datos sin guardar.", de: "Alle Prozesse dieser App und alles, was sie gestartet haben ({}), beenden? Nicht gespeicherte Daten gehen verloren.", fr: "Terminer tous les processus de cette application et tout ce qu’ils ont lancé ({}) ? Les données non enregistrées seront perdues.", tr: "Bu uygulamanın tüm işlemleri ve başlattıkları her şey ({}) sonlandırılsın mı? Kaydedilmemiş veriler kaybolur.", tw: "結束此應用程式及其啟動的所有處理程序（{}）？未儲存的資料將遺失。", uk: "Завершити всі процеси програми та все, що вони запустили ({})? Незбережені дані буде втрачено.", n);
     MessageBoxW(null_mut(), wide(&text).as_ptr(), wide("WinRust").as_ptr(), MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND) == IDYES
+}
+
+/// Keep the process scan, confirmation and elevation off the menu thread. Only one confirmation at a time.
+pub(crate) unsafe fn end_app_later(wins: &[HWND]) {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let owner = |w| {
+        let mut pid = 0;
+        GetWindowThreadProcessId(w, &mut pid);
+        pid
+    };
+    let windows: Vec<_> = wins.iter().map(|&w| (w as usize, owner(w))).collect();
+    crate::shared::spawn_one(&BUSY, move || {
+        // A window handle may have been reused since the click.
+        let wins: Vec<_> = windows.into_iter().filter_map(|(h, pid)| {
+            let w = h as HWND;
+            (pid != 0 && owner(w) == pid).then_some(w)
+        }).collect();
+        if !wins.is_empty() { end_app(&wins, false); }
+    });
 }
 
 /// "End process": ends every process of the app (see app_processes). `dry`: only says which, in the trace.
 pub(crate) unsafe fn end_app(wins: &[HWND], dry: bool) {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, GetLastError};
     let (root_sweep, pids) = app_processes(wins);
     let own = root_sweep.len();
     liquid::note(&format!("end app: {own} own the windows, all: {pids:?}"));
@@ -150,7 +170,7 @@ pub(crate) unsafe fn end_app(wins: &[HWND], dry: bool) {
         // Windows asks for rights only for the processes that own the windows (one prompt an app, as before). The
         // rest of the app is ended where that is allowed: a helper that is gone already, or one this bar may not
         // end, is passed over without a prompt each.
-        if (p.is_null() || TerminateProcess(p, 1) == 0) && i < own {
+        if (p.is_null() || TerminateProcess(p, 1) == 0) && GetLastError() == ERROR_ACCESS_DENIED && i < own {
             let args = if root_sweep[i] { format!("/F /T /PID {pid}") } else { format!("/F /PID {pid}") };
             ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide("taskkill.exe").as_ptr(), wide(&args).as_ptr(), null(), SW_HIDE);
         }

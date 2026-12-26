@@ -16,6 +16,9 @@ pub(super) struct Fx {
     scroll: f32,
     jump: bool, // the next frame shows the scroll position at once, see `jump`
     wheel: f32, // the part of a wheel step smaller than a pixel
+    rest: f32,  // the same for the open list and the sidebar
+    previews: [f32; 14], // smooth preview floats (56 bytes, zero idle CPU when settled)
+    preview_init: u16,
     moving: bool,
     dt: f32,
     still: bool, // Windows' "animation effects" are off
@@ -61,7 +64,16 @@ impl Fx {
         self.shown = None;
         self.row = (None, 0.0);
         self.switches.clear();
-        (self.scroll, self.back_hover) = (0.0, false);
+        (self.scroll, self.back_hover, self.preview_init) = (0.0, false, 0);
+    }
+    /// Smoothly animates a preview float (`0..14`); initializes to `target` on first frame and stops requesting frames once settled.
+    pub(super) fn preview(&mut self, slot: usize, target: f32, speed: f32) -> f32 {
+        if slot >= self.previews.len() { return target; }
+        let bit = 1u16 << slot;
+        let cur = if self.preview_init & bit == 0 { self.preview_init |= bit; target } else { self.previews[slot] };
+        let next = self.step(cur, target, speed);
+        self.previews[slot] = next;
+        next
     }
     /// How far the view has come in, 0..1 (linear).
     pub(super) fn appear(&mut self) -> f32 {
@@ -109,6 +121,13 @@ impl Fx {
         self.wheel -= by;
         by as i32
     }
+    /// The same for what moves by `per` a notch: the rows of the open list, the sidebar.
+    pub(super) fn wheel_by(&mut self, delta: i16, per: i32) -> i32 {
+        self.rest -= delta as f32 * per as f32 / 120.0;
+        let by = self.rest.trunc();
+        self.rest -= by;
+        by as i32
+    }
 }
 
 #[cfg(test)]
@@ -141,6 +160,14 @@ mod tests {
         assert!(fx.frame.is_none());
         fx.begin(144);
         assert_eq!(fx.dt, 1.0 / 144.0);
+    }
+
+    #[test]
+    fn a_touchpad_moves_the_open_list_by_whole_notches() {
+        let mut fx = Fx::default();
+        assert_eq!((0..8).map(|_| fx.wheel_by(-15, 1)).sum::<i32>(), 1);
+        assert_eq!(fx.wheel_by(120, 1), -1);
+        assert_eq!(fx.wheel_by(-120, 40), 40);
     }
 
     #[test]

@@ -7,9 +7,13 @@ use std::{
     path::PathBuf,
     sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
 };
-use windows_sys::Win32::UI::{
-    Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT},
-    WindowsAndMessaging::{ChangeWindowMessageFilterEx, HWND_BROADCAST, MSGFLT_ALLOW, PostMessageW, RegisterWindowMessageW},
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0},
+    System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
+    UI::{
+        Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT},
+        WindowsAndMessaging::{ChangeWindowMessageFilterEx, HWND_BROADCAST, MSGFLT_ALLOW, PostMessageW, RegisterWindowMessageW},
+    },
 };
 
 fn now_ms() -> u64 {
@@ -132,36 +136,81 @@ pub(super) fn write_atomic(path: &std::path::Path, text: &str) -> Result<(), Str
     crate::style::write_atomic_bytes(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn save(t: &Table) -> Result<(), String> {
-    let f = file().ok_or("no APPDATA")?;
-    if let Err(e) = std::fs::read_to_string(&f) {
-        if e.kind() != std::io::ErrorKind::NotFound { return Err(format!("{}: {e}", f.display())); }
-    }
+fn save_full(f: &std::path::Path, t: &Table) -> Result<(), String> {
     let text = format_table(t);
     if text.is_empty() {
-        let _ = std::fs::remove_file(&f);
+        // a file another program holds open cannot go: saying "reset" then would bring the old keys back (#2613)
+        if let Err(e) = std::fs::remove_file(f) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("{}: {e}", f.display()));
+            }
+        }
     } else {
-        write_atomic(&f, &text)?;
+        write_atomic(f, &text)?;
     }
-    store(t);
+    Ok(())
+}
+
+/// Cross-process lock for the read-modify-write in `save`: a named mutex, so two programs (or two threads of one)
+/// cannot read the same file, edit different bindings, and have the second replace clobber the first. The handle is
+/// released when the guard drops; a process that dies while holding it releases it too.
+struct SaveLock(*mut core::ffi::c_void);
+
+impl Drop for SaveLock {
+    fn drop(&mut self) {
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
+}
+
+fn lock_save() -> Result<SaveLock, String> {
+    let name: Vec<u16> = "Local\\WinRust-ShortcutsSave\0".encode_utf16().collect();
+    let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    if h.is_null() {
+        return Err("shortcuts save lock: CreateMutexW failed".into());
+    }
+    // WAIT_OBJECT_0 or WAIT_ABANDONED means this call owns the mutex (WAIT_ABANDONED happens when a previous owner
+    // exited without releasing it, which is still safe to recover from for a read-modify-write).
+    let rc = unsafe { WaitForSingleObject(h, 10_000) };
+    if rc != WAIT_OBJECT_0 && rc != WAIT_ABANDONED {
+        unsafe { CloseHandle(h) };
+        return Err("shortcuts save lock: timed out".into());
+    }
+    Ok(SaveLock(h))
+}
+
+/// Saves `edit` applied to the *current* file contents, not the up-to-a-second-old cache: a change another writer
+/// (a separate editor, another process) has just written to `shortcuts.txt` is kept. The whole read-modify-write
+/// runs under a cross-process lock, so a writer that saves between our read and our replace cannot be lost.
+/// The 1-second cached read path for keyboard hooks is unchanged.
+fn save(edit: impl FnOnce(&mut Table)) -> Result<(), String> {
+    let f = file().ok_or("no APPDATA")?;
+    let _lock = lock_save()?;
+    let on_disk = match std::fs::read_to_string(&f) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", f.display())),
+    };
+    let mut t = parse_table(&on_disk);
+    edit(&mut t);
+    save_full(&f, &t)?;
+    store(&t);
     unsafe { PostMessageW(HWND_BROADCAST, msg(), 0, 0) };
     Ok(())
 }
 
 pub fn set(a: Action, s: Shortcut) -> Result<(), String> {
-    let mut t = snapshot();
-    t[a as usize] = s;
-    save(&t)
+    save(|t| t[a as usize] = s)
 }
 
 pub fn reset_tool(tool: Tool) -> Result<(), String> {
-    let mut t = snapshot();
-    ALL.into_iter().filter(|a| a.tool() == tool).for_each(|a| t[a as usize] = a.default());
-    save(&t)
+    save(|t| ALL.into_iter().filter(|a| a.tool() == tool).for_each(|a| t[a as usize] = a.default()))
 }
 
 pub fn reset_all() -> Result<(), String> {
-    save(&defaults())
+    save(|t| *t = defaults())
 }
 
 /// Win / Ctrl / Alt / Shift held now, as seen by the thread's message queue (for a window's key messages).

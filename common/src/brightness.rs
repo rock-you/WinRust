@@ -30,11 +30,17 @@ fn lcd_io(code: u32, input: Option<[u8; 3]>) -> Option<[u8; 3]> {
     }
 }
 
-/// The panel's level in percent for the current power source.
-pub fn panel() -> Option<u8> {
+/// The panel's level in percent and whether the PC is on AC power, read together so an AC/battery switch is not
+/// mistaken for a manual brightness change.
+pub fn panel_with_power() -> Option<(u8, bool)> {
     let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
     let ac = unsafe { GetSystemPowerStatus(&mut s) } != 0 && s.ACLineStatus == 1;
-    lcd_io(QUERY, None).map(|b| if ac { b[1] } else { b[2] }).filter(|v| *v <= 100)
+    lcd_io(QUERY, None).map(|b| (if ac { b[1] } else { b[2] }, ac)).filter(|(v, _)| *v <= 100)
+}
+
+/// The panel's level in percent for the current power source.
+pub fn panel() -> Option<u8> {
+    panel_with_power().map(|(v, _)| v)
 }
 
 /// False when there is no such panel.

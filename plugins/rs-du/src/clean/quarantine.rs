@@ -9,16 +9,27 @@ fn mpath(drive: char) -> PathBuf {
     env::current_exe().expect("exe path").with_file_name(format!("quarantine-{}.tsv", drive.to_ascii_uppercase()))
 }
 
+/// The drives with a non-empty list of quarantined items.
+pub fn quarantined() -> Vec<char> {
+    ('A'..='Z').filter(|&d| non_empty_list(&mpath(d))).collect()
+}
+
+pub(crate) fn non_empty_list(p: &Path) -> bool {
+    fs::metadata(p).is_ok_and(|m| m.len() > 0)
+}
+
 /// Closes the quarantine folder to everyone but administrators and SYSTEM (inherited from a drive root, users could edit it).
 /// The owner goes too: whoever created the folder first could otherwise grant themselves access again.
 fn lock(root: &Path) {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
+    static DONE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(vec![]); // one folder on every drive
+    let mut done = DONE.lock().unwrap();
+    if !done.iter().any(|d| d == root) {
+        done.push(root.into());
         let icacls = winrust_common::launch::system_program("icacls");
         let run = |args: &[&str]| { let _ = std::process::Command::new(&icacls).arg(root).args(args).output(); };
         run(&["/setowner", "*S-1-5-32-544", "/Q"]);
         run(&["/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "/Q"]);
-    });
+    }
 }
 
 pub(super) fn quarantine(p: &Path, stamp: u64, n: usize) -> bool {
@@ -54,7 +65,14 @@ pub(super) fn parse(text: &str, drive: char) -> Vec<Row> {
 fn manifest(drive: char) -> Option<(PathBuf, Vec<Row>)> {
     let m = mpath(drive);
     match read_list(&m) {
-        Ok(text) => { let rows = parse(&text, drive); Some((m, rows)) }
+        Ok(text) => {
+            let rows = parse(&text, drive);
+            // an unplugged or locked volume looks like "nothing left": saving then would forget what it holds (#2652)
+            if !rows.is_empty() {
+                if let Err(e) = fs::metadata(qroot(drive)) { eprintln!("{}: {e}", qroot(drive).display()); return None; }
+            }
+            Some((m, rows))
+        }
         Err(e) => { eprintln!("{}: {e}", m.display()); None }
     }
 }
@@ -86,7 +104,7 @@ pub fn purge(drive: char, all: bool) {
     }
     save(&m, &keep);
     for d in subdirs(&qroot(drive), |_| true) { let _ = fs::remove_dir(d); } // only empty ones go
-    if freed > 0 { println!("{}", tf!("карантин очищен: освобождено {}", "quarantine emptied: {} freed", ja: "隔離を空にしました: {} を解放", pt: "quarentena esvaziada: {} liberados", zh: "隔离区已清空：释放了 {}", es: "cuarentena vaciada: {} liberados", de: "Quarantäne geleert: {} freigegeben", fr: "quarantaine vidée : {} libérés", tr: "karantina boşaltıldı: {} alan açıldı", tw: "隔離區已清空：已釋放 {}", uk: "карантин очищено: звільнено {}", human(freed))); }
+    if freed > 0 { println!("{}", tf!("карантин очищен: освобождено {}", "quarantine emptied: {} freed", ar: "أُفرغ الحجر: حُرّرت {}", ja: "隔離を空にしました: {} を解放", pt: "quarentena esvaziada: {} liberados", zh: "隔离区已清空：释放了 {}", es: "cuarentena vaciada: {} liberados", de: "Quarantäne geleert: {} freigegeben", fr: "quarantaine vidée : {} libérés", tr: "karantina boşaltıldı: {} alan açıldı", tw: "隔離區已清空：已釋放 {}", uk: "карантин очищено: звільнено {}", human(freed))); }
 }
 
 /// Puts quarantined items back where they were.
@@ -95,11 +113,27 @@ pub fn restore(drive: char) {
     let mut keep = vec![];
     for r in rows {
         if !r.2.exists() { continue; }
-        if r.1.exists() { println!("{}", tf!("не восстановлено (место занято): {}", "not restored (the place is taken): {}", ja: "復元できません (場所が使われています): {}", pt: "não restaurado (o local está ocupado): {}", zh: "未恢复（原位置已被占用）：{}", es: "no restaurado (el lugar está ocupado): {}", de: "nicht wiederhergestellt (der Ort ist belegt): {}", fr: "non restauré (l’emplacement est occupé) : {}", tr: "geri yüklenmedi (konum dolu): {}", tw: "未還原（原位置已有檔案）：{}", uk: "не відновлено (місце зайняте): {}", r.1.display())); keep.push(r); continue; }
+        if r.1.exists() { println!("{}", tf!("не восстановлено (место занято): {}", "not restored (the place is taken): {}", ar: "لم يُستعَد (الموضع مشغول): {}", ja: "復元できません (場所が使われています): {}", pt: "não restaurado (o local está ocupado): {}", zh: "未恢复（原位置已被占用）：{}", es: "no restaurado (el lugar está ocupado): {}", de: "nicht wiederhergestellt (der Ort ist belegt): {}", fr: "non restauré (l’emplacement est occupé) : {}", tr: "geri yüklenmedi (konum dolu): {}", tw: "未還原（原位置已有檔案）：{}", uk: "не відновлено (місце зайняте): {}", r.1.display())); keep.push(r); continue; }
         let moved = !r.2.parent().is_some_and(linked) && r.1.parent().is_some_and(|d| !linked(d) && fs::create_dir_all(d).is_ok()) && fs::rename(&r.2, &r.1).is_ok();
-        println!("{} {}", if moved { t!("восстановлено", "restored", ja: "復元しました", pt: "restaurado", zh: "已恢复", es: "restaurado", de: "wiederhergestellt", fr: "restauré", tr: "geri yüklendi", tw: "已還原", uk: "відновлено") } else { t!("ОШИБКА", "FAILED", ja: "失敗", pt: "FALHOU", zh: "失败", es: "FALLÓ", de: "FEHLER", fr: "ÉCHEC", tr: "BAŞARISIZ", tw: "失敗", uk: "ПОМИЛКА") }, r.1.display());
+        println!("{} {}", if moved { t!("восстановлено", "restored", ar: "تمت الاستعادة", ja: "復元しました", pt: "restaurado", zh: "已恢复", es: "restaurado", de: "wiederhergestellt", fr: "restauré", tr: "geri yüklendi", tw: "已還原", uk: "відновлено") } else { t!("ОШИБКА", "FAILED", ar: "فشل", ja: "失敗", pt: "FALHOU", zh: "失败", es: "FALLÓ", de: "FEHLER", fr: "ÉCHEC", tr: "BAŞARISIZ", tw: "失敗", uk: "ПОМИЛКА") }, r.1.display());
         if !moved { keep.push(r); }
     }
     save(&m, &keep);
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unavailable_drive_keeps_its_list() {
+        let Some(drive) = ('A'..='Z').find(|d| fs::metadata(format!(r"{d}:\")).is_err()) else { return };
+        let row = format!("1\tC:\\gone.txt\t{}\n", qroot(drive).join(r"1\0_gone.txt").display());
+        fs::write(mpath(drive), &row).unwrap();
+        restore(drive);
+        purge(drive, true);
+        assert_eq!(fs::read_to_string(mpath(drive)).unwrap(), row);
+        fs::remove_file(mpath(drive)).unwrap();
+    }
+}

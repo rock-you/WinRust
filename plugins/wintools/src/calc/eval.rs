@@ -22,8 +22,8 @@ pub(super) fn calc_with(s: &str, decimal_comma: bool) -> Option<Num> {
     (p.i == p.s.len() && v.v.is_finite()).then_some(v)
 }
 
-pub(super) fn int(v: f64) -> Option<i64> {
-    (v.fract() == 0.0 && v.abs() < 9e15).then_some(v as i64)
+fn factor_follows(rest: &[char]) -> bool { // 2(3+4), 2π, 3sqrt(16): no sign is needed before a bracket, a constant or a function
+    matches!(rest.first(), Some('(' | '√' | 'π' | 'e')) || FUNCS.iter().chain(&["pi"]).any(|w| w.chars().eq(rest.iter().take(w.len()).copied()))
 }
 
 struct Parser {
@@ -100,6 +100,8 @@ impl Parser {
                 v = v.div(self.unary()?);
             } else if self.eat("mod") {
                 v = v.rem(self.unary()?);
+            } else if factor_follows(&self.s[self.i..]) {
+                v = v.mul(self.power()?);
             } else {
                 return Some(v);
             }
@@ -116,7 +118,9 @@ impl Parser {
         } else if self.eat("+") {
             self.unary()?
         } else if self.eat("~") {
-            (!self.unary()?.bits()?).into()
+            let x = self.unary()?.bits()?;
+            // from 2^63 up the number fills all 64 bits: so does its opposite
+            u64::try_from(x).ok().filter(|_| x > i64::MAX as i128).map_or(!x, |u| (!u).into()).into()
         } else {
             self.power()?
         };
@@ -147,7 +151,11 @@ impl Parser {
     fn atom(&mut self) -> Option<Num> {
         for f in FUNCS {
             if self.eat(f) {
-                let x = self.argument()?.v;
+                let arg = self.argument()?;
+                if f == "abs" {
+                    return Some(arg.abs());
+                }
+                let x = arg.v;
                 return Some(match f {
                     "sqrt" => x.sqrt(),
                     // whole multiples of 180 come out as exactly zero
@@ -158,7 +166,6 @@ impl Parser {
                     "asin" => x.asin().to_degrees(),
                     "acos" => x.acos().to_degrees(),
                     "atan" => x.atan().to_degrees(),
-                    "abs" => x.abs(),
                     "log" => x.log10(),
                     _ => x.ln(),
                 }.into());
@@ -178,7 +185,7 @@ impl Parser {
         }
         if self.eat("(") {
             let v = self.or()?;
-            return self.eat(")").then_some(v);
+            return (self.eat(")") || self.i == self.s.len()).then_some(v); // the last brackets may be left open: sqrt(9
         }
         for (prefix, radix) in [("0x", 16), ("0b", 2), ("0o", 8)] {
             if self.eat(prefix) {
@@ -238,32 +245,16 @@ pub fn clean(s: &str, programmer: bool) -> String {
     out
 }
 
-/// Whole numbers that `int` counts as exact keep every digit. Anything else gets 15 significant digits, so 0.1+0.2 reads as 0.3.
-/// The output parses back with `eval`.
-pub fn show(v: f64) -> String {
-    if let Some(n) = int(v) {
-        return n.to_string();
-    }
-    let r: f64 = format!("{v:.14e}").parse().unwrap_or(v);
-    if r != 0.0 && !(1e-9..1e15).contains(&r.abs()) {
-        let s = format!("{r:e}");
-        let (m, e) = s.split_once('e').unwrap();
-        format!("({m}*10^{e})")
-    } else {
-        format!("{}", r + 0.0)
-    }
-}
-
 /// (category, units as (name, size in the base unit)). Temperature is handled apart.
 pub(super) type Units = &'static [(&'static str, f64)];
 pub(super) fn categories() -> [(&'static str, Units); 6] {
     [
-        (t!("Длина", "Length", tw: "長度", uk: "Довжина", es: "Longitud"), &[("mm", 0.001), ("cm", 0.01), ("m", 1.0), ("km", 1000.0), ("in", 0.0254), ("ft", 0.3048), ("yd", 0.9144), ("mi", 1609.344)]),
-        (t!("Масса", "Mass", tw: "質量", uk: "Маса", es: "Masa"), &[("g", 0.001), ("kg", 1.0), ("t", 1000.0), ("oz", 0.028349523125), ("lb", 0.45359237)]),
-        (t!("Данные", "Data", tw: "資料", uk: "Дані", es: "Datos"), &[("bit", 0.125), ("B", 1.0), ("KB", 1024.0), ("MB", 1048576.0), ("GB", 1073741824.0), ("TB", 1099511627776.0)]),
-        (t!("Скорость", "Speed", tw: "速度", uk: "Швидкість", es: "Velocidad"), &[("m/s", 1.0), ("km/h", 1.0 / 3.6), ("mph", 0.44704), ("knot", 0.514444)]),
-        (t!("Площадь", "Area", tw: "面積", uk: "Площа", es: "Área"), &[("cm²", 0.0001), ("m²", 1.0), ("ha", 10000.0), ("km²", 1e6), ("ft²", 0.09290304), ("acre", 4046.8564224)]),
-        (t!("Температура", "Temperature", tw: "溫度", uk: "Температура", es: "Temperatura"), &[("°C", 0.0), ("°F", 1.0), ("K", 2.0)]),
+        (t!("Длина", "Length", ar: "الطول", tw: "長度", uk: "Довжина", es: "Longitud", fr: "Longueur", de: "Länge", tr: "Uzunluk"), &[("mm", 0.001), ("cm", 0.01), ("m", 1.0), ("km", 1000.0), ("in", 0.0254), ("ft", 0.3048), ("yd", 0.9144), ("mi", 1609.344)]),
+        (t!("Масса", "Mass", ar: "الكتلة", tw: "質量", uk: "Маса", es: "Masa", fr: "Masse", de: "Masse", tr: "Kütle"), &[("g", 0.001), ("kg", 1.0), ("t", 1000.0), ("oz", 0.028349523125), ("lb", 0.45359237)]),
+        (t!("Данные", "Data", ar: "البيانات", tw: "資料", uk: "Дані", es: "Datos", fr: "Données", de: "Daten", tr: "Veri"), &[("bit", 0.125), ("B", 1.0), ("KB", 1024.0), ("MB", 1048576.0), ("GB", 1073741824.0), ("TB", 1099511627776.0)]),
+        (t!("Скорость", "Speed", ar: "السرعة", tw: "速度", uk: "Швидкість", es: "Velocidad", fr: "Vitesse", de: "Geschwindigkeit", tr: "Hız"), &[("m/s", 1.0), ("km/h", 1.0 / 3.6), ("mph", 0.44704), ("knot", 1852.0 / 3600.0)]),
+        (t!("Площадь", "Area", ar: "المساحة", tw: "面積", uk: "Площа", es: "Área", fr: "Surface", de: "Fläche", tr: "Alan"), &[("cm²", 0.0001), ("m²", 1.0), ("ha", 10000.0), ("km²", 1e6), ("ft²", 0.09290304), ("acre", 4046.8564224)]),
+        (t!("Температура", "Temperature", ar: "درجة الحرارة", tw: "溫度", uk: "Температура", es: "Temperatura", fr: "Température", de: "Temperatur", tr: "Sıcaklık"), &[("°C", 0.0), ("°F", 1.0), ("K", 2.0)]),
     ]
 }
 

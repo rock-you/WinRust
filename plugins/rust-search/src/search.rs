@@ -168,10 +168,35 @@ pub(crate) fn render(idx: &Index, drive: char, terms: &[String], rules: &[Exclud
     out
 }
 
+/// The reply to a file manager's request `\u{2}folder\u{2}\u{2}text` (common/src/search/folder.rs): everything below the folder with
+/// `text`, lowercase, in its name; `NAMED_ALL` says that nothing is missing. Empty when there is too much of it.
+pub(crate) fn list_named(idx: &Index, drive: char, folder: &str, text: &str, rules: &[Exclude]) -> String {
+    let folder = folder.replace('/', "\\").to_lowercase();
+    // without the drive: `C:\Users\Docs` -> ["users", "docs"]
+    let within: Vec<&str> = folder.split('\\').skip(1).filter(|c| !c.is_empty()).collect();
+    let mut recs = idx.par_filter_map(|rec, n| (contains_ci(n, text) && below(idx, rec, &within) && !excluded(idx, drive, rec, rules)).then_some(rec));
+    if recs.len() > NAMED_MAX { return String::new(); }
+    recs.sort_unstable();
+    let paths: Vec<String> = recs.into_iter().map(|rec| full_path(idx, drive, rec)).collect();
+    format!("{}\n{}", if idx.complete() { NAMED_ALL } else { NAMED }, paths.join("\n"))
+}
+
+/// Whether record `rec` lies below the folder with these lowercase names; no path is built.
+fn below(idx: &Index, rec: u32, folder: &[&str]) -> bool {
+    let (mut names, mut at) = (Vec::with_capacity(16), rec);
+    while let Some((parent, name)) = idx.get(at) {
+        names.push(name);
+        at = parent;
+        if names.len() > 256 { return false; }
+    }
+    names.len() > folder.len() && folder.iter().zip(names.iter().rev()).all(|(f, n)| if n.is_ascii() { n.eq_ignore_ascii_case(f) } else { n.to_lowercase() == *f })
+}
+
 /// The reply to a content search's request `\u{2}folder\u{2}ext,ext`: every file under the folder with one of those
 /// extensions. Names only: the client reads them with its own rights.
 pub(crate) fn list_files(idx: &Index, drive: char, request: &str, rules: &[Exclude]) -> String {
     let (folder, exts) = request.split_once(LIST).unwrap_or((request, ""));
+    if let Some(text) = exts.strip_prefix(LIST) { return if text.is_empty() { String::new() } else { list_named(idx, drive, folder, text, rules) }; }
     let folder = format!("{}\\", folder.replace('/', "\\").trim_end_matches('\\').to_lowercase());
     let exts: Vec<&str> = exts.split(',').collect();
     let paths = idx.par_filter_map(|rec, n| {

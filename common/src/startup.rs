@@ -1,7 +1,10 @@
 //! Windows Run keys, Startup folders, and Task Manager's StartupApproved flag codec.
 use std::{collections::HashSet, path::PathBuf};
 
+pub mod apps;
+
 pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+pub const RUN_ONCE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
 pub const RUN32_KEY: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
 pub const APPROVED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
 

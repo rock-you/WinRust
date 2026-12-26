@@ -119,6 +119,7 @@ pub(super) unsafe fn run_with_key(video: bool, key: u32) {
         sel: (initial == Mode::Full).then_some(bounds),
         drag: None,
         tool: None,
+        ink: ink::Ink::load(),
         strokes: Vec::new(),
         undone: Vec::new(),
         active_stroke: None,
@@ -181,7 +182,7 @@ pub(super) unsafe fn run_with_key(video: bool, key: u32) {
             crate::force_fg(win as HWND);
         }
         DwmFlush(); // the overlay is really gone: the first picture is the desktop again
-        crate::rec::start((r.left, r.top, r.right, r.bottom), sound_on());
+        crate::rec::start((r.left, r.top, r.right, r.bottom), crate::rec::Sound { computer: sound_on(), mic: mic_on() });
     }
 }
 

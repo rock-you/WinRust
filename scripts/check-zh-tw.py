@@ -21,7 +21,7 @@ def check():
     bar_hint = next(line for line in section.splitlines() if 'Desktop hotkeys' in line).split('=>')[1]
     if 'Win+Ctrl+1/2/3' not in bar_hint:
         yield 'The virtual desktop shortcut does not match the default Win+Ctrl+number.'
-    menus = (ROOT / 'plugins/topbar/src/fly/menus.rs').read_text(encoding='utf-8')
+    menus = (ROOT / 'common/src/barmenu.rs').read_text(encoding='utf-8')
     if not any(m[2] == '"Remove Windows junk (irreversible)"' and
                all(term in dict(ARM.findall(m[3])).get('tw', '') for term in ('應用程式', '無法復原'))
                for m in CALL.finditer(menus)):

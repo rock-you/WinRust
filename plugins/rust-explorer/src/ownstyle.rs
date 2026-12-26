@@ -4,7 +4,7 @@ use super::*;
 use winrust_common::style::{self, ALL, OwnStyle};
 
 /// Menu ids: `FIRST` as the bar, then as Windows' apps, then the styles.
-pub(super) const FIRST: usize = 70;
+pub(super) const FIRST: usize = 250;
 pub(super) const LAST: usize = FIRST + 1 + ALL.len();
 
 /// The choice, for every window of this user; no file = as the bar.
@@ -29,14 +29,14 @@ pub(super) unsafe fn append(m: HMENU) {
         let sub = CreatePopupMenu();
         for id in FIRST..=LAST {
             let label = match choice(id) {
-                OwnStyle::Bar => t!("Как у панели", "Same as the bar", ja: "バーと同じ", pt: "Igual à barra", zh: "与任务栏相同", es: "Igual que la barra", de: "Wie die Leiste", fr: "Comme la barre", tr: "Çubukla aynı", tw: "與工作列相同", ko: "작업 표시줄과 동일", uk: "Як у панелі"),
-                OwnStyle::Windows => t!("Как у приложений Windows (светлая или тёмная)", "Like Windows apps (light or dark)", ja: "Windows のアプリ モードに合わせる (ライト / ダーク)", pt: "Como os aplicativos do Windows (claro ou escuro)", zh: "跟随 Windows 应用模式（浅色或深色）", es: "Como las aplicaciones de Windows (claro u oscuro)", de: "Wie Windows-Apps (hell oder dunkel)", fr: "Comme les applications Windows (clair ou sombre)", tr: "Windows uygulamaları gibi (açık veya koyu)", tw: "跟隨 Windows 應用程式模式（淺色或深色）", ko: "Windows 앱 모드에 맞춤(밝게 또는 어둡게)", uk: "Як у програм Windows (світла або темна)"),
+                OwnStyle::Bar => t!("Как у панели", "Same as the bar", ar: "مثل الشريط", ja: "バーと同じ", pt: "Igual à barra", zh: "与任务栏相同", es: "Igual que la barra", de: "Wie die Leiste", fr: "Comme la barre", tr: "Çubukla aynı", tw: "與工作列相同", ko: "작업 표시줄과 동일", uk: "Як у панелі"),
+                OwnStyle::Windows => t!("Как у приложений Windows (светлая или тёмная)", "Like Windows apps (light or dark)", ar: "مثل تطبيقات Windows (فاتح أو داكن)", ja: "Windows のアプリ モードに合わせる (ライト / ダーク)", pt: "Como os aplicativos do Windows (claro ou escuro)", zh: "跟随 Windows 应用模式（浅色或深色）", es: "Como las aplicaciones de Windows (claro u oscuro)", de: "Wie Windows-Apps (hell oder dunkel)", fr: "Comme les applications Windows (clair ou sombre)", tr: "Windows uygulamaları gibi (açık veya koyu)", tw: "跟隨 Windows 應用程式模式（淺色或深色）", ko: "Windows 앱 모드에 맞춤(밝게 또는 어둡게)", uk: "Як у програм Windows (світла або темна)"),
                 OwnStyle::Fixed(s) => s.title(),
             };
             if id == FIRST + 2 { menu::sep(sub); }
             menu::item(sub, id, "", label, choice(id) == now);
         }
-        menu::submenu(m, "\u{E790}", t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题", es: "Tema", de: "Design", fr: "Thème", tr: "Tema", tw: "佈景主題", ko: "테마", uk: "Тема"), sub);
+        menu::submenu(m, "\u{E790}", t!("Тема", "Theme", ar: "السمة", ja: "テーマ", pt: "Tema", zh: "主题", es: "Tema", de: "Design", fr: "Thème", tr: "Tema", tw: "佈景主題", ko: "테마", uk: "Тема"), sub);
     }
 }
 

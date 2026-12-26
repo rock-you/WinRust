@@ -1,15 +1,20 @@
 #![windows_subsystem = "windows"]
 // photoview [picture]   Fast picture viewer (WIC decoder, GDI window). The other pictures of the folder are one key away.
 // Left/Right, Space, Backspace, PgUp/PgDn: previous / next    Home/End: first / last    wheel: zoom    pub(crate) drag: pan
+// + / -: zoom    F11: full screen, Esc leaves it
 // double click, F: fit <-> 100%    1: 100%    R / Shift+R: turn right / left    Del: to the Recycle Bin    Esc: close
-// Moving the mouse shows buttons for previous, rotate and next.
+// Moving the mouse shows buttons for previous, rotate and next. A right click opens a menu; Ctrl+C copies the picture.
 // Files use Rust Explorer's natural filename key. Only the shown picture is decoded (no neighbour preloading).
 // Shown smaller than it is, the picture is scaled by WIC's high-quality filter, once per picture and size.
+// An animated GIF plays, over and over.
 mod album;
+mod anim;
 mod buttons;
 mod cache;
 mod decode;
 mod frame;
+mod full;
+mod menu;
 mod render;
 mod wndproc;
 use std::{
@@ -35,6 +40,7 @@ pub(crate) const BG: [u8; 3] = [24, 22, 22]; // BGR of rgb(22, 22, 24), the shar
 
 pub(crate) static GEN: AtomicU32 = AtomicU32::new(0); // newest load; older decodes that finish late are dropped
 pub(crate) static DECODING: AtomicU32 = AtomicU32::new(0);
+static STARTED: AtomicU32 = AtomicU32::new(0); // the load whose decode was started last
 pub(crate) static SCALE_GEN: AtomicU32 = AtomicU32::new(0); // newest HQ scale; older results are dropped
 
 #[derive(Default)]
@@ -43,6 +49,7 @@ pub(crate) struct App {
     pub(crate) idx: usize,
     pub(crate) img: Option<Arc<decode::Img>>,
     pub(crate) note: String,
+    pub(crate) turns: u8, // quarter turns to the right since it was opened, for the next frames of an animation
     pub(crate) zoom: Option<f64>, // None = fit
     pub(crate) off: (f64, f64),
     pub(crate) drag: Option<(i32, i32)>,
@@ -66,13 +73,23 @@ pub(crate) fn is_pic(p: &Path) -> bool {
 }
 
 pub(crate) fn open(hwnd: HWND, path: &Path) {
-    let Some(dir) = path.parent() else { return };
-    let mut files = album::sorted(std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| is_pic(p)));
+    // a bare name from a command line: it has no folder to list, and the Recycle Bin takes full paths only
+    let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let folder = path.is_dir(); // dropped, or given on the command line: its first picture is shown
+    let Some(dir) = (if folder { Some(path.as_path()) } else { path.parent() }) else { return };
+    let mut files = album::pictures(dir);
     let idx = album::index_of(&files, path.as_os_str()).unwrap_or_else(|| {
-        files.insert(0, path.to_path_buf());
+        if !folder {
+            files.insert(0, path.to_path_buf());
+        }
         0
     });
-    APP.with_borrow_mut(|a| (a.files, a.idx) = (files, idx));
+    APP.with_borrow_mut(|a| {
+        (a.files, a.idx) = (files, idx);
+        if a.files.is_empty() {
+            a.img = None; // a folder without pictures: not the one shown before
+        }
+    });
     load(hwnd);
 }
 
@@ -100,14 +117,52 @@ pub(crate) fn start_decode(hwnd: HWND) {
         return; // the one that finishes next starts the newest
     }
     let Some(path) = APP.with_borrow(|a| a.files.get(a.idx).cloned()) else { return };
-    DECODING.fetch_add(1, Relaxed);
     let g = GEN.load(Relaxed);
+    if STARTED.swap(g, Relaxed) == g {
+        return; // already on its way: a second copy would arrive later and undo a turn made meanwhile
+    }
+    DECODING.fetch_add(1, Relaxed);
     let h = hwnd as isize;
     std::thread::spawn(move || {
         decode::com_init();
         let r = decode::decode(&path.to_string_lossy(), BG).map_err(|e| e.message());
         unsafe { PostMessageW(h as HWND, WM_IMG, 0, Box::into_raw(Box::new((g, r))) as isize) };
+        anim::play(h, g, &path, BG);
     });
+}
+
+/// Shows the picture at `z2`, with what is under `p` staying there.
+pub(crate) fn zoom_at(a: &mut App, p: (f64, f64), z2: f64, cw: f64, ch: f64) {
+    let (Some(i), Some((z, x, y))) = (&a.img, view(a, cw, ch)) else { return };
+    let (w, h) = (i.w as f64, i.h as f64);
+    // beside the picture its nearest edge counts
+    let (u, v) = (((p.0 - x) / z).clamp(0.0, w), ((p.1 - y) / z).clamp(0.0, h));
+    a.off = (p.0 - u * z2 - (cw - w * z2) / 2.0, p.1 - v * z2 - (ch - h * z2) / 2.0);
+    a.zoom = Some(z2);
+}
+
+/// One step of the wheel or of a key: `k` times closer, with what is under `p` staying there.
+pub(crate) fn zoom_by(hwnd: HWND, p: (f64, f64), k: f64) {
+    let mut rc: RECT = unsafe { std::mem::zeroed() };
+    unsafe { GetClientRect(hwnd, &mut rc) };
+    let (cw, ch) = (rc.right as f64, rc.bottom as f64);
+    render::cancel_hq(hwnd);
+    APP.with_borrow_mut(|a| {
+        a.immediate_hq = false;
+        if let (Some(i), Some((z, x, y))) = (&a.img, view(a, cw, ch)) {
+            let fit = (cw / i.w as f64).min(ch / i.h as f64);
+            let z2 = render::zoomed(z, k, fit);
+            // keep the image point under the cursor where it is
+            let (u, v) = ((p.0 - x) / z, (p.1 - y) / z);
+            a.off = (p.0 - u * z2 - (cw - i.w as f64 * z2) / 2.0, p.1 - v * z2 - (ch - i.h as f64 * z2) / 2.0);
+            a.zoom = Some(z2);
+            if k < 1.0 && z2 <= fit.min(1.0) {
+                (a.zoom, a.off) = (None, (0.0, 0.0)); // back at the fitted size: centred again, and it follows the window
+            }
+        }
+    });
+    unsafe { InvalidateRect(hwnd, null(), 0) };
+    title(hwnd);
 }
 
 pub(crate) fn go(hwnd: HWND, to: impl FnOnce(usize, usize) -> usize) {
@@ -124,7 +179,14 @@ pub(crate) fn go(hwnd: HWND, to: impl FnOnce(usize, usize) -> usize) {
 pub(crate) fn view(a: &App, cw: f64, ch: f64) -> Option<(f64, f64, f64)> {
     let i = a.img.as_ref()?;
     let z = a.zoom.unwrap_or_else(|| (cw / i.w as f64).min(ch / i.h as f64).min(1.0));
-    Some((z, (cw - i.w as f64 * z) / 2.0 + a.off.0, (ch - i.h as f64 * z) / 2.0 + a.off.1))
+    let (w, h) = (i.w as f64 * z, i.h as f64 * z);
+    Some((z, (cw - w) / 2.0 + kept(a.off.0, w, cw), (ch - h) / 2.0 + kept(a.off.1, h, ch)))
+}
+
+/// How far from the centre the picture may be on one axis: up to its own edge, and not at all where it fits.
+pub(crate) fn kept(off: f64, size: f64, area: f64) -> f64 {
+    let most = ((size - area) / 2.0).max(0.0);
+    off.clamp(-most, most)
 }
 
 /// File, place in the folder, size and the zoom it is shown at.
@@ -137,9 +199,9 @@ pub(crate) fn title(hwnd: HWND) {
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let size = img.as_ref().map_or(String::new(), |i| format!("  {}x{}", i.w, i.h));
                 let zoom = view(a, rc.right as f64, rc.bottom as f64).map_or(String::new(), |(z, _, _)| format!("  {} %", (z * 100.0).round()));
-                format!("{name}  ({}/{}){size}{zoom}  - {}", a.idx + 1, a.files.len(), winrust_common::t!("Просмотр фото", "Photo viewer", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器", es: "Visor de fotos", de: "Fotoanzeige", fr: "Visionneuse de photos", tr: "Fotoğraf görüntüleyici", tw: "相片檢視器", uk: "Перегляд фото"))
+                format!("{name}  ({}/{}){size}{zoom}  - {}", a.idx + 1, a.files.len(), winrust_common::t!("Просмотр фото", "Photo viewer", ar: "عارض الصور", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器", es: "Visor de fotos", de: "Fotoanzeige", fr: "Visionneuse de photos", tr: "Fotoğraf görüntüleyici", tw: "相片檢視器", uk: "Перегляд фото"))
             }
-            _ => winrust_common::t!("Просмотр фото", "Photo viewer", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器", es: "Visor de fotos", de: "Fotoanzeige", fr: "Visionneuse de photos", tr: "Fotoğraf görüntüleyici", tw: "相片檢視器", uk: "Перегляд фото").into(),
+            _ => winrust_common::t!("Просмотр фото", "Photo viewer", ar: "عارض الصور", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器", es: "Visor de fotos", de: "Fotoanzeige", fr: "Visionneuse de photos", tr: "Fotoğraf görüntüleyici", tw: "相片檢視器", uk: "Перегляд фото").into(),
         };
         if t == a.last_title {
             None
@@ -207,7 +269,7 @@ fn main() {
         let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(wndproc::proc), cbClsExtra: 0, cbWndExtra: 0, hInstance: inst, hIcon: null_mut(), hCursor: LoadCursorW(null_mut(), IDC_ARROW), hbrBackground: null_mut(), lpszMenuName: null(), lpszClassName: class.as_ptr() };
         RegisterClassW(&wc);
         let p = winrust_common::place::centered(1280, 800);
-        let hwnd = CreateWindowExW(0, class.as_ptr(), wide(winrust_common::t!("Просмотр фото", "Photo viewer", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器", es: "Visor de fotos", de: "Fotoanzeige", fr: "Visionneuse de photos", tr: "Fotoğraf görüntüleyici", tw: "相片檢視器", uk: "Перегляд фото")).as_ptr(), WS_OVERLAPPEDWINDOW, p.x, p.y, p.w, p.h, null_mut(), null_mut(), inst, null());
+        let hwnd = CreateWindowExW(0, class.as_ptr(), wide(winrust_common::t!("Просмотр фото", "Photo viewer", ar: "عارض الصور", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器", es: "Visor de fotos", de: "Fotoanzeige", fr: "Visionneuse de photos", tr: "Fotoğraf görüntüleyici", tw: "相片檢視器", uk: "Перегляд фото")).as_ptr(), WS_OVERLAPPEDWINDOW, p.x, p.y, p.w, p.h, null_mut(), null_mut(), inst, null());
         if hwnd.is_null() { return; }
         winrust_common::icons::apply(hwnd, 1);
         frame::apply(hwnd);
@@ -259,6 +321,14 @@ mod tests {
         assert_eq!(photo_key_action(&t, VK_BACK as u32, 0), Some(KeyAction::Prev));
         assert_eq!(photo_key_action(&t, VK_PRIOR as u32, 0), Some(KeyAction::Prev));
         assert_eq!(photo_key_action(&t, b'0' as u32, 0), Some(KeyAction::Fit));
+
+        for mods in [0, winrust_common::shortcuts::MOD_SHIFT, winrust_common::shortcuts::MOD_CONTROL] {
+            assert_eq!(photo_key_action(&t, VK_OEM_PLUS as u32, mods), Some(KeyAction::Zoom(true)));
+            assert_eq!(photo_key_action(&t, VK_SUBTRACT as u32, mods), Some(KeyAction::Zoom(false)));
+        }
+        assert_eq!(photo_key_action(&t, VK_F11 as u32, 0), Some(KeyAction::FullScreen));
+        assert_eq!(photo_key_action(&t, b'C' as u32, winrust_common::shortcuts::MOD_CONTROL), Some(KeyAction::Copy));
+        assert_eq!(photo_key_action(&t, b'C' as u32, 0), None);
 
         // Rebinding another tool to PgDn / PgUp / 0 does not disable PhotoView's keys
         let mut other = t;
@@ -424,10 +494,28 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_is_moved_up_to_its_edges_only() {
+        use crate::kept;
+        assert_eq!(kept(50.0, 1000.0, 800.0), 50.0);
+        assert_eq!(kept(5000.0, 1000.0, 800.0), 100.0);
+        assert_eq!(kept(-5000.0, 1000.0, 800.0), -100.0);
+        assert_eq!(kept(50.0, 600.0, 800.0), 0.0, "it fits: it stays in the middle");
+    }
+
+    #[test]
     fn wheel_zoom_stops_at_the_fitted_size() {
         assert_eq!(zoomed(0.5, 0.5, 0.4), 0.4);
         assert_eq!(zoomed(1.0, 0.5, 3.0), 1.0);
         assert_eq!(zoomed(8.0, 10.0, 0.4), 32.0);
+    }
+
+    #[test]
+    fn zooming_keeps_the_point_under_the_pointer() {
+        let img = crate::decode::Img { w: 4000, h: 2000, bgra: vec![] };
+        let mut a = crate::App { img: Some(std::sync::Arc::new(img)), ..Default::default() };
+        // fitted in 1000 x 800 the picture is 1000 x 500 from y = 150: (750, 400) shows its point (3000, 1000)
+        crate::zoom_at(&mut a, (750.0, 400.0), 1.0, 1000.0, 800.0);
+        assert_eq!(crate::view(&a, 1000.0, 800.0), Some((1.0, 750.0 - 3000.0, 400.0 - 1000.0)));
     }
 
     #[test]

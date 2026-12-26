@@ -9,31 +9,38 @@ mod focus;
 mod launch;
 mod wheel;
 
-pub(crate) use focus::{force_fg, TogglePress, note_minimize, bring, bring_fast, restore_card, bring_group, click_group, key_input, tap_e8, masked_release};
+pub(crate) use focus::{force_fg, clear_toggle, toggle_window, minimize, note_minimize, bring, bring_fast, restore_card, bring_group, click_group, key_input, tap_e8, masked_release};
 pub(crate) use launch::{close_window, shift_click, launch_instance, open, activate_request, activate_here};
 pub(crate) use wheel::wheel_window;
 #[cfg(test)]
-use launch::{instance_click, direct_app, packaged};
+use launch::{instance_click, direct_app, packaged, shortcut_target_id};
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_window_toggle_pairs_button_downs_not_releases() {
-        let press = |slot, down| TogglePress::at((1, slot), down, 500);
-        assert!(!press(1, 0).repeats(11));    // released at 20
-        assert!(press(1, 80).repeats(11));    // even if held until 650
-        assert!(!press(1, 700).repeats(11));  // released at 1_180
-        assert!(!press(1, 1_400).repeats(11)); // released at 1_420: the downs were 700 ms apart
-        assert!(press(1, 1_460).repeats(11));
-        assert!(press(1, 1_520).repeats(11)); // third click of the burst
-        assert!(!press(2, 1_550).repeats(22));
-        assert!(!press(1, 1_580).repeats(11));
-        assert!(!press(1, 1_590).repeats(33)); // same slot, different window
-        let _shift_or_drag = press(1, 1_600);   // no window toggle was dispatched
-        assert!(!press(1, 1_610).repeats(33));
-        assert!(!TogglePress::at((2, 1), 1_620, 500).repeats(33)); // another monitor's bar
+    fn rapid_clicks_alternate_minimize_and_restore_without_lockout() {
+        use focus::{LastToggle, PENDING_MS, ToggleAction::{Minimize, Restore}, choose_toggle};
+        // spam burst while Windows has not yet applied ShowWindowAsync or switch-thread restore
+        let a1 = choose_toggle(None, 11, true, false, 11, 0);
+        assert_eq!(a1, Minimize);
+        let l1 = Some(LastToggle { window: 11, action: a1, prev_fg: 11, at: 0 });
+        let a2 = choose_toggle(l1, 11, true, false, 11, 80); // still looks active: must restore, not drop
+        assert_eq!(a2, Restore);
+        let l2 = Some(LastToggle { window: 11, action: a2, prev_fg: 11, at: 80 });
+        let a3 = choose_toggle(l2, 11, false, true, 11, 160); // still looks iconic: must minimize
+        assert_eq!(a3, Minimize);
+        let l3 = Some(LastToggle { window: 11, action: a3, prev_fg: 11, at: 160 });
+        assert_eq!(choose_toggle(l3, 11, false, true, 0, 240), Restore);
+        // after PENDING_MS, live state wins (e.g. window refused to minimize)
+        assert_eq!(choose_toggle(l1, 11, true, false, 11, PENDING_MS + 1), Minimize);
+        // another window or a third foreground app ignores the previous pending toggle
+        assert_eq!(choose_toggle(l1, 22, true, false, 22, 40), Minimize);
+        assert_eq!(choose_toggle(l2, 11, false, false, 99, 120), Restore);
+        // u32 tick wraparound
+        let wrap = Some(LastToggle { window: 11, action: Minimize, prev_fg: 11, at: u32::MAX - 20 });
+        assert_eq!(choose_toggle(wrap, 11, true, false, 11, 30), Restore);
     }
 
     #[test]
@@ -64,6 +71,31 @@ mod tests {
         assert!(!instance_click(WM_LBUTTONDOWN, keys, true));
         assert!(!instance_click(WM_MBUTTONDOWN, MK_MBUTTON | MK_SHIFT, false));
         assert!(!instance_click(WM_RBUTTONDOWN, keys, false));
+    }
+
+    #[test]
+    fn a_store_shortcut_launches_its_own_app_of_the_package() {
+        const CODEX: &str = r"c:\program files\windowsapps\openai.codex_26.1218.6710.0_x64__2p2nqsd0c76g0\chatgpt.exe";
+        const CHATGPT: &str = "OpenAI.Codex_2p2nqsd0c76g0!App";
+        const SKYDIVE: &str = "OpenAI.Codex_2p2nqsd0c76g0!Skydive";
+        // the Apps folder lists Skydive before ChatGPT on some PCs
+        let codex = || vec![("Skydive".to_string(), SKYDIVE.to_string()), ("ChatGPT".to_string(), CHATGPT.to_string())];
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // a pin .lnk that points straight at ChatGPT.exe with no AppUserModelID of its own starts ChatGPT, not Skydive
+        assert_eq!(shortcut_target_id(CODEX, "", &names(&["chatgpt.exe", "chatgpt"]), &codex()), Some(CHATGPT.to_string()));
+        // a shortcut carrying the AppUserModelID of one app of the package starts that app
+        assert_eq!(shortcut_target_id(CODEX, SKYDIVE, &names(&["chatgpt"]), &codex()), Some(SKYDIVE.to_string()));
+        assert_eq!(shortcut_target_id(CODEX, CHATGPT, &names(&["skydive"]), &codex()), Some(CHATGPT.to_string()));
+        assert_eq!(shortcut_target_id(CODEX, SKYDIVE, &[], &[]), Some(SKYDIVE.to_string()));
+        // a package of one app (WhatsApp) starts it without a name to match
+        const WHATSAPP: &str = r"c:\program files\windowsapps\5319275a.whatsappdesktop_2.2522.3.0_x64__cv1g1gvanyjgm\whatsapp.root.exe";
+        let id = "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App";
+        let whatsapp = vec![("WhatsApp".to_string(), id.to_string())];
+        assert_eq!(shortcut_target_id(WHATSAPP, "", &[], &whatsapp), Some(id.to_string()));
+        // nothing to go on, or not a package folder at all: no app id
+        assert_eq!(shortcut_target_id(CODEX, "", &[], &[]), None);
+        assert_eq!(shortcut_target_id(r"c:\program files\app\app.exe", "", &names(&["app"]), &codex()), None);
+        assert_eq!(shortcut_target_id("", "", &[], &codex()), None);
     }
 
     #[test]

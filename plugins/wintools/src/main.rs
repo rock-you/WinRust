@@ -27,11 +27,11 @@ fn main() {
     let mut args = std::env::args_os().skip(1);
     let tool = args.next().and_then(|a| a.into_string().ok()).unwrap_or_default();
     let rest: Vec<std::ffi::OsString> = args.collect();
+    let rest_strings: Vec<String> = rest.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let mut file = rest.first().map(std::path::PathBuf::from);
     // started by Windows in place of one of its own programs (IFEO): the first argument is that program
-    let tool = if tool.to_lowercase().ends_with(".exe") {
-        let args: Vec<String> = rest.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-        match redirect::route(&tool, &args) {
+    let tool = if let Some(program) = redirect::program(&tool) {
+        match redirect::route(&program, &rest_strings) {
             redirect::To::Tool(t, f) => {
                 file = f.map(Into::into);
                 t.to_string()
@@ -39,6 +39,8 @@ fn main() {
             redirect::To::Windows => return redirect::pass_through(&tool),
             redirect::To::Exit => return,
         }
+    } else if redirect::is_reg_invocation(&tool, &rest_strings) {
+        return redirect::pass_through_reg();
     } else {
         tool
     };
@@ -47,6 +49,7 @@ fn main() {
         // separate taskbar buttons, each with its own icon
         unsafe { windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(gui::w(&format!("WinRust.{tool}")).as_ptr()) };
     }
+    theme::load();
     match tool.as_str() {
         "notepad" => notepad::run(file),
         "calc" => calc::run(),
@@ -55,7 +58,7 @@ fn main() {
         "devices" => devices::run(),
         "disks" => disks::run(),
         "player" => player::run(file),
-        "notify" => notify::run(&rest.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()),
-        _ => gui::info(std::ptr::null_mut(), winrust_common::t!("wintools notepad | calc | regedit | events | devices | disks | player | notify <title> <text>", "wintools notepad | calc | regedit | events | devices | disks | player | notify <title> <text>", tw: "用法：wintools notepad | calc | regedit | events | devices | disks | player | notify <標題> <內容>", uk: "wintools notepad | calc | regedit | events | devices | disks | player | notify <заголовок> <текст>", es: "wintools notepad | calc | regedit | events | devices | disks | player | notify <título> <texto>")),
+        "notify" => notify::run(&rest_strings),
+        _ => gui::info(std::ptr::null_mut(), winrust_common::t!("wintools notepad | calc | regedit | events | devices | disks | player | notify <title> <text>", "wintools notepad | calc | regedit | events | devices | disks | player | notify <title> <text>", ar: "wintools notepad | calc | regedit | events | devices | disks | player | notify <title> <text>", tw: "用法：wintools notepad | calc | regedit | events | devices | disks | player | notify <標題> <內容>", uk: "wintools notepad | calc | regedit | events | devices | disks | player | notify <заголовок> <текст>", es: "wintools notepad | calc | regedit | events | devices | disks | player | notify <título> <texto>")),
     }
 }

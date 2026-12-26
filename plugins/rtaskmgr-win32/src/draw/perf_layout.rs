@@ -68,6 +68,19 @@ pub fn perf_layout(vp: R, scale: f64, m: PerfMetrics) -> PerfLayout {
     PerfLayout { graph, comp_y, stats_y, stats_r, stat_cols, col_w, col_gap, facts_x, facts_y, key_w, side_by_side, last_bottom, content_h, max_scroll }
 }
 
+/// The lines of a device in the list on the left, as (top, height) from the item's top: the title and then as many of its
+/// `details` as fit. With many devices the items are lower than 76 px, and fixed lines ran over the next device.
+pub(super) fn item_lines(h: i32, scale: f64, details: usize) -> Vec<(i32, i32)> {
+    let px = |v: f64| (v * scale).round() as i32;
+    if h >= px(66.0) {
+        return [(10.0, 20.0), (30.0, 18.0), (46.0, 18.0)].into_iter().take(1 + details).map(|(t, h)| (px(t), px(h))).collect();
+    }
+    let (title_h, line_h) = (px(20.0), px(17.0));
+    let n = ((h - title_h) / line_h).clamp(0, details as i32);
+    let top = ((h - title_h - n * line_h) / 2).max(0);
+    std::iter::once((top, title_h.min(h))).chain((0..n).map(|i| (top + title_h + i * line_h, line_h))).collect()
+}
+
 pub(super) fn mem_dimm_facts(mh: &crate::hw::MemHw) -> Option<(&'static str, Option<&str>)> {
     if mh.dimms.is_empty() {
         return None;
@@ -102,9 +115,9 @@ pub fn perf_metrics(d: &Data, kind: PerfKind) -> PerfMetrics {
 pub fn graph_span(tick_ms: u32) -> String {
     let secs = (CAP as u64 * tick_ms as u64 / 1000) as u32;
     if secs >= 120 && secs.is_multiple_of(60) {
-        tf!("{} минуты", "{} minutes", ja: "{} 分", pt: "{} minutos", zh: "{} 分钟", es: "{} minutos", de: "{} Minuten", fr: "{} minutes", tr: "{} dakika", tw: "{} 分鐘", uk: "{} хвилин", secs / 60)
+        tf!("{} минуты", "{} minutes", ar: "{} دقيقة", ja: "{} 分", pt: "{} minutos", zh: "{} 分钟", es: "{} minutos", de: "{} Minuten", fr: "{} minutes", tr: "{} dakika", tw: "{} 分鐘", uk: "{} хвилин", secs / 60)
     } else {
-        tf!("{} секунд", "{} seconds", ja: "{} 秒", pt: "{} segundos", zh: "{} 秒", es: "{} segundos", de: "{} Sekunden", fr: "{} secondes", tr: "{} saniye", tw: "{} 秒", uk: "{} секунд", secs)
+        tf!("{} секунд", "{} seconds", ar: "{} ثانية", ja: "{} 秒", pt: "{} segundos", zh: "{} 秒", es: "{} segundos", de: "{} Sekunden", fr: "{} secondes", tr: "{} saniye", tw: "{} 秒", uk: "{} секунд", secs)
     }
 }
 
@@ -159,6 +172,8 @@ pub struct PerfItem<'a> {
     /// Что рисовать в миниатюре слева, когда это не первый график (ЦП по логическим процессорам).
     pub thumb: Option<Vec<(&'a VecDeque<f32>, Rgb)>>,
     pub composition: Option<(String, Vec<(f32, Rgb)>)>,
+    /// Компактная легенда в шапке сетки графиков (P / E / LP-E ядра гибридного ЦП).
+    pub legend: Vec<(Rgb, &'static str)>,
 }
 
 
@@ -174,3 +189,32 @@ impl PerfItem<'_> {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_lines_never_leave_their_item() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let px = |v: f64| (v * scale).round() as i32;
+            for h in px(20.0)..=px(76.0) {
+                for details in 0..=2 {
+                    let lines = item_lines(h, scale, details);
+                    assert!((1..=1 + details).contains(&lines.len()));
+                    assert!(lines.iter().all(|&(t, lh)| t >= 0 && t + lh <= h), "h={h} scale={scale}: {lines:?}");
+                    if h < px(66.0) {
+                        assert!(lines.windows(2).all(|w| w[0].0 + w[0].1 <= w[1].0), "lines overlap at h={h} scale={scale}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn device_lines_give_way_as_the_list_fills_up() {
+        let n = |h| item_lines(h, 1.0, 2).len();
+        assert_eq!([76, 66, 60, 54, 50, 37, 30].map(n), [3, 3, 3, 3, 2, 2, 1]);
+        assert_eq!(item_lines(76, 1.0, 2), [(10, 20), (30, 18), (46, 18)]); // room enough: as it was
+        assert_eq!(item_lines(45, 1.0, 1).len(), 2);
+    }
+}

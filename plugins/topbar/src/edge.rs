@@ -28,15 +28,13 @@ pub(super) unsafe fn edge_watch(hwnd: HWND) {
     }
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
-    let (ml, mt, mr, mb) = (crate::barmon::left(), crate::barmon::top(), crate::barmon::left() + crate::barmon::width(), crate::barmon::top() + crate::barmon::height());
+    let [ml, mt, mr, mb] = crate::barmon::rect();
     let now = now_ms();
-    let on_main = pt.x >= ml && pt.x < mr && pt.y >= mt && pt.y < mb;
+    let on_main = on_primary(pt.x - ml, pt.y - mt, mr - ml, mb - mt);
     // hidden: the last rows of the screen; shown: anywhere over the dock's strip
     let over = (on_main && (pt.y >= mb - sc(2).max(1) || (pt.y >= mb - bar_h() - dock_gap() && BAR_P.get() > 0.0))) || shelf::under(pt);
-    if over || fly::any_open() || tray_in_use() || thumbs::preview_of() != NONE {
-        DESK_T.set(now); // (previews close by themselves once the pointer has left them)
-    }
-    let desk = now.saturating_sub(DESK_T.get()) >= delay;
+    let keep = primary_keep_open(pt, over);
+    let desk = step_primary_autohide(false, true, keep, now, delay);
     if DESK_HIDE.swap(desk, Relaxed) != desk {
         bar_anim(hwnd);
         bar_step(hwnd); // the first step now, not a timer tick later

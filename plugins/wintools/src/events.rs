@@ -1,24 +1,27 @@
 //! The newest events of any channel, filtered by level and text; the message of the selected one below.
 //! A channel can be exported to .evtx, and cleared once its copy is saved.
 use crate::gui::*;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::{
-    Foundation::{FILETIME, SYSTEMTIME},
-    System::{EventLog::*, Time::*},
-};
+use windows_sys::Win32::System::EventLog::*;
 use winrust_common::{t, tf};
+
+mod copy;
+mod message;
+mod rows;
+use message::{Publishers, message, said};
+use rows::{level, local_time};
 
 const COUNT: usize = 1000; // shortcut: newest 1000 per log, add paging when someone needs older ones
 const LOGS: [&str; 4] = ["System", "Application", "Security", "Setup"]; // first in the list, then every other channel
 /// (label, the query) of the level box.
 fn levels() -> [(&'static str, &'static str); 5] {
     [
-        (t!("Все уровни", "All levels", tw: "所有層級", uk: "Усі рівні", es: "Todos los niveles"), "*"),
-        (t!("Критические и ошибки", "Critical and errors", tw: "重大與錯誤", uk: "Критичні та помилки", es: "Críticos y errores"), "*[System[(Level=1 or Level=2)]]"),
-        (t!("Предупреждения", "Warnings", tw: "警告", uk: "Попередження", es: "Advertencias"), "*[System[(Level=3)]]"),
-        (t!("Сведения", "Information", tw: "資訊", uk: "Відомості", es: "Información"), "*[System[(Level=4 or Level=0)]]"),
-        (t!("Подробно", "Verbose", tw: "詳細", uk: "Докладно", es: "Detallado"), "*[System[(Level=5)]]"),
+        (t!("Все уровни", "All levels", ar: "كل المستويات", tw: "所有層級", uk: "Усі рівні", es: "Todos los niveles", fr: "Tous les niveaux", de: "Alle Ebenen", tr: "Tüm düzeyler"), "*"),
+        (t!("Критические и ошибки", "Critical and errors", ar: "الحرج والأخطاء", tw: "重大與錯誤", uk: "Критичні та помилки", es: "Críticos y errores", fr: "Critiques et erreurs", de: "Kritisch und Fehler", tr: "Kritik ve hatalar"), "*[System[(Level=1 or Level=2)]]"),
+        (t!("Предупреждения", "Warnings", ar: "التحذيرات", tw: "警告", uk: "Попередження", es: "Advertencias", fr: "Avertissements", de: "Warnungen", tr: "Uyarılar"), "*[System[(Level=3)]]"),
+        (t!("Сведения", "Information", ar: "المعلومات", tw: "資訊", uk: "Відомості", es: "Información", fr: "Informations", de: "Informationen", tr: "Bilgi"), "*[System[(Level=4 or Level=0)]]"),
+        (t!("Подробно", "Verbose", ar: "مفصّل", tw: "詳細", uk: "Докладно", es: "Detallado", fr: "Commentaires", de: "Ausführlich", tr: "Ayrıntılı"), "*[System[(Level=5)]]"),
     ]
 }
 
@@ -26,6 +29,7 @@ struct Evt {
     h: EVT_HANDLE,
     provider: String,
     xml: String,
+    said: OnceCell<String>, // the publisher's text, asked for once
 }
 
 impl Drop for Evt {
@@ -69,14 +73,19 @@ fn query() -> &'static str {
     levels()[send(ctl_h(3), CB_GETCURSEL, 0, 0).max(0) as usize].1
 }
 
-/// Fills the list with the loaded events that contain the search text in their source, id or data.
+/// Fills the list with the loaded events that contain the search text in their source, id, data or message. The selected one stays selected.
 fn show() {
     let needle = text(ctl_h(4)).to_lowercase();
+    let was = selected(ctl_h(1)).and_then(|i| ROWS.with_borrow(|r| r.get(i).copied()));
     clear(ctl_h(1));
     set_text(ctl_h(2), "");
     send(ctl_h(1), WM_SETREDRAW, 0, 0);
     let rows: Vec<usize> = EVENTS.with_borrow(|v| {
-        v.iter().enumerate().filter(|(_, e)| needle.is_empty() || e.xml.to_lowercase().contains(&needle)).map(|(i, _)| i).collect()
+        let mut publishers = Publishers::default();
+        let mut has = |e: &Evt| needle.is_empty() || e.xml.to_lowercase().contains(&needle) || said(e, &mut publishers).to_lowercase().contains(&needle);
+        let mut rows: Vec<usize> = v.iter().enumerate().filter(|(_, e)| has(e)).map(|(i, _)| i).collect();
+        rows::sort(&mut rows, v);
+        rows
     });
     for &i in &rows {
         let Some(cells) = EVENTS.with_borrow(|v| {
@@ -88,7 +97,11 @@ fn show() {
         row(ctl_h(1), &cells.each_ref().map(String::as_str));
     }
     send(ctl_h(1), WM_SETREDRAW, 1, 0);
+    let again = was.and_then(|i| rows.iter().position(|&r| r == i));
     ROWS.set(rows);
+    if let Some(row) = again {
+        select(ctl_h(1), row); // shows its text too
+    }
 }
 
 /// Asks where to, then writes the channel (with the level filter) as .evtx. true = the file is written.
@@ -113,7 +126,7 @@ fn export(h: HWND, query: &str) -> bool {
 
 fn clear_log(h: HWND) {
     let log = channel();
-    let ask = tf!("Очистить журнал «{log}»? Сначала сохраните его копию: без неё журнал не очищается.", "Clear the '{log}' log? Save a copy first: without one it is not cleared.", tw: "要清除「{log}」記錄嗎？請先儲存複本：若未儲存複本，將不會清除記錄。", uk: "Очистити журнал «{log}»? Спочатку збережіть його копію: без неї журнал не очищується.", es: "¿Borrar el registro «{log}»? Guarde primero una copia: sin ella no se borra.");
+    let ask = tf!("Очистить журнал «{log}»? Сначала сохраните его копию: без неё журнал не очищается.", "Clear the '{log}' log? Save a copy first: without one it is not cleared.", ar: "مسح سجل '{log}'؟ احفظ نسخة أولًا: دونها لن يُمسح.", tw: "要清除「{log}」記錄嗎？請先儲存複本：若未儲存複本，將不會清除記錄。", uk: "Очистити журнал «{log}»? Спочатку збережіть його копію: без неї журнал не очищується.", es: "¿Borrar el registro «{log}»? Guarde primero una copia: sin ella no se borra.", fr: "Effacer le journal « {log} » ? Enregistrez d’abord une copie : sans elle, il n’est pas effacé.", de: "Das Protokoll „{log}“ löschen? Speichern Sie zuerst eine Kopie: Ohne sie wird es nicht gelöscht.", tr: "\"{log}\" günlüğü temizlensin mi? Önce bir kopyasını kaydedin: kopya olmadan temizlenmez.");
     // the copy holds everything, whatever the level filter says
     if !confirm(h, &ask) || !export(h, "*") {
         return;
@@ -145,30 +158,6 @@ pub fn field<'a>(xml: &'a str, tag: &str, attr: Option<&str>) -> Option<&'a str>
     }
 }
 
-/// "2026-12-14T10:11:12.5Z" (UTC) -> local "2026-12-14 13:11:12".
-fn local_time(s: &str) -> String {
-    let n: Vec<u16> = s.split(['-', 'T', ':', '.', 'Z']).filter_map(|p| p.parse().ok()).take(6).collect();
-    let [y, mo, d, h, mi, sec] = n[..] else { return s.to_string() };
-    let utc = SYSTEMTIME { wYear: y, wMonth: mo, wDayOfWeek: 0, wDay: d, wHour: h, wMinute: mi, wSecond: sec, wMilliseconds: 0 };
-    let (mut ft, mut l): (FILETIME, SYSTEMTIME) = unsafe { std::mem::zeroed() };
-    unsafe {
-        if SystemTimeToFileTime(&utc, &mut ft) == 0 || SystemTimeToTzSpecificLocalTime(null(), &utc, &mut l) == 0 {
-            return s.to_string();
-        }
-    }
-    format!("{}-{:02}-{:02} {:02}:{:02}:{:02}", l.wYear, l.wMonth, l.wDay, l.wHour, l.wMinute, l.wSecond)
-}
-
-fn level(n: &str) -> &'static str {
-    match n {
-        "1" => t!("Критический", "Critical", tw: "重大", uk: "Критичний", es: "Crítico"),
-        "2" => t!("Ошибка", "Error", tw: "錯誤", uk: "Помилка", es: "Error"),
-        "3" => t!("Предупреждение", "Warning", tw: "警告", uk: "Попередження", es: "Advertencia"),
-        "5" => t!("Подробно", "Verbose", tw: "詳細", uk: "Докладно", es: "Detallado"),
-        _ => t!("Сведения", "Information", tw: "資訊", uk: "Відомості", es: "Información"),
-    }
-}
-
 fn render_xml(h: EVT_HANDLE) -> String {
     let (mut used, mut props) = (0, 0);
     unsafe {
@@ -181,29 +170,12 @@ fn render_xml(h: EVT_HANDLE) -> String {
     }
 }
 
-/// The publisher's text for the event; the raw XML when the publisher has none.
-fn message(e: &Evt) -> String {
-    unsafe {
-        let meta = EvtOpenPublisherMetadata(0, w(&e.provider).as_ptr(), null(), 0, 0);
-        if meta != 0 {
-            let mut used = 0;
-            EvtFormatMessage(meta, e.h, 0, 0, null(), EvtFormatMessageEvent, 0, null_mut(), &mut used);
-            let mut b = vec![0u16; used as usize + 1];
-            let ok = used > 0 && EvtFormatMessage(meta, e.h, 0, 0, null(), EvtFormatMessageEvent, b.len() as u32, b.as_mut_ptr(), &mut used) != 0;
-            EvtClose(meta);
-            if ok {
-                return format!("{}\n\n{}", from_w(&b), e.xml);
-            }
-        }
-    }
-    e.xml.clone()
-}
-
 fn load(h: HWND) {
     let log = channel();
     let log = log.as_str();
     clear(ctl_h(1));
     set_text(ctl_h(2), "");
+    ROWS.set(Vec::new());
     EVENTS.set(Vec::new());
     let q = unsafe { EvtQuery(0, w(log).as_ptr(), w(query()).as_ptr(), EvtQueryChannelPath | EvtQueryReverseDirection) };
     if q == 0 {
@@ -217,7 +189,7 @@ fn load(h: HWND) {
         for &eh in &batch[..n as usize] {
             let xml = render_xml(eh);
             let provider = field(&xml, "Provider", Some("Name")).unwrap_or("").to_string();
-            events.push(Evt { h: eh, provider, xml });
+            events.push(Evt { h: eh, provider, xml, said: OnceCell::new() });
         }
     }
     unsafe { EvtClose(q) };
@@ -238,12 +210,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             }
             send(level, CB_SETCURSEL, 0, 0);
             let search = ctl(h, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL as u32, WS_EX_CLIENTEDGE, 5);
-            send(search, EM_SETCUEBANNER, 1, w(t!("Поиск: источник, код, текст", "Search: source, id, text", tw: "搜尋：來源、識別碼、文字", uk: "Пошук: джерело, код, текст", es: "Buscar: origen, id, texto")).as_ptr() as isize);
+            send(search, EM_SETCUEBANNER, 1, w(t!("Поиск: источник, код, текст", "Search: source, id, text", ar: "البحث: المصدر والمعرّف والنص", tw: "搜尋：來源、識別碼、文字", uk: "Пошук: джерело, код, текст", es: "Buscar: origen, id, texto", fr: "Rechercher : source, ID, texte", de: "Suche: Quelle, ID, Text", tr: "Ara: kaynak, kimlik, metin")).as_ptr() as isize);
             send(combo, CB_SETCURSEL, 0, 0);
-            let list = list(h, 2, &[(t!("Уровень", "Level", tw: "層級", uk: "Рівень", es: "Nivel"), 130), (t!("Время", "Time", tw: "時間", uk: "Час", es: "Hora"), 150), (t!("Источник", "Source", tw: "來源", uk: "Джерело", es: "Origen"), 340), (t!("Код", "ID", tw: "識別碼", uk: "Код", es: "Id"), 70)]);
+            let list = list(h, 2, &[(t!("Уровень", "Level", ar: "المستوى", tw: "層級", uk: "Рівень", es: "Nivel", fr: "Niveau", de: "Ebene", tr: "Düzey"), 130), (t!("Время", "Time", ar: "الوقت", tw: "時間", uk: "Час", es: "Hora", fr: "Date et heure", de: "Zeit", tr: "Zaman"), 150), (t!("Источник", "Source", ar: "المصدر", tw: "來源", uk: "Джерело", es: "Origen", fr: "Source", de: "Quelle", tr: "Kaynak"), 340), (t!("Код", "ID", ar: "ID", tw: "識別碼", uk: "Код", es: "Id", fr: "ID", de: "ID", tr: "Kimlik"), 70)]);
             let text = ctl(h, "EDIT", "", WS_VSCROLL | (ES_MULTILINE | ES_READONLY) as u32, WS_EX_CLIENTEDGE, 3);
             CTL.set([combo as isize, list as isize, text as isize, level as isize, search as isize]);
-            menu(h, &[(t!("Действие", "Action", tw: "動作", uk: "Дія", es: "Acción"), &[(2, t!("Обновить\tF5", "Refresh\tF5", tw: "重新整理\tF5", uk: "Оновити\tF5", es: "Actualizar\tF5")), (6, t!("Экспорт в .evtx…", "Export as .evtx…", tw: "匯出為 .evtx…", uk: "Експорт у .evtx…", es: "Exportar como .evtx…")), (7, t!("Очистить журнал…", "Clear log…", tw: "清除記錄…", uk: "Очистити журнал…", es: "Borrar registro…")), (3, t!("Перезапустить от администратора", "Restart as administrator", tw: "以系統管理員身分重新啟動", uk: "Перезапустити від адміністратора", es: "Reiniciar como administrador"))])]);
+            sort_mark(list, rows::sorted_by().0, rows::sorted_by().1);
+            menu(h, &[(t!("Действие", "Action", ar: "الإجراء", tw: "動作", uk: "Дія", es: "Acción", fr: "Action", de: "Aktion", tr: "Eylem"), &[(8, t!("Копировать\tCtrl+C", "Copy\tCtrl+C", ar: "نسخ\tCtrl+C", ja: "コピー\tCtrl+C", pt: "Copiar\tCtrl+C", zh: "复制\tCtrl+C", tw: "複製\tCtrl+C", uk: "Копіювати\tCtrl+C", es: "Copiar\tCtrl+C", fr: "Copier\tCtrl+C", de: "Kopieren\tStrg+C", tr: "Kopyala\tCtrl+C")), (0, ""), (2, t!("Обновить\tF5", "Refresh\tF5", ar: "تحديث\tF5", tw: "重新整理\tF5", uk: "Оновити\tF5", es: "Actualizar\tF5", fr: "Actualiser\tF5", de: "Aktualisieren\tF5", tr: "Yenile\tF5")), (6, t!("Экспорт в .evtx…", "Export as .evtx…", ar: "التصدير بصيغة .evtx…", tw: "匯出為 .evtx…", uk: "Експорт у .evtx…", es: "Exportar como .evtx…", fr: "Exporter en .evtx…", de: "Als .evtx exportieren…", tr: ".evtx olarak dışa aktar…")), (7, t!("Очистить журнал…", "Clear log…", ar: "مسح السجل…", tw: "清除記錄…", uk: "Очистити журнал…", es: "Borrar registro…", fr: "Effacer le journal…", de: "Protokoll löschen…", tr: "Günlüğü temizle…")), (3, t!("Перезапустить от администратора", "Restart as administrator", ar: "إعادة التشغيل كمسؤول", tw: "以系統管理員身分重新啟動", uk: "Перезапустити від адміністратора", es: "Reiniciar como administrador", fr: "Redémarrer en tant qu’administrateur", de: "Als Administrator neu starten", tr: "Yönetici olarak yeniden başlat"))])]);
         }
         WM_SIZE => {
             let (cx, cy) = client(h);
@@ -262,8 +235,18 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 if let Some(s) = text {
                     set_text(ctl_h(2), &s.replace("\r\n", "\n").replace('\n', "\r\n"));
                 }
+            } else if id == 2 && code == LVN_COLUMNCLICK {
+                rows::clicked(unsafe { (*(lp as *const NMLISTVIEW)).iSubItem } as usize);
+                sort_mark(ctl_h(1), rows::sorted_by().0, rows::sorted_by().1);
+                show();
+            } else if id == 2 && code == LVN_KEYDOWN {
+                let key = unsafe { (*(lp as *const NMLVKEYDOWN)).wVKey };
+                if key == b'C' as u16 && unsafe { GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_MENU as i32) >= 0 } {
+                    copy::copy(h);
+                }
             }
         }
+        WM_CONTEXTMENU if wp as HWND == ctl_h(1) => copy::menu(h, lp),
         WM_COMMAND => {
             let (id, code) = (wp & 0xffff, (wp >> 16) as u32);
             match id {
@@ -275,6 +258,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     export(h, query());
                 }
                 7 if lp == 0 => clear_log(h),
+                8 if lp == 0 => copy::copy(h),
                 _ => {}
             }
         }
@@ -285,9 +269,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
 }
 
 pub fn run() {
-    let h = window("wintools-events", t!("Просмотр событий", "Event Viewer", tw: "事件檢視器", uk: "Перегляд подій", es: "Visor de eventos"), 900, 620, proc, MAIN, 0);
+    let h = window("wintools-events", t!("Просмотр событий", "Event Viewer", ar: "عارض الأحداث", tw: "事件檢視器", uk: "Перегляд подій", es: "Visor de eventos", fr: "Observateur d’événements", de: "Ereignisanzeige", tr: "Olay Görüntüleyicisi"), 900, 620, proc, MAIN, 0);
     send(ctl_h(0), CB_SETCURSEL, 0, 0);
     load(h);
+    keep_focus(h);
     crate::gui::run(h, &[(false, VK_F5, 2)]);
 }
 

@@ -1,7 +1,7 @@
 //! A bigger picture next to the pointer while it rests on a picture or a video (#139), like QTTabBar.
 //! shortcut: a video shows its thumbnail frame, it does not play; playing needs Media Foundation.
 #![allow(unsafe_op_in_unsafe_fn)]
-use std::{cell::Cell, fs, os::windows::fs::MetadataExt, path::{Path, PathBuf}, ptr, sync::{OnceLock, atomic::{AtomicUsize, Ordering::Relaxed}, mpsc}};
+use std::{cell::Cell, fs, os::windows::fs::MetadataExt, path::{Path, PathBuf}, ptr, sync::{Arc, Condvar, Mutex, OnceLock, atomic::{AtomicUsize, Ordering::Relaxed}}, time::{Duration, Instant}};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
@@ -12,8 +12,9 @@ use windows_sys::Win32::{
 const WM_IMAGE: u32 = WM_APP + 20; // worker -> list: wp = which hover asked, lp = HBITMAP
 const SIZE: i32 = 400;
 
+type PreviewJob = (usize, usize, PathBuf);
 static LATEST: AtomicUsize = AtomicUsize::new(0);
-static PREVIEW_TX: OnceLock<mpsc::Sender<(usize, usize, PathBuf)>> = OnceLock::new();
+static PREVIEW_SLOT: OnceLock<Arc<(Mutex<Option<PreviewJob>>, Condvar)>> = OnceLock::new();
 
 fn should_decode(asked: usize, latest: &AtomicUsize) -> bool {
     asked == latest.load(Relaxed)
@@ -24,11 +25,22 @@ thread_local! {
     static ROW: Cell<isize> = const { Cell::new(-1) }; // the row being previewed
     static ASKED: Cell<usize> = const { Cell::new(0) }; // counts requests: a late picture of an earlier one is dropped
     static BMP: Cell<isize> = const { Cell::new(0) };
+    static OFF_CACHE: Cell<Option<(Instant, bool)>> = const { Cell::new(None) };
 }
 
 /// The marker's presence turns the preview off.
 pub fn off_marker() -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(r"rust-explorer\no-hover-preview")
+}
+
+
+pub(crate) fn is_off() -> bool {
+    if let Some((at, off)) = OFF_CACHE.get() && at.elapsed() < Duration::from_secs(2) {
+        return off;
+    }
+    let off = off_marker().exists();
+    OFF_CACHE.set(Some((Instant::now(), off)));
+    off
 }
 
 fn is_media(p: &Path) -> bool {
@@ -88,7 +100,7 @@ unsafe fn follow() {
 
 unsafe fn ask(list: HWND) {
     let row = row_at(list);
-    if row < 0 || row == ROW.get() || off_marker().exists() || GetForegroundWindow() != GetAncestor(list, GA_ROOT) {
+    if row < 0 || row == ROW.get() || is_off() || GetForegroundWindow() != GetAncestor(list, GA_ROOT) {
         return;
     }
     let path = super::ST.with(|c| c.try_borrow().ok().and_then(|st| st.p().rows.get(row as usize).filter(|r| !r.hdr && !r.dir).map(|r| st.p().dir.join(&r.name))));
@@ -96,10 +108,20 @@ unsafe fn ask(list: HWND) {
     let Some(path) = path.filter(|p| is_media(p)) else { return };
     ROW.set(row);
     let (asked, to) = (ASKED.get(), list as usize);
-    let tx = PREVIEW_TX.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<(usize, usize, PathBuf)>();
+    let shared = PREVIEW_SLOT.get_or_init(|| {
+        let shared = Arc::new((Mutex::new(None::<PreviewJob>), Condvar::new()));
+        let worker = Arc::clone(&shared);
         std::thread::spawn(move || {
-            for (asked, to, path) in rx {
+            let (lock, cvar) = &*worker;
+            loop {
+                let job = {
+                    let Ok(mut slot) = lock.lock() else { return };
+                    while slot.is_none() {
+                        slot = match cvar.wait(slot) { Ok(g) => g, Err(_) => return };
+                    }
+                    slot.take()
+                };
+                let Some((asked, to, path)) = job else { continue };
                 if !should_decode(asked, &LATEST) || !local_file(&path) {
                     continue;
                 }
@@ -110,9 +132,12 @@ unsafe fn ask(list: HWND) {
                 }
             }
         });
-        tx
+        shared
     });
-    let _ = tx.send((asked, to, path));
+    if let Ok(mut slot) = shared.0.lock() {
+        *slot = Some((asked, to, path));
+        shared.1.notify_one();
+    }
 }
 
 unsafe fn show(list: HWND, bmp: isize) {

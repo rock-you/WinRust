@@ -74,10 +74,19 @@ pub(crate) fn unregister_toast() {
     }
 }
 
+/// The popup has two reasons: a version to get, or one that is installed while programs still run their old copy.
+fn installed(ver: &str) -> bool {
+    use i18n::install::parse_ver;
+    parse_ver(&update::tracked_version()).zip(parse_ver(ver)).is_some_and(|(cur, v)| cur >= v)
+}
+
 pub(super) fn notify_title(ver: &str) -> String {
+    if installed(ver) {
+        return tf!("WinRust обновлён до {ver}", "WinRust was updated to {ver}", ar: "حُدّث WinRust إلى {ver}", ja: "WinRust を {ver} に更新しました", pt: "WinRust foi atualizado para {ver}", zh: "WinRust 已更新到 {ver}", es: "WinRust se actualizó a {ver}", de: "WinRust wurde auf {ver} aktualisiert", fr: "WinRust a été mis à jour vers {ver}", tr: "WinRust {ver} sürümüne güncellendi", tw: "WinRust 已更新至 {ver}", ko: "WinRust가 {ver}(으)로 업데이트되었습니다", uk: "WinRust оновлено до {ver}");
+    }
     tf!(
         "Доступно обновление WinRust {ver}",
-        "WinRust {ver} is available",
+        "WinRust {ver} is available", ar: "WinRust {ver} متوفر",
         ja: "WinRust {ver} が利用可能です",
         pt: "WinRust {ver} está disponível",
         zh: "WinRust {ver} 可用",
@@ -90,10 +99,13 @@ pub(super) fn notify_title(ver: &str) -> String {
     )
 }
 
-pub(super) fn notify_body() -> &'static str {
+pub(super) fn notify_body(ver: &str) -> &'static str {
+    if installed(ver) {
+        return t!("Перезапустите открытые программы, чтобы они перешли на новую версию.", "Restart the running programs to use the new version.", ar: "أعد تشغيل البرامج قيد التشغيل لاستخدام الإصدار الجديد.", ja: "実行中のプログラムを再起動すると、新しいバージョンになります。", pt: "Reinicie os programas em execução para usar a nova versão.", zh: "重启正在运行的程序即可使用新版本。", es: "Reinicia los programas en ejecución para usar la nueva versión.", de: "Starte die laufenden Programme neu, um die neue Version zu verwenden.", fr: "Redémarrez les programmes en cours pour utiliser la nouvelle version.", tr: "Yeni sürümü kullanmak için çalışan programları yeniden başlatın.", tw: "重新啟動執行中的程式即可使用新版本。", ko: "실행 중인 프로그램을 다시 시작하면 새 버전이 적용됩니다.", uk: "Перезапустіть відкриті програми, щоб вони перейшли на нову версію.");
+    }
     t!(
         "Нажмите «Обновить», чтобы обновить установленные компоненты.",
-        "Update your installed WinRust components when you're ready.",
+        "Update your installed WinRust components when you're ready.", ar: "حدّث مكونات WinRust المثبّتة لديك عندما تكون مستعدًا.",
         ja: "準備ができたらインストール済みコンポーネントを更新できます。",
         pt: "Atualize seus componentes instalados do WinRust quando quiser.",
         zh: "随时更新已安装的 WinRust 组件。",
@@ -107,11 +119,14 @@ pub(super) fn notify_body() -> &'static str {
 }
 
 pub(super) fn label_not_now() -> &'static str {
-    t!("Не сейчас", "Not now", ja: "後で", pt: "Agora não", zh: "暂不更新", es: "Ahora no", de: "Nicht jetzt", fr: "Plus tard", tr: "Şimdi değil", tw: "稍後再說", ko: "나중에", uk: "Не зараз")
+    t!("Не сейчас", "Not now", ar: "ليس الآن", ja: "後で", pt: "Agora não", zh: "暂不更新", es: "Ahora no", de: "Nicht jetzt", fr: "Plus tard", tr: "Şimdi değil", tw: "稍後再說", ko: "나중에", uk: "Не зараз")
 }
 
-pub(super) fn label_update_now() -> &'static str {
-    t!("Обновить", "Update now", ja: "今すぐ更新", pt: "Atualizar", zh: "立即更新", es: "Actualizar", de: "Jetzt aktualisieren", fr: "Mettre à jour", tr: "Şimdi güncelle", tw: "立即更新", ko: "지금 업데이트", uk: "Оновити")
+pub(super) fn label_update_now(ver: &str) -> &'static str {
+    if installed(ver) {
+        return t!("Перезапустить…", "Restart…", ar: "إعادة التشغيل…", ja: "再起動…", pt: "Reiniciar…", zh: "重启…", es: "Reiniciar…", de: "Neu starten…", fr: "Redémarrer…", tr: "Yeniden başlat…", tw: "重新啟動…", ko: "다시 시작…", uk: "Перезапустити…");
+    }
+    t!("Обновить", "Update now", ar: "التحديث الآن", ja: "今すぐ更新", pt: "Atualizar", zh: "立即更新", es: "Actualizar", de: "Jetzt aktualisieren", fr: "Mettre à jour", tr: "Şimdi güncelle", tw: "立即更新", ko: "지금 업데이트", uk: "Оновити")
 }
 
 /// Sends a real native Windows 10/11 Toast notification (Action Center) using WinRT COM.
@@ -124,9 +139,9 @@ pub(super) fn show_windows_toast(version: &str) -> Result<(), String> {
     };
     register_toast();
     let title = xml_esc(&notify_title(version));
-    let body = xml_esc(notify_body());
+    let body = xml_esc(notify_body(version));
     let not_now = xml_esc(label_not_now());
-    let update_now = xml_esc(label_update_now());
+    let update_now = xml_esc(label_update_now(version));
     let uri = xml_esc(&format!("winrust-update://apply/{version}"));
     let xml_str = format!(
         r#"<toast activationType="protocol" launch="{uri}"><visual><binding template="ToastGeneric"><text>{title}</text><text>{body}</text></binding></visual><actions><action content="{not_now}" activationType="system" arguments="dismiss"/><action content="{update_now}" activationType="protocol" arguments="{uri}"/></actions></toast>"#

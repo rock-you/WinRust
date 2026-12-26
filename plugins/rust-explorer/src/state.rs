@@ -55,7 +55,12 @@ pub(crate) const BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 pub(crate) static BIN_FULL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 thread_local! { pub(crate) static BIN_SHOWN: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
 pub(crate) const SIZE_UNKNOWN: u64 = u64::MAX; // a folder whose size the background walk has not found yet
-pub(crate) struct Row { pub(crate) name: String, pub(crate) dir: bool, pub(crate) size: u64, pub(crate) time: u64, pub(crate) icon: i32, pub(crate) thumb: i32, pub(crate) hdr: bool, pub(crate) grp: i32 } // size: SIZE_UNKNOWN = folder size not known yet; time: FILETIME ticks; thumb: -2 not asked, -1 asked, >=0 image-list index; grp: group number, -1 when not grouped (0..7 by date)
+pub(crate) struct Row { pub(crate) display_date: Option<u64>, pub(crate) name: String, pub(crate) dir: bool, pub(crate) size: u64, pub(crate) time: u64, pub(crate) icon: i32, pub(crate) thumb: i32, pub(crate) hdr: bool, pub(crate) grp: i32 } // size: SIZE_UNKNOWN = folder size not known yet; time: FILETIME ticks; thumb: -2 not asked, -1 asked, >=0 image-list index; grp: group number, -1 when not grouped (0..7 by date)
+
+impl Row {
+    // The disk time remains the identity used by the folder size cache and rename handling.
+    pub(crate) fn shown_time(&self) -> u64 { self.display_date.unwrap_or(self.time) }
+}
 
 /// Back / forward trail of visited folders (one for the whole window, not per tab).
 #[derive(Default)]
@@ -69,6 +74,13 @@ impl Hist {
     }
     pub(crate) fn back(&mut self) -> Option<PathBuf> { if self.pos > 0 { self.pos -= 1; Some(self.v[self.pos].clone()) } else { None } }
     pub(crate) fn forward(&mut self) -> Option<PathBuf> { if self.pos + 1 < self.v.len() { self.pos += 1; Some(self.v[self.pos].clone()) } else { None } }
+    /// Back or forward led to `gone`, which cannot be opened any more, and `shown` stays on screen: the trail stands there
+    /// again, without `gone`, so the next press goes past it.
+    pub(crate) fn skip(&mut self, gone: &Path, shown: &Path) {
+        if self.v.get(self.pos).is_none_or(|p| p != gone) { return; }
+        self.v.remove(self.pos);
+        if self.v.get(self.pos).is_none_or(|p| p != shown) { self.pos = self.pos.saturating_sub(1); }
+    }
 }
 
 // list: the active list (details / plain icon view, or glist when grouped icons are on); main_list: the virtual list;
@@ -121,10 +133,27 @@ pub(crate) fn toggle_show_hidden_at(flag: &AtomicBool, path: &Path) -> bool {
 
 pub(crate) fn load_show_hidden() {
     load_show_hidden_from(&SHOW_HIDDEN, &show_hidden_marker());
+    load_show_hidden_from(&SHOW_SYSTEM, &show_system_marker());
 }
 
 pub(crate) fn toggle_show_hidden() {
     toggle_show_hidden_at(&SHOW_HIDDEN, &show_hidden_marker());
+}
+
+/// Among the hidden files also Windows' own protected ones (pagefile.sys, $RECYCLE.BIN, #2580).
+pub(crate) static SHOW_SYSTEM: AtomicBool = AtomicBool::new(false);
+/// Present: they are shown, as last picked in the folder menu.
+fn show_system_marker() -> PathBuf { mixed_marker().with_file_name("show-system") }
+
+pub(crate) fn toggle_show_system() {
+    toggle_show_hidden_at(&SHOW_SYSTEM, &show_system_marker());
+}
+
+/// Is an entry with these attributes left out? "Hidden" and "system" together mark a protected file, as in Explorer;
+/// "system" alone does not hide anything: folders with an icon of their own have it.
+pub(crate) fn concealed(attributes: u32, show_hidden: bool, show_system: bool) -> bool {
+    let (hidden, system) = (attributes & 2 != 0, attributes & 4 != 0); // FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM
+    hidden && !(show_hidden && (show_system || !system))
 }
 pub(crate) static NAV: AtomicBool = AtomicBool::new(false); // loading from the back / forward trail: do not record it again
 pub(crate) const TAB_MAGIC: usize = 0x5258_5441; // WM_COPYDATA's dwData for it
@@ -132,7 +161,7 @@ pub(crate) const TAB_MOVE_MAGIC: usize = 0x5258_544D; // WM_COPYDATA's dwData fo
 
 pub(crate) fn row(name: String, m: Option<&fs::Metadata>) -> Row {
     let dir = m.is_some_and(|m| m.is_dir());
-    Row { name, dir, size: if dir && !desk() { SIZE_UNKNOWN } else { m.map_or(0, |m| m.len()) }, time: m.map_or(0, |m| m.last_write_time()), icon: -1, thumb: -2, hdr: false, grp: -1 }
+    Row { display_date: None, name, dir, size: if dir && !desk() { SIZE_UNKNOWN } else { m.map_or(0, |m| m.len()) }, time: m.map_or(0, |m| m.last_write_time()), icon: -1, thumb: -2, hdr: false, grp: -1 }
 }
 
 // ---------- grouping by date ("Group by date" in the folder's menu): Today, Yesterday, Earlier this week, ... ----------
@@ -167,7 +196,14 @@ pub(crate) const MENU_OPEN_TAB: u32 = 0x901A;
 pub(crate) const MENU_RUNAS: u32 = 0x901C;
 pub(crate) const MENU_EDIT: u32 = 0x901D;
 pub(crate) const MENU_SHORTCUT: u32 = 0x901E;
+pub(crate) const MENU_SHORTCUT_DESKTOP: u32 = 0x9038;
+pub(crate) const MENU_BG_FULL: u32 = 0x9039;
 pub(crate) const MENU_CHECKSUM: u32 = 0x901F;
+pub(crate) const MENU_LABEL: u32 = 0x9020;
+pub(crate) const MENU_PS_RUN: u32 = 0x9021;
+pub(crate) const MENU_COLOR: u32 = 0x9030; // and the next seven: labels.rs
+pub(crate) const MENU_WALLPAPER_SCREEN: u32 = 0x9040; // + the screen's index, for up to WALLPAPER_SCREENS of them
+pub(crate) const WALLPAPER_SCREENS: usize = 8;
 
 
 

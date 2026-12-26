@@ -107,7 +107,7 @@ unsafe fn paint(hwnd: HWND) {
     n_round_fill(g, [16.0, 20.0, 26.0, 30.0], 5.0, s, ACCENT);
     let title = notify_title(&ver);
     n_text(mem, &title, [34.0, 14.0, NW - 16.0, 38.0], s, 14.0, 600, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-    n_text(mem, notify_body(), [16.0, 42.0, NW - 16.0, 74.0], s, 11.8, 400, DIM, DT_LEFT | DT_WORDBREAK);
+    n_text(mem, notify_body(&ver), [16.0, 42.0, NW - 16.0, 74.0], s, 11.8, 400, DIM, DT_LEFT | DT_WORDBREAK);
 
     let nn = btn_not_now();
     let nn_bg = if hover == Some(ID_NOT_NOW) { lerp(PANEL, TEXT, 0.10) } else { PANEL };
@@ -117,7 +117,7 @@ unsafe fn paint(hwnd: HWND) {
     let un = btn_update_now();
     let un_bg = if hover == Some(ID_UPDATE_NOW) { lerp(ACCENT, TEXT, 0.14) } else { ACCENT };
     n_round_box(g, un, 6.0, s, un_bg, un_bg);
-    n_text(mem, label_update_now(), un, s, 12.0, 600, rgb(18, 18, 18), DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+    n_text(mem, label_update_now(&ver), un, s, 12.0, 600, rgb(18, 18, 18), DT_CENTER | DT_SINGLELINE | DT_VCENTER);
 
     GdipDeleteGraphics(g);
     BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);

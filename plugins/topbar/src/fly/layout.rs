@@ -60,9 +60,12 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
             if CAL_MINI.get() {
                 return v; // the month alone: no reminders, no notifications under it
             }
+            if !REM_PAST.get() { // the warning has the whole line
+                v.push((rem_every(w), Act::RemEvery));
+            }
             v.push((rem_add(w), Act::RemAdd));
             let page = calendar_page();
-            v.extend((0..page.reminders.len().min(REM_ROWS)).map(|i| (rem_del(w, i as i32), Act::RemDel(i))));
+            v.extend((0..page.reminders.0.len()).map(|i| (rem_del(w, i as i32), Act::RemDel(i))));
             if let Some(list) = page.notes.as_ref().filter(|l| !l.is_empty()) {
                 v.push((r(w - 110, NOTE_Y + 6, w - 16, NOTE_Y + 34), Act::NoteClear));
                 v.extend(note_cards(list, w).flat_map(|(n, rect, x)| {
@@ -72,7 +75,8 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v
         }
         Kind::Wifi => {
-            let rows = wifi_rows().0;
+            // the password box covers the list: no row under it takes a click
+            let rows = if PASS.with_borrow(|p| p.is_some()) { Vec::new() } else { wifi_rows().0 };
             let mut v: Vec<_> = rows.iter().enumerate().map(|(i, &(t, b))| (r(12, t, w - 12, b), Act::Net(i))).collect();
             NETS.with_borrow(|n| {
                 for (i, &(t, b)) in rows.iter().enumerate().filter(|(i, _)| n[*i].connected) {
@@ -80,7 +84,7 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 }
             });
             v.push((r(w - 58, 18, w - 16, 42), Act::WifiSwitch));
-            if NETS.with_borrow(|n| !n.is_empty()) || WIFI.get() >= 0 {
+            if wifi_on() {
                 v.push((r(w - 96, 14, w - 64, 46), Act::WifiScan));
             }
             v.push((r(12, h - 44, w - 84, h - 8), Act::Settings("ms-settings:network-wifi")));
@@ -123,7 +127,7 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
         }
         Kind::Tools => crate::tools_keys().iter().enumerate().map(|(i, &key)| (win7::tool_rect(i), Act::Tool(key))).collect(),
         Kind::Start => {
-            let mut v = if style() == i18n::style::Style::Win7 {
+            let mut v = if crate::start_win7() {
                 // Win7 two-column Start: left column rows, search box, right column links, shut-down split button.
                 let sy = SCROLL_Y.get();
                 let mut nodes_v = Vec::new();
@@ -212,7 +216,8 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 }
                 nodes_v
             };
-            if style() != i18n::style::Style::Win7 {
+            v.extend(start_bar::strip().map(|rc| (rc, Act::StartScroll))); // over the rows, under an open card or menu
+            if !crate::start_win7() {
                 if store_on() {
                     v.push((r(20, start_top(), w - 20, start_top() + 52), Act::Store));
                 }
@@ -248,7 +253,7 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 }
             }
             // Win7: the open group card lies over the two columns, so its hit rects come last (act_at searches backwards).
-            if style() == i18n::style::Style::Win7 && QUERY.with_borrow(|q| q.is_empty()) {
+            if crate::start_win7() && QUERY.with_borrow(|q| q.is_empty()) {
                 if let Some((og, _, members)) = open_group_snapshot() {
                     let vis_rows = group_visible_rows(h, members.len());
                     let card = group_card_rect(w, h, members.len());

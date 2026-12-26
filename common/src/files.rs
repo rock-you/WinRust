@@ -69,8 +69,9 @@ pub fn name_key(s: &str) -> Vec<u8> {
     v
 }
 
+/// Both dates count: a file unpacked a minute ago keeps the date of the change it has in its archive.
 fn old_enough(m: &fs::Metadata, min_age: Duration) -> bool {
-    m.modified().ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|a| a >= min_age)
+    [m.modified(), m.created()].into_iter().all(|t| t.ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|a| a >= min_age))
 }
 
 fn reparse(m: &fs::Metadata) -> bool {
@@ -150,6 +151,21 @@ mod tests {
         assert_eq!(dir_bytes(&d, Duration::ZERO), 15);
         assert_eq!(clean_dir(&d, Duration::ZERO), (15, 2));
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+        std::fs::remove_dir(&d).unwrap();
+    }
+
+    #[test]
+    fn a_file_just_unpacked_with_an_old_date_stays() {
+        use std::os::windows::fs::FileTimesExt;
+        let d = std::env::temp_dir().join(format!("rs-clean-unpacked-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(48 * 3600);
+        let f = std::fs::File::create(d.join("setup.dll")).unwrap();
+        f.set_times(std::fs::FileTimes::new().set_modified(old)).unwrap();
+        assert_eq!((dir_bytes(&d, TEMP_AGE), clean_dir(&d, TEMP_AGE)), (0, (0, 0)));
+        f.set_times(std::fs::FileTimes::new().set_modified(old).set_created(old)).unwrap();
+        drop(f);
+        assert_eq!(clean_dir(&d, TEMP_AGE), (0, 1));
         std::fs::remove_dir(&d).unwrap();
     }
 }

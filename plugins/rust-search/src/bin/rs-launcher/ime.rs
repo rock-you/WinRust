@@ -127,8 +127,7 @@ pub(crate) unsafe fn ensure_icons(h: HWND) {
     let run = st(|s| s.run);
     let hw = h as isize;
     std::thread::spawn(move || unsafe {
-        use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-        CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+        let _com = ComStaGuard::enter();
         for p in need {
             let path = icon_path(&p, run);
             let mut fi: SHFILEINFOW = zeroed();

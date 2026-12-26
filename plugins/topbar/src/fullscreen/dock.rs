@@ -1,9 +1,6 @@
 use super::*;
 
 use super::detect::{fullscreen_now, fs_settled};
-pub(crate) unsafe fn tray_in_use() -> bool {
-    IsWindowVisible(TRAYFLY.get()) != 0 || IsWindowVisible(FindWindowW(wide("#32768").as_ptr(), null())) != 0
-}
 
 /// A window in the way of a bar at `bar` ([left, top, right, bottom]). Our file manager and the desktop share a class
 /// and the desktop is as big as the screen, so those count only maximized.
@@ -62,9 +59,9 @@ unsafe fn windows_in_front() -> impl Iterator<Item = HWND> {
 /// Smart auto-hide: the window in front on the bar's monitor is maximized or reaches under the bar (#458).
 pub(crate) unsafe fn front_covers(bar_wnd: HWND, bar: [i32; 4]) -> bool {
     let fg = GetForegroundWindow();
-    // The main bar slides off screen and can cross onto an adjacent display. Secondary
-    // bars hide in place, so their HWND still identifies the monitor they belong to.
-    let monitor = if bar_wnd == BAR.load(Relaxed) as HWND { crate::barmon::hmon() } else { MonitorFromWindow(bar_wnd, MONITOR_DEFAULTTONEAREST) };
+    // The main bar and secondary docks slide off screen and can cross onto an adjacent display, so use each bar's
+    // own stored monitor rather than MonitorFromWindow when available.
+    let monitor = if bar_wnd == BAR.load(Relaxed) as HWND { crate::barmon::hmon() } else { second::monitor_of(bar_wnd).unwrap_or_else(|| MonitorFromWindow(bar_wnd, MONITOR_DEFAULTTONEAREST)) };
     let read = |w: HWND| {
         let mut cls = [0u16; 64];
         let n = GetClassNameW(w, cls.as_mut_ptr(), 64).max(0) as usize;
@@ -103,12 +100,6 @@ pub(crate) fn hide_for_fullscreen(fullscreen: bool, start_open: bool) -> bool {
     fullscreen && !start_open
 }
 
-/// The pointer is on the primary screen. `sw` / `sh` themselves count: when Windows scales coordinates for this process,
-/// the last pixel at the right or bottom edge rounds up to them, and auto-hide never came back there (#1036).
-fn on_primary(x: i32, y: i32, sw: i32, sh: i32) -> bool {
-    x >= 0 && x <= sw && y >= 0 && y <= sh
-}
-
 #[cfg(test)]
 #[test]
 fn a_pointer_rounded_to_the_far_edge_is_still_on_the_screen() {
@@ -116,6 +107,11 @@ fn a_pointer_rounded_to_the_far_edge_is_still_on_the_screen() {
     assert!(on_primary(600, 768, 1365, 768));
     assert!(!on_primary(1366, 300, 1365, 768));
     assert!(!on_primary(-1, 300, 1365, 768));
+}
+
+/// How long auto-hide leaves a bar on screen once nothing keeps it there, ms (#321).
+pub(crate) fn hide_delay() -> u64 {
+    match opt(Opt::HideDelay) { 0 if mac_dock() => 500, 0 => 2000, ms => ms as u64 }
 }
 
 pub(crate) unsafe fn fs_update(hwnd: HWND) {
@@ -126,30 +122,26 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
     // edges all the time); Win opens Start, which brings the bar with it
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
-    // auto-hide: the bar leaves 2 s after the pointer does and comes back at the bottom edge (an open flyout keeps it)
+    // auto-hide: the bar leaves after HideDelay once nothing keeps it open (pointer, flyout, tray overflow, previews, menus, settings)
     let now = now_ms();
-    let [ml, mt, mr, mb] = crate::barmon::rect();
-    let (sw, sh) = (mr - ml, mb - mt);
-    let (left, top) = (ml, mt);
-    let on_main = on_primary(pt.x - ml, pt.y - mt, sw, sh);
-    let over = (on_main && if vert() {
-        if i18n::style::side() == i18n::style::Side::Left { pt.x <= left || (pt.x < left + bar_h() && BAR_P.get() > 0.0) } else { pt.x >= left + sw - 1 || (pt.x >= left + sw - bar_h() && BAR_P.get() > 0.0) }
-    } else if at_top() { pt.y <= top || (pt.y < top + bar_h() && BAR_P.get() > 0.0) } else { pt.y >= top + sh - 1 || (pt.y >= top + sh - bar_h() - dock_gap() && BAR_P.get() > 0.0) }) || shelf::under(pt);
+    let over = primary_over_edge(second::current_edge(), crate::barmon::rect(), bar_h(), dock_gap(), BAR_P.get() > 0.0, (pt.x, pt.y))
+        || shelf::under(pt);
     if mac_dock() {
         mac::fit_app(GetForegroundWindow()); // a window just maximized gets its app's height without waiting for the 1 s tick
     }
     let mac_cov = mac_dock() && mac::covered(hwnd);
+    let keep = primary_keep_open(pt, over);
     let hides = mac_cov || match i18n::style::autohide_mode() {
         i18n::style::AutoHide::Always => true,
-        i18n::style::AutoHide::Smart => !fly::any_open() && front_covers(hwnd, bar_area()),
+        i18n::style::AutoHide::Smart => !keep.flyout_open && front_covers(hwnd, bar_area()),
         i18n::style::AutoHide::Off => dock_covered(),
     };
-    if fs || !hides || fly::any_open() || over || tray_in_use() {
-        DESK_T.set(now);
-    }
-    // out of a full-screen app's way at once; auto-hide waits for the pointer to be gone a while
-    let delay = if mac_cov { 250 } else { match opt(Opt::HideDelay) { 0 if mac_dock() => 500, 0 => 2000, ms => ms as u64 } }; // #321
-    if mac_dock() && !vert() && !at_top() {
+    // out of a full-screen app's way at once; auto-hide waits for the pointer and popups to be gone
+    // (1 ms is the settings' "immediately": 0 still means unset, the 2 s default; see the edge watch below)
+    let imm = opt(Opt::HideDelay) == 1;
+    let delay = if imm { 1 } else if mac_cov { 250 } else { hide_delay() };
+    // the 50 Hz look: the macOS dock always, and the bottom bar when set to hide immediately (top and side bars keep the slow tick)
+    if !vert() && !at_top() && (mac_dock() || imm) {
         let watch = !fs && hides;
         if watch && !EDGE.get().0 {
             EDGE_MS.set(EDGE_NEAR_MS);
@@ -162,7 +154,7 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
         KillTimer(hwnd, 44);
         EDGE.set((false, 0));
     }
-    let desk = !fs && hides && now.saturating_sub(DESK_T.get()) >= delay;
+    let desk = step_primary_autohide(fs, hides, keep, now, delay);
     if DESK_HIDE.swap(desk, Relaxed) != desk {
         bar_anim(hwnd);
     }
@@ -171,7 +163,7 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
         if fs {
             mac::corner_hide(); // at once: the screen's corner is the film's (its "leave full screen" is often there)
             fly::close_now();
-            hide_tip(hwnd);
+            popups::hide_tip_for_fullscreen(hwnd);
             thumbs::hide_preview();
         } else {
             // coming back: re-assert the appbar strip and the work area at once. A fullscreen app can leave the
@@ -183,10 +175,12 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
             place(hwnd);
         }
         bar_anim(hwnd);
+    } else if fs && popups::tip_is_osd() && popups::osd_suppressed() {
+        hide_tip(hwnd);
     }
-    // the 250 ms watch is only needed while the pointer decides (auto-hide, dock, bar away); otherwise
-    // the foreground event, ABN_FULLSCREENAPP and the 1 s tick call this
-    let poll = i18n::style::autohide() || dock() || DESK_HIDE.load(Relaxed) || FS_OFF.get() != 0;
+    // Keep the 250 ms watch on while auto-hide/dock/desktop-hide or a fullscreen window is active,
+    // so web fullscreen exit is caught promptly even without ABN_FULLSCREENAPP (#3148).
+    let poll = needs_fs_poll(i18n::style::autohide(), dock(), DESK_HIDE.load(Relaxed), fs, FS_OFF.get() != 0);
     if FS_POLL.replace(poll) != poll {
         if poll {
             SetTimer(hwnd, 3, 250, None);
@@ -204,7 +198,7 @@ pub(super) unsafe fn dock_covered() -> bool {
     }
     let fg = GetForegroundWindow();
     // a maximized window never hides the dock (it could stay gone until the window was restored)
-    if fg.is_null() || IsIconic(fg) != 0 || IsZoomed(fg) != 0 || fg == BAR.load(Relaxed) as HWND || fly::any_open() {
+    if fg.is_null() || IsIconic(fg) != 0 || IsZoomed(fg) != 0 || fg == BAR.load(Relaxed) as HWND || fly::any_open() || tray_in_use() || thumbs::preview_open_on_primary() {
         return false;
     }
     let mut r: RECT = zeroed();

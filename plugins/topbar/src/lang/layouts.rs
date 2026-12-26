@@ -27,6 +27,14 @@ pub(super) unsafe fn choices(own: bool) -> (Vec<Choice>, Choice) {
 /// is restarted. Explorer keeps the key only while `choices` could not tell every input method apart.
 pub(crate) static OWN_SWITCH: AtomicBool = AtomicBool::new(false);
 
+/// `next_lang` has another input method to go to. With only one, Win+Space is left to the programs that use it (PowerToys).
+pub(crate) static CAN_SWITCH: AtomicBool = AtomicBool::new(true);
+
+/// Whether the keyboard hook keeps Win+Space: there is something to switch to, and no system switcher that has to do it.
+pub(crate) fn takes_win_space(can_switch: bool, system_switcher: bool, own_front: bool, own_switch: bool) -> bool {
+    can_switch && (!system_switcher || own_front || own_switch)
+}
+
 /// Every language has at most one text service (IME): several of them share a layout, and a layout request cannot pick one.
 pub(super) fn one_service_each(langs: &[u16], services: impl Fn(u16) -> usize) -> bool {
     langs.iter().all(|&lang| services(lang) < 2)
@@ -40,6 +48,7 @@ pub(super) unsafe fn update_own_switch(source: (isize, isize)) {
         langs.sort_unstable();
         langs.dedup();
         OWN_SWITCH.store(one_service_each(&langs, |lang| profile::enabled(lang).len()), Relaxed);
+        CAN_SWITCH.store(choices(false).0.len() > 1, Relaxed);
     }
 }
 

@@ -1,6 +1,6 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
-use windows_sys::Win32::{Graphics::{Dwm::DwmSetWindowAttribute}, System::{LibraryLoader::{GetProcAddress, LoadLibraryW}}};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
 
 // ---------- window frame ----------
 
@@ -16,14 +16,22 @@ pub fn dark_title(h: HWND) {
     }
 }
 
+/// Shows a new window with `show`, but on screen only once it is painted: Windows puts a window up at once, and until its
+/// first WM_PAINT what it had at its first size is plain white (#2552). Painting right after `show` is still too late now and
+/// then; a cloaked window counts as visible, so it can paint before anyone sees it. The price is Windows' opening animation.
+pub fn show_painted(h: HWND, show: impl FnOnce()) {
+    unsafe {
+        let cloak = |on: i32| { DwmSetWindowAttribute(h, DWMWA_CLOAK as u32, &on as *const _ as _, 4); };
+        cloak(1);
+        show();
+        RedrawWindow(h, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        cloak(0);
+    }
+}
+
 /// Dark context menus / scrollbars for the whole process (uxtheme's unnamed exports 135 and 136). Missing = stays light.
 pub fn dark_mode() {
-    unsafe {
-        let m = LoadLibraryW(w("uxtheme.dll").as_ptr());
-        if m.is_null() { return; }
-        if let Some(f) = GetProcAddress(m, 135usize as *const u8) { std::mem::transmute::<_, extern "system" fn(i32) -> i32>(f)(if winrust_common::style::style().light() { 3 } else { 2 }); } // SetPreferredAppMode: ForceLight on the light style, else ForceDark (#547)
-        if let Some(f) = GetProcAddress(m, 136usize as *const u8) { std::mem::transmute::<_, extern "system" fn()>(f)(); } // FlushMenuThemes
-    }
+    winrust_common::style::menus();
 }
 
 /// The WinRust style changed (the topbar's broadcast): the lists take the new colours and font, everything repaints.
@@ -45,6 +53,7 @@ pub unsafe fn restyle(h: HWND) {
     else {
         style_browser_list(list, edit);
         measure_columns(list, false);
+        if ST.with_borrow(|s| s.thumbs && !s.grouped_icons) { thumb_spacing(list); InvalidateRect(list, ptr::null(), 1); }
         if !glist.is_null() {
             style_browser_list(glist, edit);
             // a new style or DPI changes the row height (and the border's colour): re-fit the date group boxes
@@ -76,51 +85,6 @@ pub fn style_browser_list(list: HWND, edit: HWND) {
         let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
         if !hdr.is_null() { SetWindowSubclass(hdr, Some(hdr_sub), 2, 0); } // divider drags go through `resize_column`
     }
-}
-
-/// The column dividers are dragged here, not by the header itself: the header's own drag draws a tracking line and
-/// sets the widths too, which ghosts on fast moves. The header's own hit test (HDM_HITTEST) says what is a divider,
-/// so no press on a divider, however close to it, falls through to the header; a drag moves the divider right of
-/// column `k` through `resize_column`; the right edge of the last column does not move, so the columns always fill
-/// the list.
-unsafe extern "system" fn hdr_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
-    match m {
-        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-            let mut ht: HDHITTESTINFO = std::mem::zeroed();
-            ht.pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
-            SendMessageW(h, HDM_HITTEST, 0, &mut ht as *mut _ as isize);
-            if ht.flags & HHT_ONDIVIDER != 0 {
-                let list = GetParent(h);
-                let k = ht.iItem;
-                if m == WM_LBUTTONDOWN && (0..3).contains(&k) && columns_resizable(list) {
-                    let kleft: i32 = (0..k).map(|j| SendMessageW(list, LVM_GETCOLUMNWIDTH, j as usize, 0) as i32).sum();
-                    COLDIM.set(Some((k as usize, kleft)));
-                    SetCapture(h);
-                }
-                return 0; // a divider: the header itself must not start a drag
-            }
-        }
-        WM_MOUSEMOVE => {
-            if let Some((k, kleft)) = COLDIM.get() {
-                resize_column(GetParent(h), k, (lp & 0xFFFF) as i16 as i32 - kleft);
-                SetCursor(LoadCursorW(ptr::null_mut(), IDC_SIZEWE));
-                return 0;
-            }
-        }
-        WM_LBUTTONUP => {
-            if COLDIM.replace(None).is_some() {
-                ReleaseCapture();
-                return 0;
-            }
-        }
-        WM_CAPTURECHANGED => { COLDIM.set(None); }
-        WM_SETCURSOR if COLDIM.get().is_some() => {
-            SetCursor(LoadCursorW(ptr::null_mut(), IDC_SIZEWE));
-            return 1;
-        }
-        _ => {}
-    }
-    DefSubclassProc(h, m, wp, lp)
 }
 
 pub(crate) fn style_list_with_font(list: HWND, body: isize) {

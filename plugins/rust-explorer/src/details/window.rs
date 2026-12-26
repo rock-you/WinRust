@@ -31,6 +31,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             if let Some(dip) = PENDING.take() {
                 if W_CUR.get() != dip { W_CUR.set(dip); ui::relayout_pane(h); }
             }
+            if DRAG.get().is_some() { winrust_common::frames::next(h, TIMER_DRAG); }
             0
         }
         WM_TIMER if wp == 4 => { InvalidateRect(h, ptr::null(), 0); 0 }
@@ -39,7 +40,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             let max = MAX_SCROLL.get();
             if max > 0 && delta != 0 {
                 let cur = SCROLL.get();
-                let next = (cur - delta / 120 * sc(36)).clamp(0, max);
+                let next = (cur - delta * sc(36) / 120).clamp(0, max);
                 if next != cur {
                     SCROLL.set(next);
                     InvalidateRect(h, ptr::null(), 0);
@@ -123,7 +124,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 DRAG.set(Some((pt.x, cr.right)));
                 PENDING.set(None);
                 ui::timer_precise(true);
-                SetTimer(h, TIMER_DRAG, 8, None);
+                winrust_common::frames::next(h, TIMER_DRAG);
                 SetCapture(h);
                 SetCursor(LoadCursorW(ptr::null_mut(), IDC_SIZEWE));
                 InvalidateRect(h, ptr::null(), 0);

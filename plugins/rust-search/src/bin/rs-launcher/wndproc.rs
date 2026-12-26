@@ -26,6 +26,8 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
         WM_HOTKEY => {
             // id 1 / 4: our search (Alt+Space, Win+S); 2: the topbar asks for Run mode (Win+R). The same key again closes, the other switches.
             let run = wp == 2;
+            KillTimer(h, T_DEBOUNCE);
+            QUERY_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst); // a search still running has no place in the other card
             if IsWindowVisible(h) != 0 && st(|s| s.ta > 0.0 && s.run == run) { hide(h) } else { show(h, run) }
             0
         }
@@ -77,13 +79,15 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
             0
         }
         WM_MODGOT => {
-            let (file, checked, text) = *Box::from_raw(lp as *mut (String, bool, Option<String>));
-            mod_got(h, &file, checked, text);
+            let got = *Box::from_raw(lp as *mut ModGot);
+            mod_got(h, got);
             0
         }
         WM_PURGE => {
-            let p = *Box::from_raw(lp as *mut Purge);
-            set_purge(h, Some(p));
+            let msg = *Box::from_raw(lp as *mut PurgeMsg);
+            if let Some(p) = take_if_current(msg) {
+                set_purge(h, Some(p));
+            }
             0
         }
         WM_KEYDOWN | WM_SYSKEYDOWN if copy_path_key(wp as u32) => 0,
@@ -131,7 +135,7 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
                 }
                 return 0;
             }
-            let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+            let ctrl = GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_MENU as i32) >= 0; // AltGr is Ctrl+Alt: it types letters
             match wp as u16 {
                 VK_ESCAPE => {
                     if st(|s| s.rename.is_some()) { end_rename(h, None) } else { hide(h) }
@@ -161,8 +165,7 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
                 }
                 0x56 if ctrl => {
                     let text = get_clip();
-                    let line: Vec<_> = text.lines().next().unwrap_or("").encode_utf16().collect();
-                    if !line.is_empty() && st(|s| s.replace_edit(&line)) { text_changed(h); }
+                    if st(|s| s.paste(&text)) { text_changed(h); }
                 }
                 k @ (VK_LEFT | VK_RIGHT | VK_HOME | VK_END) => {
                     st(|s| s.navigate(k, GetKeyState(VK_SHIFT as i32) < 0, ctrl));
@@ -191,7 +194,7 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
             start_anim(h);
             0
         }
-        WM_MOUSEMOVE | WM_MOUSEWHEEL | winrust_common::touch::WM_GESTURENOTIFY | winrust_common::touch::WM_GESTURE | WM_LBUTTONUP | WM_RBUTTONUP => {
+        WM_MOUSEMOVE | WM_MOUSEWHEEL | winrust_common::touch::WM_GESTURENOTIFY | winrust_common::touch::WM_GESTURE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_CAPTURECHANGED | WM_LBUTTONUP | WM_RBUTTONUP => {
             handle_pointer(h, m, wp, lp).unwrap_or_else(|| DefWindowProcW(h, m, wp, lp))
         }
         WM_PROGRAMS => {

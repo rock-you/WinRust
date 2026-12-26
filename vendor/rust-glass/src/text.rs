@@ -395,12 +395,7 @@ impl TextEngine {
         b.shape_until_scroll(&mut self.fonts, false);
 
         // Byte offset of each source line in the full text.
-        let mut line_start = vec![0usize];
-        for (i, c) in text.char_indices() {
-            if c == '\n' {
-                line_start.push(i + 1);
-            }
-        }
+        let line_start = source_line_starts(text);
         let mut glyphs = Vec::new();
         let mut lines: Vec<Line> = Vec::new();
         let mut width = 0f32;
@@ -436,7 +431,7 @@ impl TextEngine {
         }
         // cosmic-text lays out the empty line after a final newline itself;
         // add it only when it did not.
-        if text.ends_with('\n') && last_line.is_none_or(|i| i + 1 < line_start.len()) {
+        if text.ends_with(['\n', '\r']) && last_line.is_none_or(|i| i + 1 < line_start.len()) {
             let top = lines.last().map_or(0.0, |l| l.top + l.height);
             lines.push(Line {
                 top,
@@ -543,6 +538,28 @@ impl TextEngine {
     }
 }
 
+/// Byte offset of each source line in `text`, matching cosmic-text's `LineIter`
+/// (`\r\n`, `\n\r`, `\n`, and `\r`).
+fn source_line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0usize];
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' => {
+                i += if bytes.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
+                starts.push(i);
+            }
+            b'\n' => {
+                i += if bytes.get(i + 1) == Some(&b'\r') { 2 } else { 1 };
+                starts.push(i);
+            }
+            _ => i += 1,
+        }
+    }
+    starts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -593,5 +610,38 @@ mod tests {
         let a = t.layout("same", &TextStyle::new(14.0));
         let b = t.layout("same", &TextStyle::new(14.0));
         assert!(Rc::ptr_eq(&a, &b));
+    }
+
+    #[test]
+    fn source_line_starts_matches_all_line_endings() {
+        assert_eq!(source_line_starts(""), vec![0]);
+        assert_eq!(source_line_starts("a\r日"), vec![0, 2]);
+        assert_eq!(source_line_starts("a\r\n日"), vec![0, 3]);
+        assert_eq!(source_line_starts("a\n\r日"), vec![0, 3]);
+        assert_eq!(source_line_starts("LF\nCRLF\r\nCR\rLFCR\n\rNONE"), vec![0, 3, 9, 12, 18]);
+    }
+
+    #[test]
+    fn cr_crlf_and_lfcr_stops_stay_on_utf8_boundaries() {
+        let mut t = TextEngine::new();
+        let st = TextStyle::new(16.0);
+        for s in ["a\r日", "a\n\r日", "a\r\n日", "a\r", "a\r\n", "a\n\r"] {
+            let l = t.layout(s, &st);
+            assert_eq!(l.lines.len(), 2, "expected 2 lines for {s:?}");
+            for ln in &l.lines {
+                assert!(s.is_char_boundary(ln.start), "bad line start {} in {s:?}", ln.start);
+                assert!(s.is_char_boundary(ln.end), "bad line end {} in {s:?}", ln.end);
+                for &(idx, x) in &ln.stops {
+                    assert!(s.is_char_boundary(idx), "bad stop {} in {s:?}", idx);
+                    let hit = l.hit(vec2(x, ln.top + ln.height * 0.5));
+                    assert!(s.is_char_boundary(hit), "bad hit {hit} in {s:?}");
+                }
+            }
+            // Clicking past the end of line 1 must also land on a valid char boundary.
+            let line1 = &l.lines[1];
+            let hit = l.hit(vec2(1000.0, line1.top + line1.height * 0.5));
+            assert!(s.is_char_boundary(hit), "bad end-of-line hit {hit} in {s:?}");
+            assert_eq!(hit, s.len());
+        }
     }
 }

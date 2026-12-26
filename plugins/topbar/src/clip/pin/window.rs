@@ -95,6 +95,13 @@ unsafe extern "system" fn pin_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         SHOW => { ShowWindow(hw, if wp == 0 { SW_HIDE } else { SW_SHOWNOACTIVATE }); 0 }
         // WS_THICKFRAME gives us resizing. The pinned image owns the entire client area,
         // so DefWindowProc must not paint a second frame when activation changes.
+        // nor may it hold the window to the size a framed one has at least and at most: the picture would be stretched
+        WM_GETMINMAXINFO => {
+            let m = &mut *(lp as *mut MINMAXINFO);
+            m.ptMinTrackSize = POINT { x: 1, y: 1 };
+            m.ptMaxTrackSize = POINT { x: 16400, y: 16400 }; // zoom() ends at 16384
+            0
+        }
         WM_NCCALCSIZE | WM_NCPAINT => 0,
         WM_NCACTIVATE => 1,
         WM_ERASEBKGND => 1,
@@ -130,7 +137,10 @@ unsafe extern "system" fn pin_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             1
         }
         WM_MOUSEWHEEL => {
-            let dir = ((wp >> 16) as i16).signum() as i32;
+            let dir = crate::bar_input::wheel_notches(i32::MAX, wp).signum(); // a touchpad sends many small parts of a notch
+            if dir == 0 {
+                return 0;
+            }
             if wp & 8 != 0 { opacity(hw, dir); } else { zoom(hw, if dir > 0 { 3 } else { 4 }); }
             0
         }

@@ -7,4 +7,5 @@ window-snap.rhai | Window snapper | Global hotkeys to snap the active window lef
 media-widget.rhai | Media controller | Media playback hotkeys and quick commands for play/pause, next, previous, and mute | Resolutefemi
 snippets.rhai | Text snippets | Expands ;date, ;time, and ;sig into formatted text anywhere you type | Resolutefemi
 tianyungong.rhai | 西螺天云宮萬年曆 | R5.2.1 · Offline lunar calendar, reminders and clock previews with shortcuts and 13 UI languages | eric2100
-rusty-lyrics.rhai | Rusty lyrics | Two lines of synced Spotify lyrics on the bar; needs the Rusty lyrics program | Mindus1
+rusty-lyrics.txt | Rusty lyrics | Two lines of synced Spotify lyrics on the bar, more of them under the mouse; off until you run "Rusty lyrics: on" | Mindus1
+view-bar-spotify.txt | View Bar Spotify | now-playing widget for the WinRust taskbar, with controls, progress, volume and album art | jefimdev

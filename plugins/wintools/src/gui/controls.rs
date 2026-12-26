@@ -1,7 +1,9 @@
 use super::{ctl, px, send, w};
+use std::{cell::Cell, ptr::null_mut};
 use windows_sys::Win32::{
     Foundation::*,
-    UI::{Controls::*, WindowsAndMessaging::*},
+    Graphics::Gdi::ClientToScreen,
+    UI::{Controls::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 
 // ---- list view (report mode) ----
@@ -39,6 +41,51 @@ pub fn clear(h: HWND) {
 pub fn selected(h: HWND) -> Option<usize> {
     let i = send(h, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
     (i >= 0).then_some(i as usize)
+}
+
+/// Selects `row` and scrolls to it.
+pub fn select(h: HWND, row: usize) {
+    let mut it: LVITEMW = unsafe { std::mem::zeroed() };
+    (it.state, it.stateMask) = (LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    send(h, LVM_SETITEMSTATE, row, &it as *const _ as isize);
+    send(h, LVM_ENSUREVISIBLE, row, 0);
+}
+
+/// An arrow at the title of column `col`, the one the list is sorted by, and at no other.
+pub fn sort_mark(list: HWND, col: usize, up: bool) {
+    let header = send(list, LVM_GETHEADER, 0, 0) as HWND;
+    for i in 0..send(header, HDM_GETITEMCOUNT, 0, 0).max(0) as usize {
+        let mut it: HDITEMW = unsafe { std::mem::zeroed() };
+        it.mask = HDI_FORMAT;
+        send(header, HDM_GETITEMW, i, &mut it as *mut _ as isize);
+        it.fmt &= !(HDF_SORTUP | HDF_SORTDOWN);
+        if i == col {
+            it.fmt |= if up { HDF_SORTUP } else { HDF_SORTDOWN };
+        }
+        send(header, HDM_SETITEMW, i, &it as *const _ as isize);
+    }
+}
+
+/// Where the right-click menu of a list opens: at `lp`, a screen point, or under the selected row for -1 (the keyboard).
+pub fn menu_point(list: HWND, lp: LPARAM) -> POINT {
+    if lp as i32 != -1 {
+        let (x, y) = crate::draw::point(lp);
+        return POINT { x, y };
+    }
+    let mut pt = below_selected(list);
+    unsafe { ClientToScreen(list, &mut pt) };
+    pt
+}
+
+/// The lower left corner of the selected row, scrolled into view, in the list's own coordinates; its top left corner without one.
+pub fn below_selected(list: HWND) -> POINT {
+    let mut r: RECT = unsafe { std::mem::zeroed() };
+    r.left = LVIR_LABEL as i32;
+    let found = selected(list).is_some_and(|i| {
+        send(list, LVM_ENSUREVISIBLE, i, 0);
+        send(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize) != 0
+    });
+    if found { POINT { x: r.left, y: r.bottom } } else { POINT { x: 0, y: 0 } }
 }
 
 /// The notification code and source id of a WM_NOTIFY.
@@ -81,3 +128,42 @@ pub fn expand(h: HWND, item: HTREEITEM) {
     send(h, TVM_EXPAND, TVE_EXPAND as usize, item);
 }
 
+thread_local!(static FOCUS: Cell<isize> = const { Cell::new(0) }); // the control that had the keyboard when the window lost it
+
+/// For a window of controls: the keyboard goes back to the control that had it, not to the frame, and Tab moves on.
+pub fn keep_focus(main: HWND) {
+    unsafe { SetWindowSubclass(main, Some(focus_proc), FOCUS_ID, 0) };
+}
+
+const FOCUS_ID: usize = 2; // 1 is the theme's
+
+unsafe extern "system" fn focus_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_ACTIVATE if wp & 0xffff == 0 => {
+                let focus = GetFocus();
+                if IsChild(h, focus) != 0 {
+                    FOCUS.set(focus as isize);
+                }
+            }
+            WM_SETFOCUS => {
+                let last = FOCUS.get() as HWND;
+                SetFocus(if IsChild(h, last) != 0 && IsWindowVisible(last) != 0 { last } else { GetNextDlgTabItem(h, null_mut(), 0) });
+                return 0;
+            }
+            _ => {}
+        }
+        DefSubclassProc(h, msg, wp, lp)
+    }
+}
+
+/// Tab in `control`, for a window with `keep_focus`: false = not ours.
+pub fn next_control(main: HWND, control: HWND) -> bool {
+    unsafe {
+        if GetParent(control) != main || GetWindowSubclass(main, Some(focus_proc), FOCUS_ID, null_mut()) == 0 {
+            return false;
+        }
+        SetFocus(GetNextDlgTabItem(main, control, (GetKeyState(VK_SHIFT as i32) < 0) as i32));
+        true
+    }
+}

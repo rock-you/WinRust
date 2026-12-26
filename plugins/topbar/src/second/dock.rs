@@ -18,6 +18,7 @@ pub(crate) struct Hides {
     pub(crate) start: bool,
     pub(crate) tray: bool,
     pub(crate) clock: bool,
+    pub(crate) widgets: bool,
 }
 
 /// What a dock keeps between two frames: its hover fades, its last click, and the window last seen under it.
@@ -68,6 +69,7 @@ unsafe fn with_cells<R>(mon: isize, f: impl FnOnce(&[usize]) -> R) -> R {
         start: crate::opt(crate::Opt::SecondNoStart) != 0,
         tray: crate::opt(crate::Opt::SecondNoTray) != 0,
         clock: crate::opt(crate::Opt::SecondNoClock) != 0,
+        widgets: crate::opt(crate::Opt::SecondNoWidgets) != 0,
     };
     let mine: Vec<Btn> = BTNS.with_borrow(|b| list.iter().filter_map(|&i| b.get(i).cloned()).collect());
     let n = PRIMARY_N.replace(mine.len());
@@ -82,7 +84,8 @@ unsafe fn with_cells<R>(mon: isize, f: impl FnOnce(&[usize]) -> R) -> R {
 
 /// `with_cells` for the dock `hwnd`, at its monitor's scale.
 unsafe fn as_dock<R>(hwnd: HWND, f: impl FnOnce(&[usize]) -> R) -> R {
-    at_monitor(hwnd, || with_cells(crate::mon_id(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)), f))
+    let mon = super::monitor_of(hwnd).unwrap_or_else(|| MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+    at_monitor(hwnd, || with_cells(crate::mon_id(mon), f))
 }
 
 /// A dock `w` wide and `h` high in the middle of the monitor's bottom edge, `gap` above it.
@@ -115,19 +118,23 @@ unsafe fn glass_bar(hwnd: HWND, content: impl FnOnce(HDC, RECT, [HFONT; 4])) {
     if !dc.is_null() && !bits.is_null() {
         std::slice::from_raw_parts_mut(bits, (w * h) as usize).fill(0);
         let _frame = liquid::frame(dc, bits, w, h);
+        liquid::home(super::dock_anim::home_pos(hwnd));
         liquid::base(hwnd, bits, w, h, mac::radius(h), liquid::Mat::Bar, true);
+        liquid::home(None);
         SetBkMode(dc, TRANSPARENT as i32);
         let fonts = bar_fonts();
         let of = SelectObject(dc, fonts[0]);
         content(dc, cr, fonts);
         liquid::present(hwnd, dc, bits, w, h);
         SelectObject(dc, of);
+        super::dock_anim::note_painted(hwnd);
     }
     EndPaint(hwnd, &ps);
 }
 
-/// Where the dock's window is now, shown or not.
+/// Where the dock's window stands at rest, shown or not.
 pub(super) unsafe fn stands(hwnd: HWND) -> [i32; 4] {
+    if let Some(r) = super::dock_anim::home_rect(hwnd) { return r; }
     let mut r: RECT = zeroed();
     GetWindowRect(hwnd, &mut r);
     [r.left, r.top, r.right, r.bottom]
@@ -160,8 +167,11 @@ pub(super) unsafe fn follow(hwnd: HWND) {
     KillTimer(hwnd, FOLLOW_TIMER);
     let Some((_, m)) = bars().into_iter().find(|b| b.0 == hwnd) else { return };
     let b = real_bar(m);
-    SetWindowPos(hwnd, null_mut(), b[0], b[1], b[2] - b[0], b[3] - b[1], SWP_NOZORDER | SWP_NOACTIVATE);
-    InvalidateRect(hwnd, null(), 0);
+    at_monitor(hwnd, || {
+        let (px, py) = super::dock_anim::update_home(hwnd, b, m[3]);
+        SetWindowPos(hwnd, null_mut(), px, py, b[2] - b[0], b[3] - b[1], SWP_NOZORDER | SWP_NOACTIVATE);
+        InvalidateRect(hwnd, null(), 0);
+    });
 }
 
 /// The BTNS index or the element at `x`.
@@ -197,6 +207,21 @@ pub(super) unsafe fn tray_rect(hwnd: HWND, index: usize) -> Option<RECT> {
     })
 }
 
+/// The tray icon under the slot `h` of `hit` (None for the chevron) and the slot itself.
+pub(super) unsafe fn tray_cell(hwnd: HWND, h: i32) -> Option<(Option<usize>, RECT)> {
+    let mut c: RECT = zeroed();
+    GetClientRect(hwnd, &mut c);
+    as_dock(hwnd, |_| {
+        let chevron = crate::tray::chevron_shown();
+        let (index, slot) = match (h - TAPP) as usize {
+            0 => (None, 0),
+            k => (Some(*crate::tray::bar_idx().get(k - 1)?), crate::tray::tray_slot(k - 1, chevron)),
+        };
+        let left = crate::layout(c.right).apps.0 + slot as i32 * sc(24);
+        Some((index, RECT { left, right: left + sc(24), ..c }))
+    })
+}
+
 pub(super) unsafe fn paint(hwnd: HWND) {
     let hot = if HOT.get().0 == hwnd { HOT.get().1 } else { NONE };
     as_dock(hwnd, |list| {
@@ -211,7 +236,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             SetTimer(hwnd, FOLLOW_TIMER, 1, None); // after the frame, not inside it
         }
         if crate::BUSY.get() {
-            SetTimer(hwnd, FRAME_TIMER, 16, None);
+            winrust_common::frames::next(hwnd, FRAME_TIMER); // as the main dock: a 16 ms timer armed per frame can take two ticks (31 ms)
         } else {
             KillTimer(hwnd, FRAME_TIMER);
         }
@@ -238,6 +263,7 @@ pub(super) unsafe fn press(hwnd: HWND, h: i32) {
 /// Forgets the dock `hwnd`, which closes.
 pub(super) unsafe fn forget(hwnd: HWND) {
     watch(hwnd, false);
+    super::dock_anim::forget(hwnd);
     STATES.with_borrow_mut(|s| s.remove(&(hwnd as isize)));
     liquid::forget(hwnd);
 }
@@ -256,7 +282,7 @@ pub(crate) unsafe fn tick() {
     let age = AGE.get().wrapping_add(1);
     AGE.set(age);
     for (w, _) in bars() {
-        if IsWindowVisible(w) == 0 {
+        if IsWindowVisible(w) == 0 || super::dock_anim::is_sliding(w) {
             continue;
         }
         let now = mac::under(fg, w);

@@ -105,7 +105,7 @@ pub(crate) unsafe fn start(window: HWND, index: Option<usize>, system: i32, icon
     let mut panel = RECT::default();
     if GetWindowRect(window, &mut panel) == 0 { return; }
     let bar = BAR.load(Relaxed) as HWND;
-    let anchor = Anchor::new(icon, panel, window == bar && vert(), sc(6));
+    let anchor = Anchor::new(icon, panel, (window == bar || second::is_bar(window)) && vert(), sc(6));
     let owner = index.and_then(|i| TAPPS.with_borrow(|icons| icons.get(i).map(Owner::of)));
     if owner.is_none() && system == NONE { return; }
     ACTIVE.set(Some(Hover { window, owner, system, anchor, visible: false }));
@@ -230,6 +230,14 @@ mod tests {
         }
         let upper = RECT { bottom: -152, ..screen };
         assert_eq!(Anchor::new(slot, upper, false, 6).position(screen, 120, 40).1, -146);
+
+        // Vertical Left and Right bars place tooltips beside the bar, clamped inside the monitor
+        let left_bar = RECT { right: -1540, ..screen };
+        let left_slot = RECT { left: -1578, top: 600, right: -1562, bottom: 616 };
+        assert_eq!(Anchor::new(left_slot, left_bar, true, 6).position(screen, 120, 40), (-1534, 588));
+        let right_bar = RECT { left: -60, ..screen };
+        let right_slot = RECT { left: -38, top: 600, right: -22, bottom: 616 };
+        assert_eq!(Anchor::new(right_slot, right_bar, true, 6).position(screen, 120, 40), (-186, 588));
     }
 
     #[test]

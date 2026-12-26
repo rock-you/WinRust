@@ -10,6 +10,54 @@ pub(crate) fn msix_family(target: &str) -> Option<(String, String)> {
     (parts.len() == 5).then(|| (format!("{}_{}", parts[0], parts[4]), rest.to_string()))
 }
 
+/// The FileDescription and ProductName of an exe's version resource, in that order (the name `mac::app_name` shows).
+pub(crate) unsafe fn version_strings(exe: &str) -> Vec<String> {
+    use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+    let mut names = vec![];
+    let w = wide(exe);
+    let size = GetFileVersionInfoSizeW(w.as_ptr(), null_mut());
+    if size > 0 {
+        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+        if GetFileVersionInfoW(w.as_ptr(), 0, size, buf.as_mut_ptr() as _) != 0 {
+            // the first language / code page the file lists
+            let (mut p, mut n) = (null_mut(), 0u32);
+            if VerQueryValueW(buf.as_ptr() as _, wide(r"\VarFileInfo\Translation").as_ptr(), &mut p, &mut n) != 0 && !p.is_null() && n >= 4 {
+                let (lang, cp) = (std::ptr::read_unaligned(p as *const u16), std::ptr::read_unaligned((p as *const u16).add(1)));
+                for key in ["FileDescription", "ProductName"] {
+                    let q = wide(&format!(r"\StringFileInfo\{lang:04x}{cp:04x}\{key}"));
+                    let (mut v, mut vn) = (null_mut(), 0u32);
+                    if VerQueryValueW(buf.as_ptr() as _, q.as_ptr(), &mut v, &mut vn) != 0 && !v.is_null() && vn > 0 {
+                        let units: Vec<u16> = (0..vn as usize)
+                            .map(|i| std::ptr::read_unaligned((v as *const u16).add(i)))
+                            .take_while(|&c| c != 0)
+                            .collect();
+                        let s = String::from_utf16_lossy(&units).trim().to_string();
+                        if !s.is_empty() && s.chars().count() < 48 {
+                            names.push(s);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    names
+}
+
+/// The names an exe gives itself: its file name and stem and its version strings. The Apps folder display name of an
+/// app is one of these for the exe the package starts (#2072).
+pub(crate) unsafe fn exe_names(exe: &str) -> Vec<String> {
+    let mut names = vec![];
+    let file = exe.rsplit('\\').next().unwrap_or(exe);
+    if !file.is_empty() {
+        names.push(file.to_string());
+        if file.len() > 4 && file[file.len() - 4..].eq_ignore_ascii_case(".exe") {
+            names.push(file[..file.len() - 4].to_string());
+        }
+    }
+    names.extend(version_strings(exe));
+    names
+}
+
 /// A pin of a Store (MSIX) app points into its versioned package folder, which is gone after every app update
 /// ("Windows cannot find ...\Claude_5.11492.5.0_x64__...\claude.exe"). Re-points the .lnk to the installed version.
 /// Returns the new target (lower-case), None if the target exists or is not in a package.

@@ -6,6 +6,8 @@ use super::{Font, Fonts, R, Rgb, Theme};
 /// Контекст рисования: DC + масштаб + тема + шрифты.
 pub struct G<'a> {
     pub dc: HDC,
+    /// The window itself, as far as it has to be painted.
+    pub seen: HDC,
     pub s: f64,
     pub th: Theme,
     pub fonts: &'a Fonts,
@@ -14,6 +16,11 @@ pub struct G<'a> {
 impl<'a> G<'a> {
     pub fn px(&self, v: f64) -> i32 {
         (v * self.s).round() as i32
+    }
+
+    /// Is any of this painted now? The rest would be drawn for nothing.
+    pub fn shown(&self, r: R) -> bool {
+        self.seen.is_null() || unsafe { RectVisible(self.seen, &r.rc()) != 0 }
     }
 
     pub fn fill(&self, r: R, c: Rgb) {
@@ -78,10 +85,25 @@ impl<'a> G<'a> {
             let old = SelectObject(self.dc, self.fonts.get(f) as HGDIOBJ);
             SetBkMode(self.dc, TRANSPARENT as i32);
             SetTextColor(self.dc, c.c());
-            let mut rc = r.rc();
-            DrawTextW(self.dc, w.as_ptr(), w.len() as i32, &mut rc, flags | DT_NOPREFIX);
+            if !self.line(r, &w, f, flags) {
+                let mut rc = r.rc();
+                DrawTextW(self.dc, w.as_ptr(), w.len() as i32, &mut rc, flags | DT_NOPREFIX);
+            }
             SelectObject(self.dc, old);
         }
+    }
+
+    /// One line that fits, as DrawTextW would show it, for a fraction of the price. false: it has to do it itself.
+    fn line(&self, r: R, w: &[u16], f: Font, flags: u32) -> bool {
+        flags & (DT_SINGLELINE | DT_VCENTER) == DT_SINGLELINE | DT_VCENTER && self.fonts.with_run(self.dc, f, w, |run| {
+            let free = r.w() - run.width;
+            if free < 0 || run.height > r.h() {
+                return false;
+            }
+            let x = r.l + if flags & DT_RIGHT != 0 { free } else if flags & DT_CENTER != 0 { free / 2 } else { 0 };
+            let y = r.t + (r.h() - run.height) / 2;
+            unsafe { ExtTextOutW(self.dc, x, y, ETO_GLYPH_INDEX | ETO_CLIPPED, &r.rc(), run.glyphs.as_ptr(), run.glyphs.len() as u32, run.steps.as_ptr()) != 0 }
+        })
     }
 
     pub fn text(&self, r: R, s: &str, f: Font, c: Rgb) {
@@ -96,20 +118,20 @@ impl<'a> G<'a> {
         self.text_in(r, s, f, c, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS)
     }
 
-    /// Высота текста с переносом по словам при заданной ширине.
+    /// Высота текста с переносом по словам при заданной ширине; слово длиннее строки (путь) тоже переносится.
     pub fn wrap_h(&self, s: &str, f: Font, w: i32) -> i32 {
         let ws: Vec<u16> = s.encode_utf16().collect();
         unsafe {
             let old = SelectObject(self.dc, self.fonts.get(f) as HGDIOBJ);
             let mut rc = RECT { left: 0, top: 0, right: w.max(10), bottom: 0 };
-            DrawTextW(self.dc, ws.as_ptr(), ws.len() as i32, &mut rc, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+            DrawTextW(self.dc, ws.as_ptr(), ws.len() as i32, &mut rc, DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
             SelectObject(self.dc, old);
             rc.bottom
         }
     }
 
     pub fn text_wrapped(&self, r: R, s: &str, f: Font, c: Rgb) {
-        self.text_in(r, s, f, c, DT_LEFT | DT_TOP | DT_WORDBREAK);
+        self.text_in(r, s, f, c, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_EDITCONTROL);
     }
 
     pub fn text_w(&self, s: &str, f: Font) -> i32 {

@@ -29,7 +29,7 @@ fn fav_full() -> i32 { if fav_show() { FAV_H + FAV_ROW * (fav_rows() - 1) } else
 // The macOS style's Start: narrower, rows a little lower, the list led by the recent apps under a caption, and a
 // column of places and tools at its right while nothing is typed.
 /// Start's width in logical px.
-pub(in crate::fly) fn start_w() -> i32 { if crate::mac() { 500 } else if i18n::style::style() == i18n::style::Style::Win7 { win7::WIN7_W } else { 560 } }
+pub(in crate::fly) fn start_w() -> i32 { if crate::start_win7() { win7::WIN7_W } else if crate::mac() { 500 } else { 560 } }
 /// One row of the list.
 pub(super) fn row_h() -> i32 { if crate::mac() { 36 } else { 40 } }
 /// Start's height below its app list.
@@ -61,7 +61,7 @@ pub(in crate::fly) fn links_on() -> bool {
     crate::mac() && i18n::style::glass_cfg().links != 0 && QUERY.with_borrow(|q| q.is_empty()) && !grid()
 }
 /// Where the app list ends at the right.
-fn list_right(w: i32) -> i32 { if links_on() { w - SIDE_W - 8 } else { w - 12 } }
+pub(in crate::fly) fn list_right(w: i32) -> i32 { if links_on() { w - SIDE_W - 8 } else { w - 12 } }
 
 /// Opens a link of the column.
 pub(in crate::fly) unsafe fn link_go(i: usize) {
@@ -136,17 +136,17 @@ fn fav_rows() -> i32 { favorites().len().div_ceil(FAV_N).clamp(1, FAV_ROWS) as i
 pub(in crate::fly) fn start_h() -> i32 {
     let px = match BAR_ROOM.get() { 0 => unsafe { pop_room() }, other => other }; // next to the bar of another monitor: its room
     let room = (px as f32 / SCALE.get()) as i32;
+    if crate::start_win7() {
+        // Win7: two columns; the layout (win7.rs) moves its controls with the real height. Never taller than the
+        // room, even when it is shorter than WIN7_MIN_H (#474).
+        let hi = room.min(win7::WIN7_MAX_H);
+        return hi.max(win7::WIN7_MIN_H.min(hi)).max(1);
+    }
     if crate::mac() {
         // as tall as its favourites and eight rows under their caption need (ten links fit beside those); the same
         // while a search is typed
         let top = 66 + (if store_on() { 62 } else { 0 }) + fav_full();
         return room.min(top + CAP_H + MAC_ROWS * row_h() + foot()).max(top + CAP_H + row_h() * 3 + foot());
-    }
-    if style() == i18n::style::Style::Win7 {
-        // Win7: two columns; the layout (win7.rs) moves its controls with the real height. Never taller than the
-        // room, even when it is shorter than WIN7_MIN_H (#474).
-        let hi = room.min(win7::WIN7_MAX_H);
-        return hi.max(win7::WIN7_MIN_H.min(hi)).max(1);
     }
     room.min(640 + fav_h()).max(list_y() + 40 * 3 + START_FOOT)
 }

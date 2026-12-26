@@ -34,7 +34,7 @@ pub(crate) unsafe fn lnk_icon_at(lnk: &[u16], px: i32) -> HICON {
 
 /// The target's own icon: SHGetFileInfo on the .lnk adds the shortcut arrow, so that is only the fallback.
 pub(crate) unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
-    let ic = msix_exe_icon(target);
+    let ic = msix_exe_icon(target, || lnk_aumid(lnk));
     if !ic.is_null() {
         return ic;
     }
@@ -59,37 +59,40 @@ pub(crate) unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
 }
 
 /// Icon of a Store (MSIX) app's exe, from its app id: the exe itself (WhatsApp.Root.exe) may embed none and the shell then
-/// gives a blank one. Null if `exe` is not inside a package folder or no app id matches.
-pub(super) unsafe fn msix_exe_icon(exe: &str) -> HICON {
+/// gives a blank one. `known` gives the AppUserModelID the shortcut or window names, "" if none. Null if `exe` is not
+/// inside a package folder or no app of the package is its own (`pick_app_id`).
+pub(super) unsafe fn msix_exe_icon(exe: &str, known: impl FnOnce() -> String) -> HICON {
     let Some((family, _)) = msix_family(exe) else { return null_mut() };
-    let list = || fly::apps_folder().into_iter().map(|a| a.1).collect();
-    let Some(id) = APP_IDS.with(|ids| family_app_id(ids, &family, list)) else { return null_mut() };
+    let known = known();
+    let names = if known.trim().to_lowercase().starts_with(&format!("{family}!")) { vec![] } else { exe_names(exe) };
+    let list = || fly::apps_folder();
+    let Some(id) = APP_IDS.with(|ids| family_app_id(ids, &family, &known, &names, list)) else { return null_mut() };
     item_icon(&format!(r"shell:AppsFolder\{id}"), icon_px())
 }
 
-/// Apps folder ids (lower-case, as listed) shared by the icon loads of one `reload_icons` pass: None outside a pass,
-/// Some(None) until its first Store app asks. Listing the Apps folder enumerates every Start menu app through the shell.
+/// The Apps folder listing, (display name, app id), shared by the icon loads of one `reload_icons` pass: None outside
+/// a pass, Some(None) until its first Store app asks. Listing the Apps folder enumerates every Start menu app through the shell.
 pub(super) type AppIds = RefCell<Option<Option<Vec<(String, String)>>>>;
 
 thread_local! {
     static APP_IDS: AppIds = const { RefCell::new(None) };
 }
 
-/// The first Apps folder id of package `family` ("claude_pzs8"), in the order `list` gives them. Inside a pass
-/// (`with_app_ids`) the folder is listed once and shared; outside one it is listed on every call, as before.
-pub(super) fn family_app_id(ids: &AppIds, family: &str, list: impl FnOnce() -> Vec<String>) -> Option<String> {
-    let prefix = format!("{family}!");
+/// The app id `pick_app_id` picks for exe package `family` from the Apps folder (`list` gives (display name, app id)).
+/// Inside a pass (`with_app_ids`) the folder is listed once and shared; outside one it is listed on every call, as before.
+pub(super) fn family_app_id(ids: &AppIds, family: &str, known: &str, names: &[String], list: impl FnOnce() -> Vec<(String, String)>) -> Option<String> {
+    let pick = |v: &[(String, String)]| pick_app_id(family, known, names, v);
     let pass = match &*ids.borrow() {
-        Some(Some(v)) => return v.iter().find(|(l, _)| l.starts_with(&prefix)).map(|(_, id)| id.clone()),
+        Some(Some(v)) => return pick(v),
         Some(None) => true,
         None => false,
     };
     // listing can pump COM messages (a re-entrant pass): no borrow is held across it
     if !pass {
-        return list().into_iter().find(|id| id.to_lowercase().starts_with(&prefix));
+        return pick(&list());
     }
-    let v: Vec<(String, String)> = list().into_iter().map(|id| (id.to_lowercase(), id)).collect();
-    let found = v.iter().find(|(l, _)| l.starts_with(&prefix)).map(|(_, id)| id.clone());
+    let v = list();
+    let found = pick(&v);
     let mut m = ids.borrow_mut();
     if matches!(*m, Some(None)) {
         *m = Some(Some(v));

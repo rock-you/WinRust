@@ -1,4 +1,4 @@
-//! What Windows 98 and 7 add on top of a flat fill: 3D bevels and etched lines, or a glass gloss.
+//! What Windows 98 and 7 add on top of a flat fill: 3D bevels and etched lines, or Aero glass. Win7 Dark stays flat.
 use super::{Style, pal, rgb, style};
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::{Gdi::*, GdiPlus::*};

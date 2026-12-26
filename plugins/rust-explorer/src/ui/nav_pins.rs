@@ -175,6 +175,12 @@ pub fn set_onedrive_hidden(hide: bool) -> std::io::Result<()> {
 /// Update pins without rescanning the drives and portable devices.
 pub fn nav_refresh_pins() {
     if NAVWND.get() == 0 { return; }
+    if labels::reload() {
+        nav_refresh();
+        let tabs = ST.with_borrow(|st| st.tab);
+        if !tabs.is_null() { unsafe { InvalidateRect(tabs, ptr::null(), 0); } }
+        return;
+    }
     // another window hid or showed the OneDrive row: rebuild the pane (only the fixed row counts, not a pin of that folder);
     // so does Windows' switch for recent items
     let (shown, files) = NAV.with_borrow(|nav| (nav.iter().any(|x| x.glyph == ONEDRIVE_GLYPH), nav.iter().any(|x| x.path.as_os_str() == RECENT)));

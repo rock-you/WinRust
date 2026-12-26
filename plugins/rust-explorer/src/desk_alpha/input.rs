@@ -1,5 +1,5 @@
-use super::*; use super::label::{ensure_label, mark_surface_dirty, request_render, surface_is_ready}; use super::render::{render_core};
-use std::{mem::size_of, ptr};
+use super::*; use super::label::{ensure_label, mark_surface_dirty, request_render}; use super::render::{render_core};
+use std::mem::size_of;
 use crate::{desk, put, ui};
 use crate::wm::WM_DESK_RENDER;
 use super::WM_MOUSELEAVE;
@@ -150,7 +150,7 @@ unsafe fn tile_lbutton_down(h: HWND, wp: WPARAM, pt: POINT, idx: usize) {
     }
 }
 
-unsafe fn update_marquee_selection(list: HWND, mr: RECT, base: &[usize]) -> RECT {
+unsafe fn apply_item_sel(list: HWND, mut want_fn: impl FnMut(&ItemLayout) -> bool, sync_list: bool) -> RECT {
     let sp = put(list, LVM_GETITEMSPACING, 0, 0) as u32;
     let (cw, ch, px, fpx) = STATE.with_borrow(|s| (s.cw, s.ch, s.icon_px.max(1), s.font_px.max(10.0)));
     let cell_w = ((sp & 0xFFFF) as i32).max(px + ui::sc(28));
@@ -158,7 +158,7 @@ unsafe fn update_marquee_selection(list: HWND, mr: RECT, base: &[usize]) -> RECT
     let (mut changes, mut dirty) = (vec![], RECT { left: 0, top: 0, right: 0, bottom: 0 });
     STATE.with_borrow_mut(|s| {
         for it in s.items_mut() {
-            let want = rects_intersect(mr, it.tile) || base.contains(&it.idx);
+            let want = want_fn(it);
             if want != it.sel {
                 let old = it.tile;
                 it.sel = want;
@@ -166,18 +166,17 @@ unsafe fn update_marquee_selection(list: HWND, mr: RECT, base: &[usize]) -> RECT
                 let (new_r, _, lbl_top) = compute_tile_rect(it.cx, it.iy, px, cell_w, th, pad_top, gap, pad_bot, cw, ch);
                 it.tile = new_r; it.lbl_top = lbl_top;
                 dirty = rect_union(dirty, rect_inflate(rect_union(old, new_r), 6));
-                changes.push((it.idx, want));
+                if sync_list { changes.push((it.idx, want)); }
             }
         }
     });
     if !changes.is_empty() {
-        SUPPRESS_POST.set(true);
+        let _suppress = SuppressPostGuard::new();
         for (idx, want) in changes {
             let mut lvi: LVITEMW = std::mem::zeroed();
             lvi.stateMask = LVIS_SELECTED; lvi.state = if want { LVIS_SELECTED } else { 0 };
             put(list, LVM_SETITEMSTATE, idx, &lvi as *const _ as isize);
         }
-        SUPPRESS_POST.set(false);
     }
     dirty
 }
@@ -192,34 +191,31 @@ pub(super) unsafe extern "system" fn desk_list_sub(h: HWND, m: u32, wp: WPARAM, 
         }
         WM_ERASEBKGND => return 1,
         WM_PAINT => {
-            if LIVE_MODE.get() { ValidateRect(h, ptr::null()); render_core(h, None, None); }
+            // Always render with a fresh snapshot (dirty_opt = None -> need_full): a partial rcPaint used stale `items`
+            // positions, and live mode validated before an early-return render that drew nothing, so icons vanished.
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(h, &mut ps);
+            if LIVE_MODE.get() { EndPaint(h, &ps); render_core(h, None, None); }
             else {
-                let mut ps: PAINTSTRUCT = std::mem::zeroed();
-                let hdc = BeginPaint(h, &mut ps);
-                if !hdc.is_null() {
-                    let ready = surface_is_ready();
-                    render_core(h, (ready && !rect_empty(ps.rcPaint)).then_some(ps.rcPaint), Some(hdc));
-                }
+                if !hdc.is_null() { render_core(h, None, Some(hdc)); }
                 EndPaint(h, &ps);
             }
             return 0;
         }
         WM_PRINTCLIENT if !LIVE_MODE.get() => { if !(wp as HDC).is_null() { render_core(h, None, Some(wp as HDC)); } return 0; }
         WM_DESK_RENDER => { STATE.with_borrow_mut(|s| s.pending = false); render_core(h, None, None); return 0; }
+        WM_TIMER if wp == super::rename::BLINK_TIMER_ID => { super::rename::blink_tick(h); return 0; }
         WM_SIZE => { let r = DefSubclassProc(h, m, wp, lp); mark_surface_dirty(); render_core(h, None, None); return r; }
         WM_LBUTTONDOWN => {
-            let hit = hit_item(h, pt);
+            crate::fences::clear_selections(); let hit = hit_item(h, pt); // clicking the desktop or one of its icons cancels fence highlights
             if hit < 0 {
                 SetFocus(h); SetCapture(h);
                 let keep = GetKeyState(VK_CONTROL as i32) < 0 || GetKeyState(VK_SHIFT as i32) < 0;
                 let base = if keep { current_selection(h) } else { vec![] };
                 let mut dirty = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                 if !keep {
-                    SUPPRESS_POST.set(true);
-                    let mut it: LVITEMW = std::mem::zeroed(); it.stateMask = LVIS_SELECTED;
-                    put(h, LVM_SETITEMSTATE, usize::MAX, &it as *const _ as isize);
-                    SUPPRESS_POST.set(false);
-                    STATE.with_borrow_mut(|s| for it in s.items_mut() { if it.sel { it.sel = false; dirty = rect_union(dirty, rect_inflate(it.tile, 6)); } });
+                    { let _suppress = SuppressPostGuard::new(); let mut it: LVITEMW = std::mem::zeroed(); it.stateMask = LVIS_SELECTED; put(h, LVM_SETITEMSTATE, usize::MAX, &it as *const _ as isize); }
+                    dirty = rect_union(dirty, apply_item_sel(h, |_| false, false));
                 }
                 if let Some(hr) = STATE.with_borrow_mut(|s| { let old = s.hot; s.marquee = Some((pt, pt)); s.marquee_base = base; s.hot = -1; s.items.iter().find(|it| it.idx as isize == old).map(|it| rect_inflate(it.tile, 6)) }) {
                     dirty = rect_union(dirty, hr);
@@ -243,7 +239,7 @@ pub(super) unsafe extern "system" fn desk_list_sub(h: HWND, m: u32, wp: WPARAM, 
             return r;
         }
         WM_RBUTTONDOWN => {
-            let hit = hit_item(h, pt);
+            crate::fences::clear_selections(); let hit = hit_item(h, pt);
             let r = DefSubclassProc(h, m, wp, if hit >= 0 { remap_tile_lp(h, lp, hit) } else { lp });
             request_render(h);
             return r;
@@ -251,7 +247,7 @@ pub(super) unsafe extern "system" fn desk_list_sub(h: HWND, m: u32, wp: WPARAM, 
         WM_MOUSEMOVE => {
             let step = STATE.with_borrow_mut(|s| s.marquee.as_mut().map(|(st, cur)| { let old = norm_rect(*st, *cur); *cur = pt; (old, norm_rect(*st, pt), s.marquee_base.clone()) }));
             if let Some((old_r, new_r, base)) = step {
-                let d = rect_union(rect_union(rect_inflate(old_r, 3), rect_inflate(new_r, 3)), update_marquee_selection(h, new_r, &base));
+                let d = rect_union(rect_union(rect_inflate(old_r, 3), rect_inflate(new_r, 3)), apply_item_sel(h, |it| rects_intersect(new_r, it.tile) || base.contains(&it.idx), true));
                 render_core(h, Some(d), None);
                 return 0;
             }

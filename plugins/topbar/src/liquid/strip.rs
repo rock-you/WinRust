@@ -2,12 +2,12 @@
 
 use super::*;
 use super::capture::CACHE;
-use super::tilt_fill::TILT;
+use super::tilt_fill::{TILT, tilted};
 
 /// Restore a strip of steady, opaque glass. A fade, tilt or cut corner needs the full compositor.
 pub(crate) unsafe fn repaint_strip(hwnd: HWND, bits: *mut u32, w: i32, strip: RECT, draw: impl FnOnce()) -> bool {
     let (id, h) = (hwnd as isize, strip.bottom);
-    if bits.is_null() || PICTURE.get().is_some() || TILT.with_borrow(|t| t.hwnd == id && t.k > 0.0) {
+    if bits.is_null() || PICTURE.get().is_some() || tilted(hwnd) {
         return false;
     }
     CACHE.with_borrow_mut(|c| {
@@ -26,12 +26,13 @@ pub(crate) unsafe fn repaint_strip(hwnd: HWND, bits: *mut u32, w: i32, strip: RE
         draw();
         GdiFlush();
         let frame = std::slice::from_raw_parts_mut(bits, len);
-        TILT.with_borrow_mut(|t| {
+        TILT.with_borrow_mut(|m| {
+            let mut t = m.get_mut(&id);
             for r in rows() {
                 let px = &mut frame[r.clone()];
                 px.iter_mut().for_each(|p| *p |= 0xFF00_0000);
                 e.last[r.clone()].copy_from_slice(px);
-                if t.hwnd == id && t.frame.len() == len {
+                if let Some(t) = &mut t && t.frame.len() == len {
                     t.frame[r].copy_from_slice(px);
                 }
             }

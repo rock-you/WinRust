@@ -43,8 +43,9 @@ pub(super) fn save_state(latest: Option<&str>, note: &str) {
 /// One background check (`WinRust.exe autoupdate watch`, started every hour by the WinRust-update task): no window, no tray icon.
 /// Up to 0.8.8 this was a loop that never ended; the name stays because installed tasks call it.
 pub(crate) fn autoupdate_watch() -> Result<String, String> {
+    crate::install::purge_old_quarantine();
     if !autoupdate_enabled() {
-        return Ok(t!("автообновление отключено", "autoupdate: disabled", ja: "自動更新: 無効", pt: "autoupdate: desativado", zh: "自动更新：已禁用", es: "autoupdate: desactivado", de: "autoupdate: deaktiviert", fr: "autoupdate : désactivé", tr: "autoupdate: devre dışı", tw: "自動更新：已停用", ko: "자동 업데이트: 사용 안 함", uk: "автооновлення: вимкнено").into());
+        return Ok(t!("автообновление отключено", "autoupdate: disabled", ar: "التحديث التلقائي: معطّل", ja: "自動更新: 無効", pt: "autoupdate: desativado", zh: "自动更新：已禁用", es: "autoupdate: desactivado", de: "autoupdate: deaktiviert", fr: "autoupdate : désactivé", tr: "autoupdate: devre dışı", tw: "自動更新：已停用", ko: "자동 업데이트: 사용 안 함", uk: "автооновлення: вимкнено").into());
     }
     if !internet_online() {
         return Ok("autoupdate watch: offline".into()); // the task only knows that some network is up
@@ -118,8 +119,9 @@ pub(super) fn spawn_notify_in_console_session(exe: &Path, version: &str) -> bool
     use windows_sys::Win32::{
         Security::{DuplicateTokenEx, GetTokenInformation, SecurityImpersonation, TOKEN_ALL_ACCESS, TokenLinkedToken, TokenPrimary},
         System::{
+            Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
             RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken},
-            Threading::{CREATE_NO_WINDOW, CreateProcessAsUserW, GetExitCodeProcess, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject},
+            Threading::{CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetExitCodeProcess, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject},
         },
     };
     unsafe {
@@ -148,13 +150,22 @@ pub(super) fn spawn_notify_in_console_session(exe: &Path, version: &str) -> bool
         if !dup {
             return false;
         }
+        // The popup must see the console user's USERPROFILE/APPDATA/TEMP, not SYSTEM's (#2326): from Session 0 a null
+        // environment block inherits the watcher's. Without the user's block nothing safe can be started, and false is
+        // what the caller already retries on (notified.txt stays untouched, so the next hourly run tries again).
+        let mut env: *mut core::ffi::c_void = null_mut();
+        if CreateEnvironmentBlock(&mut env, prim, 0) == 0 {
+            CloseHandle(prim);
+            return false;
+        }
         let mut cmd = wide(&format!("\"{}\" --notify {}", exe.display(), version));
         let mut si: STARTUPINFOW = zeroed();
         si.cb = size_of::<STARTUPINFOW>() as u32;
         let desktop = wide(r"winsta0\default");
         si.lpDesktop = desktop.as_ptr() as *mut u16;
         let mut pi: PROCESS_INFORMATION = zeroed();
-        let started = CreateProcessAsUserW(prim, null(), cmd.as_mut_ptr(), null(), null(), 0, CREATE_NO_WINDOW, null(), null(), &si, &mut pi) != 0;
+        let started = CreateProcessAsUserW(prim, null(), cmd.as_mut_ptr(), null(), null(), 0, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, env, null(), &si, &mut pi) != 0;
+        DestroyEnvironmentBlock(env);
         CloseHandle(prim);
         if !started {
             return false;

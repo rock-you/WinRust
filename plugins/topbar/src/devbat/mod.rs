@@ -6,7 +6,7 @@
 use std::{
     mem::{size_of, zeroed},
     ptr::{null, null_mut},
-    sync::{Mutex, Once},
+    sync::{Condvar, Mutex, Once},
     time::Duration,
 };
 use windows_sys::{
@@ -30,6 +30,7 @@ pub(crate) struct Dev {
 }
 
 static DEVS: Mutex<Vec<Dev>> = Mutex::new(Vec::new());
+static WAKE: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
 
 const BATTERY: DEVPROPKEY = DEVPROPKEY { fmtid: GUID::from_u128(0x104ea319_6ee2_4701_bd47_8ddbf425bbe5), pid: 2 }; // DEVPKEY_Bluetooth_Battery
 const BATTERY_UPDATED: DEVPROPKEY = DEVPROPKEY { fmtid: GUID::from_u128(0x104ea319_6ee2_4701_bd47_8ddbf425bbe5), pid: 7 }; // FILETIME of last battery update
@@ -52,7 +53,21 @@ struct BtNode {
 
 /// The devices last seen with a battery level, in a stable order.
 pub(crate) fn list() -> Vec<Dev> {
+    if crate::opt(crate::Opt::NoDeviceBattery) != 0 {
+        return Vec::new();
+    }
     DEVS.lock().map(|d| d.clone()).unwrap_or_default()
+}
+
+/// Clears cached devices when hidden, or wakes the polling thread so re-enabling refreshes without waiting 30 s.
+pub(crate) fn on_opt_change(hidden: bool) {
+    if hidden {
+        DEVS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    } else {
+        let mut g = WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+        *g = g.wrapping_add(1);
+        WAKE.1.notify_all();
+    }
 }
 
 /// Starts the polling thread (once).
@@ -60,17 +75,28 @@ pub(crate) fn start() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         crate::shared::spawn(|| loop {
-            let mut v = unsafe { bluetooth() };
-            let ds = v.iter().any(|d| d.name.contains("DualSense"));
-            for d in unsafe { hid_devices(ds) } {
-                if !v.iter().any(|x| x.name == d.name) {
-                    v.push(d);
+            let tick = *WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+            if crate::opt(crate::Opt::NoDeviceBattery) == 0 {
+                let mut v = unsafe { bluetooth() };
+                let ds = v.iter().any(|d| d.name.contains("DualSense"));
+                for d in unsafe { hid_devices(ds) } {
+                    if !v.iter().any(|x| x.name == d.name) {
+                        v.push(d);
+                    }
                 }
+                let mut d = DEVS.lock().unwrap_or_else(|e| e.into_inner());
+                if crate::opt(crate::Opt::NoDeviceBattery) == 0 {
+                    *d = v;
+                } else {
+                    d.clear();
+                }
+            } else {
+                DEVS.lock().unwrap_or_else(|e| e.into_inner()).clear();
             }
-            if let Ok(mut d) = DEVS.lock() {
-                *d = v;
+            let g = WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+            if *g == tick {
+                let _ = WAKE.1.wait_timeout(g, Duration::from_secs(30));
             }
-            std::thread::sleep(Duration::from_secs(30));
         });
     });
 }
@@ -292,6 +318,38 @@ mod tests {
         assert_eq!(arctis_level(&[0x00, 0xb0, 0x02, 0x4f, 0x00, 0x64]), Some(79)); // read from a Nova 7 Gen 2 that was on
         assert_eq!(arctis_level(&[0x00, 0xb0, 0x00, 0x00]), None); // headset off
         assert_eq!(arctis_level(&[0x00, 0xb7, 0x4f]), None); // an answer to something else
+    }
+
+    #[test]
+    fn no_device_battery_hides_and_restores_list() {
+        use std::sync::atomic::Ordering::Relaxed;
+        struct Guard {
+            prev_opt: u32,
+            prev_devs: Vec<Dev>,
+        }
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                crate::opt_vals()[crate::Opt::NoDeviceBattery as usize].store(self.prev_opt, Relaxed);
+                if let Ok(mut d) = DEVS.lock() {
+                    *d = std::mem::take(&mut self.prev_devs);
+                }
+            }
+        }
+        let slot = &crate::opt_vals()[crate::Opt::NoDeviceBattery as usize];
+        let prev_opt = slot.load(Relaxed);
+        let prev_devs = DEVS.lock().unwrap().clone();
+        let _guard = Guard { prev_opt, prev_devs };
+
+        let sample = vec![Dev { name: "MX Master 3S".into(), pct: 80, glyph: "\u{E962}" }];
+        *DEVS.lock().unwrap() = sample.clone();
+
+        slot.store(0, Relaxed);
+        assert_eq!(list(), sample);
+        slot.store(1, Relaxed);
+        assert!(list().is_empty());
+        on_opt_change(true);
+        slot.store(0, Relaxed);
+        assert!(list().is_empty());
     }
 
     #[test]

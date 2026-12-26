@@ -9,9 +9,9 @@ const MOST: usize = 100;
 /// Files for the list on screen, unless the user went on; `done` = no more to come.
 pub(crate) struct Recent { request: u32, rows: Vec<Row>, done: bool }
 
-pub(crate) fn recent_label() -> &'static str { t!("Недавние файлы", "Recent files", ja: "最近使ったファイル", pt: "Arquivos recentes", zh: "最近使用的文件", es: "Archivos recientes", de: "Zuletzt verwendete Dateien", fr: "Fichiers récents", tr: "Son kullanılan dosyalar", tw: "最近使用的檔案", ko: "최근 파일", uk: "Нещодавні файли") }
+pub(crate) fn recent_label() -> &'static str { t!("Недавние файлы", "Recent files", ar: "الملفات الأخيرة", ja: "最近使ったファイル", pt: "Arquivos recentes", zh: "最近使用的文件", es: "Archivos recientes", de: "Zuletzt verwendete Dateien", fr: "Fichiers récents", tr: "Son kullanılan dosyalar", tw: "最近使用的檔案", ko: "최근 파일", uk: "Нещодавні файли") }
 /// What the date column means here.
-pub(crate) fn opened_label() -> &'static str { t!("Дата открытия", "Last opened", ja: "最後に開いた日時", pt: "Última abertura", zh: "上次打开时间", es: "Última apertura", de: "Zuletzt geöffnet", fr: "Dernière ouverture", tr: "Son açılma", tw: "上次開啟時間", ko: "마지막으로 연 날짜", uk: "Дата відкриття") }
+pub(crate) fn opened_label() -> &'static str { t!("Дата открытия", "Last opened", ar: "آخر فتح", ja: "最後に開いた日時", pt: "Última abertura", zh: "上次打开时间", es: "Última apertura", de: "Zuletzt geöffnet", fr: "Dernière ouverture", tr: "Son açılma", tw: "上次開啟時間", ko: "마지막으로 연 날짜", uk: "Дата відкриття") }
 
 /// Windows may show recent items: its privacy switch ("Show recently opened items in Start, Jump Lists and File Explorer"),
 /// File Explorer's own "Show recently used files" and the policy against keeping them.
@@ -77,7 +77,8 @@ fn newest_of_each(mut found: Vec<(PathBuf, u64)>) -> Vec<(PathBuf, u64)> {
     found
 }
 
-fn remote(p: &Path) -> bool {
+/// `p` is on another computer: asking Windows about it can wait for minutes when that one is offline.
+pub(crate) fn remote(p: &Path) -> bool {
     let root: PathBuf = p.components().take(2).collect();
     p.to_string_lossy().starts_with(r"\\") || unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(w(&root.to_string_lossy()).as_ptr()) } == 4 // DRIVE_REMOTE
 }
@@ -90,7 +91,7 @@ fn existing(found: Vec<(PathBuf, u64)>) -> Vec<(PathBuf, u64, u64)> {
 fn rows_from(mut found: Vec<(PathBuf, u64, u64)>) -> Vec<Row> {
     found.sort_by_key(|f| std::cmp::Reverse(f.1));
     found.truncate(MOST);
-    found.into_iter().map(|(p, time, size)| Row { name: p.to_string_lossy().into_owned(), dir: false, size, time, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect()
+    found.into_iter().map(|(p, time, size)| Row { display_date: None, name: p.to_string_lossy().into_owned(), dir: false, size, time, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect()
 }
 
 #[cfg(test)]
@@ -105,6 +106,12 @@ mod tests {
         assert!(!allowed_by(None, Some(0), [None, None]));
         assert!(!allowed_by(None, None, [Some(1), None]));
         assert!(!allowed_by(None, None, [None, Some(1)]));
+    }
+
+    #[test]
+    fn the_window_is_called_recent_files_and_not_a_search() {
+        for live in [true, false] { assert_eq!(search_title(ui::RECENT, 2, recent_label(), "", live), recent_label()); }
+        assert!(search_title("a", 2, "", "", false).contains('2'));
     }
 
     #[test]

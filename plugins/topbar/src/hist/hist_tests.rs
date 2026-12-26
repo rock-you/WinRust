@@ -322,3 +322,14 @@ fn repushing_a_pinned_entry_preserves_pin_order() {
     assert!(v[3].protected && !v[3].pinned);
     assert_eq!(v[4].content, Content::Text("y".into()));
 }
+
+#[test]
+fn home_end_and_pages_move_the_selection() {
+    let spans: Vec<(i32, i32)> = (0..10).map(|i| (2 + 84 * i, 78 + 84 * i)).collect();
+    let to = |sel, vk| jump(&spans, 410, sel, vk); // four whole cards in view
+    assert_eq!((to(5, VK_HOME), to(5, VK_END)), (0, 9));
+    assert_eq!((to(0, VK_NEXT), to(4, VK_NEXT), to(8, VK_NEXT), to(9, VK_NEXT)), (3, 7, 9, 9));
+    assert_eq!((to(9, VK_PRIOR), to(5, VK_PRIOR), to(1, VK_PRIOR), to(0, VK_PRIOR)), (6, 2, 0, 0));
+    assert_eq!(jump(&spans, 10, 3, VK_NEXT), 4); // a card taller than the view
+    assert_eq!(jump(&spans, 10, 3, VK_PRIOR), 2);
+}

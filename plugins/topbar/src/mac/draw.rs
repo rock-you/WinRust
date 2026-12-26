@@ -46,7 +46,7 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
         field(dc, r, hv(SEARCH, hot == SEARCH) + press_t(SEARCH), (r.bottom - r.top) / 2);
         magnifier(dc, (r.left + sc(19)) as f32, mid as f32, sc(13) as f32, ink, 0.6);
         SelectObject(dc, f_txt);
-        text(dc, t!("Поиск", "Search", ja: "検索", pt: "Pesquisar", zh: "搜索", es: "Buscar", tw: "搜尋", uk: "Пошук"), RECT { left: r.left + sc(34), right: r.right - sc(10), ..r }, pal().dim, DT_LEFT);
+        text(dc, t!("Поиск", "Search", ar: "البحث", ja: "検索", pt: "Pesquisar", zh: "搜索", es: "Buscar", tw: "搜尋", uk: "Пошук", fr: "Rechercher", de: "Suchen", tr: "Ara"), RECT { left: r.left + sc(34), right: r.right - sc(10), ..r }, pal().dim, DT_LEFT);
     }
     if n > 1 && apps_x0() > pad() {
         divider(dc, apps_x0() - divider_room() / 2, h);
@@ -87,6 +87,7 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let ic = second::icon_for(b, ic);
             if !ic.is_null() {
                 draw_icon(dc, ic, (cx - s / 2.0).round(), ((h as f32 - s) / 2.0 - sc(1) as f32 - lift).round(), s, tp);
+                progress::paint(dc, (cx - s / 2.0).round() as i32, ((h as f32 - s) / 2.0 - sc(1) as f32 - lift).round() as i32, s as i32, &b.wins, true);
             }
             if !b.wins.is_empty() && i18n::style::glass_cfg().dots {
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
@@ -137,45 +138,49 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let (st, vink) = status();
     wash(dc, cell(tb.left, st.lang), lit(LANG, hot == LANG), sc(8));
     let grp = RECT { left: tb.left + st.pill, top, right: tb.right, bottom: bot };
+    let has_grp = net_slot() > 0 || vol_slot() > 0 || BAT.get().0 >= 0 || st.dev_n > 0;
     let tg = hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I | DEV_I) || fly::is_open(fly::Kind::Quick));
-    wash(dc, grp, tg * 0.1 + press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)).max(press_t(DEV_I)) * 0.07, sc(8));
+    if has_grp { wash(dc, grp, tg * 0.1 + press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)).max(press_t(DEV_I)) * 0.07, sc(8)); }
     SelectObject(dc, f_small);
     if st.lang > 0 { paint_language(dc, cell(tb.left, st.lang), mix(ink, pal().dim, 0.3)); }
     if net_slot() > 0 { net_icon(dc, tb.left + st.wifi.0, mid, st.wifi.1, f_glyph); }
     SelectObject(dc, f_glyph);
-    let (vol, muted) = VOL.get();
-    let vg = if muted || vol == 0 { "\u{E74F}" } else if vol < 34 { "\u{E993}" } else if vol < 67 { "\u{E994}" } else { "\u{E995}" };
-    // by its ink, not its cell: the speaker starts where the layout says and stands level with its neighbours
-    SetTextColor(dc, if muted { BAD } else { ink });
-    let vw = wide(vg);
-    windows_sys::Win32::Graphics::Gdi::TextOutW(dc, tb.left + st.vol - vink[0], mid - vink[3] / 2 - vink[2], vw.as_ptr(), vw.len() as i32 - 1);
+    if vol_slot() > 0 && !crate::status::themes::speaker(dc, tb.left + st.vol + vink[1]/2, mid, st.wifi.1, ink) {
+        let (vol, muted) = VOL.get();
+        let vg = if muted || vol == 0 { "\u{E74F}" } else if vol < 34 { "\u{E993}" } else if vol < 67 { "\u{E994}" } else { "\u{E995}" };
+        SetTextColor(dc, if muted { BAD } else { ink });
+        let vw = wide(vg);
+        windows_sys::Win32::Graphics::Gdi::TextOutW(dc, tb.left + st.vol - vink[0], mid - vink[3] / 2 - vink[2], vw.as_ptr(), vw.len() as i32 - 1);
+    }
     let (pct, ac) = BAT.get();
     if pct >= 0 {
         // the battery: a rounded outline, the charge as a fill, the percentage beside it
         let x = tb.left + st.bat.0;
         let (bw, bh) = (st.bat.1, st.bat.2);
         let by = mid - bh / 2;
-        let g = canvas(dc);
-        if !g.is_null() {
-            let mut pen: *mut GpPen = null_mut();
-            GdipCreatePen1(argb(ink, 0.55), sc(1) as f32, UnitPixel, &mut pen);
-            let o = round_path(x as f32 + 0.5, by as f32 + 0.5, bw as f32 - 1.0, bh as f32 - 1.0, sc(3) as f32);
-            windows_sys::Win32::Graphics::GdiPlus::GdipDrawPath(g, pen, o);
-            GdipDeletePen(pen);
-            GdipDeletePath(o);
-            let col = battery_color(pct, ac, SAVER.load(Relaxed), ink);
-            let fw = ((bw - sc(4)) as f32 * pct as f32 / 100.0).max(sc(2) as f32);
-            let f = round_path(x as f32 + sc(2) as f32, by as f32 + sc(2) as f32, fw, (bh - sc(4)) as f32, sc(1) as f32 + 0.5);
-            let mut br: *mut GpSolidFill = null_mut();
-            GdipCreateSolidFill(argb(col, 1.0), &mut br);
-            GdipFillPath(g, br as *mut GpBrush, f);
-            GdipDeletePath(f);
-            let nub = round_path((x + bw) as f32 + sc(1) as f32 * 0.5, (by + bh / 2) as f32 - sc(2) as f32, sc(2) as f32, sc(4) as f32, sc(1) as f32);
-            windows_sys::Win32::Graphics::GdiPlus::GdipSetSolidFillColor(br, argb(ink, 0.55));
-            GdipFillPath(g, br as *mut GpBrush, nub);
-            GdipDeletePath(nub);
-            GdipDeleteBrush(br as *mut GpBrush);
-            GdipDeleteGraphics(g);
+        if !crate::status::themes::battery(dc, x + bw/2, mid, bw, battery_color(pct, ac, SAVER.load(Relaxed), ink)) {
+            let g = canvas(dc);
+            if !g.is_null() {
+                let mut pen: *mut GpPen = null_mut();
+                GdipCreatePen1(argb(ink, 0.55), sc(1) as f32, UnitPixel, &mut pen);
+                let o = round_path(x as f32 + 0.5, by as f32 + 0.5, bw as f32 - 1.0, bh as f32 - 1.0, sc(3) as f32);
+                windows_sys::Win32::Graphics::GdiPlus::GdipDrawPath(g, pen, o);
+                GdipDeletePen(pen);
+                GdipDeletePath(o);
+                let col = battery_color(pct, ac, SAVER.load(Relaxed), ink);
+                let fw = ((bw - sc(4)) as f32 * pct as f32 / 100.0).max(sc(2) as f32);
+                let f = round_path(x as f32 + sc(2) as f32, by as f32 + sc(2) as f32, fw, (bh - sc(4)) as f32, sc(1) as f32 + 0.5);
+                let mut br: *mut GpSolidFill = null_mut();
+                GdipCreateSolidFill(argb(col, 1.0), &mut br);
+                GdipFillPath(g, br as *mut GpBrush, f);
+                GdipDeletePath(f);
+                let nub = round_path((x + bw) as f32 + sc(1) as f32 * 0.5, (by + bh / 2) as f32 - sc(2) as f32, sc(2) as f32, sc(4) as f32, sc(1) as f32);
+                windows_sys::Win32::Graphics::GdiPlus::GdipSetSolidFillColor(br, argb(ink, 0.55));
+                GdipFillPath(g, br as *mut GpBrush, nub);
+                GdipDeletePath(nub);
+                GdipDeleteBrush(br as *mut GpBrush);
+                GdipDeleteGraphics(g);
+            }
         }
         SelectObject(dc, f_small);
         text(dc, &format!("{pct}%"), RECT { left: tb.left + st.pct, top, right: tb.right + sc(40), bottom: bot }, ink, DT_LEFT | DT_NOCLIP);
@@ -209,8 +214,8 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
         }
     }
     // the clock: the time and the date on one line
-    if second::hides().clock {
-        return;
+    if opt(Opt::NoClock) != 0 || second::hides().clock {
+        return winrust_common::dwrite::finish_text_frame();
     }
     let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
     wash(dc, cb, lit(CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal) && !fly::month_only()), sc(8));

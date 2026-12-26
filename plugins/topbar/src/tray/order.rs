@@ -131,6 +131,7 @@ pub(crate) fn chevron_shown() -> bool {
 
 /// Bar slots of the tray: the icons kept on the bar, plus the chevron when it is shown.
 pub(crate) fn tray_count() -> usize {
+    if second::hides().tray { return 0; } // as `bar_idx`: the slots of icons this dock does not draw would stay as a clickable gap
     // Layout needs only the slot count. Leave both saved orders untouched.
     with_tray(|icons, shown, all| {
         let mut count = 0;

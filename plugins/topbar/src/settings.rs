@@ -118,6 +118,9 @@ pub(crate) fn style_name(s: i18n::style::Style) -> &'static str {
         Win7 => "Windows 7",
         Win11Light => t!("Windows 11 (светлая)", "Windows 11 Light", ja: "Windows 11 ライト", pt: "Windows 11 claro", zh: "Windows 11 浅色"),
         Win11Dark => t!("Windows 11 (тёмная)", "Windows 11 Dark", ja: "Windows 11 ダーク", pt: "Windows 11 escuro", zh: "Windows 11 深色"),
+        // styles upstream added that the fork does not paint yet: shown only if ever enumerated, painted as Windows 7 / Normal
+        Win7Dark => "Windows 7",
+        Sakura | Lagoon => t!("Обычный", "Normal", ja: "通常", pt: "Normal", zh: "正常", tw: "標準", ko: "기본"),
         Mac => t!("macOS", "macOS", ja: "macOS", pt: "macOS", zh: "macOS", tw: "macOS", ko: "macOS"), // the style needs mac.rs, which this fork does not wire in yet
     }
 }

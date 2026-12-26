@@ -36,8 +36,9 @@ pub(super) unsafe fn paint(h: HWND) {
 
     // the section list
     let secs = sections();
+    let nav_h = NAV_H.min((content_h(h) - NAV_TOP - 50) / secs.len() as i32); // a low window: they stay clear of the search
     for (i, (glyph, name, _)) in secs.iter().enumerate() {
-        let r = RECT { left: sc(10), top: sc(NAV_TOP + NAV_H * i as i32), right: sc(SIDE_W - 10), bottom: sc(NAV_TOP + NAV_H * (i as i32 + 1) - 2) };
+        let r = RECT { left: sc(10), top: sc(NAV_TOP + nav_h * i as i32), right: sc(SIDE_W - 10), bottom: sc(NAV_TOP + nav_h * (i as i32 + 1) - 2) };
         let sel = i == SEC.get();
         if sel || over(&r, hov) {
             fill(dc, r, if sel { line } else { mix(side, p.text, 0.05) }, sc(16));
@@ -70,7 +71,7 @@ pub(super) unsafe fn paint(h: HWND) {
     }
 
     // the settings search, at the foot of the section list: what is typed finds a setting in every section at once
-    let q = Q.with_borrow(|q| q.clone());
+    let q = Q.with_borrow(|q| q.text.clone());
     let sb = RECT { left: sc(10), top: ch - sc(46), right: sc(SIDE_W - 10), bottom: ch - sc(10) };
     fill(dc, sb, if SEARCH_F.get() { mix(side, p.text, 0.10) } else if over(&sb, hov) { mix(side, p.text, 0.06) } else { mix(side, p.text, 0.045) }, sc(18));
     SelectObject(dc, f_glyph);
@@ -78,13 +79,11 @@ pub(super) unsafe fn paint(h: HWND) {
     SelectObject(dc, f_body);
     let tx = RECT { left: sb.left + sc(40), right: sb.right - sc(10), ..sb };
     if q.is_empty() {
-        text(dc, t!("Найти настройку", "Find a setting", ja: "設定を検索", pt: "Localizar uma configuração", zh: "查找设置", es: "Buscar una configuración", de: "Einstellung suchen", fr: "Rechercher un paramètre", tr: "Bir ayar bul", tw: "尋找設定", ko: "설정 검색", uk: "Знайти налаштування"), tx, p.dim, DT_LEFT);
+        text(dc, t!("Найти настройку", "Find a setting", ar: "البحث عن إعداد", ja: "設定を検索", pt: "Localizar uma configuração", zh: "查找设置", es: "Buscar una configuración", de: "Einstellung suchen", fr: "Rechercher un paramètre", tr: "Bir ayar bul", tw: "尋找設定", ko: "설정 검색", uk: "Знайти налаштування"), tx, p.dim, DT_LEFT);
+    } else if SEARCH_F.get() {
+        Q.with_borrow_mut(|q| q.draw(dc, tx));
     } else {
         text(dc, &q, tx, p.text, DT_LEFT);
-        if SEARCH_F.get() {
-            let qw = text_size(dc, f_body, &q).0.min(tx.right - tx.left - sc(8));
-            fill(dc, RECT { left: tx.left + qw + sc(1), top: tx.top + sc(7), right: tx.left + qw + sc(2), bottom: tx.bottom - sc(7) }, p.accent, 0);
-        }
     }
     hits.push((sb, Hit::Search));
 
@@ -94,19 +93,20 @@ pub(super) unsafe fn paint(h: HWND) {
         let (_, n, s) = secs[SEC.get().min(secs.len() - 1)];
         (n, s)
     } else {
-        (t!("Найдено в настройках", "Search results", ja: "検索結果", pt: "Resultados da busca", zh: "搜索结果", es: "Resultados de la búsqueda", de: "Suchergebnisse", fr: "Résultats de la recherche", tr: "Arama sonuçları", tw: "搜尋結果", ko: "검색 결과", uk: "Знайдено в налаштуваннях"), t!("Клик по строке открывает настройку в её разделе", "A click opens the setting in its section", ja: "クリックでその設定のセクションを開きます", pt: "Um clique abre a configuração em sua seção", zh: "点击后在对应分区中打开该设置", es: "Un clic abre la configuración en su sección", de: "Ein Klick öffnet die Einstellung in ihrem Bereich", fr: "Un clic ouvre le réglage dans sa section", tr: "Tıklama, ayarı kendi bölümünde açar", tw: "按一下即可在對應分類中開啟設定", ko: "클릭하면 해당 설정의 섹션에서 엽니다", uk: "Клацання по рядку відкриває налаштування в його розділі"))
+        (t!("Найдено в настройках", "Search results", ar: "نتائج البحث", ja: "検索結果", pt: "Resultados da busca", zh: "搜索结果", es: "Resultados de la búsqueda", de: "Suchergebnisse", fr: "Résultats de la recherche", tr: "Arama sonuçları", tw: "搜尋結果", ko: "검색 결과", uk: "Знайдено в налаштуваннях"), t!("Клик по строке открывает настройку в её разделе", "A click opens the setting in its section", ar: "النقر يفتح الإعداد في قسمه", ja: "クリックでその設定のセクションを開きます", pt: "Um clique abre a configuração em sua seção", zh: "点击后在对应分区中打开该设置", es: "Un clic abre la configuración en su sección", de: "Ein Klick öffnet die Einstellung in ihrem Bereich", fr: "Un clic ouvre le réglage dans sa section", tr: "Tıklama, ayarı kendi bölümünde açar", tw: "按一下即可在對應分類中開啟設定", ko: "클릭하면 해당 설정의 섹션에서 엽니다", uk: "Клацання по рядку відкриває налаштування в його розділі"))
     };
     // the reset pill hugs its icon and word, with the same air on both sides and the same gap to the title
-    let reset_label = t!("Сброс", "Reset", ja: "リセット", pt: "Restaurar", zh: "重置", es: "Restablecer", de: "Zurücksetzen", fr: "Réinitialiser", tr: "Sıfırla", tw: "重設", ko: "초기화", uk: "Скидання");
-    let reset_pill = if q.is_empty() { sc(32) + text_size(dc, f_small, reset_label).0 + sc(12) } else { 0 };
-    let reset_w = if q.is_empty() { reset_pill + sc(8) } else { 0 };
+    let reset_label = t!("Сброс", "Reset", ar: "إعادة تعيين", ja: "リセット", pt: "Restaurar", zh: "重置", es: "Restablecer", de: "Zurücksetzen", fr: "Réinitialiser", tr: "Sıfırla", tw: "重設", ko: "초기화", uk: "Скидання");
+    let resets = q.is_empty() && SEC.get() != about::SECTION; // nothing to reset there
+    let reset_pill = if resets { sc(32) + text_size(dc, f_small, reset_label).0 + sc(12) } else { 0 };
+    let reset_w = if resets { reset_pill + sc(8) } else { 0 };
     SelectObject(dc, f_title);
     text(dc, name, RECT { left: cl, top: sc(14), right: crt - reset_w, bottom: sc(48) }, p.text, DT_LEFT);
     SelectObject(dc, f_small);
     text(dc, sub, RECT { left: cl, top: sc(46), right: crt, bottom: sc(66) }, p.dim, DT_LEFT);
     // the section's reset, at the top right corner: the first click asks (the pill turns red), the second puts
     // every setting of the section back to how a fresh install shows them. The search's list has no section.
-    if q.is_empty() {
+    if resets {
         let armed = RESET_ARMED.get();
         let reset_rc = RECT { left: crt - reset_pill, top: sc(15), right: crt, bottom: sc(45) };
         let pill_c = if armed { mix(card, i18n::style::BAD, 0.18) } else if over(&reset_rc, hov) { mix(card, p.text, 0.09) } else { mix(side, p.text, 0.03) };
@@ -126,6 +126,7 @@ pub(super) unsafe fn paint(h: HWND) {
         let heights: Vec<_> = rs.iter().map(|r| match r.kind {
             Kind::Note => ROW.max(wrapped_h(dc, &r.label, crt - cl - sc(8)) + 20),
             Kind::MenuList => menu_preview_h(),
+            Kind::PosPicker => 104,
             _ => ROW,
         }).collect();
         tops = row_tops(&heights);
@@ -158,10 +159,12 @@ pub(super) unsafe fn paint(h: HWND) {
     RestoreDC(dc, saved);
     let top = sc(TOP - 8); // rows scrolled under the title take no clicks
     hits.retain(|(r, h)| matches!(h, Hit::Side(_) | Hit::Search | Hit::Reset) || r.bottom > top);
+    scroll::push_hit(&mut hits, tops[rs.len()], cw, ch);
     // The wheel can put a different row under the same pointer without a WM_MOUSEMOVE.
     HOVER.set(hov.and_then(|(x, y)| pick(&hits, x, y)));
     // the autoscroll's mark: where the middle click anchored, its chevrons light in the direction it moves
     winrust_common::dwrite::finish_text_frame();
+    scroll::paint(dc, cw, ch, tops[rs.len()]);
     if MID_ON.get() {
         let (ax, ay) = MIDS.get();
         let d = sc(16);
@@ -176,7 +179,8 @@ pub(super) unsafe fn paint(h: HWND) {
     // the slide timer runs only while a name is actually sliding (arm it or retire it once, not on every paint)
     if ANIM.get() != SLIDE_T.replace(ANIM.get()) {
         if ANIM.get() {
-            SetTimer(h, SLIDE_TIMER, 33, None);
+            SLIDE_AT.set(crate::now_ms());
+            winrust_common::frames::next(h, SLIDE_TIMER);
         } else {
             KillTimer(h, SLIDE_TIMER);
         }

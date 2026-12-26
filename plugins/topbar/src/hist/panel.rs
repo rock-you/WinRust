@@ -42,6 +42,11 @@ pub(super) unsafe fn close_panel() {
     }
 }
 
+/// Was a mouse button pressed since the last call? Also one already up again: a tap on a touchpad is shorter than the timer.
+pub(super) unsafe fn clicked() -> bool {
+    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].map(|b| GetAsyncKeyState(b as i32) != 0).contains(&true)
+}
+
 unsafe fn apply_window_style(hw: HWND, pw_px: i32, ph_px: i32) {
     let st = crate::style();
     let dark: i32 = (!st.light()) as i32;
@@ -171,7 +176,8 @@ pub unsafe fn show(bar: HWND, _cx: i32) {
     PANEL.set(Some(PanelState { hwnd: hw, bar, target, scroll: 0, sel: 0, hover: None, tracking: false, dragging: false }));
     PANEL_HW.store(hw as isize, Ordering::SeqCst);
     ShowWindow(hw, SW_SHOWNOACTIVATE); // never take the foreground: Start (or any input window) stays active
-    SetTimer(hw, CLOSE_TIMER, 120, None); // a no-activate panel gets no WA_INACTIVE: watch outside clicks instead
+    clicked(); // forget the clicks before
+    SetTimer(hw, CLOSE_TIMER, 30, None); // a no-activate panel gets no WA_INACTIVE: watch outside clicks instead
     InvalidateRect(hw, null(), 0);
 }
 

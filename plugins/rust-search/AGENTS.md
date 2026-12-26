@@ -40,10 +40,10 @@ The client side of the pipe is in `common/src/search/mod.rs`; topbar uses it too
 Upstream split `rs.exe` and `rs-launcher.exe` into submodules (ADR-0001). The fork's server (`main.rs`, with its own index,
 query engine, memory governor and `WAKE` / `DIR_ONLY` / `CONTENT` protocol) and launcher are the fork's own, so upstream's
 parts sit in the tree as references only — they are not declared anywhere and do not compile against the fork's state:
-`index.rs`, `ntfs.rs`, `search.rs`, `install.rs` (the fork's `install()` / `uninstall()` are in `main.rs`),
-`launcher_edit.rs`, `apps_win.rs` + `apps_win/paint.rs` (the WinRust app store window), `issue_win.rs` (in-app issue reporting),
-`bin/rs-launcher/` (`main`, `state`, `lifecycle`, `launch`, `mods`, `hotkeys`, `input`, `wndproc`, `menu`, `purge`, `format`, `ime`,
-`render`, `render_purge`), `mods_rt/dispatch.rs`, `store_win/{wnd,paint}.rs`. Do not add a `mod.rs` / `main.rs` next to the fork's
+`index.rs` + `index/snapshot.rs`, `ntfs.rs`, `search.rs`, `install.rs` (the fork's `install()` / `uninstall()` are in `main.rs`),
+`launcher_edit.rs`, `links.rs`, `apps_win.rs` + `apps_win/paint.rs` (the WinRust app store window), `issue_win.rs` (in-app issue reporting),
+`bin/rs-launcher/` (`state`, `lifecycle`, `launch`, `mods`, `hotkeys`, `input`, `wndproc`, `menu`, `purge`, `format`, `ime`,
+`render`, `render_purge`; the twin `main.rs` is dropped), `mods_rt/dispatch.rs`, `store_win/{wnd,paint}.rs`. Do not add a `mod.rs` / `main.rs` next to the fork's
 flat file of the same name (Rust reports E0761 for two candidates).
 
 Upstream changes in those parts that the fork has not ported: the typed-folder rows of Run (`C:\Us` lists `C:\Users\`, read off the
@@ -51,7 +51,10 @@ card's thread), `on search_opened` / `on search_closed` mod events (#2165), the 
 Enter right after typing opening the typed text's result (#2043), copying the highlighted path with Ctrl+Shift+C (#1908), the
 calculation preview and complete-equation copy (#1843), recalling earlier queries without retyping (#1849), the time budget that ends
 a long query, the poisoned-index recovery ("a panic under the index lock no longer ends the search"), the geometric index buffers and
-allocation-free ASCII ranking (#1886, #1887), and the store window's "report an issue" button. Ported in the v0.8.9 merge: the pipe
+allocation-free ASCII ranking (#1886, #1887), and the store window's "report an issue" button. The fourth merge added `links.rs` and `index/snapshot.rs` to the references and left unported: every name of a hard
+linked file in the index, the hardened `may_open` allowlist and URL permission checks (#2844), the mod engine's DoS
+guards (#2860 — its `search_rows_enforces_may_open_for` test came along and was removed again), and the COM STA
+uninitialization on worker exit (#2891). Ported in the v0.8.9 merge: the pipe
 watchdog, the timer pacing and `at` keying, a leading `*` that anchors a name suffix (#1387), the calculator's full-width digits,
 percent terms and precedence, the Ukrainian count forms, and the gone recent files.
 

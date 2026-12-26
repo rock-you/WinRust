@@ -1,7 +1,7 @@
 use crate::*;
 
 
-/// Process-wide lock so overlapping manual and scheduled runs never race on staging files.
+/// Process-wide lock so overlapping manual, scheduled and stage-2 apply runs never race on staging files or plugins.txt.
 pub(super) struct UpdateLock(HANDLE);
 
 impl UpdateLock {

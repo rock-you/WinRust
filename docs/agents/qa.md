@@ -4,7 +4,7 @@
 
 - [ ] `scripts\check.ps1` passes.
 - [ ] `powershell -ExecutionPolicy Bypass -File scripts\shot-all.ps1`, then look through `target\shots` (light and dark).
-- [ ] Screenshots of the changed places are in the PR. `topbar`, `rs`, `wiztree` and the installer are not in `shot-all.ps1`: take them by hand. So is any window it reports as NOT captured (`rust-settings` came out black when this was written, cause unknown).
+- [ ] Screenshots of the changed places are in the PR. `topbar`, `rs`, `wiztree` and the installer are not in `shot-all.ps1`: take them by hand. So is any window it reports as NOT captured.
 - [ ] Someone other than the author has looked at them.
 
 ## Before a release

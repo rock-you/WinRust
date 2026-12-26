@@ -64,7 +64,7 @@ pub unsafe fn open(_main: HWND) {
     GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &mut mi);
     let wa = mi.rcWork;
     let (w, h) = (((AW as f32 * sc) as i32).min(wa.right - wa.left), ((AH as f32 * sc) as i32).min(wa.bottom - wa.top));
-    let title = wide(t!("Магазин приложений WinRust", "WinRust app store", ja: "WinRust アプリストア", pt: "Loja de apps da WinRust", zh: "WinRust 应用商店", cs: "Obchod s aplikacemi WinRust", es: "Tienda de apps de WinRust", de: "WinRust App-Store", fr: "Boutique d’applications WinRust", tr: "WinRust uygulama mağazası", tw: "WinRust 應用程式商店", ko: "WinRust 앱 스토어", uk: "Магазин застосунків WinRust"));
+    let title = wide(t!("Магазин приложений WinRust", "WinRust app store", ar: "متجر تطبيقات WinRust", ja: "WinRust アプリストア", pt: "Loja de apps da WinRust", zh: "WinRust 应用商店", cs: "Obchod s aplikacemi WinRust", es: "Tienda de apps de WinRust", de: "WinRust App-Store", fr: "Boutique d’applications WinRust", tr: "WinRust uygulama mağazası", tw: "WinRust 應用程式商店", ko: "WinRust 앱 스토어", uk: "Магазин застосунків WinRust"));
     let hw = CreateWindowExW(WS_EX_APPWINDOW, cls.as_ptr(), title.as_ptr(), WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
         wa.left + (wa.right - wa.left - w) / 2, wa.top + (wa.bottom - wa.top - h) / 2, w, h,
         null_mut(), null_mut(), GetModuleHandleW(null()), null());
@@ -95,7 +95,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_NCHITTEST => {
             let mut p = POINT { x: pos().0, y: pos().1 }; ScreenToClient(h, &mut p);
             let top = (p.y as f32) < TITLE_H as f32 * ss(|s| s.scale);
-            if top { HTCAPTION as isize } else { HTCLIENT as isize }
+            if top && !matches!(hit_at(p.x, p.y), Some(Hit::Close | Hit::Min)) { HTCAPTION as isize } else { HTCLIENT as isize }
         }
         WM_MOUSEMOVE => {
             let hv = hit_at(pos().0, pos().1);
@@ -129,17 +129,19 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }
         WM_CHAR => {
             let c = wp as u32;
-            ss(|s| {
+            let close = ss(|s| {
                 match c {
-                    27 if s.filter.is_empty() => { let _ = DestroyWindow(s.hwnd as HWND); }
+                    27 if s.filter.is_empty() => return true,
                     27 => s.filter.clear(),
                     8 => { let _ = s.filter.pop(); }
                     c if c >= 32 && s.filter.chars().count() < 40 => s.filter.extend(char::from_u32(c)),
                     _ => {}
                 }
                 s.scroll = 0;
+                false
             });
-            InvalidateRect(h, null(), 0);
+            // outside of `ss`: WM_DESTROY borrows the state too
+            if close { DestroyWindow(h); } else { InvalidateRect(h, null(), 0); }
             0
         }
         WM_APPS_DATA => {
@@ -247,7 +249,7 @@ unsafe fn click(h: HWND, hit: Option<Hit>) {
                     unsafe {
                         let msg = match res {
                             Ok(_) => String::new(),
-                            Err(err) => tf!("Не удалось установить: {err}", "Install failed: {err}", ja: "インストールに失敗しました: {err}", pt: "Falha na instalação: {err}", zh: "安装失败：{err}", cs: "Instalace selhala: {err}", es: "Error de instalación: {err}", de: "Installation fehlgeschlagen: {err}", fr: "Échec de l’installation : {err}", tr: "Yükleme başarısız: {err}", tw: "安裝失敗：{err}", ko: "설치 실패: {err}", uk: "Не вдалося встановити: {err}"),
+                            Err(err) => tf!("Не удалось установить: {err}", "Install failed: {err}", ar: "فشل التثبيت: {err}", ja: "インストールに失敗しました: {err}", pt: "Falha na instalação: {err}", zh: "安装失败：{err}", cs: "Instalace selhala: {err}", es: "Error de instalación: {err}", de: "Installation fehlgeschlagen: {err}", fr: "Échec de l’installation : {err}", tr: "Yükleme başarısız: {err}", tw: "安裝失敗：{err}", ko: "설치 실패: {err}", uk: "Не вдалося встановити: {err}"),
                         };
                         PostMessageW(hw as HWND, WM_APPS_INSTALL_DONE, 0, Box::into_raw(Box::new(msg)) as isize);
                     }
@@ -257,7 +259,7 @@ unsafe fn click(h: HWND, hit: Option<Hit>) {
         Some(Hit::Report) => {
             let version = winrust_common::install::installed_version().unwrap_or_else(|| "unknown".to_string());
             let body = store::issue_tool_body("Bug", "", &version, winrust_common::windows_build(), None);
-            let title = t!("Проблема из магазина приложений WinRust", "Issue from WinRust app store", ja: "WinRust アプリストアからの報告", pt: "Problema da loja de apps da WinRust", zh: "来自 WinRust 应用商店的问题", cs: "Problém z obchodu s aplikacemi WinRust", es: "Problema de la tienda de apps de WinRust", de: "Problem aus dem WinRust App-Store", fr: "Problème depuis la boutique d’applications WinRust", tr: "WinRust uygulama mağazasından sorun", tw: "來自 WinRust 應用程式商店的問題", ko: "WinRust 앱 스토어에서 보낸 문제", uk: "Проблема з магазину застосунків WinRust");
+            let title = t!("Проблема из магазина приложений WinRust", "Issue from WinRust app store", ar: "مشكلة من متجر تطبيقات WinRust", ja: "WinRust アプリストアからの報告", pt: "Problema da loja de apps da WinRust", zh: "来自 WinRust 应用商店的问题", cs: "Problém z obchodu s aplikacemi WinRust", es: "Problema de la tienda de apps de WinRust", de: "Problem aus dem WinRust App-Store", fr: "Problème depuis la boutique d’applications WinRust", tr: "WinRust uygulama mağazasından sorun", tw: "來自 WinRust 應用程式商店的問題", ko: "WinRust 앱 스토어에서 보낸 문제", uk: "Проблема з магазину застосунків WinRust");
             let url = store::issue_url("HuhDept/WinRust", title, &body);
             let _ = store::open_in_browser(&url);
         }

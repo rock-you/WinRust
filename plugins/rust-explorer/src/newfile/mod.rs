@@ -55,13 +55,13 @@ fn invalidate_cache() {
 /// Every registered "New" type, sorted by its display name, behind the built-in New folder.
 pub(super) fn kinds() -> Vec<Kind> {
     let mut out = vec![Kind { ext: String::new(), label: new_folder_label().into(), base: new_folder_label().into(), action: Action::Directory }];
-    let new_word = t!("Новый", "New", ja: "新しい", pt: "Novo", zh: "新建", es: "Nuevo", de: "Neu", fr: "Nouveau", tr: "Yeni", tw: "新增", uk: "Новий");
+    let new_word = t!("Новый", "New", ar: "جديد", ja: "新しい", pt: "Novo", zh: "新建", es: "Nuevo", de: "Neu", fr: "Nouveau", tr: "Yeni", tw: "新增", uk: "Новий");
     let raw = raw_kinds();
     let has_txt = raw.iter().any(|r| r.ext.eq_ignore_ascii_case(".txt"));
     let mut files: Vec<Kind> = raw.iter().map(|r| Kind {
         ext: r.ext.clone(),
         label: r.label.clone(),
-        base: format!("{new_word} {}{}", r.label, r.ext),
+        base: file_name(&format!("{new_word} {}{}", r.label, r.ext)),
         action: r.action.clone(),
     }).collect();
     if !has_txt {
@@ -76,6 +76,11 @@ pub(super) fn kinds() -> Vec<Kind> {
     files.sort_by_cached_key(|k| listing::name_key(&k.label));
     out.extend(files);
     out
+}
+
+/// A type may be called "C/C++ source": characters no file name can have become spaces.
+fn file_name(name: &str) -> String {
+    name.replace(|c: char| ui::has_invalid_name_chars(c.encode_utf8(&mut [0; 4])), " ")
 }
 
 /// The 32-bit icon bitmap for a "New" row (the type's shell icon, or the folder icon); null when none. The caller deletes it.
@@ -120,10 +125,10 @@ pub(super) unsafe fn populate(new: HMENU) -> Choices {
             menu::item_icon(new, id, &label, bmp);
             new_icons.push(bmp);
         }
-        if i == 0 { menu::item(new, NEW_SHORTCUT_ID as usize, "\u{E71B}", t!("Ярлык…", "Shortcut…", ja: "ショートカット…", pt: "Atalho…", zh: "快捷方式…", es: "Acceso directo…", de: "Verknüpfung…", fr: "Raccourci…", tr: "Kısayol…", tw: "捷徑…", ko: "바로 가기…", uk: "Ярлик…"), false); }
+        if i == 0 { menu::item(new, NEW_SHORTCUT_ID as usize, "\u{E71B}", t!("Ярлык…", "Shortcut…", ar: "اختصار…", ja: "ショートカット…", pt: "Atalho…", zh: "快捷方式…", es: "Acceso directo…", de: "Verknüpfung…", fr: "Raccourci…", tr: "Kısayol…", tw: "捷徑…", ko: "바로 가기…", uk: "Ярлик…"), false); }
     }
     menu::sep(new);
-    menu::item(new, NEW_TYPE_ID as usize, "\u{E710}", t!("Добавить тип файла…", "Add new file type…", ja: "ファイルの種類を追加…", pt: "Adicionar tipo de arquivo…", zh: "新建文件类型…", es: "Agregar tipo de archivo…", de: "Dateityp hinzufügen…", fr: "Ajouter un type de fichier…", tr: "Dosya türü ekle…", tw: "新增檔案類型…", uk: "Додати новий тип файлу…"), false);
+    menu::item(new, NEW_TYPE_ID as usize, "\u{E710}", t!("Добавить тип файла…", "Add new file type…", ar: "إضافة نوع ملف جديد…", ja: "ファイルの種類を追加…", pt: "Adicionar tipo de arquivo…", zh: "新建文件类型…", es: "Agregar tipo de archivo…", de: "Dateityp hinzufügen…", fr: "Ajouter un type de fichier…", tr: "Dosya türü ekle…", tw: "新增檔案類型…", uk: "Додати новий тип файлу…"), false);
     Choices { kinds: new_kinds, icons: new_icons }
 }
 
@@ -147,8 +152,7 @@ impl Choices {
         if id == NEW_SHORTCUT_ID {
             if !can_create(&dir) { return true; }
             if let Some(lnk) = unsafe { shortcut::ask(h, &dir) } {
-                reload(h);
-                if !desk() { unsafe { select_paths(&[lnk]); } }
+                reload_then(h, move || if !desk() { unsafe { select_paths(&[lnk]) } });
             }
             return true;
         }
@@ -159,8 +163,7 @@ impl Choices {
             if desk() {
                 if let Some(pt) = at { desk::expect_new_at(name, pt); }
             }
-            reload(h);
-            rename_new(made);
+            reload_then(h, || rename_new(made));
         }
         true
     }
@@ -246,6 +249,10 @@ mod tests {
         assert_eq!(parse_action(&v), Some(Action::Data(vec![1, 2, 3])));
 
         let mut v = vec![];
+        sz(&mut v, "Data", r"{\rtf1}");
+        assert_eq!(parse_action(&v), Some(Action::Data(br"{\rtf1}".to_vec())));
+
+        let mut v = vec![];
         sz(&mut v, "NullFile", "");
         sz(&mut v, "Handler", "{ceefea1b-3e29-4ef1-b34c-fec79c4f70af}");
         assert_eq!(parse_action(&v), None, "shell extension handlers cannot be made by us");
@@ -265,6 +272,12 @@ mod tests {
         assert_eq!(menu_label_for(&k, NONE), "Folder");
         k.action = Action::Empty;
         assert_eq!(menu_label_for(&k, key), "Folder");
+    }
+
+    #[test]
+    fn a_type_label_makes_a_valid_file_name() {
+        assert_eq!(file_name("New C/C++ source.cpp"), "New C C++ source.cpp");
+        assert_eq!(file_name("新建 文本文档.txt"), "新建 文本文档.txt");
     }
 
     #[test]

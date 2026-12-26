@@ -1,11 +1,31 @@
 //! Synthetic key worker, stock-Start suppression, and remote-desktop foreground detection.
 
 use super::*;
+mod stale;
+pub(super) use stale::{track_alt_key, win_reset_if_stale};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PostMsg { pub(super) hwnd: isize, pub(super) msg: u32, pub(super) wp: usize, pub(super) lp: isize }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SynthKey {
     Mask { tag: usize },
+    MaskAndPost { tag: usize, post: PostMsg },
     Release { vk: u16, extended: bool },
+    ReleaseAndPost { vk: u16, extended: bool, post: PostMsg },
+}
+
+/// Runs one synthetic key command: `SendInput` first, then any follow-up message unconditionally
+/// (even when `SendInput` fails, so the Alt+Tab switcher never stays stuck open).
+pub(super) fn run_synth_cmd(
+    cmd: SynthKey, mut mask: impl FnMut(usize) -> bool, mut release: impl FnMut(u16, bool) -> bool, mut post: impl FnMut(PostMsg),
+) -> bool {
+    match cmd {
+        SynthKey::Mask { tag } => mask(tag),
+        SynthKey::MaskAndPost { tag, post: p } => { let ok = mask(tag); post(p); ok }
+        SynthKey::Release { vk, extended } => release(vk, extended),
+        SynthKey::ReleaseAndPost { vk, extended, post: p } => { let ok = release(vk, extended); post(p); ok }
+    }
 }
 
 static SYNTH: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<SynthKey>>> = std::sync::OnceLock::new();
@@ -18,19 +38,23 @@ fn init_synth() {
         let (tx, rx) = std::sync::mpsc::sync_channel::<SynthKey>(16);
         std::thread::Builder::new().name("kb-synth".into()).spawn(move || {
             for cmd in rx {
-                let ok = unsafe {
-                    match cmd {
-                        SynthKey::Mask { tag } => tap_e8(tag),
-                        SynthKey::Release { vk, extended } => masked_release(vk, extended),
+                let record = |ok: bool, is_probe: bool, is_release: bool| {
+                    if !ok {
+                        SENDINPUT_BLOCKED.store(true, Relaxed);
+                        if is_release { unsafe { note_suppress(false) }; }
+                    } else if !is_probe {
+                        SENDINPUT_BLOCKED.store(false, Relaxed);
                     }
                 };
-                if !ok {
-                    SENDINPUT_BLOCKED.store(true, Relaxed);
-                    if matches!(cmd, SynthKey::Release { .. }) {
-                        unsafe { note_suppress(false) };
-                    }
-                } else if !matches!(cmd, SynthKey::Mask { tag: PROBE_TAG }) {
-                    SENDINPUT_BLOCKED.store(false, Relaxed);
+                let is_probe = matches!(cmd, SynthKey::Mask { tag: PROBE_TAG });
+                let is_release = matches!(cmd, SynthKey::Release { .. });
+                unsafe {
+                    run_synth_cmd(
+                        cmd,
+                        |t| { let ok = tap_e8(t); record(ok, is_probe, false); ok },
+                        |vk, ext| { let ok = masked_release(vk, ext); record(ok, false, is_release); ok },
+                        |p| { PostMessageW(p.hwnd as HWND, p.msg, p.wp, p.lp); },
+                    );
                 }
             }
         }).ok().map(|_| tx)
@@ -50,6 +74,32 @@ pub(super) fn queue_mask(tag: usize) -> bool {
 
 pub(super) fn queue_release(vk: u16, extended: bool) -> bool {
     send_synth(SYNTH.get().and_then(Option::as_ref), SENDINPUT_BLOCKED.load(Relaxed), SynthKey::Release { vk, extended })
+}
+
+/// Handles `Alt` release while switching: queues `[0xE8, Alt-up]` before `ALT_UP` on `kb-synth` and returns `true`
+/// to swallow the hardware release, or posts `ALT_UP` immediately and returns `false` so the hardware release passes through.
+pub(super) fn dispatch_alt_up(
+    tx: Option<&std::sync::mpsc::SyncSender<SynthKey>>, blocked: bool, vk: u16, post: PostMsg, post_now: impl FnOnce(PostMsg),
+) -> bool {
+    if send_synth(tx, blocked, SynthKey::ReleaseAndPost { vk, extended: vk == VK_RMENU, post }) {
+        return true;
+    }
+    post_now(post);
+    false
+}
+
+pub(super) unsafe fn queue_alt_up(vk: u16, bar: HWND) -> bool {
+    let post = PostMsg { hwnd: bar as isize, msg: ALT_UP, wp: 0, lp: 0 };
+    dispatch_alt_up(SYNTH.get().and_then(Option::as_ref), SENDINPUT_BLOCKED.load(Relaxed), vk, post, |p| {
+        PostMessageW(p.hwnd as HWND, p.msg, p.wp, p.lp);
+    })
+}
+
+pub(super) unsafe fn queue_enter_switch(bar: HWND) {
+    let post = PostMsg { hwnd: bar as isize, msg: ALT_UP, wp: 0, lp: 0 };
+    if !send_synth(SYNTH.get().and_then(Option::as_ref), SENDINPUT_BLOCKED.load(Relaxed), SynthKey::MaskAndPost { tag: 0, post }) {
+        PostMessageW(bar, ALT_UP, 0, 0);
+    }
 }
 
 /// True when the foreground process rejects our `TOKEN_QUERY` (elevated under UIPI or protected anti-cheat),
@@ -127,6 +177,31 @@ pub(super) unsafe fn suppress_start() {
     note_suppress(queued);
 }
 
+/// Runs an injected Precision Touchpad gesture and suppresses Start on the accompanying Win release.
+pub(super) unsafe fn dispatch_touchpad_gesture(g: super::hook_match::TouchpadGesture) {
+    WIN_ALONE.store(false, Relaxed);
+    note_suppress(queue_mask(0));
+    match g {
+        super::hook_match::TouchpadGesture::Search => {
+            let h = launcher_hwnd();
+            if h.is_null() { PostMessageW(BAR.load(Relaxed) as HWND, WIN_START, 0, 0); } else { show_launcher(h, LAUNCHER_SEARCH); }
+        }
+        super::hook_match::TouchpadGesture::ShowDesktop => { crate::shared::spawn(winrust_common::desktop::toggle_shortcut); }
+        super::hook_match::TouchpadGesture::TaskView => { PostMessageW(BAR.load(Relaxed) as HWND, WIN_TAB, 0, 0); }
+    }
+}
+
+/// Replaces an injected Win release after a swallowed touchpad chord with `[0xE8, Win-up]` so a batched
+/// `SendInput` gesture cannot beat `queue_mask(0)` and pop open Windows' stock Start menu.
+pub(super) unsafe fn mask_injected_win_release(vk: u32) -> bool {
+    WIN_DOWN.store(win_down_after(WIN_DOWN.load(Relaxed), vk, false), Relaxed);
+    if queue_release(vk as u16, true) {
+        return true;
+    }
+    note_suppress(false);
+    false
+}
+
 /// The Win keys Windows still holds down although their release already went by.
 pub(super) fn stuck_win(seen: u8, system: u8) -> u8 {
     system & !seen
@@ -183,6 +258,8 @@ pub(super) fn remote_win(taken: bool, win: bool, down: bool, repeat: bool, alone
 
 /// Updates `REMOTE_FG` and `SENDINPUT_BLOCKED` on the UI thread so `kb_hook` never queries process or window state.
 pub(crate) unsafe fn update_remote_fg(fg: HWND) {
+    sync_help();
+    BLOCK_F1.store(false, Relaxed);
     init_synth();
     if fg.is_null() || IsWindowVisible(fg) == 0 || IsIconic(fg) != 0 {
         REMOTE_FG.store(false, Relaxed);
@@ -202,5 +279,27 @@ pub(crate) unsafe fn update_remote_fg(fg: HWND) {
     let class = String::from_utf16_lossy(&cls[..n]);
     let exe = exe_of(fg);
     let file = exe.rsplit('\\').next().unwrap_or("");
+    BLOCK_F1.store(block_help(file), Relaxed);
     REMOTE_FG.store(is_remote_desktop_window(&class, file), Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #3098: when a Win release is lost (Win+L's Secure Desktop, the Game Bar, a fullscreen-switch
+    /// focus fight) the hook keeps tracking Win as held while both physical keys are up. The old
+    /// recovery cleared WIN_DOWN/WIN_ALONE/WIN_HELD but left SWALLOWED_WIN set, so every later
+    /// non-modifier key was swallowed - the "keyboard dead inside the game" report. The reset must
+    /// carry the swallow bits with the tracked state.
+    #[test]
+    fn a_lost_win_release_resets_the_swallow_bits_too() {
+        let reset = win_reset_if_stale(1, 0).expect("a stale Win view must reset");
+        assert_eq!(reset.swallowed_win, 0, "the swallow bits are part of the stale state");
+        assert!(reset.clear_swallowed_keys, "a pending swallowed release must not eat the next real press");
+        assert_eq!((reset.win_down, reset.win_held, reset.win_alone), (0, 0, false));
+        assert!(win_reset_if_stale(0, 0).is_none(), "nothing tracked, nothing stale");
+        assert!(win_reset_if_stale(1, 1).is_none(), "Win really held: not a lost release");
+        assert!(win_reset_if_stale(1, 2).is_none());
+    }
 }

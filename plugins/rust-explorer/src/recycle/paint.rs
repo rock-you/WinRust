@@ -29,7 +29,7 @@ pub(super) fn matches(it: &Item, q: &str) -> bool {
 
 pub(super) fn rc(l: i32, t: i32, r: i32, b: i32) -> RECT { RECT { left: l, top: t, right: r, bottom: b } }
 pub(super) fn inside(r: &RECT, x: i32, y: i32) -> bool { x >= r.left && x < r.right && y >= r.top && y < r.bottom }
-pub(super) fn title() -> &'static str { t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera de reciclaje", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통", uk: "Кошик") }
+pub(super) fn title() -> &'static str { t!("Корзина", "Recycle Bin", ar: "سلة المحذوفات", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera de reciclaje", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통", uk: "Кошик") }
 
 pub(super) fn fonts() -> [HFONT; 4] {
     if FONTS.get()[0] == 0 {
@@ -40,12 +40,12 @@ pub(super) fn fonts() -> [HFONT; 4] {
 
 pub(super) fn label(id: usize) -> &'static str {
     match id {
-        RESTORE => t!("Восстановить", "Restore", ja: "元に戻す", pt: "Restaurar", zh: "还原", es: "Restaurar", de: "Wiederherstellen", fr: "Restaurer", tr: "Geri yükle", tw: "還原", uk: "Відновити"),
-        DELETE => t!("Удалить", "Delete", ja: "削除", pt: "Excluir", zh: "删除", es: "Eliminar", de: "Löschen", fr: "Supprimer", tr: "Sil", tw: "刪除", uk: "Видалити"),
+        RESTORE => t!("Восстановить", "Restore", ar: "استعادة", ja: "元に戻す", pt: "Restaurar", zh: "还原", es: "Restaurar", de: "Wiederherstellen", fr: "Restaurer", tr: "Geri yükle", tw: "還原", uk: "Відновити"),
+        DELETE => t!("Удалить", "Delete", ar: "حذف", ja: "削除", pt: "Excluir", zh: "删除", es: "Eliminar", de: "Löschen", fr: "Supprimer", tr: "Sil", tw: "刪除", uk: "Видалити"),
         // with a search it acts on what is shown, and says so
-        RESTORE_ALL if !QUERY.with_borrow(|q| q.trim().is_empty()) => t!("Восстановить найденные", "Restore found", ja: "見つかった項目を元に戻す", pt: "Restaurar encontrados", zh: "还原找到的项目", es: "Restaurar los encontrados", de: "Gefundene wiederherstellen", fr: "Restaurer les éléments trouvés", tr: "Bulunanları geri yükle", tw: "還原找到的項目", uk: "Відновити знайдені"),
-        RESTORE_ALL => t!("Восстановить все", "Restore all", ja: "すべて元に戻す", pt: "Restaurar tudo", zh: "全部还原", es: "Restaurar todo", de: "Alle wiederherstellen", fr: "Tout restaurer", tr: "Hepsini geri yükle", tw: "全部還原", uk: "Відновити всі"),
-        _ => t!("Очистить корзину", "Empty Recycle Bin", ja: "ごみ箱を空にする", pt: "Esvaziar Lixeira", zh: "清空回收站", es: "Vaciar la Papelera de reciclaje", de: "Papierkorb leeren", fr: "Vider la Corbeille", tr: "Geri Dönüşüm Kutusu'nu boşalt", tw: "清理資源回收筒", uk: "Очистити Кошик"),
+        RESTORE_ALL if !QUERY.with_borrow(|q| q.trim().is_empty()) => t!("Восстановить найденные", "Restore found", ar: "استعادة ما وُجد", ja: "見つかった項目を元に戻す", pt: "Restaurar encontrados", zh: "还原找到的项目", es: "Restaurar los encontrados", de: "Gefundene wiederherstellen", fr: "Restaurer les éléments trouvés", tr: "Bulunanları geri yükle", tw: "還原找到的項目", uk: "Відновити знайдені"),
+        RESTORE_ALL => t!("Восстановить все", "Restore all", ar: "استعادة الكل", ja: "すべて元に戻す", pt: "Restaurar tudo", zh: "全部还原", es: "Restaurar todo", de: "Alle wiederherstellen", fr: "Tout restaurer", tr: "Hepsini geri yükle", tw: "全部還原", uk: "Відновити всі"),
+        _ => t!("Очистить корзину", "Empty Recycle Bin", ar: "إفراغ سلة المحذوفات", ja: "ごみ箱を空にする", pt: "Esvaziar Lixeira", zh: "清空回收站", es: "Vaciar la Papelera de reciclaje", de: "Papierkorb leeren", fr: "Vider la Corbeille", tr: "Geri Dönüşüm Kutusu'nu boşalt", tw: "清理資源回收筒", uk: "Очистити Кошик"),
     }
 }
 
@@ -57,7 +57,11 @@ pub(super) fn count() -> usize { ITEMS.with_borrow(|v| v.len()) }
 
 pub(super) fn enabled(id: usize) -> bool {
     if LOADING.get() { return false; }
-    match id { RESTORE | DELETE => !selected().is_empty(), _ => count() > 0 }
+    match id {
+        RESTORE | DELETE => !selected().is_empty(),
+        EMPTY => ALL.with_borrow(|v| !v.is_empty()), // the whole bin, whatever the search shows
+        _ => count() > 0,
+    }
 }
 
 /// The header buttons, in a row under the title, as wide as their labels.
@@ -93,9 +97,9 @@ pub(super) fn progress_text() -> String {
     let (done, total) = (READ.load(Relaxed), TOTAL.load(Relaxed));
     if PHASE.load(Relaxed) == 2 && total > 0 {
         let (n, pct) = (done.min(total), done.min(total) * 100 / total);
-        tf!("Загрузка {} из {} ({}%)", "Loading {} of {} ({}%)", ja: "読み込み中 {} / {} ({}%)", pt: "Carregando {} de {} ({}%)", zh: "正在加载 {} / {}（{}%）", es: "Cargando {} de {} ({}%)", de: "Lade {} von {} ({}%)", fr: "Chargement de {} sur {} ({}%)", tr: "{} / {} yükleniyor (%{})", tw: "正在載入 {} / {}（{}%）", cs: "Načítání {} z {} ({}%)", ko: "{} / {} 불러오는 중 ({}%)", uk: "Завантаження {} із {} ({}%)", n, total, pct)
+        tf!("Загрузка {} из {} ({}%)", "Loading {} of {} ({}%)", ar: "جارٍ التحميل {} من {} ({}%)", ja: "読み込み中 {} / {} ({}%)", pt: "Carregando {} de {} ({}%)", zh: "正在加载 {} / {}（{}%）", es: "Cargando {} de {} ({}%)", de: "Lade {} von {} ({}%)", fr: "Chargement de {} sur {} ({}%)", tr: "{} / {} yükleniyor (%{})", tw: "正在載入 {} / {}（{}%）", cs: "Načítání {} z {} ({}%)", ko: "{} / {} 불러오는 중 ({}%)", uk: "Завантаження {} із {} ({}%)", n, total, pct)
     } else {
-        t!("Сканирование корзины…", "Scanning the Recycle Bin…", ja: "ごみ箱をスキャンしています…", pt: "Verificando a Lixeira…", zh: "正在扫描回收站…", es: "Analizando la Papelera de reciclaje…", de: "Papierkorb wird durchsucht…", fr: "Analyse de la Corbeille…", tr: "Geri Dönüşüm Kutusu taranıyor…", tw: "正在掃描資源回收筒…", cs: "Prohledávání koše…", ko: "휴지통을 살펴보는 중…", uk: "Сканування Кошика…").to_string()
+        t!("Сканирование корзины…", "Scanning the Recycle Bin…", ar: "جارٍ فحص سلة المحذوفات…", ja: "ごみ箱をスキャンしています…", pt: "Verificando a Lixeira…", zh: "正在扫描回收站…", es: "Analizando la Papelera de reciclaje…", de: "Papierkorb wird durchsucht…", fr: "Analyse de la Corbeille…", tr: "Geri Dönüşüm Kutusu taranıyor…", tw: "正在掃描資源回收筒…", cs: "Prohledávání koše…", ko: "휴지통을 살펴보는 중…", uk: "Сканування Кошика…").to_string()
     }
 }
 
@@ -103,11 +107,11 @@ pub(super) fn progress_text() -> String {
 pub(super) fn summary() -> String {
     if LOADING.get() { return progress_text(); }
     ALL.with_borrow(|v| {
-        if v.is_empty() { return t!("Пусто", "Empty", ja: "空です", pt: "Vazia", zh: "空", es: "Vaciar", de: "Leer", fr: "Vider", tr: "Boşalt", tw: "空", uk: "Порожньо").to_string(); }
+        if v.is_empty() { return t!("Пусто", "Empty", ar: "إفراغ", ja: "空です", pt: "Vazia", zh: "空", es: "Vacía", de: "Leer", fr: "Vide", tr: "Boş", tw: "空", uk: "Порожньо").to_string(); }
         let shown = ITEMS.with_borrow(|s| s.len());
-        if shown != v.len() { return tf!("Найдено: {} из {}", "{} of {} items", ja: "{} / {} 個の項目", pt: "{} de {} itens", zh: "{} / {} 个项目", es: "{} de {} elementos", de: "{} von {} Elementen", fr: "{} sur {} éléments", tr: "{} / {} öğe", tw: "{} / {} 個項目", uk: "Знайдено: {} із {}", shown, v.len()); }
+        if shown != v.len() { return tf!("Найдено: {} из {}", "{} of {} items", ar: "{} من {} عنصر", ja: "{} / {} 個の項目", pt: "{} de {} itens", zh: "{} / {} 个项目", es: "{} de {} elementos", de: "{} von {} Elementen", fr: "{} sur {} éléments", tr: "{} / {} öğe", tw: "{} / {} 個項目", uk: "Знайдено: {} із {}", shown, v.len()); }
         let total: u64 = v.iter().map(|i| i.size).sum();
-        tf!("Объектов: {} · {}", "{} items · {}", ja: "{} 個の項目 · {}", pt: "{} itens · {}", zh: "{} 个项目 · {}", es: "{} elementos · {}", de: "{} Elemente · {}", fr: "{} éléments · {}", tr: "{} öğe · {}", tw: "{} 個項目 · {}", uk: "Елементів: {} · {}", v.len(), size_text(total))
+        tf!("Объектов: {} · {}", "{} items · {}", ar: "{} عنصر · {}", ja: "{} 個の項目 · {}", pt: "{} itens · {}", zh: "{} 个项目 · {}", es: "{} elementos · {}", de: "{} Elemente · {}", fr: "{} éléments · {}", tr: "{} öğe · {}", tw: "{} 個項目 · {}", uk: "Елементів: {} · {}", v.len(), size_text(total))
     })
 }
 
@@ -116,12 +120,11 @@ pub(super) unsafe fn paint(h: HWND) {
     let wdc = BeginPaint(h, &mut ps);
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(h, &mut cr);
-    let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
-    let old = SelectObject(dc, bmp as _);
+    thread_local!(static FRAME: winrust_common::backbuf::BackBuffer = const { winrust_common::backbuf::BackBuffer::new() });
+    let dc = FRAME.with(|f| f.get(wdc, cr.right, cr.bottom));
+    if dc.is_null() { EndPaint(h, &ps); return; }
     let pal = crate::ui::pal();
-    let b = CreateSolidBrush(pal.bg);
-    FillRect(dc, &cr, b);
-    DeleteObject(b as _);
+    crate::ui::fill_rect_solid(dc, &cr, pal.bg);
     winrust_common::style::backdrop(dc, cr, crate::ui::sc(100) as f32 / 100.0);
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_title, f_body, f_small, f_glyph] = fonts();
@@ -131,7 +134,7 @@ pub(super) unsafe fn paint(h: HWND) {
     if BIG_ICON.get() == 0 {
         let mut si: SHSTOCKICONINFO = std::mem::zeroed();
         si.cbSize = size_of::<SHSTOCKICONINFO>() as u32;
-        let id = if count() > 0 { SIID_RECYCLERFULL } else { SIID_RECYCLER };
+        let id = if ALL.with_borrow(|v| !v.is_empty()) { SIID_RECYCLERFULL } else { SIID_RECYCLER };
         if SHGetStockIconInfo(id, SHGSI_ICON | SHGSI_LARGEICON, &mut si) >= 0 { BIG_ICON.set(si.hIcon as isize); }
     }
     let isz = crate::ui::sc(32);
@@ -163,7 +166,7 @@ pub(super) unsafe fn paint(h: HWND) {
         let (en, hot) = (enabled(id), HOT.get() == id);
         let (bg, fg) = match id {
             _ if !en => (mix(pal.bg, pal.text, 0.04), crate::ui::off()),
-            RESTORE => (if hot { mix(pal.accent, 0xFF_FFFF, 0.12) } else { pal.accent }, 0xFF_FFFF),
+            RESTORE => (if hot { mix(pal.accent, 0xFF_FFFF, 0.12) } else { pal.accent }, winrust_common::style::on_accent()),
             _ => (mix(pal.bg, pal.text, if hot { 0.13 } else { 0.08 }), pal.text),
         };
         crate::ui::fill(dc, r, bg, crate::ui::sc(10));
@@ -174,9 +177,6 @@ pub(super) unsafe fn paint(h: HWND) {
     }
     SelectObject(dc, of);
     BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
-    SelectObject(dc, old);
-    DeleteObject(bmp as _);
-    DeleteDC(dc);
     EndPaint(h, &ps);
 }
 
@@ -200,16 +200,15 @@ pub(super) unsafe fn draw(lp: LPARAM) -> LRESULT {
                 crate::ui::text(dc, &progress_text(), rc(0, mid - crate::ui::sc(10), cr.right, mid + crate::ui::sc(14)), pal.dim, DT_CENTER);
                 SelectObject(dc, of);
             } else if count() == 0 {
-                let big = crate::ui::font(44, 400, winrust_common::style::icon_face()) as HFONT;
+                let big = crate::ui::kept_font(44, 400, winrust_common::style::icon_face()) as HFONT;
                 SetBkMode(dc, TRANSPARENT as i32);
                 let mid = cr.bottom / 3;
                 let of = SelectObject(dc, big as _);
                 crate::ui::text(dc, "\u{E74D}", rc(0, mid - crate::ui::sc(44), cr.right, mid + crate::ui::sc(10)), mix(crate::ui::listbg(), pal.dim, 0.5), DT_CENTER);
                 SelectObject(dc, f_body as _);
-                let msg = if QUERY.with_borrow(|q| q.trim().is_empty()) { t!("Корзина пуста", "The Recycle Bin is empty", ja: "ごみ箱は空です", pt: "A Lixeira está vazia", zh: "回收站为空", es: "La Papelera de reciclaje está vacía", de: "Der Papierkorb ist leer", fr: "La Corbeille est vide", tr: "Geri Dönüşüm Kutusu boş", tw: "資源回收筒是空的", uk: "Кошик порожній") } else { t!("Ничего не найдено", "Nothing found", ja: "何も見つかりません", pt: "Nada encontrado", zh: "未找到任何内容", es: "No se encontró nada", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Bir şey bulunamadı", tw: "找不到任何項目", ko: "검색 결과가 없습니다", uk: "Нічого не знайдено") };
+                let msg = if QUERY.with_borrow(|q| q.trim().is_empty()) { t!("Корзина пуста", "The Recycle Bin is empty", ar: "سلة المحذوفات فارغة", ja: "ごみ箱は空です", pt: "A Lixeira está vazia", zh: "回收站为空", es: "La Papelera de reciclaje está vacía", de: "Der Papierkorb ist leer", fr: "La Corbeille est vide", tr: "Geri Dönüşüm Kutusu boş", tw: "資源回收筒是空的", uk: "Кошик порожній") } else { t!("Ничего не найдено", "Nothing found", ar: "لم يتم العثور على شيء", ja: "何も見つかりません", pt: "Nada encontrado", zh: "未找到任何内容", es: "No se encontró nada", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Bir şey bulunamadı", tw: "找不到任何項目", ko: "검색 결과가 없습니다", uk: "Нічого не знайдено") };
                 crate::ui::text(dc, msg, rc(0, mid + crate::ui::sc(16), cr.right, mid + crate::ui::sc(42)), pal.dim, DT_CENTER);
                 SelectObject(dc, of);
-                DeleteObject(big as _);
             }
             CDRF_DODEFAULT as isize
         }
@@ -233,9 +232,7 @@ pub(super) unsafe fn draw(lp: LPARAM) -> LRESULT {
             }
             let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
             put(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize);
-            let b = CreateSolidBrush(crate::ui::listbg());
-            FillRect(dc, &rc(0, r.top, cr.right, r.bottom), b);
-            DeleteObject(b as _);
+            crate::ui::fill_rect_solid(dc, &rc(0, r.top, cr.right, r.bottom), crate::ui::listbg());
             let sel = put(list, LVM_GETITEMSTATE, i, LVIS_SELECTED as isize) as u32 & LVIS_SELECTED != 0;
             let hot = crate::ui::row_hot() == i as isize;
             let focus = GetFocus() == list;
@@ -248,8 +245,13 @@ pub(super) unsafe fn draw(lp: LPARAM) -> LRESULT {
             };
             if bg != crate::ui::listbg() { crate::ui::fill(dc, pill, bg, crate::ui::sc(10)); }
             if sel { crate::ui::fill(dc, rc(pill.left, pill.top + crate::ui::sc(8), pill.left + crate::ui::sc(3), pill.bottom - crate::ui::sc(8)), if focus { pal.accent } else { pal.dim }, crate::ui::sc(3)); }
-            let cw: Vec<i32> = (0..4).map(|k| put(list, LVM_GETCOLUMNWIDTH, k, 0) as i32).collect();
-            let x: Vec<i32> = (0..4).map(|k| r.left + cw[..k].iter().sum::<i32>()).collect();
+            let cw = [
+                put(list, LVM_GETCOLUMNWIDTH, 0, 0) as i32,
+                put(list, LVM_GETCOLUMNWIDTH, 1, 0) as i32,
+                put(list, LVM_GETCOLUMNWIDTH, 2, 0) as i32,
+                put(list, LVM_GETCOLUMNWIDTH, 3, 0) as i32,
+            ];
+            let x = [r.left, r.left + cw[0], r.left + cw[0] + cw[1], r.left + cw[0] + cw[1] + cw[2]];
             let himl = put(list, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0);
             let (mut iw, mut ih) = (0, 0);
             ImageList_GetIconSize(himl as _, &mut iw, &mut ih);

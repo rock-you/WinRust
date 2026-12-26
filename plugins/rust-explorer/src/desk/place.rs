@@ -36,6 +36,15 @@ pub(super) fn click_cell(grid: &Grid, (x, y): (i32, i32)) -> (i32, i32) {
     (x.div_euclid(grid.cx), y.div_euclid(grid.cy))
 }
 
+/// Like Grid::cell, but tolerates the narrow right-edge column remnant and the last half-row of a work area: a saved
+/// icon there is still on a visible monitor and must keep its place instead of being pushed into later and cascading.
+pub(super) fn loose_cell(grid: &Grid, p: (i32, i32)) -> Option<(i32, i32)> {
+    let c = grid.nearest(p);
+    if grid.cells.contains(&c) { return Some(c); }
+    let (x, y) = (c.0 * grid.cx, c.1 * grid.cy);
+    grid.areas.iter().any(|&(l, t, r, b)| x >= l && y >= t && x + grid.cx / 2 <= r && y + grid.cy / 2 <= b).then_some(c)
+}
+
 pub(super) struct LaterPlan {
     pub(super) placements: Vec<(usize, (i32, i32))>,
     pub(super) new_entries: Vec<(String, (i32, i32))>,

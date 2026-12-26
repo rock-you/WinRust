@@ -1,9 +1,9 @@
 use std::{ffi::c_void, path::{Path, PathBuf}};
-use windows::{core::*, Win32::{Foundation::*, System::{Com::*, Ole::*, SystemServices::MODIFIERKEYS_FLAGS}, UI::{Shell::*, WindowsAndMessaging::*}}};
-use super::{fileop::{has_virtual_files, paste_data_object}, drop_util::{DropAt, hdrop_paths, takes_files, open_with_files, create_shortcut}};
+use windows::{core::*, Win32::{Foundation::*, System::{Com::*, Ole::*, SystemServices::{MK_RBUTTON, MODIFIERKEYS_FLAGS}}, UI::{Shell::*, WindowsAndMessaging::*}}};
+use super::{fileop::{has_virtual_files, paste_data_object}, drop_util::{DropAt, handle_right_drop, hdrop_paths, takes_files, open_with_files, create_shortcut}};
 
 #[implement(IDropTarget)]
-struct DropT { main: isize, own: isize, dragged: std::cell::RefCell<Vec<PathBuf>>, pin: std::cell::Cell<bool>, pin_ok: std::cell::Cell<bool>, lit: std::cell::Cell<isize>, helper: Option<IDropTargetHelper>, virtual_files: std::cell::Cell<bool> }
+struct DropT { main: isize, own: isize, dragged: std::cell::RefCell<Vec<PathBuf>>, pin: std::cell::Cell<bool>, pin_ok: std::cell::Cell<bool>, lit: std::cell::Cell<isize>, right: std::cell::Cell<bool>, helper: Option<IDropTargetHelper>, virtual_files: std::cell::Cell<bool> }
 
 pub(super) fn transfer(keys: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT, paths: &[PathBuf], to: &std::path::Path) -> DROPEFFECT {
     DROPEFFECT(crate::drop_effect::choose(keys.0, allowed.0, paths, to))
@@ -50,7 +50,8 @@ impl DropT {
         // an item that is being dragged is no target for itself
         let row = row.filter(|d| !self.dragged.borrow().iter().any(|p| p == d.path()));
         self.light(if row.is_some() { i } else { -1 });
-        if crate::in_zip() { return None; } // nothing can be dropped into an archive
+        // nothing can be dropped into an archive, nor beside search hits: they are in many folders
+        if crate::in_zip() || (row.is_none() && crate::ui::searching()) { return None; }
         row.or_else(|| {
             let dir = crate::cur_dir();
             (!crate::this_pc(&dir)).then_some(DropAt::Folder(dir))
@@ -115,6 +116,7 @@ impl IDropTarget_Impl for DropT_Impl {
         self.pin_ok.set(!paths.is_empty() && paths.iter().all(|p| p.is_dir()));
         self.virtual_files.set(paths.is_empty() && o.ok().is_ok_and(has_virtual_files));
         *self.dragged.borrow_mut() = paths;
+        self.right.set(k.contains(MK_RBUTTON));
         unsafe {
             self.offer(k, pt, e);
             if let (Some(h), Ok(obj)) = (&self.helper, o.ok()) {
@@ -172,6 +174,12 @@ impl IDropTarget_Impl for DropT_Impl {
             self.notify_drop(&o, pt, DROPEFFECT_NONE);
             return Ok(());
         };
+        if self.right.get() {
+            if let Some(res) = handle_right_drop(self.main, o.ok()?, &self.dragged.borrow(), pt, allowed, &to, |eff| self.notify_drop(&o, pt, eff)) {
+                unsafe { *e = res? };
+                return Ok(());
+            }
+        }
         if self.virtual_files.get() {
             // no files on disk (a mail attachment): the folder's own drop target writes them
             if let DropAt::Folder(dir) = &to {
@@ -213,12 +221,10 @@ impl IDropTarget_Impl for DropT_Impl {
             unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), crate::WM_APP, WPARAM(0), LPARAM(0)); }
             return Ok(());
         }
-        if paths.iter().all(|p| crate::recycle::bin_item(p).is_some()) {
+        if from_bin(&paths) {
             unsafe { *e = DROPEFFECT_NONE }; // done here: the source must not delete anything
             self.notify_drop(&o, pt, DROPEFFECT_NONE);
-            let failed = paths.iter().filter(|p| crate::recycle::restore_into(p, &to).is_err()).count();
-            unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), crate::WM_APP, WPARAM(0), LPARAM(0)); }
-            return if failed == 0 { Ok(()) } else { Err(E_FAIL.into()) };
+            return restore_dropped(self.main, &paths, &to);
         }
         if crate::drop_effect::shortcut(k.0, allowed.0) == DROPEFFECT_LINK.0 {
             if paths.is_empty() {
@@ -259,9 +265,19 @@ impl IDropTarget_Impl for DropT_Impl {
 }
 
 
+/// The dragged files are items of the Recycle Bin.
+pub(super) fn from_bin(paths: &[PathBuf]) -> bool { paths.iter().all(|p| crate::recycle::bin_item(p).is_some()) }
+
+/// Puts the bin's items `paths` into `to` under their own names: a plain move would bring the raw "$R..." files.
+pub(super) fn restore_dropped(main: isize, paths: &[PathBuf], to: &Path) -> Result<()> {
+    let failed = paths.iter().filter(|p| crate::recycle::restore_into(p, to).is_err()).count();
+    unsafe { let _ = PostMessageW(Some(HWND(main as *mut c_void)), crate::WM_APP, WPARAM(0), LPARAM(0)); }
+    if failed == 0 { Ok(()) } else { Err(E_FAIL.into()) }
+}
+
 pub fn register_drop(list: *mut c_void, main: isize) -> Result<()> {
     let helper = unsafe { CoCreateInstance::<_, IDropTargetHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok() };
-    let t: IDropTarget = DropT { main, own: list as isize, dragged: Default::default(), pin: Default::default(), pin_ok: Default::default(), lit: std::cell::Cell::new(-1), helper, virtual_files: Default::default() }.into();
+    let t: IDropTarget = DropT { main, own: list as isize, dragged: Default::default(), pin: Default::default(), pin_ok: Default::default(), lit: std::cell::Cell::new(-1), right: Default::default(), helper, virtual_files: Default::default() }.into();
     unsafe { RegisterDragDrop(HWND(list), &t) }
 }
 

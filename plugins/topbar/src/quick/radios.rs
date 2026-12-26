@@ -49,6 +49,14 @@ pub fn take_radio_denied() -> bool {
     DENIED.swap(false, Relaxed)
 }
 
+pub fn wifi_radio() -> Option<bool> {
+    match WIFI_RADIO.load(Relaxed) {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
 pub fn bluetooth() -> Option<bool> {
     match BT.load(Relaxed) {
         0 => Some(false),
@@ -129,6 +137,9 @@ pub fn set(air: bool, on: bool) {
 /// Switches Wi-Fi through Windows' radio manager, like Settings does: the WLAN API alone cannot turn on a radio that airplane
 /// mode or Settings switched off ("Wi-Fi is locked"). `fallback` runs when there is no Wi-Fi radio to ask or it refuses.
 pub fn set_wifi(on: bool, fallback: impl FnOnce() + Send + 'static) {
+    if WIFI_RADIO.load(Relaxed) >= 0 {
+        WIFI_RADIO.store(on as i8, Relaxed); // the tile follows the click at once; refresh() corrects it
+    }
     crate::shared::spawn(move || {
         let state = if on { RadioState::On } else { RadioState::Off };
         let res = switch(radios().iter().filter(|r| r.Kind().is_ok_and(|k| k == RadioKind::WiFi)), state);

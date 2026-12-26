@@ -66,14 +66,14 @@ pub(crate) fn apply_move(orig: Rect, start: (i32, i32), pt: (i32, i32), bounds: 
 /// `edge` uses Win32 `WMSZ_*` values (1: left, 2: right, 3: top, 4: top-left, 5: top-right, 6: bottom, 7: bottom-left, 8: bottom-right).
 pub(crate) fn pin_aspect_rect(edge: u32, r: Rect, src_w: i32, src_h: i32) -> Rect {
     let (sw, sh) = (src_w.max(1) as f64, src_h.max(1) as f64);
-    let min_dim = 64;
-    let cw = (r.w() - 4).max(min_dim);
-    let ch = (r.h() - 4).max(min_dim);
-    let (new_w, new_h) = match edge {
-        3 | 6 => (((ch as f64) * sw / sh).round() as i32 + 4, ch + 4),
-        _ => (cw + 4, ((cw as f64) * sh / sw).round() as i32 + 4),
-    };
-    let (new_w, new_h) = (new_w.max(min_dim + 4), new_h.max(min_dim + 4));
+    // one scale for both sides, or a long narrow picture is squeezed; its short side stops at 64 px, or at its own size
+    // when that is less, and its long side is never below 64 px
+    let least = (64.0 / sw.min(sh)).min(1.0).max(64.0 / sw.max(sh));
+    let scale = match edge {
+        3 | 6 => (r.h() - 4) as f64 / sh,
+        _ => (r.w() - 4) as f64 / sw,
+    }.max(least);
+    let (new_w, new_h) = ((sw * scale).round() as i32 + 4, (sh * scale).round() as i32 + 4);
     match edge {
         1 | 4 | 7 => {
             let left = r.right - new_w;

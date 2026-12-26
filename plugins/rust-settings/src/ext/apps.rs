@@ -18,6 +18,8 @@ pub struct App {
     pub uninstall: String,
     pub date: String, // "YYYYMMDD", empty when the program did not say
     pub kb: u32,
+    /// InstallLocation as registered (may hold %VARS% or quotes); measured in a thread when EstimatedSize is missing.
+    pub location: String,
     /// (file, index) of the program's icon, as Windows' own list finds it; None: the generic program icon.
     pub icon: Option<(String, i32)>,
 }
@@ -135,7 +137,7 @@ pub(super) fn programs() -> Vec<App> {
             }
             if !out.iter().any(|a| a.name == name) {
                 let icon = app_icon(key.0, "", &sub, &cmd);
-                out.push(App { date: sys::string(key.0, "", "InstallDate").unwrap_or_default(), kb: sys::dword(key.0, "", "EstimatedSize").unwrap_or(0), version: sys::string_long(key.0, "", "DisplayVersion").unwrap_or_default(), search_name: name.to_lowercase(), name, uninstall: cmd, icon });
+                out.push(App { date: sys::string(key.0, "", "InstallDate").unwrap_or_default(), kb: sys::dword(key.0, "", "EstimatedSize").unwrap_or(0), location: sys::string_long(key.0, "", "InstallLocation").unwrap_or_default(), version: sys::string_long(key.0, "", "DisplayVersion").unwrap_or_default(), search_name: name.to_lowercase(), name, uninstall: removal_cmd(cmd, &sub), icon });
             }
         }
     }
@@ -198,7 +200,14 @@ pub(super) fn split_uninstall_cmd(cmd: &str) -> (String, String) {
     }
 }
 
-/// Starts a program's own uninstaller (the command line it registered, as Windows' own list does).
+/// Windows Installer registers `MsiExec.exe /I{code}` (install or change) as the uninstall command of a package that can be
+/// changed: /X removes it. Only its own entry (the key is the product code) and nothing but that command; the rest stays as registered.
+pub(super) fn removal_cmd(cmd: String, key: &str) -> String {
+    let bare: String = cmd.chars().filter(|c| !c.is_whitespace() && *c != '"').collect();
+    if packed_guid(key).is_some() && bare.eq_ignore_ascii_case(&format!("MsiExec.exe/I{key}")) { format!("MsiExec.exe /X{key}") } else { cmd }
+}
+
+/// Starts a program's own uninstaller (the command line it registered, see `removal_cmd` for Windows Installer's).
 pub fn uninstall(cmd: &str) -> bool {
     use windows_sys::Win32::{
         Foundation::{ERROR_ELEVATION_REQUIRED, GetLastError},

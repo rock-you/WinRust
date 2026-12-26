@@ -1,4 +1,5 @@
 use crate::*;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 // ---------------------------------------------------------------- delete forever
 //
@@ -8,9 +9,28 @@ use crate::*;
 //   Working   delete the files; only if every one is gone: back up the registry entries to a .reg, then remove them
 //   Done      what happened, with the backup file one click away
 
-pub(crate) const WM_PURGE: u32 = WM_APP + 7; // lParam = Box<Purge> from a worker thread
+pub(crate) const WM_PURGE: u32 = WM_APP + 7; // lParam = Box<PurgeMsg> from a worker thread
 pub(crate) const PANEL_H: i32 = 300;
 pub(crate) const LIST_MAX: usize = 4;
+
+pub(crate) static PURGE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) struct PurgeMsg {
+    pub(crate) seq: u64,
+    pub(crate) purge: Purge,
+}
+
+pub(crate) fn next_purge_seq() -> u64 {
+    PURGE_SEQ.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+pub(crate) fn is_current_purge_seq(seq: u64) -> bool {
+    seq == PURGE_SEQ.load(Ordering::SeqCst)
+}
+
+pub(crate) fn take_if_current(msg: PurgeMsg) -> Option<Purge> {
+    is_current_purge_seq(msg.seq).then_some(msg.purge)
+}
 
 pub(crate) enum Purge {
     Scanning(String),
@@ -19,8 +39,14 @@ pub(crate) enum Purge {
     Done { path: String, title: String, lines: Vec<String>, ok: bool, backup: Option<String>, hot: usize }, // hot: 0 Close, 1 Show backup
 }
 
-pub(crate) fn post(h: isize, p: Purge) {
-    unsafe { PostMessageW(h as HWND, WM_PURGE, 0, Box::into_raw(Box::new(p)) as isize) };
+pub(crate) fn post(h: isize, seq: u64, p: Purge) {
+    if !is_current_purge_seq(seq) {
+        return;
+    }
+    let raw = Box::into_raw(Box::new(PurgeMsg { seq, purge: p }));
+    if unsafe { PostMessageW(h as HWND, WM_PURGE, 0, raw as isize) } == 0 {
+        unsafe { drop(Box::from_raw(raw)); }
+    }
 }
 
 /// (files, bytes) under `p`; links are counted, never followed.
@@ -86,12 +112,13 @@ pub(crate) unsafe fn set_purge(h: HWND, p: Option<Purge>) {
 }
 
 pub(crate) unsafe fn begin_purge(h: HWND, p: &str) {
+    let seq = next_purge_seq();
     set_purge(h, Some(Purge::Scanning(p.into())));
     let (hw, path) = (h as isize, p.to_string());
     std::thread::spawn(move || {
         let (files, bytes) = measure(std::path::Path::new(&path));
         let hits = regsweep::scan(&path);
-        post(hw, Purge::Confirm { path, files, bytes, hits, hot: 0 });
+        post(hw, seq, Purge::Confirm { path, files, bytes, hits, hot: 0 });
     });
 }
 
@@ -105,6 +132,7 @@ pub(crate) unsafe fn run_purge(h: HWND) {
     }) else {
         return;
     };
+    let seq = next_purge_seq();
     set_purge(h, Some(Purge::Working(path.clone())));
     let hw = h as isize;
     std::thread::spawn(move || {
@@ -113,30 +141,30 @@ pub(crate) unsafe fn run_purge(h: HWND) {
         wipe(std::path::Path::new(&path), &mut failed);
         let done = |title: &str, lines: Vec<String>, ok: bool, backup: Option<String>| Purge::Done { path: path.clone(), title: title.into(), lines, ok, backup, hot: 0 };
         if !failed.is_empty() {
-            let mut lines = vec![winrust_common::tf!("{} не удалось удалить (используется или нет доступа):", "{} could not be removed (in use or access denied):", ja: "{} を削除できませんでした（使用中またはアクセス拒否）:", pt: "{} não puderam ser removidos (em uso ou acesso negado):", zh: "{} 无法删除（正在使用或拒绝访问）：", es: "No se pudieron quitar {} (en uso o acceso denegado):", de: "Nicht entfernbar: {} (in Verwendung oder Zugriff verweigert):", fr: "{} n’a pas pu être supprimé (utilisé ou accès refusé) :", tr: "{} kaldırılamadı (kullanımda veya erişim reddedildi):", tw: "無法移除 {}（使用中或存取被拒）：", uk: "{} не вдалося видалити (використовується або немає доступу):", items_text(failed.len()))];
+            let mut lines = vec![winrust_common::tf!("{} не удалось удалить (используется или нет доступа):", "{} could not be removed (in use or access denied):", ar: "تعذرت إزالة {} (قيد الاستخدام أو رُفض الوصول):", ja: "{} を削除できませんでした（使用中またはアクセス拒否）:", pt: "{} não puderam ser removidos (em uso ou acesso negado):", zh: "{} 无法删除（正在使用或拒绝访问）：", es: "No se pudieron quitar {} (en uso o acceso denegado):", de: "Nicht entfernbar: {} (in Verwendung oder Zugriff verweigert):", fr: "{} n’a pas pu être supprimé (utilisé ou accès refusé) :", tr: "{} kaldırılamadı (kullanımda veya erişim reddedildi):", tw: "無法移除 {}（使用中或存取被拒）：", uk: "{} не вдалося видалити (використовується або немає доступу):", items_text(failed.len()))];
             lines.extend(failed.iter().take(3).cloned());
             if failed.len() > 3 {
-                lines.push(winrust_common::tf!("… и ещё {}", "... and {} more", ja: "…ほか {} 件", pt: "... e mais {}", zh: "……另有 {} 项", es: "... y {} más", de: "… und {} weitere", fr: "… et {} de plus", tr: "... ve {} tane daha", tw: "……另有 {} 項", uk: "… і ще {}", failed.len() - 3));
+                lines.push(winrust_common::tf!("… и ещё {}", "... and {} more", ar: "... و{} أخرى", ja: "…ほか {} 件", pt: "... e mais {}", zh: "……另有 {} 项", es: "... y {} más", de: "… und {} weitere", fr: "… et {} de plus", tr: "... ve {} tane daha", tw: "……另有 {} 項", uk: "… і ще {}", failed.len() - 3));
             }
-            lines.push(winrust_common::t!("Реестр не тронут. Закройте использующую их программу и попробуйте снова.", "The registry was not touched. Close the program using them and try again.", ja: "レジストリは変更していません。使用中のプログラムを閉じて、もう一度お試しください。", pt: "O registro não foi alterado. Feche o programa que os usa e tente de novo.", zh: "未改动注册表。请关闭正在使用它们的程序后重试。", es: "No se tocó el registro. Cierra el programa que los usa y vuelve a intentarlo.", de: "Die Registrierung wurde nicht angetastet. Schließen Sie das Programm, das sie verwendet, und versuchen Sie es erneut.", fr: "Le registre n’a pas été modifié. Fermez le programme qui les utilise, puis réessayez.", tr: "Kayıt defterine dokunulmadı. Bunları kullanan programı kapatıp tekrar dene.", tw: "登錄檔未被更動。請關閉正在使用它們的程式後再試一次。", uk: "Реєстр не змінено. Закрийте програму, що їх використовує, і спробуйте знову.").into());
-            return post(hw, done(winrust_common::t!("Часть файлов осталась", "Some files are still there", ja: "一部のファイルが残っています", pt: "Alguns arquivos ainda estão lá", zh: "仍有部分文件未删除", es: "Algunos archivos siguen ahí", de: "Einige Dateien sind noch vorhanden", fr: "Certains fichiers sont toujours présents", tr: "Bazı dosyalar hâlâ duruyor", tw: "仍有部分檔案存在", uk: "Частина файлів залишилася"), lines, false, None));
+            lines.push(winrust_common::t!("Реестр не тронут. Закройте использующую их программу и попробуйте снова.", "The registry was not touched. Close the program using them and try again.", ja: "レジストリは変更していません。使用中のプログラムを閉じて、もう一度お試しください。", pt: "O registro não foi alterado. Feche o programa que os usa e tente de novo.", zh: "未改动注册表。请关闭正在使用它们的程序后重试。", es: "No se tocó el registro. Cierra el programa que los usa y vuelve a intentarlo.", de: "Die Registrierung wurde nicht angetastet. Schließen Sie das Programm, das sie verwendet, und versuchen Sie es erneut.", fr: "Le registre n’a pas été modifié. Fermez le programme qui les utilise, puis réessayez.", tr: "Kayıt defterine dokunulmadı. Bunları kullanan programı kapatıp tekrar deneyin.", tw: "登錄檔未被更動。請關閉正在使用它們的程式後再試一次。", uk: "Реєстр не змінено. Закрийте програму, що їх використовує, і спробуйте знову.", ar: "لم يُمس السجل. أغلق البرنامج الذي يستخدمها وحاول مرة أخرى.").into());
+            return post(hw, seq, done(winrust_common::t!("Часть файлов осталась", "Some files are still there", ja: "一部のファイルが残っています", pt: "Alguns arquivos ainda estão lá", zh: "仍有部分文件未删除", es: "Algunos archivos siguen ahí", de: "Einige Dateien sind noch vorhanden", fr: "Certains fichiers sont toujours présents", tr: "Bazı dosyalar hâlâ duruyor", tw: "仍有部分檔案存在", uk: "Частина файлів залишилася", ar: "ما زالت بعض الملفات موجودة"), lines, false, None));
         }
-        let mut lines = vec![winrust_common::tf!("{} удалено ({})", "{} removed ({})", ja: "{} 削除しました ({})", pt: "{} removidos ({})", zh: "已删除 {}（{}）", es: "Eliminación completa: {} ({})", de: "{} entfernt ({})", fr: "{} supprimé ({})", tr: "{} kaldırıldı ({})", tw: "已移除 {}（{}）", uk: "{} видалено ({})", files_text(files as usize), size_text(bytes))];
+        let mut lines = vec![winrust_common::tf!("{} удалено ({})", "{} removed ({})", ar: "أُزيل {} ({})", ja: "{} 削除しました ({})", pt: "{} removidos ({})", zh: "已删除 {}（{}）", es: "Eliminación completa: {} ({})", de: "{} entfernt ({})", fr: "{} supprimé ({})", tr: "{} kaldırıldı ({})", tw: "已移除 {}（{}）", uk: "{} видалено ({})", files_text(files as usize), size_text(bytes))];
         if hits.is_empty() {
-            lines.push(winrust_common::t!("В реестре нет записей, указывающих на него.", "No registry entries pointed to it.", ja: "これを指すレジストリ エントリはありません。", pt: "Nenhuma entrada do registro apontava para ele.", zh: "没有指向它的注册表项。", es: "Ninguna entrada del registro apuntaba a él.", de: "Keine Registrierungseinträge verwiesen darauf.", fr: "Aucune entrée du registre ne pointait vers cet élément.", tr: "Buna işaret eden kayıt defteri girdisi yok.", tw: "沒有指向它的登錄項目。", uk: "У реєстрі не було записів, які вказували на нього.").into());
-            return post(hw, done(winrust_common::t!("Удалено", "Deleted", ja: "削除しました", pt: "Excluído", zh: "已删除", es: "Eliminado", de: "Gelöscht", fr: "Supprimé", tr: "Silinme tarihi", tw: "已刪除", uk: "Видалено"), lines, true, None));
+            lines.push(winrust_common::t!("В реестре нет записей, указывающих на него.", "No registry entries pointed to it.", ar: "لم تكن هناك إدخالات سجل تشير إليه.", ja: "これを指すレジストリ エントリはありません。", pt: "Nenhuma entrada do registro apontava para ele.", zh: "没有指向它的注册表项。", es: "Ninguna entrada del registro apuntaba a él.", de: "Keine Registrierungseinträge verwiesen darauf.", fr: "Aucune entrée du registre ne pointait vers cet élément.", tr: "Buna işaret eden kayıt defteri girdisi yok.", tw: "沒有指向它的登錄項目。", uk: "У реєстрі не було записів, які вказували на нього.").into());
+            return post(hw, seq, done(winrust_common::t!("Удалено", "Deleted", ar: "تاريخ الحذف", ja: "削除しました", pt: "Excluído", zh: "已删除", es: "Eliminado", de: "Gelöscht", fr: "Supprimé", tr: "Silinme tarihi", tw: "已刪除", uk: "Видалено"), lines, true, None));
         }
         let bak = backup_path(&path);
         if let Err(e) = regsweep::backup(&hits, &bak) {
-            lines.push(winrust_common::tf!("Реестр не тронут: не удалось записать копию ({}).", "Registry left as is: the backup could not be written ({}).", ja: "レジストリはそのままです: バックアップを書き込めませんでした ({}).", pt: "Registro mantido: não foi possível gravar o backup ({}).", zh: "注册表未改动：备份写入失败（{}）。", es: "El registro se dejó como estaba: no se pudo escribir la copia de seguridad ({}).", de: "Registrierung unverändert: Die Sicherung konnte nicht geschrieben werden ({}).", fr: "Registre inchangé : impossible d’écrire la sauvegarde ({}).", tr: "Kayıt defteri olduğu gibi bırakıldı: yedek yazılamadı ({}).", tw: "登錄檔未更動：無法寫入備份（{}）。", uk: "Реєстр не змінено: не вдалося записати копію ({}).", e));
-            return post(hw, done(winrust_common::t!("Удалено, реестр сохранён", "Deleted, registry kept", ja: "削除しました（レジストリは保持）", pt: "Excluído, registro mantido", zh: "已删除，注册表保留", es: "Eliminado; registro conservado", de: "Gelöscht, Registrierung beibehalten", fr: "Supprimé, registre conservé", tr: "Silindi, kayıt defteri korundu", tw: "已刪除，保留登錄檔", uk: "Видалено, реєстр збережено"), lines, false, None));
+            lines.push(winrust_common::tf!("Реестр не тронут: не удалось записать копию ({}).", "Registry left as is: the backup could not be written ({}).", ar: "تُرك السجل كما هو: تعذرت كتابة النسخة الاحتياطية ({}).", ja: "レジストリはそのままです: バックアップを書き込めませんでした ({}).", pt: "Registro mantido: não foi possível gravar o backup ({}).", zh: "注册表未改动：备份写入失败（{}）。", es: "El registro se dejó como estaba: no se pudo escribir la copia de seguridad ({}).", de: "Registrierung unverändert: Die Sicherung konnte nicht geschrieben werden ({}).", fr: "Registre inchangé : impossible d’écrire la sauvegarde ({}).", tr: "Kayıt defteri olduğu gibi bırakıldı: yedek yazılamadı ({}).", tw: "登錄檔未更動：無法寫入備份（{}）。", uk: "Реєстр не змінено: не вдалося записати копію ({}).", e));
+            return post(hw, seq, done(winrust_common::t!("Удалено, реестр сохранён", "Deleted, registry kept", ar: "حُذف، واحتُفظ بالسجل", ja: "削除しました（レジストリは保持）", pt: "Excluído, registro mantido", zh: "已删除，注册表保留", es: "Eliminado; registro conservado", de: "Gelöscht, Registrierung beibehalten", fr: "Supprimé, registre conservé", tr: "Silindi, kayıt defteri korundu", tw: "已刪除，保留登錄檔", uk: "Видалено, реєстр збережено"), lines, false, None));
         }
         let r = regsweep::delete(&hits);
-        lines.push(winrust_common::tf!("Удалено: {}", "{} removed", ja: "{} 削除", pt: "{} removidas", zh: "已删除 {}", es: "Eliminación completa: {}", de: "{} entfernt", fr: "{} supprimé", tr: "{} kaldırıldı", tw: "已移除 {}", uk: "Видалено: {}", entries_text(r.removed)));
+        lines.push(winrust_common::tf!("Удалено: {}", "{} removed", ar: "أُزيل {}", ja: "{} 削除", pt: "{} removidas", zh: "已删除 {}", es: "Eliminación completa: {}", de: "{} entfernt", fr: "{} supprimé", tr: "{} kaldırıldı", tw: "已移除 {}", uk: "Видалено: {}", entries_text(r.removed)));
         if r.denied > 0 {
-            lines.push(winrust_common::tf!("{} требуют прав администратора и оставлены как есть", "{} need administrator rights and were left in place", ja: "{} は管理者権限が必要なため残しました", pt: "{} exigem direitos de administrador e foram mantidas", zh: "{} 需要管理员权限，已保留", es: "{} necesitan permisos de administrador y se dejaron en su lugar", de: "Für {} sind Administratorrechte erforderlich, sie blieben unverändert", fr: "{} nécessitent des droits administrateur et n’ont pas été supprimés", tr: "{} için yönetici izni gerekiyor; oldukları yerde bırakıldılar", tw: "{} 需要系統管理員權限，已保留於原處", uk: "{} потребують прав адміністратора і залишені без змін", entries_text(r.denied)));
+            lines.push(winrust_common::tf!("{} требуют прав администратора и оставлены как есть", "{} need administrator rights and were left in place", ar: "يحتاج {} إلى حقوق المسؤول وتُرك في مكانه", ja: "{} は管理者権限が必要なため残しました", pt: "{} exigem direitos de administrador e foram mantidas", zh: "{} 需要管理员权限，已保留", es: "{} necesitan permisos de administrador y se dejaron en su lugar", de: "Für {} sind Administratorrechte erforderlich, sie blieben unverändert", fr: "{} nécessitent des droits administrateur et n’ont pas été supprimés", tr: "{} için yönetici izni gerekiyor; oldukları yerde bırakıldılar", tw: "{} 需要系統管理員權限，已保留於原處", uk: "{} потребують прав адміністратора і залишені без змін", entries_text(r.denied)));
         }
-        post(hw, done(winrust_common::t!("Удалено", "Deleted", ja: "削除しました", pt: "Excluído", zh: "已删除", es: "Eliminado", de: "Gelöscht", fr: "Supprimé", tr: "Silinme tarihi", tw: "已刪除", uk: "Видалено"), lines, r.denied == 0, Some(bak.display().to_string())));
+        post(hw, seq, done(winrust_common::t!("Удалено", "Deleted", ar: "تاريخ الحذف", ja: "削除しました", pt: "Excluído", zh: "已删除", es: "Eliminado", de: "Gelöscht", fr: "Supprimé", tr: "Silinme tarihi", tw: "已刪除", uk: "Видалено"), lines, r.denied == 0, Some(bak.display().to_string())));
     });
 }
 
@@ -166,6 +194,7 @@ pub(crate) unsafe fn purge_press(h: HWND, i: usize) {
 
 /// Closes the panel; a path that is gone also leaves the result list.
 pub(crate) unsafe fn close_purge(h: HWND) {
+    next_purge_seq();
     st(|s| {
         if let Some(Purge::Done { path, .. }) = &s.purge {
             if fs::symlink_metadata(path).is_err() {
@@ -197,5 +226,47 @@ pub(crate) fn purge_buttons(s: &St) -> Vec<(i32, i32, i32, i32)> {
 
 pub(crate) fn purge_hit(x: i32, y: i32) -> Option<usize> {
     st(|s| purge_buttons(s).iter().position(|&(l, t, r, b)| x >= l && x < r && y >= t && y < b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static SEQ_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn confirm(path: &str) -> Purge {
+        Purge::Confirm { path: path.into(), files: 1, bytes: 42, hits: Vec::new(), hot: 0 }
+    }
+
+    #[test]
+    fn current_purge_job_is_accepted() {
+        let _guard = SEQ_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let seq = next_purge_seq();
+        assert!(is_current_purge_seq(seq));
+        let got = take_if_current(PurgeMsg { seq, purge: confirm(r"C:\target-a") });
+        assert!(matches!(got, Some(Purge::Confirm { ref path, .. }) if path == r"C:\target-a"));
+    }
+
+    #[test]
+    fn stale_scan_is_dropped_after_cancel() {
+        let _guard = SEQ_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let seq_a = next_purge_seq();
+        let cancel_seq = next_purge_seq();
+        assert!(cancel_seq > seq_a);
+        assert!(!is_current_purge_seq(seq_a));
+        assert!(take_if_current(PurgeMsg { seq: seq_a, purge: confirm(r"C:\target-a") }).is_none());
+    }
+
+    #[test]
+    fn stale_scan_is_dropped_after_newer_purge_starts() {
+        let _guard = SEQ_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let seq_a = next_purge_seq();
+        let seq_b = next_purge_seq();
+        assert!(seq_b > seq_a);
+        assert!(take_if_current(PurgeMsg { seq: seq_a, purge: confirm(r"C:\target-a") }).is_none());
+        let got = take_if_current(PurgeMsg { seq: seq_b, purge: confirm(r"C:\target-b") });
+        assert!(matches!(got, Some(Purge::Confirm { ref path, .. }) if path == r"C:\target-b"));
+    }
 }
 

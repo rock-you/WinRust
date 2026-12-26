@@ -6,6 +6,9 @@ use super::*;
 pub(crate) unsafe fn update() {
     if !on() {
         ST.with_borrow_mut(|s| (s.pinned, s.hover) = (false, false));
+        agent::CAN_SHOW.store(false, Relaxed);
+    } else if agent::hooks::installed() {
+        agent::pipe::serve(card::changed);
     }
     if ST.with_borrow(|s| s.hwnd.is_null()) {
         if !on() && !hud_on() && ST.with_borrow(|s| s.hud.is_none()) {
@@ -39,6 +42,7 @@ pub(crate) unsafe fn update() {
         s.dirty = true;
         s.hwnd
     });
+    screens::sync(h);
     SetTimer(h, TIMER, FRAME_MS, None); // step() fades it in or out and slows the timer when it rests
 }
 
@@ -168,5 +172,21 @@ pub(super) fn vol_glyph(pct: i32) -> &'static str {
         1..=33 => "\u{E993}",
         34..=66 => "\u{E994}",
         _ => "\u{E995}",
+    }
+}
+
+/// Says that Caps, Num or Scroll Lock changed.
+pub(super) unsafe fn lock_state(h: HWND, wp: WPARAM, lp: LPARAM) {
+    if hud_on() {
+        let msg = match (wp as u16, lp != 0) {
+            (VK_SCROLL, true) => t!("Scroll Lock включён", "Scroll Lock on", ar: "Scroll Lock يعمل", zh: "滚动锁定已开", tw: "捲動鎖定已開啟", ja: "Scroll Lock オン", pt: "Scroll Lock ativado", cs: "Scroll Lock zapnutý", es: "Bloq Despl activado", de: "Rollen ein", fr: "Arrêt défil. activé", tr: "Scroll Lock açık", ko: "Scroll Lock 켜짐", uk: "Scroll Lock увімкнено"),
+            (VK_SCROLL, false) => t!("Scroll Lock выключен", "Scroll Lock off", ar: "Scroll Lock متوقف", zh: "滚动锁定已关", tw: "捲動鎖定已關閉", ja: "Scroll Lock オフ", pt: "Scroll Lock desativado", cs: "Scroll Lock vypnutý", es: "Bloq Despl desactivado", de: "Rollen aus", fr: "Arrêt défil. désactivé", tr: "Scroll Lock kapalı", ko: "Scroll Lock 꺼짐", uk: "Scroll Lock вимкнено"),
+            (VK_NUMLOCK, true) => t!("Num Lock включён", "Num Lock on", ar: "Num Lock يعمل", zh: "数字锁定已开", es: "Bloq Num activado", tw: "Num Lock 已開啟", uk: "Num Lock увімкнено", fr: "Verr. num. activé", de: "Num-Taste ein", tr: "Num Lock açık"),
+            (VK_NUMLOCK, false) => t!("Num Lock выключен", "Num Lock off", ar: "Num Lock متوقف", zh: "数字锁定已关", es: "Bloq Num desactivado", tw: "Num Lock 已關閉", uk: "Num Lock вимкнено", fr: "Verr. num. désactivé", de: "Num-Taste aus", tr: "Num Lock kapalı"),
+            (_, true) => t!("Caps Lock включён", "Caps Lock on", ar: "Caps Lock يعمل", zh: "大写锁定已开启", es: "Bloq Mayús activado", tw: "Caps Lock 已開啟", uk: "Caps Lock увімкнено", fr: "Verr. maj. activé", de: "Feststelltaste ein", tr: "Caps Lock açık"),
+            (_, false) => t!("Caps Lock выключен", "Caps Lock off", ar: "Caps Lock متوقف", zh: "大写锁定已关闭", es: "Bloq Mayús desactivado", tw: "Caps Lock 已關閉", uk: "Caps Lock вимкнено", fr: "Verr. maj. désactivé", de: "Feststelltaste aus", tr: "Caps Lock kapalı"),
+        };
+        ST.with_borrow_mut(|s| s.answer(G_KEYS, msg.to_string(), -1, 1500));
+        SetTimer(h, TIMER, FRAME_MS, None);
     }
 }

@@ -1,0 +1,16 @@
+name: moderation tests
+# Runs only when the comment moderation changes.
+on:
+  pull_request:
+    paths: ['.github/moderation/**', '.github/workflows/moderation-tests.yml', 'tests/moderation/**']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node --test tests/moderation/*.test.mjs

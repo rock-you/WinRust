@@ -46,7 +46,7 @@ pub fn load_apps() {
                 // .appref-ms: a ClickOnce app's Start entry (it has no .lnk, and the Apps folder ids below skip it)
                 let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
                 let entry = AppEntry::new(winrust_common::tables::start_name(&name).to_owned(), wide(&p.to_string_lossy()), false);
-                if !entry.lower.contains("uninstall") {
+                if !winrust_common::apps::is_uninstall_entry(&entry.lower) {
                     // On Windows the directory enumeration already returned these timestamps.
                     if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
                         && let Some(time) = e.metadata().and_then(|m| m.created()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
@@ -131,7 +131,7 @@ pub fn load_apps() {
         }
         if ok && !uninstall::gone(&id) {
             let entry = AppEntry::new(name, wide(&format!(r"shell:AppsFolder\{id}")), false);
-            if !have.contains(&entry.lower) && !entry.lower.contains("uninstall") {
+            if !have.contains(&entry.lower) && !winrust_common::apps::is_uninstall_entry(&entry.lower) {
                 if time > 0 { born.insert(entry.path_str.clone(), time); }
                 v.push(entry);
             }
@@ -140,11 +140,11 @@ pub fn load_apps() {
     // the classic panels Windows' own search finds and neither list above has (#307)
     let sys = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     for (name, file) in [
-        (t!("Программы и компоненты", "Programs and Features", ja: "プログラムと機能", pt: "Programas e Recursos", zh: "程序和功能", es: "Programas y características", de: "Programme und Features", fr: "Programmes et fonctionnalités", tr: "Programlar ve Özellikler", tw: "程式和功能", uk: "Програми та засоби"), "appwiz.cpl"),
-        (t!("Диспетчер устройств", "Device Manager", ja: "デバイス マネージャー", pt: "Gerenciador de Dispositivos", zh: "设备管理器", es: "Administrador de dispositivos", de: "Geräte-Manager", fr: "Gestionnaire de périphériques", tr: "Aygıt Yöneticisi", tw: "裝置管理員", uk: "Диспетчер пристроїв"), "devmgmt.msc"),
-        (t!("Управление дисками", "Disk Management", ja: "ディスクの管理", pt: "Gerenciamento de Disco", zh: "磁盘管理", es: "Administración de discos", de: "Datenträgerverwaltung", fr: "Gestion des disques", tr: "Disk Yönetimi", tw: "磁碟管理", uk: "Керування дисками"), "diskmgmt.msc"),
-        (t!("Сетевые подключения", "Network Connections", ja: "ネットワーク接続", pt: "Conexões de Rede", zh: "网络连接", es: "Conexiones de red", de: "Netzwerkverbindungen", fr: "Connexions réseau", tr: "Ağ Bağlantıları", tw: "網路連線", uk: "Мережеві підключення"), "ncpa.cpl"),
-        (t!("Свойства системы", "System Properties", ja: "システムのプロパティ", pt: "Propriedades do Sistema", zh: "系统属性", es: "Propiedades del sistema", de: "Systemeigenschaften", fr: "Propriétés système", tr: "Sistem Özellikleri", tw: "系統內容", uk: "Властивості системи"), "sysdm.cpl"),
+        (t!("Программы и компоненты", "Programs and Features", ar: "البرامج والميزات", ja: "プログラムと機能", pt: "Programas e Recursos", zh: "程序和功能", es: "Programas y características", de: "Programme und Features", fr: "Programmes et fonctionnalités", tr: "Programlar ve Özellikler", tw: "程式和功能", uk: "Програми та засоби"), "appwiz.cpl"),
+        (t!("Диспетчер устройств", "Device Manager", ar: "إدارة الأجهزة", ja: "デバイス マネージャー", pt: "Gerenciador de Dispositivos", zh: "设备管理器", es: "Administrador de dispositivos", de: "Geräte-Manager", fr: "Gestionnaire de périphériques", tr: "Aygıt Yöneticisi", tw: "裝置管理員", uk: "Диспетчер пристроїв"), "devmgmt.msc"),
+        (t!("Управление дисками", "Disk Management", ar: "إدارة الأقراص", ja: "ディスクの管理", pt: "Gerenciamento de Disco", zh: "磁盘管理", es: "Administración de discos", de: "Datenträgerverwaltung", fr: "Gestion des disques", tr: "Disk Yönetimi", tw: "磁碟管理", uk: "Керування дисками"), "diskmgmt.msc"),
+        (t!("Сетевые подключения", "Network Connections", ar: "اتصالات الشبكة", ja: "ネットワーク接続", pt: "Conexões de Rede", zh: "网络连接", es: "Conexiones de red", de: "Netzwerkverbindungen", fr: "Connexions réseau", tr: "Ağ Bağlantıları", tw: "網路連線", uk: "Мережеві підключення"), "ncpa.cpl"),
+        (t!("Свойства системы", "System Properties", ar: "خصائص النظام", ja: "システムのプロパティ", pt: "Propriedades do Sistema", zh: "系统属性", es: "Propiedades del sistema", de: "Systemeigenschaften", fr: "Propriétés système", tr: "Sistem Özellikleri", tw: "系統內容", uk: "Властивості системи"), "sysdm.cpl"),
     ] {
         v.push(AppEntry::new(name.to_string(), wide(&format!(r"{sys}\System32\{file}")), false));
     }

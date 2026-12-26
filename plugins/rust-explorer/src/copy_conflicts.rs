@@ -6,9 +6,11 @@ pub(super) fn regular(m: &fs::Metadata) -> bool {
 }
 
 pub(super) fn local(from: &[PathBuf], to: &Path) -> Option<Vec<bool>> {
+    let mut seen = std::collections::HashSet::with_capacity(from.len());
     let mut taken = Vec::with_capacity(from.len());
     for p in from {
         let name = p.file_name()?;
+        if !seen.insert(name.to_string_lossy().to_lowercase()) { return None; } // intra-batch collision: leave to the Shell
         if !p.is_absolute() || !regular(&fs::symlink_metadata(p).ok()?) { return None; } // e.g. a folder merge is the Shell's decision
         let dst = to.join(name);
         taken.push(match fs::symlink_metadata(&dst) {
@@ -48,11 +50,11 @@ pub(super) fn prompt(h: HWND, paths: &[PathBuf], dir: &Path, taken: &[bool]) -> 
 
 fn ask(h: HWND, source: &Path, target: &Path) -> Result<Option<(bool, bool)>, String> {
     let labels = [
-        t!("Пропустить", "Skip", ja: "スキップ", pt: "Ignorar", zh: "跳过", cs: "Přeskočit", es: "Omitir", de: "Überspringen", fr: "Ignorer", tr: "Atla", tw: "略過", ko: "건너뛰기", uk: "Пропустити"),
-        t!("Заменить", "Replace", ja: "置き換える", pt: "Substituir", zh: "替换", cs: "Nahradit", es: "Reemplazar", de: "Ersetzen", fr: "Remplacer", tr: "Değiştir", tw: "取代", ko: "바꾸기", uk: "Замінити"),
+        t!("Пропустить", "Skip", ar: "تخطي", ja: "スキップ", pt: "Ignorar", zh: "跳过", cs: "Přeskočit", es: "Omitir", de: "Überspringen", fr: "Ignorer", tr: "Atla", tw: "略過", ko: "건너뛰기", uk: "Пропустити"),
+        t!("Заменить", "Replace", ar: "استبدال", ja: "置き換える", pt: "Substituir", zh: "替换", cs: "Nahradit", es: "Reemplazar", de: "Ersetzen", fr: "Remplacer", tr: "Değiştir", tw: "取代", ko: "바꾸기", uk: "Замінити"),
     ];
-    let verify = t!("Применить ко всем оставшимся конфликтам", "Apply to all remaining conflicts", ja: "残りの競合すべてに適用", pt: "Aplicar a todos os conflitos restantes", zh: "应用于所有剩余冲突", cs: "Použít pro všechny zbývající konflikty", es: "Aplicar a todos los conflictos restantes", de: "Auf alle verbleibenden Konflikte anwenden", fr: "Appliquer à tous les conflits restants", tr: "Kalan tüm çakışmalara uygula", tw: "套用至所有剩餘衝突", ko: "남은 모든 충돌에 적용", uk: "Застосувати до всіх решти конфліктів");
-    let title = t!("Файл уже существует", "File already exists", ja: "ファイルは既に存在します", pt: "O arquivo já existe", zh: "文件已存在", cs: "Soubor již existuje", es: "El archivo ya existe", de: "Datei ist bereits vorhanden", fr: "Le fichier existe déjà", tr: "Dosya zaten var", tw: "檔案已存在", ko: "파일이 이미 있습니다", uk: "Файл уже існує");
+    let verify = t!("Применить ко всем оставшимся конфликтам", "Apply to all remaining conflicts", ar: "تطبيق على كل التعارضات المتبقية", ja: "残りの競合すべてに適用", pt: "Aplicar a todos os conflitos restantes", zh: "应用于所有剩余冲突", cs: "Použít pro všechny zbývající konflikty", es: "Aplicar a todos los conflictos restantes", de: "Auf alle verbleibenden Konflikte anwenden", fr: "Appliquer à tous les conflits restants", tr: "Kalan tüm çakışmalara uygula", tw: "套用至所有剩餘衝突", ko: "남은 모든 충돌에 적용", uk: "Застосувати до всіх решти конфліктів");
+    let title = t!("Файл уже существует", "File already exists", ar: "الملف موجود مسبقًا", ja: "ファイルは既に存在します", pt: "O arquivo já existe", zh: "文件已存在", cs: "Soubor již existuje", es: "El archivo ya existe", de: "Datei ist bereits vorhanden", fr: "Le fichier existe déjà", tr: "Dosya zaten var", tw: "檔案已存在", ko: "파일이 이미 있습니다", uk: "Файл уже існує");
     let info = format!("{}\n→ {}", source.display(), target.display());
     let (id, all) = task_dialog::choose(h, "WinRust Explorer", title, &info, &labels, Some(verify), None)?;
     Ok((id - task_dialog::FIRST_ID).try_into().ok().and_then(|i: usize| [false, true].get(i).copied()).map(|copy| (copy, all)))
@@ -90,5 +92,20 @@ mod tests {
         }
         assert_eq!(select(&taken, |i| Ok(Some((i == 2, false)))).unwrap(), Some(vec![0, 2, 3]));
         assert_eq!(select(&taken, |i| Ok((i != 4).then_some((true, false)))).unwrap(), None);
+    }
+
+    #[test]
+    fn intra_batch_duplicate_filenames_defer_to_shell() {
+        let base = env::temp_dir().join(format!("winrust-copy-conflicts-dup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (a, b, dest) = (base.join("a"), base.join("b"), base.join("dest"));
+        for dir in [&a, &b, &dest] { fs::create_dir_all(dir).unwrap(); }
+        let (first, second) = (a.join("notes.txt"), b.join("NOTES.TXT"));
+        fs::write(&first, "1").unwrap();
+        fs::write(&second, "2").unwrap();
+        assert_eq!(local(&[first.clone(), second.clone()], &dest), None);
+        fs::write(dest.join("notes.txt"), "old").unwrap();
+        assert_eq!(local(&[first, second], &dest), None);
+        let _ = fs::remove_dir_all(&base);
     }
 }

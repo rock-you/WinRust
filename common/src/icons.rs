@@ -37,13 +37,13 @@ pub fn set_variant(v: u8) {
 // the order of LOOKS in scripts/make-icons.mjs
 fn look(s: Style, light: bool) -> u16 {
     match s {
-        Style::Normal | Style::Dock | Style::Mac | Style::Win11Light | Style::Win11Dark => light as u16,
+        Style::Normal | Style::Dock | Style::Mac | Style::Win11Light | Style::Win11Dark | Style::Sakura | Style::Lagoon => light as u16,
         Style::Terminal => 2,
         Style::Tiling => 3,
         Style::Road => 4,
         Style::Ruby => 5,
         Style::Win98 => 6,
-        Style::Win7 => 7,
+        Style::Win7 | Style::Win7Dark => 7,
     }
 }
 

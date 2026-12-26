@@ -146,7 +146,7 @@ pub(crate) fn db_uninstall() -> Result<(), String> {
 }
 
 /// Installing = removing: purge.exe --apply deletes the bundled apps and telemetry tasks FOR GOOD. Uninstalling only deletes
-/// purge.exe itself; there is nothing to put back. OneDrive and Edge are not part of it (`purge.exe --apply --onedrive --edge`).
+/// purge.exe itself; there is nothing to put back. OneDrive, Edge and the apps in everyday use are not part of it (`purge.exe --apply --onedrive --edge --all`).
 pub(crate) fn pu_install() -> Result<(), String> {
     let update = pu_dir().join("purge.exe").is_file();
     tool_install("purge.exe", &pu_dir(), None)?;

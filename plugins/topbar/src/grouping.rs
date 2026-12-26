@@ -27,6 +27,19 @@ pub(crate) fn group_key(exe: &str, aumid: &str) -> Option<String> {
     Some(format!("{exe}|{aumid}"))
 }
 
+/// Whether two windows are one app's, asked when a button's click minimizes the app in front (#2211). The
+/// button's cached window list lags behind a window the app makes or swaps while it is in front, so
+/// membership alone read "another app is in front" and the click did nothing; identity answers what the
+/// list was meant to. Compared by `group_key`, the same rule the buttons group by: the same executable,
+/// and the same AppUserModelID for a host process, which tells hosted Store apps apart. A window whose
+/// executable is unknown, or a host window without an app id, confirms nothing.
+pub(crate) fn same_app(exe_a: &str, id_a: &str, exe_b: &str, id_b: &str) -> bool {
+    match (group_key(exe_a, id_a), group_key(exe_b, id_b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// Non-default grouped taskbar button left-click modes (`Opt::GroupClick`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GroupClickMode {
@@ -129,5 +142,38 @@ mod tests {
         assert_eq!(group_click_action(GroupClickMode::Cycle, &wins, Some(20), Some(20)), Some(GroupClickAction::Focus(30)));
         assert_eq!(group_click_action(GroupClickMode::Cycle, &wins, Some(30), Some(30)), Some(GroupClickAction::Focus(10)));
         assert_eq!(group_click_action::<u32>(GroupClickMode::Cycle, &[], None, None), None);
+    }
+
+    #[test]
+    fn one_apps_windows_are_the_same_app() {
+        let tc = r"c:\program files\totalcmd\totalcmd64.exe";
+        assert!(same_app(tc, "", tc, ""), "the app's window in front is the button's app even when the cached list missed it");
+        let web = r"c:\program files\app\app.exe";
+        assert!(same_app(web, "app.id", web, "app.id"), "a web app's windows carry one id");
+    }
+
+    #[test]
+    fn another_apps_windows_are_not_the_same_app() {
+        let tc = r"c:\program files\totalcmd\totalcmd64.exe";
+        let note = r"c:\program files\notepad\notepad.exe";
+        assert!(!same_app(tc, "", note, ""));
+        assert!(!same_app(note, "", tc, ""));
+        assert!(!same_app(tc, "", tc, "other"), "windows the bar groups apart are not one button's app");
+    }
+
+    #[test]
+    fn host_windows_are_told_apart_by_their_app_id() {
+        let frame = r"c:\windows\system32\applicationframehost.exe";
+        assert!(same_app(frame, "a!app", frame, "a!app"));
+        assert!(!same_app(frame, "a!app", frame, "b!app"), "two Store apps in one host are not one");
+        assert!(!same_app(frame, "", frame, ""), "a host window without an app id confirms nothing");
+        assert!(!same_app(frame, "", frame, "a!app"));
+    }
+
+    #[test]
+    fn unknown_executables_confirm_nothing() {
+        assert!(!same_app("", "", "", ""));
+        assert!(!same_app("", "a!app", r"c:\a.exe", ""));
+        assert!(!same_app(r"c:\a.exe", "", "", ""));
     }
 }

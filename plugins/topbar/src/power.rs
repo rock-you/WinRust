@@ -9,7 +9,7 @@ mod dialog;
 mod close;
 mod paint;
 
-pub(crate) use actions::{power_keys, power_name, hibernate_glyph, power_shown, set_power_shown, power_question, power_verb, power_cancel, ask_power, power_click, restart_menu, sleep_menu};
+pub(crate) use actions::{power_keys, power_name, hibernate_glyph, power_shown, set_power_shown, power_question, power_verb, power_cancel, ask_power, power_click, restart_menu, sleep_menu, start_power, start_power_shown, visible_start_power, toggle_power_bit, has_other_accounts, switch_user};
 pub(crate) use close::{close_bar};
 pub(crate) use dialog::{Button, ask_choice, confirm};
 pub(crate) use paint::{paint_power, tools_keys, lead_keys, paint_lead};
@@ -160,7 +160,7 @@ mod tests {
 
     #[test]
     fn every_power_action_has_its_own_question() {
-        let qs: Vec<&str> = (0..=5).map(power_question).collect();
+        let qs: Vec<&str> = (0..=6).map(power_question).collect();
         assert!(qs.iter().all(|q| q.ends_with('?') || q.ends_with('？') || q.ends_with(" ?")), "{qs:?}");
         for (i, a) in qs.iter().enumerate() {
             assert!(qs.iter().skip(i + 1).all(|b| a != b), "two actions share a question: {qs:?}");

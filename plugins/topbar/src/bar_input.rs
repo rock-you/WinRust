@@ -125,11 +125,10 @@ pub(super) unsafe fn on_input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
             let x = (lp & 0xffff) as i16 as i32;
             let y = (lp >> 16) as i16 as i32;
             let h = hit(hwnd, x, y);
-            let toggle = TogglePress::begin(hwnd, h);
             if msg == WM_LBUTTONDOWN {
                 if let Some(button) = button_key(h) {
                     let grab = if vert() { 0 } else { (x - bar_layout(hwnd).btn_pos(h)).clamp(0, bar_layout(hwnd).bw) };
-                    BUTTON_DRAG.set(Some(ButtonDrag { button, press: toggle, new_instance: shift_click(msg, wp), start_x: x, start_y: y, moved: false, grab, cur_x: x }));
+                    BUTTON_DRAG.set(Some(ButtonDrag { button, new_instance: shift_click(msg, wp), start_x: x, start_y: y, moved: false, grab, cur_x: x }));
                     SetCapture(hwnd);
                     hide_tip(hwnd);
                     thumbs::hide_preview();
@@ -157,6 +156,7 @@ pub(super) unsafe fn on_input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
             if h == NONE && msg == WM_RBUTTONDOWN {
                 fly::context_menu(bar_click_axis(vert(), if vert() { crate::barmon::top() } else { bar_x_w().0 }, x, y)); // right click on an empty spot
             } else if h >= 1 && msg == WM_RBUTTONDOWN {
+                clear_toggle();
                 app_menu(hwnd, h);
             } else {
                 click(h, msg == WM_LBUTTONDOWN, msg == WM_MBUTTONDOWN);
@@ -177,12 +177,13 @@ pub(super) unsafe fn on_input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
                 ReleaseCapture();
                 let target = hit(hwnd, (lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
                 if drag.moved {
+                    clear_toggle();
                     if !arrange::locked() { // "Lock the taskbar" stops the buttons from being dragged into a new order
                         if let Some(to) = drag_target(hwnd, (lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32) { reorder_buttons(drag.button, to); }
                         save_button_order();
                     }
                 } else if button_key(target).as_ref() == Some(&drag.button) {
-                    if drag.new_instance { launch_instance(drag.button); } else { click_after_press(target, true, false, Some(drag.press)); }
+                    if drag.new_instance { clear_toggle(); launch_instance(drag.button); } else { click(target, true, false); }
                 }
                 InvalidateRect(hwnd, null(), 0);
             }

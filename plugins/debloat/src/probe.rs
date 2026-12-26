@@ -145,7 +145,7 @@ pub(crate) fn parse_vdf_paths(vdf: &str) -> Vec<String> {
 pub(crate) fn defender_exclusions() -> Result<Vec<String>, String> {
     let (ok, out) = ps("$p=Get-MpPreference -ErrorAction Stop; $p.ExclusionPath; $p.ExclusionProcess");
     if !ok {
-        return Err(t!("Microsoft Defender здесь не активен (другой антивирус?): исключать нечего", "Microsoft Defender is not active here (another antivirus?): nothing to exclude", ja: "ここでは Microsoft Defender が動作していません (別のウイルス対策ソフト?)。除外するものはありません", pt: "O Microsoft Defender não está ativo aqui (outro antivírus?): nada a excluir", zh: "此处 Microsoft Defender 未启用（装了其他杀毒软件？）：没有可添加的排除项", es: "Microsoft Defender no está activo aquí (¿otro antivirus?): no hay nada que excluir", de: "Microsoft Defender ist hier nicht aktiv (anderes Antivirenprogramm?): nichts auszuschließen", fr: "Microsoft Defender n’est pas actif ici (un autre antivirus ?) : rien à exclure", tr: "Microsoft Defender burada etkin değil (başka antivirüs mü var?): istisna eklenecek bir şey yok", tw: "Microsoft Defender 在此未啟用（是否安裝了其他防毒軟體？）：無項目可排除", uk: "Microsoft Defender тут не активний (інший антивірус?): виключати нічого").into());
+        return Err(t!("Microsoft Defender здесь не активен (другой антивирус?): исключать нечего", "Microsoft Defender is not active here (another antivirus?): nothing to exclude", ar: "Microsoft Defender غير نشط هنا (مضاد فيروسات آخر؟): لا شيء لاستثنائه", ja: "ここでは Microsoft Defender が動作していません (別のウイルス対策ソフト?)。除外するものはありません", pt: "O Microsoft Defender não está ativo aqui (outro antivírus?): nada a excluir", zh: "此处 Microsoft Defender 未启用（装了其他杀毒软件？）：没有可添加的排除项", es: "Microsoft Defender no está activo aquí (¿otro antivirus?): no hay nada que excluir", de: "Microsoft Defender ist hier nicht aktiv (anderes Antivirenprogramm?): nichts auszuschließen", fr: "Microsoft Defender n’est pas actif ici (un autre antivirus ?) : rien à exclure", tr: "Microsoft Defender burada etkin değil (başka antivirüs mü var?): istisna eklenecek bir şey yok", tw: "Microsoft Defender 在此未啟用（是否安裝了其他防毒軟體？）：無項目可排除", uk: "Microsoft Defender тут не активний (інший антивірус?): виключати нічого").into());
     }
     Ok(out.lines().map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty()).collect())
 }
@@ -156,7 +156,16 @@ pub(crate) fn read_hosts(path: &Path) -> io::Result<String> {
 }
 
 pub(crate) fn write_hosts(path: &Path, text: &str) -> io::Result<()> {
-    fs::write(path, text.chars().map(|c| c as u8).collect::<Vec<u8>>())
+    let bytes: Vec<u8> = text.chars().map(|c| c as u8).collect();
+    // protection tools like to make it read-only: that stays so afterwards
+    let Some(was) = fs::metadata(path).ok().map(|m| m.permissions()).filter(|p| p.readonly()) else { return fs::write(path, bytes) };
+    let mut open = was.clone();
+    #[allow(clippy::permissions_set_readonly_false)] // Windows only: the attribute
+    open.set_readonly(false);
+    fs::set_permissions(path, open)?;
+    let done = fs::write(path, bytes);
+    let _ = fs::set_permissions(path, was);
+    done
 }
 
 pub(crate) fn hosts_block() -> String {

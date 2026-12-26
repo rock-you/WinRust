@@ -21,6 +21,7 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
             let (tl, tt) = drawn[i];
             let full = r(tl, tt, tl + TILE_W, tt + TILE_H);
             if lifted == Some(i) {
+                winrust_common::dwrite::flush_text_frame();
                 // lifted off the grid: a soft shadow under it
                 fill(dc, RECT { left: full.left - sc(2), top: full.top + sc(4), right: full.right + sc(2), bottom: full.bottom + sc(8) }, mix(pal().bg, 0, if style().light() { 0.12 } else { 0.5 }), sc(20));
             }
@@ -33,12 +34,14 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
             let badge = r(tl + 10, tt + 10, tl + 44, tt + 44);
             fill(dc, badge, if on { pal().accent } else { mix(base, pal().text, 0.12) }, sc(34));
             let ink = if on { on_accent() } else { pal().text };
-            if i == 0 {
-                // the same arcs as the bar: lit by the signal, a cross when not connected
-                wifi_glyph(dc, (badge.left + badge.right) / 2, (badge.top + badge.bottom) / 2 - sc(1), sc(16), if q >= 0 { arcs_lit(q) } else { 0 }, ink, mix(ink, if on { pal().accent } else { card }, 0.55), if q < 0 { 1 } else { 0 });
-            } else {
-                SelectObject(dc, f_glyph);
-                text(dc, glyph, badge, ink, DT_CENTER);
+            if !crate::status::themes::tile(dc, i, q, badge, ink) {
+                if i == 0 {
+                    // the same arcs as the bar: lit by the signal, a cross when not connected
+                    wifi_glyph(dc, (badge.left + badge.right) / 2, (badge.top + badge.bottom) / 2 - sc(1), sc(16), if q >= 0 { arcs_lit(q) } else { 0 }, ink, mix(ink, if on { pal().accent } else { card }, 0.55), if q < 0 { 1 } else { 0 });
+                } else {
+                    SelectObject(dc, f_glyph);
+                    text(dc, glyph, badge, ink, DT_CENTER);
+                }
             }
             if let Some(m) = more(i as u8) {
                 // the corner button is quiet until the pointer is on it
@@ -47,14 +50,14 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
                     g(m, mr, base, mix(base, pal().text, 0.12), sc(28));
                 }
                 SelectObject(dc, f_gs);
-                text(dc, "\u{E76C}", mr, if over == Some(m) { pal().text } else { mix(pal().text, base, 0.45) }, DT_CENTER);
+                crate::status::themes::control(dc, "\u{E76C}", mr, if over == Some(m) { pal().text } else { mix(pal().text, base, 0.45) }, DT_CENTER);
             }
             if let Some((qr, qa)) = vpn_quit_rect(i as u8).filter(|_| lifted != Some(i)) {
                 if over == Some(qa) {
                     g(qa, qr, base, mix(base, pal().text, 0.12), sc(22));
                 }
                 SelectObject(dc, f_gs);
-                text(dc, "\u{E711}", qr, if over == Some(qa) { pal().text } else { mix(pal().text, base, 0.45) }, DT_CENTER);
+                crate::status::themes::control(dc, "\u{E711}", qr, if over == Some(qa) { pal().text } else { mix(pal().text, base, 0.45) }, DT_CENTER);
             }
             SelectObject(dc, f_semi);
             text(dc, label.as_str(), r(tl + 12, tt + 47, tl + 100, tt + 63), pal().text, DT_LEFT);
@@ -71,7 +74,7 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
         let b = BRIGHT.get();
         if b >= 0 {
             SelectObject(dc, f_glyph);
-            text(dc, "\u{E706}", r(24, y, 60, y + 40), mix(pal().dim, pal().text, 0.5), DT_CENTER);
+            crate::status::themes::control(dc, "\u{E706}", r(24, y, 60, y + 40), mix(pal().dim, pal().text, 0.5), DT_CENTER);
             let brc = rs.iter().find(|(_, a)| *a == Act::BrightSlide).unwrap().0;
             track(dc, brc, b as f32 / 100.0);
             SelectObject(dc, f_semi);
@@ -80,7 +83,7 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
         }
         g(Act::Mute, r(24, y + 2, 60, y + 38), card, mix(card, pal().text, 0.08), sc(36));
         SelectObject(dc, f_glyph);
-        text(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, r(24, y, 60, y + 40), if muted { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
+        crate::status::themes::control(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, r(24, y, 60, y + 40), if muted { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
         let vrc = rs.iter().find(|(_, a)| *a == Act::VolSlide).unwrap().0;
         let vpct = if muted { 0 } else { vol.max(0) };
         track(dc, vrc, vpct as f32 / 100.0);
@@ -91,7 +94,7 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
             SelectObject(dc, f_glyph);
             // Windows 11's own Volume mixer icon (sliders and a speaker); Segoe MDL2 Assets has only the sliders
             let mixer = if winrust_common::style::icon_face() == "Segoe Fluent Icons" { "\u{F4C3}" } else { "\u{E9E9}" };
-            text(dc, mixer, mr, mix(pal().dim, pal().text, 0.5), DT_CENTER);
+            crate::status::themes::control(dc, mixer, mr, mix(pal().dim, pal().text, 0.5), DT_CENTER);
         }
         let row = rs.iter().find(|(_, a)| *a == Act::Outputs).unwrap().0;
         g(Act::Outputs, row, card, mix(card, pal().text, 0.08), sc(12));
@@ -101,7 +104,7 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
             text(dc, label, RECT { left: row.left + sc(10), right: row.right - sc(36), ..row }, pal().text, DT_LEFT | DT_END_ELLIPSIS);
         });
         SelectObject(dc, f_glyph);
-        text(dc, "\u{E76C}", RECT { left: row.right - sc(36), ..row }, pal().dim, DT_CENTER);
+        crate::status::themes::control(dc, "\u{E76C}", RECT { left: row.right - sc(36), ..row }, pal().dim, DT_CENTER);
         // the player: what plays now, previous / play-pause / next
         let mc = media_card(w);
         panel(dc, mc, card, edge(card), sc(24));
@@ -110,11 +113,11 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
         SelectObject(dc, f_semi);
         match &m {
             Some(m) => {
-                text(dc, if m.title.is_empty() { t!("Без названия", "Untitled", ja: "タイトルなし", pt: "Sem título", zh: "无标题", es: "Sin título", de: "Ohne Titel", fr: "Sans titre", tr: "Başlıksız", tw: "未命名", uk: "Без назви") } else { m.title.as_str() }, tr, pal().text, DT_LEFT | DT_END_ELLIPSIS);
+                text(dc, if m.title.is_empty() { t!("Без названия", "Untitled", ar: "بلا عنوان", ja: "タイトルなし", pt: "Sem título", zh: "无标题", es: "Sin título", de: "Ohne Titel", fr: "Sans titre", tr: "Başlıksız", tw: "未命名", uk: "Без назви") } else { m.title.as_str() }, tr, pal().text, DT_LEFT | DT_END_ELLIPSIS);
                 SelectObject(dc, f_small);
                 text(dc, &m.artist, RECT { top: tr.bottom, bottom: tr.bottom + sc(18), ..tr }, pal().dim, DT_LEFT | DT_END_ELLIPSIS);
             }
-            None => text(dc, t!("Ничего не воспроизводится", "Nothing playing", ja: "再生中のメディアはありません", pt: "Nada em reprodução", zh: "没有正在播放的内容", es: "Nada en reproducción", de: "Keine Wiedergabe", fr: "Aucune lecture en cours", tr: "Bir şey çalmıyor", tw: "目前沒有播放任何內容", uk: "Нічого не відтворюється"), RECT { bottom: mc.bottom - sc(9), ..tr }, pal().dim, DT_LEFT | DT_VCENTER | DT_SINGLELINE),
+            None => text(dc, t!("Ничего не воспроизводится", "Nothing playing", ar: "لا شيء قيد التشغيل", ja: "再生中のメディアはありません", pt: "Nada em reprodução", zh: "没有正在播放的内容", es: "Nada en reproducción", de: "Keine Wiedergabe", fr: "Aucune lecture en cours", tr: "Bir şey çalmıyor", tw: "目前沒有播放任何內容", uk: "Нічого не відтворюється"), RECT { bottom: mc.bottom - sc(9), ..tr }, pal().dim, DT_LEFT | DT_VCENTER | DT_SINGLELINE),
         }
         SelectObject(dc, f_glyph);
         let playing = m.as_ref().is_some_and(|m| m.playing);
@@ -137,7 +140,7 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
                 (true, true) => on_accent(),
                 (true, false) => pal().text,
             };
-            text(dc, glyph, *rc, ink, DT_CENTER);
+            crate::status::themes::control(dc, glyph, *rc, ink, DT_CENTER);
         }
         // footer: the battery in a pill, the settings gear in a circle
         let (pct, ac) = BAT.get();
@@ -145,7 +148,7 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
             let pill = r(16, h - 48, 102, h - 12);
             panel(dc, pill, card, edge(card), sc(36));
             SelectObject(dc, f_glyph);
-            text(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, r(26, h - 48, 50, h - 12), battery_color(pct, ac, SAVER.load(Relaxed), pal().text), DT_CENTER);
+            crate::status::themes::control(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, r(26, h - 48, 50, h - 12), battery_color(pct, ac, SAVER.load(Relaxed), pal().text), DT_CENTER);
             SelectObject(dc, f_semi);
             text(dc, &format!("{pct}%"), r(54, h - 48, 98, h - 12), pal().text, DT_LEFT);
         }
@@ -154,5 +157,5 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
         panel(dc, gear, card, edge(card), sc(40));
         g(Act::Settings("ms-settings:"), inset(gear, 1), card, if hg { mix(card, pal().accent, 0.18) } else { mix(card, pal().text, 0.08) }, sc(38));
         SelectObject(dc, f_glyph);
-        text(dc, "\u{E713}", gear, if hg { pal().accent } else { pal().text }, DT_CENTER);
+        crate::status::themes::control(dc, "\u{E713}", gear, if hg { pal().accent } else { pal().text }, DT_CENTER);
 }

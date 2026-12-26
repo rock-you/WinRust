@@ -55,12 +55,11 @@ pub(crate) fn parse_lnk_target(bytes: &[u8]) -> Option<String> {
     path.to_ascii_lowercase().ends_with(".exe").then_some(path)
 }
 
-/// Reads the target exe file name (lowercase) of a `.lnk` shortcut, if it points to a local `.exe`.
-pub(crate) fn lnk_target_name(cmd: &str) -> Option<String> {
+/// Keep the full path so two packages with the same exe name stay distinct.
+pub(crate) fn lnk_target(cmd: &str) -> Option<(String, String)> {
     let raw = cmd.trim().trim_matches('"');
     if !raw.to_ascii_lowercase().ends_with(".lnk") { return None; }
     let bytes = std::fs::read(raw).ok()?;
-    let target = parse_lnk_target(&bytes)?;
-    target.rsplit(['\\', '/']).next().filter(|n| !n.is_empty()).map(str::to_lowercase)
+    Some((parse_lnk_target(&bytes)?, winrust_common::launch::shortcut_arguments(&bytes)))
 }
 

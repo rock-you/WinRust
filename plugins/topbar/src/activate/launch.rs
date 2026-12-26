@@ -1,10 +1,15 @@
 use super::*;
 
 pub(crate) unsafe fn close_window(w: HWND) {
-    if PostMessageW(w, WM_CLOSE, 0, 0) == 0 {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, GetLastError};
+    if PostMessageW(w, WM_CLOSE, 0, 0) == 0 && GetLastError() == ERROR_ACCESS_DENIED {
         let mut pid = 0u32;
         GetWindowThreadProcessId(w, &mut pid);
-        ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide("taskkill.exe").as_ptr(), wide(&format!("/PID {pid}")).as_ptr(), null(), SW_HIDE);
+        if pid == 0 { return; }
+        // ShellExecuteW waits for the UAC prompt.
+        crate::shared::spawn(move || {
+            ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide("taskkill.exe").as_ptr(), wide(&format!("/PID {pid}")).as_ptr(), null(), SW_HIDE);
+        });
     }
 }
 
@@ -61,14 +66,29 @@ pub(crate) unsafe fn launch_instance(button: DragButton) {
     }
 }
 
+/// The app id to activate for a shortcut whose target is `target`, the AppUserModelID `known` the shortcut carries
+/// ("" if none) and the exe's own names `names`: the app `pick_app_id` picks for the package `target` lies in,
+/// the rule the icons use (#2072). None for a target outside a package folder, or a package whose apps name neither.
+pub(super) fn shortcut_target_id(target: &str, known: &str, names: &[String], entries: &[(String, String)]) -> Option<String> {
+    let (family, _) = msix_family(target)?;
+    pick_app_id(&family, known, names, entries)
+}
+
 /// App id of the Store app a .lnk of a pin points into (its package folder) or names (no file target), None for anything else.
+/// A package can hold several apps that run one exe - ChatGPT and Skydive are both ChatGPT.exe (#2072) - so the id
+/// is never the package's first Apps folder entry: the shortcut's own AppUserModelID first, else the app whose Start
+/// menu name is the exe's own (`shortcut_target_id`).
 unsafe fn msix_app_id(lnk: &str) -> Option<String> {
     if lnk.to_lowercase().ends_with(".lnk") && file_manager::link_path(&wide(lnk)).is_some_and(|p| p.is_empty()) {
         return Some(lnk_aumid(&wide(lnk))).filter(|id| packaged(id));
     }
-    let (family, _) = msix_family(&lnk_target(&wide(lnk)))?;
-    let prefix = format!("{family}!").to_lowercase();
-    fly::apps_folder().into_iter().map(|a| a.1).find(|id| id.to_lowercase().starts_with(&prefix))
+    let w = wide(lnk);
+    let target = lnk_target(&w);
+    // the exe's version strings and the Apps folder listing only for a shortcut into a package folder
+    let (family, _) = msix_family(&target)?;
+    let known = lnk_aumid(&w);
+    let names = if known.trim().to_lowercase().starts_with(&format!("{family}!")) { vec![] } else { exe_names(&target) };
+    shortcut_target_id(&target, &known, &names, &fly::apps_folder())
 }
 
 /// Starts a Store app by its app id. false = it did not start (the caller falls back to explorer).
@@ -123,6 +143,17 @@ pub(crate) unsafe fn open(path: &[u16]) {
     }
     if let Some(exe) = file_manager::replacement() && let Some(target) = file_manager::target(&p, &exe) {
         target.launch(&exe, false);
+        return;
+    }
+    // A .lnk pointing at a real desktop exe (Helium's chrome.exe, etc.): start the target directly with the
+    // shortcut's arguments and the session user's normal token instead of routing through explorer.exe,
+    // which adds a whole extra shell process hop and drops the click's foreground handoff. A shortcut with its own
+    // Start in, Run as administrator or Run minimized / maximized keeps going through the shell, which applies them.
+    if p.to_lowercase().ends_with(".lnk")
+        && !file_manager::lnk_needs_shell(path)
+        && let Some(exe) = file_manager::link_path(path).filter(|e| direct_app(e))
+        && winrust_common::launch::executable_cmdline(std::path::Path::new(&exe), &lnk_args(path))
+    {
         return;
     }
     // Store (MSIX) apps: by app id through the activation manager. A path into the protected package folder ("no app

@@ -1,17 +1,28 @@
 use super::*;
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Rest, // moves the window
+    Pause,
+    Stop,
+}
+
 #[derive(Clone, Copy)]
 struct Pill {
     dpi: i32,
+    pause: RECT,
     stop: RECT,
-    hot: bool,
+    hot: Part,
+    down: Part, // where the mouse button went down
 }
 
+const NOWHERE: RECT = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+
 thread_local! {
-    static PILL: Cell<Pill> = const { Cell::new(Pill { dpi: 96, stop: RECT { left: 0, top: 0, right: 0, bottom: 0 }, hot: false }) };
+    static PILL: Cell<Pill> = const { Cell::new(Pill { dpi: 96, pause: NOWHERE, stop: NOWHERE, hot: Part::Rest, down: Part::Rest }) };
 }
 
 pub(crate) fn stop_text() -> &'static str {
-    t!("Стоп", "Stop", ja: "停止", pt: "Parar", zh: "停止", cs: "Zastavit", es: "Detener", de: "Stopp", fr: "Arrêter", tr: "Durdur", tw: "停止", ko: "중지", uk: "Стоп")
+    t!("Стоп", "Stop", ar: "إيقاف", ja: "停止", pt: "Parar", zh: "停止", cs: "Zastavit", es: "Detener", de: "Stopp", fr: "Arrêter", tr: "Durdur", tw: "停止", ko: "중지", uk: "Стоп")
 }
 
 unsafe fn font(dpi: i32) -> HFONT {
@@ -63,7 +74,7 @@ pub(super) unsafe fn windows(r: Rt) -> (HWND, HWND) {
         }
     }
 
-    // [ dot  0:00  (square Stop) ]
+    // [ dot  0:00  (pause) (square Stop) ]
     let scr = GetDC(null_mut());
     let f = font(dpi);
     let old = SelectObject(scr, f);
@@ -73,8 +84,10 @@ pub(super) unsafe fn windows(r: Rt) -> (HWND, HWND) {
     DeleteObject(f);
     ReleaseDC(null_mut(), scr);
     let (h, button) = (px(40), px(12 + 10 + 8 + 12) + s.cx);
-    let w = px(14 + 10 + 8 + 56 + 8) + button + px(6);
-    PILL.set(Pill { dpi, stop: RECT { left: w - px(6) - button, top: px(6), right: w - px(6), bottom: h - px(6) }, hot: false });
+    let w = px(14 + 10 + 8 + 56 + 8 + 28 + 4) + button + px(6);
+    let stop = RECT { left: w - px(6) - button, top: px(6), right: w - px(6), bottom: h - px(6) };
+    let pause = RECT { left: stop.left - px(4 + 28), right: stop.left - px(4), ..stop };
+    PILL.set(Pill { dpi, pause, stop, hot: Part::Rest, down: Part::Rest });
     let (x, y) = plan::pill_at(r, (work.left, work.top, work.right, work.bottom), w, h, px(12));
     let pill = CreateWindowExW(ex, pill_cls.as_ptr(), null(), WS_POPUP, x, y, w, h, null_mut(), null_mut(), hi, null());
     if !pill.is_null() {
@@ -94,7 +107,7 @@ unsafe fn paint_pill(hw: HWND) {
     GetClientRect(hw, &mut c);
     let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, c.right, c.bottom));
     let old = SelectObject(dc, bmp);
-    draw_pill(dc, c, PILL.get(), TIME.load(Relaxed), STOP.load(Relaxed));
+    draw_pill(dc, c, PILL.get(), TIME.load(Relaxed), PAUSED.load(Relaxed), STOP.load(Relaxed));
     BitBlt(wdc, 0, 0, c.right, c.bottom, dc, 0, 0, SRCCOPY);
     SelectObject(dc, old);
     DeleteObject(bmp);
@@ -102,7 +115,7 @@ unsafe fn paint_pill(hw: HWND) {
     EndPaint(hw, &ps);
 }
 
-unsafe fn draw_pill(dc: HDC, c: RECT, pill: Pill, time: i64, saving: bool) {
+unsafe fn draw_pill(dc: HDC, c: RECT, pill: Pill, time: i64, paused: bool, saving: bool) {
     let px = |v: i32| v * pill.dpi / 96;
     let p = pal();
     let bg = CreateSolidBrush(p.bg);
@@ -114,17 +127,25 @@ unsafe fn draw_pill(dc: HDC, c: RECT, pill: Pill, time: i64, saving: bool) {
     SetTextColor(dc, p.text);
     let one = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
     if saving || time == 0 {
-        let s = if !saving { t!("Запуск…", "Starting…", ja: "開始中…", pt: "Iniciando…", zh: "正在启动…", cs: "Spouštění…", es: "Iniciando…", de: "Startet…", fr: "Démarrage…", tr: "Başlatılıyor…", tw: "正在啟動…", ko: "시작 중…", uk: "Запуск…") } else { t!("Сохранение…", "Saving…", ja: "保存中…", pt: "Salvando…", zh: "正在保存…", cs: "Ukládání…", es: "Guardando…", de: "Wird gespeichert…", fr: "Enregistrement…", tr: "Kaydediliyor…", tw: "正在儲存…", ko: "저장 중…", uk: "Збереження…") };
+        let s = if !saving { t!("Запуск…", "Starting…", ar: "جارٍ البدء…", ja: "開始中…", pt: "Iniciando…", zh: "正在启动…", cs: "Spouštění…", es: "Iniciando…", de: "Startet…", fr: "Démarrage…", tr: "Başlatılıyor…", tw: "正在啟動…", ko: "시작 중…", uk: "Запуск…") } else { t!("Сохранение…", "Saving…", ar: "جارٍ الحفظ…", ja: "保存中…", pt: "Salvando…", zh: "正在保存…", cs: "Ukládání…", es: "Guardando…", de: "Wird gespeichert…", fr: "Enregistrement…", tr: "Kaydediliyor…", tw: "正在儲存…", ko: "저장 중…", uk: "Збереження…") };
         let mut tr = c;
         DrawTextW(dc, wide(s).as_ptr(), -1, &mut tr, one | DT_CENTER);
     } else {
         let d = px(10) as f32;
-        mac::fill_round(dc, px(14) as f32, (c.bottom as f32 - d) / 2.0, d, d, d / 2.0, BAD, 1.0);
-        let mut tr = RECT { left: px(14 + 10 + 8), top: 0, right: pill.stop.left - px(4), bottom: c.bottom };
+        mac::fill_round(dc, px(14) as f32, (c.bottom as f32 - d) / 2.0, d, d, d / 2.0, if paused { p.dim } else { BAD }, 1.0);
+        let mut tr = RECT { left: px(14 + 10 + 8), top: 0, right: pill.pause.left - px(4), bottom: c.bottom };
         DrawTextW(dc, wide(&plan::time_text((time / 10_000_000) as u64)).as_ptr(), -1, &mut tr, one);
-        let b = pill.stop;
         let rad = if style().square() { 0 } else { px(6) };
-        mac::fill_round(dc, b.left as f32, b.top as f32, (b.right - b.left) as f32, (b.bottom - b.top) as f32, rad as f32, if pill.hot { p.active } else { p.hover }, 1.0);
+        for (part, b) in [(Part::Pause, pill.pause), (Part::Stop, pill.stop)] {
+            mac::fill_round(dc, b.left as f32, b.top as f32, (b.right - b.left) as f32, (b.bottom - b.top) as f32, rad as f32, if pill.hot == part { p.active } else { p.hover }, 1.0);
+        }
+        let icons = CreateFontW(-px(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(winrust_common::style::icon_face()).as_ptr());
+        SelectObject(dc, icons);
+        let mut tr = pill.pause;
+        DrawTextW(dc, wide(if paused { "\u{E768}" } else { "\u{E769}" }).as_ptr(), -1, &mut tr, one | DT_CENTER);
+        SelectObject(dc, f);
+        DeleteObject(icons);
+        let b = pill.stop;
         let q = px(10);
         let top = (c.bottom - q) / 2;
         let square = CreateSolidBrush(BAD);
@@ -137,16 +158,30 @@ unsafe fn draw_pill(dc: HDC, c: RECT, pill: Pill, time: i64, saving: bool) {
     DeleteObject(f);
 }
 
-/// Is the screen point in lParam on Stop?
-unsafe fn on_stop(hw: HWND, lp: LPARAM) -> bool {
-    let mut w: RECT = zeroed();
-    GetWindowRect(hw, &mut w);
-    let (x, y) = ((lp & 0xffff) as i16 as i32 - w.left, (lp >> 16 & 0xffff) as i16 as i32 - w.top);
-    let s = PILL.get().stop;
-    x >= s.left && x < s.right && y >= s.top && y < s.bottom
+/// What the point in lParam is on, counted from the corner `from`. No Pause before the first picture and after the last.
+fn part_at(lp: LPARAM, from: (i32, i32)) -> Part {
+    let (x, y) = ((lp & 0xffff) as i16 as i32 - from.0, (lp >> 16 & 0xffff) as i16 as i32 - from.1);
+    let on = |b: RECT| x >= b.left && x < b.right && y >= b.top && y < b.bottom;
+    let pill = PILL.get();
+    if on(pill.stop) {
+        Part::Stop
+    } else if on(pill.pause) && TIME.load(Relaxed) > 0 && !STOP.load(Relaxed) {
+        Part::Pause
+    } else {
+        Part::Rest
+    }
 }
 
-unsafe fn set_hot(hw: HWND, hot: bool) {
+#[cfg(test)]
+pub(super) unsafe fn click_pause(hw: HWND) {
+    let b = PILL.get().pause;
+    let (x, y) = ((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+    let at = ((y << 16) | x) as LPARAM;
+    SendMessageW(hw, WM_LBUTTONDOWN, 0, at);
+    SendMessageW(hw, WM_LBUTTONUP, 0, at);
+}
+
+unsafe fn set_hot(hw: HWND, hot: Part) {
     let pill = PILL.get();
     if pill.hot != hot {
         PILL.set(Pill { hot, ..pill });
@@ -163,15 +198,29 @@ unsafe extern "system" fn pill_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
         // the rest of the window moves it
-        WM_NCHITTEST => return if on_stop(hw, lp) { HTCLIENT as LRESULT } else { HTCAPTION as LRESULT },
+        WM_NCHITTEST => {
+            let mut w: RECT = zeroed();
+            GetWindowRect(hw, &mut w);
+            return if part_at(lp, (w.left, w.top)) == Part::Rest { HTCAPTION as LRESULT } else { HTCLIENT as LRESULT };
+        }
         WM_MOUSEMOVE => {
-            set_hot(hw, true);
+            set_hot(hw, part_at(lp, (0, 0)));
             let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hw, dwHoverTime: 0 };
             TrackMouseEvent(&mut t);
         }
-        WM_MOUSELEAVE => set_hot(hw, false),
+        WM_MOUSELEAVE => set_hot(hw, Part::Rest),
+        WM_LBUTTONDOWN => PILL.set(Pill { down: part_at(lp, (0, 0)), ..PILL.get() }),
         WM_LBUTTONUP => {
-            stop();
+            let (part, pill) = (part_at(lp, (0, 0)), PILL.get());
+            PILL.set(Pill { down: Part::Rest, ..pill });
+            // pressed on one button and let go on the other: neither
+            match part {
+                Part::Stop if pill.down == part => stop(),
+                Part::Pause if pill.down == part => {
+                    PAUSED.fetch_xor(true, Relaxed);
+                }
+                _ => {}
+            }
             InvalidateRect(hw, null(), 0);
         }
         OVER => {

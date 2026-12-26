@@ -157,10 +157,13 @@ impl ScrollArea {
         let inset = self.inset_top;
         self.show_inner(ui, |ui, visible| {
             let stride = row_height + ui.spacing;
+            if !stride.is_finite() || stride <= 0.0 {
+                return f(ui, 0..0);
+            }
             let top = (visible.min.y - inset).max(0.0);
             let first = ((top / stride).floor() as usize).min(count);
-            let n = (visible.height() / stride).ceil() as usize + 2;
-            let last = (first + n).min(count);
+            let n = ((visible.height().max(0.0) / stride).ceil() as usize).saturating_add(2);
+            let last = first.saturating_add(n).min(count);
             ui.space(first as f32 * stride);
             let out = f(ui, first..last);
             let total = (count as f32 * stride - ui.spacing).max(0.0);
@@ -425,5 +428,29 @@ mod tests {
         assert!(masks.len() > 1);
         assert_eq!(masks[0].parent, 0);
         assert!(masks[1..].iter().all(|m| m.parent == 1));
+    }
+
+    #[test]
+    fn show_rows_handles_non_positive_and_tiny_stride() {
+        let mut ctx = Context::new();
+        ctx.begin_frame(vec2(400.0, 300.0), 1.0, 0.0, &[]);
+        region(&mut ctx, "page", rect(0.0, 0.0, 400.0, 300.0), |ui| {
+            ui.spacing = 0.0;
+            ScrollArea::new().id("zero").height(100.0).show_rows(ui, 0.0, 50, |_, rows| {
+                assert!(rows.is_empty());
+            });
+            ui.spacing = -10.0;
+            ScrollArea::new().id("neg").height(100.0).show_rows(ui, 5.0, 50, |_, rows| {
+                assert!(rows.is_empty());
+            });
+            ui.spacing = 0.0;
+            ScrollArea::new().id("nan").height(100.0).show_rows(ui, f32::NAN, 50, |_, rows| {
+                assert!(rows.is_empty());
+            });
+            ScrollArea::new().id("tiny").height(100.0).show_rows(ui, 1e-30, 50, |_, rows| {
+                assert_eq!(rows, 0..50);
+            });
+        });
+        ctx.end_frame();
     }
 }

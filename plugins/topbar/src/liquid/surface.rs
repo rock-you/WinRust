@@ -1,9 +1,9 @@
 //! Glass surface baking (`base`), alpha finishing (`finish`), layered presentation (`present`), and PNG dump.
 
 use super::*;
-use super::capture::{Area, CACHE, HOME, cut, flat, grab_for, keep, look_again, take_look, trace};
+use super::capture::{Area, CACHE, HOME, bar_capture_area, cut, flat, grab_for, keep, look_again, take_look, trace};
 use super::fade::{Key, fade_frame};
-use super::gpu::{FAILS, Job, PAUSED, READY, STATE, TX};
+use super::gpu::{FAILS, GpuMiss, Job, PAUSED, READY, STATE, TX, invalidate_if_visible, miss_action};
 use super::tilt_fill::{TILT, show_tilted};
 
 /// Fills the frame of a surface (`bits`: `w` x `h` BGRA pixels) with its glass: the whole client area is one shape
@@ -31,7 +31,7 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
     let (vr, vb) = (vx + GetSystemMetrics(SM_CXVIRTUALSCREEN), vy + GetSystemMetrics(SM_CYVIRTUALSCREEN));
     let scene = Area { left: wr.left - m, top: wr.top - m, right: wr.left + w + m, bottom: wr.top + h + m };
     let need = Area { left: scene.left.max(vx), top: scene.top.max(vy), right: scene.right.min(vr), bottom: scene.bottom.min(vb) };
-    let want = if id == crate::BAR.load(Relaxed) { Area { left: vx, right: vr, ..need } } else { need };
+    let want = bar_capture_area(need, id == crate::BAR.load(Relaxed), crate::barmon::rect());
     let use_gpu = gpu && ready();
     CACHE.with_borrow_mut(|c| {
         if !c.contains_key(&id) {
@@ -80,6 +80,7 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
             let same = |a: &Key| Key { serial: a.serial, x: a.x, y: a.y, ..key } == *a;
             let mut asked = e.asked.take().filter(|a| use_gpu && same(&a.0));
             let mut made = key;
+            let mut send_miss = GpuMiss::Unavailable;
             if use_gpu && asked.is_none() {
                 // the backdrop of the scene, cut from the copy and averaged down (black where it runs off the screen)
                 let (cw, ch) = (e.cap.right - e.cap.left, e.cap.bottom - e.cap.top);
@@ -120,12 +121,8 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
                 asked = match TX.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                     Some(t) => match t.try_send((job, reply)) {
                         Ok(()) => Some((key, got, t0)),
-                        Err(TrySendError::Disconnected(_)) => {
-                            READY.store(false, Relaxed);
-                            STATE.store(3, Relaxed);
-                            None
-                        }
-                        Err(TrySendError::Full(_)) => None,
+                        Err(TrySendError::Disconnected(_)) => { READY.store(false, Relaxed); STATE.store(3, Relaxed); None }
+                        Err(TrySendError::Full(_)) => { send_miss = GpuMiss::QueueFull; None }
                     },
                     None => None,
                 };
@@ -135,34 +132,33 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
                 // painted again then). A surface that has nothing to show yet waits a little, or it would open plain.
                 let old = e.shown && e.baked.len() == frame.len();
                 let wait = std::time::Instant::now();
-                let mut hung = false;
+                let mut miss = send_miss;
                 if let Some((of, got, since)) = asked {
                     made = of;
                     match got.recv_timeout(Duration::from_millis(if old { 0 } else { 150 })) {
-                        Ok(px) => glass = Some(px).filter(|px| px.len() == (lw * lh * 4) as usize),
-                        Err(RecvTimeoutError::Timeout) => {
-                            hung = since.elapsed() >= Duration::from_secs(1);
-                            e.asked = Some((of, got, since));
+                        Ok(px) => {
+                            glass = Some(px).filter(|px| px.len() == (lw * lh * 4) as usize);
+                            if glass.is_none() { miss = GpuMiss::BadReply; }
                         }
-                        Err(RecvTimeoutError::Disconnected) => {}
+                        Err(RecvTimeoutError::Timeout) => {
+                            let hung = since.elapsed() >= Duration::from_secs(1);
+                            if !hung { e.asked = Some((of, got, since)); }
+                            miss = GpuMiss::Pending { hung, waited_ms: wait.elapsed().as_millis().min(u32::MAX as u128) as u32 };
+                        }
+                        Err(RecvTimeoutError::Disconnected) => miss = GpuMiss::Superseded,
                     }
                 }
                 // a busy GPU (4K, capture overlays) misses a few frames: pause and try again, never give up for good (#928)
                 if glass.is_some() {
                     FAILS.store(0, Relaxed);
                 } else {
-                    // counted in waited time: about a second in all, whatever the length of one wait
-                    let ms = wait.elapsed().as_millis() as u32 + 1;
-                    if FAILS.fetch_add(ms, Relaxed) + ms >= 1000 || hung {
-                        FAILS.store(0, Relaxed);
-                        PAUSED.store(crate::now_ms() + 30_000, Relaxed);
-                    }
+                    let (next_fails, pause, retry) = miss_action(miss, FAILS.load(Relaxed), ready(), IsWindowVisible(hwnd) != 0);
+                    FAILS.store(next_fails, Relaxed);
+                    if pause { PAUSED.store(crate::now_ms() + 30_000, Relaxed); }
                     if old {
                         e.key = Key::default();
                         trace("late", t0, w, h);
-                        if e.asked.is_none() {
-                            InvalidateRect(hwnd, std::ptr::null(), 0); // dropped or not taken: asks again
-                        }
+                        if retry && e.asked.is_none() { InvalidateRect(hwnd, std::ptr::null(), 0); }
                         frame.copy_from_slice(&e.baked);
                         return;
                     }
@@ -199,7 +195,7 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
             // a failed render is tried again on the next frame (until the GPU is given up on)
             e.key = if use_gpu && glass.is_none() { Key::default() } else { made };
             if e.key != key && glass.is_some() {
-                InvalidateRect(hwnd, std::ptr::null(), 0);
+                invalidate_if_visible(hwnd);
             }
             trace(if glass.is_some() { "glass" } else { "plain" }, t0, w, h);
         }
@@ -249,17 +245,15 @@ pub(crate) unsafe fn present(hwnd: HWND, dc: HDC, bits: *mut u32, w: i32, h: i32
         return; // never handed to Windows: the panel stays unseen and clicks pass through where it would be
     }
     // the dock that lies down and stands up keeps its frame, to lean it without painting again
-    let lean = TILT.with_borrow_mut(|t| {
-        if t.hwnd != hwnd as isize {
-            return 0.0;
-        }
+    let lean = TILT.with_borrow_mut(|m| {
+        let Some(t) = m.get_mut(&(hwnd as isize)) else { return 0.0 };
         t.frame.clear();
         t.frame.extend_from_slice(frame);
         (t.w, t.h) = (w, h);
         t.k
     });
     // new glass that comes while the dock slides is simply there: no going over to it
-    let sliding = hwnd as isize == crate::BAR.load(Relaxed) && crate::bar_sliding();
+    let sliding = (hwnd as isize == crate::BAR.load(Relaxed) && crate::bar_sliding()) || crate::second::dock_sliding(hwnd);
     fade_frame(hwnd, frame, w, h, lean > 0.0 || sliding);
     if lean > 0.0 {
         show_tilted(hwnd);

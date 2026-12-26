@@ -45,6 +45,7 @@ pub fn drag_preview_begin(list: HWND) {
         cell: pos(list, row),
         icon: icon_top_left(list, row, px),
         sys_idx: row_icon(row),
+        link: ST.with_borrow(|st| st.rows.get(row).is_some_and(|r| desk_arrow::is_shortcut_name(&r.name))),
     }).collect();
     PREVIEW.with_borrow_mut(|p| *p = Some(DragPreview { grid, items, taken }));
 }
@@ -86,7 +87,7 @@ pub(crate) fn drag_update_preview_at(at: (i32, i32)) {
             let x = item.icon.0 + (target.0 - item.cell.0);
             let y = item.icon.1 + (target.1 - item.cell.1);
             if item.sys_idx >= 0 {
-                icons.push(desk_alpha::DragGhostIcon { sys_idx: item.sys_idx, x, y });
+                icons.push(desk_alpha::DragGhostIcon { sys_idx: item.sys_idx, link: item.link, x, y });
             }
         }
         Some(desk_alpha::DragGhost { icons })

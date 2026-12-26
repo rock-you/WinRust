@@ -10,7 +10,8 @@ pub(super) unsafe fn autoscroll(h: HWND, on: bool, x: i32, y: i32) {
         MIDS.set((x, y));
         MID_V.set(0);
         SetCapture(h);
-        SetTimer(h, MID_TIMER, 16, None);
+        MID_AT.set((crate::now_ms(), 0.0));
+        winrust_common::frames::next(h, MID_TIMER);
         InvalidateRect(h, null(), 0);
     } else if !on && MID_ON.get() {
         MID_ON.set(false);
@@ -18,6 +19,68 @@ pub(super) unsafe fn autoscroll(h: HWND, on: bool, x: i32, y: i32) {
         KillTimer(h, MID_TIMER);
         InvalidateRect(h, null(), 0);
     }
+}
+
+thread_local!(pub(super) static SPACE_USED: Cell<bool> = const { Cell::new(false) }); // the last key was a Space that switched a row: its character is not for the search
+
+thread_local! {
+    // the wheel's glide: when it moved last, where it left the scroll and where it goes (logical px)
+    static GLIDE: Cell<Option<(u64, i32, i32)>> = const { Cell::new(None) };
+    static WHEEL: Cell<i32> = const { Cell::new(0) }; // what a touchpad's small steps leave over, in 1/120 px
+}
+
+/// The wheel turned by `delta` (120 a notch, a touchpad sends many small ones): the rows glide two rows a notch (#2485).
+pub(super) unsafe fn wheel(h: HWND, delta: i32) {
+    let turned = WHEEL.get() - delta * ROW * 2;
+    WHEEL.set(turned % 120);
+    let total = TOPS.with_borrow(|v| v.last().copied().unwrap_or(0));
+    let at = SCROLL.get();
+    // notches add up while the rows still move, and do not hold up the next frame
+    let (last, from) = GLIDE.get().filter(|g| g.1 == at).map_or((crate::now_ms(), at), |g| (g.0, g.2));
+    let to = (from + turned / 120).clamp(0, max_scroll(total, content_h(h)));
+    if !winrust_common::motion::enabled() {
+        SCROLL.set(to);
+    } else if GLIDE.replace(Some((last, at, to))).is_none() {
+        winrust_common::frames::next(h, GLIDE_TIMER);
+    }
+}
+
+/// One frame of the glide. It ends when it is there, or when something else scrolled the rows meanwhile.
+pub(super) unsafe fn glide(h: HWND) {
+    let now = crate::now_ms();
+    match GLIDE.get() {
+        Some((last, at, to)) if at == SCROLL.get() && at != to => {
+            let next = glide_step(at, to, now - last);
+            SCROLL.set(next);
+            GLIDE.set(Some((now, next, to)));
+            InvalidateRect(h, null(), 0);
+            winrust_common::frames::next(h, GLIDE_TIMER);
+        }
+        _ => stop_glide(h),
+    }
+}
+
+pub(super) unsafe fn stop_glide(h: HWND) {
+    GLIDE.set(None);
+    KillTimer(h, GLIDE_TIMER);
+}
+
+/// Where the scroll is `ms` after it was at `at`: fast at first, slower near `to`, the same at any frame rate.
+pub(super) fn glide_step(at: i32, to: i32, ms: u64) -> i32 {
+    let left = (to - at) as f32;
+    let by = left * (1.0 - (-0.014 * ms as f32).exp());
+    at + if by.abs() < 1.0 { (to - at).signum() } else { by.round() as i32 }
+}
+
+/// Where a name longer than its place has slid to at `ms`: out to the end of its room and back, at 24 px a
+/// second, so the whole word crosses the screen but never leaves its area. `span` = the room it has to gain.
+pub(super) fn slide_offset(span: i32, ms: u32) -> i32 {
+    if span <= 0 {
+        return 0;
+    }
+    let path = span as u64;
+    let t = (ms as u64 * 24 / 1000) % (2 * path);
+    (if t <= path { t } else { 2 * path - t }) as i32
 }
 
 /// The next row the keyboard can stand on after `from`, downwards or upwards; stays put at the ends.
@@ -94,8 +157,8 @@ pub(super) unsafe fn goto(h: HWND, s: usize) {
         FIELD.with(|f| *f.borrow_mut() = None);
         COPIED.set(None);
     }
-    if Q.with_borrow(|q| !q.is_empty()) {
-        Q.with_borrow_mut(|q| q.clear()); // a section picked while the search is on: its own rows come back
+    if Q.with_borrow(|q| !q.text.is_empty()) {
+        Q.take(); // a section picked while the search is on: its own rows come back
         SEARCH_F.set(false);
         SCROLL.set(0);
     }
@@ -104,7 +167,7 @@ pub(super) unsafe fn goto(h: HWND, s: usize) {
 
 /// Runs row `i` (chip `opt` of a row of choices; a click beside the chips only puts the focus there) and shows the result.
 pub(super) unsafe fn activate(h: HWND, i: usize, opt: Option<usize>) {
-    if bar_settings_locked() && SEC.get() != 7 {
+    if bar_settings_locked() && !matches!(SEC.get(), 7 | about::SECTION) {
         return; // the policy forbids changing bar settings
     }
     let rows = page();
@@ -112,7 +175,7 @@ pub(super) unsafe fn activate(h: HWND, i: usize, opt: Option<usize>) {
     let armed = ARMED.replace(false);
     if r.confirm && !armed {
         ARMED.set(true);
-    } else if opt.is_some() || !matches!(r.kind, Kind::Choice(..) | Kind::MenuList) {
+    } else if opt.is_some() || !matches!(r.kind, Kind::Choice(..) | Kind::MenuList | Kind::PosPicker) {
         (r.act)(opt.unwrap_or(0));
     }
     if IsWindow(h) == 0 {
@@ -131,9 +194,9 @@ pub(super) unsafe fn key(h: HWND, vk: u16) {
     KEYS.set(true);
     match vk {
         VK_ESCAPE => {
-            if Q.with_borrow(|q| !q.is_empty()) {
+            if Q.with_borrow(|q| !q.text.is_empty()) {
                 // the search goes first: Esc clears it, the next Esc closes the window
-                Q.with_borrow_mut(|q| q.clear());
+                Q.take();
                 SEARCH_F.set(false);
                 SCROLL.set(0);
                 FOCUS.set(None);
@@ -170,7 +233,8 @@ pub(super) unsafe fn key(h: HWND, vk: u16) {
             }
         }
         // Space switches too — unless it belongs to the search: typing there never runs a row
-        VK_SPACE if !IN_SIDE.get() && !SEARCH_F.get() && Q.with_borrow(|q| q.is_empty()) => {
+        VK_SPACE if !IN_SIDE.get() && !SEARCH_F.get() && Q.with_borrow(|q| q.text.is_empty()) => {
+            SPACE_USED.set(true);
             if let Some(i) = FOCUS.get() {
                 activate(h, i, None);
             }

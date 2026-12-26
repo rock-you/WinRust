@@ -94,6 +94,15 @@ pub fn off() {
     }
 }
 
+/// The same for the display `monitor` alone.
+pub fn off_on(monitor: &str) {
+    let mut l = Live::load();
+    if l.video_for(monitor).is_some() {
+        l.set_video(Some(monitor), "");
+        let _ = l.save();
+    }
+}
+
 /// The part of an `iw`x`ih` picture that fills `w`x`h` without stretching: centred (x, y, width, height).
 pub fn fill_crop(iw: i32, ih: i32, w: i32, h: i32) -> (i32, i32, i32, i32) {
     let (iw64, ih64, w64, h64) = (iw as i64, ih as i64, w.max(1) as i64, h.max(1) as i64);

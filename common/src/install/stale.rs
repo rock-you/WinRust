@@ -13,14 +13,14 @@ pub enum CompState {
 
 /// Returns the executable paths belonging to a component id under `%ProgramFiles%`.
 pub fn component_exe_paths(id: &str) -> Vec<PathBuf> {
-    let pf = PathBuf::from(std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into()));
+    let pf = PathBuf::from(crate::launch::program_files_dir());
     match id {
-        "topbar" => vec![pf.join(r"topbar\topbar.exe"), pf.join(r"topbar\reshell.exe"), pf.join(r"topbar\oxid-settings.exe")],
+        "topbar" => vec![pf.join(r"topbar\topbar.exe"), pf.join(r"topbar\reshell.exe"), pf.join(r"topbar\oxid-settings.exe"), pf.join(r"topbar\rusty-lyrics.exe")],
         "rust-explorer" => vec![pf.join(r"rust-explorer\rs-shell.exe"), pf.join(r"rust-explorer\rust-explorer.exe")],
         "rust-explorer-app" => vec![pf.join(r"winrust-files\rs-files.exe")],
         "rust-search" => vec![pf.join(r"rs-search\rs-launcher.exe"), pf.join(r"rs-search\rs.exe")],
         "rtaskmgr-win32" => vec![pf.join(r"rtaskmgr\rtaskmgr-win32.exe")],
-        "rust-settings" => vec![pf.join(r"rust-settings\rust-settings.exe")],
+        "rust-settings" => vec![pf.join(r"rust-settings\rust-settings.exe"), pf.join(r"rust-settings\rs-wallpaper.exe")],
         "rust-shortcuts" => vec![pf.join(r"rust-shortcuts\rust-shortcuts.exe")],
         "photoview" => vec![pf.join(r"photoview\photoview.exe")],
         "wiztree" => vec![pf.join(r"winrust-disk\wiztree.exe")],
@@ -120,7 +120,7 @@ pub fn component_statuses(latest: Option<&str>) -> Vec<(&'static str, &'static s
 /// Reads the most recent `autoupdate:` line from `%ProgramData%\plugin-launcher\install.log`
 /// (legacy releases write there instead of `update-state.txt`).
 pub fn read_last_install_log_autoupdate() -> Option<String> {
-    let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
+    let pd = crate::launch::program_data_dir();
     let log = fs::read_to_string(PathBuf::from(pd).join(r"plugin-launcher\install.log")).ok()?;
     let line = log.lines().rev().find(|l| l.contains("autoupdate:"))?;
     let msg = line.split_once("autoupdate:").map(|(_, rest)| rest.trim()).unwrap_or(line.trim());
@@ -144,6 +144,7 @@ pub fn restart_stale_component(
     let mut need_overlay = false;
     let mut need_rs_search = false;
     let mut relaunch: Vec<(PathBuf, Option<&'static str>)> = vec![];
+    let mut night_light = None;
 
     for path in &paths {
         let target = path.to_string_lossy().to_lowercase();
@@ -154,6 +155,12 @@ pub fn restart_stale_component(
             .map(|(pid, _, _)| *pid)
             .collect();
         if stale_pids.is_empty() {
+            continue;
+        }
+        let windows = super::close::windows_of(&stale_pids);
+        if id == "wintools" {
+            super::close::close(&stale_pids, &windows);
+            killed_any = true;
             continue;
         }
         for (pid, p, _) in &procs {
@@ -172,6 +179,11 @@ pub fn restart_stale_component(
                 "topbar.exe" => (Some("topbar"), true),
                 "reshell.exe" => (Some("reshell"), true),
                 "rs-launcher.exe" => (Some("rs-launcher"), true),
+                "rust-settings.exe" => {
+                    // the night light is a hidden helper of the same exe; without it the filter goes at the next game or sleep
+                    night_light = crate::reg::get_dword(r"HKCU\Software\WinRust\NightLight", "Kelvin").is_some_and(|k| k > 0).then(|| path.clone());
+                    (None, !windows.is_empty())
+                }
                 "oxid-settings.exe" | "photoview.exe" | "debloat.exe" | "purge.exe" => (None, false),
                 _ => (None, true),
             };
@@ -187,25 +199,28 @@ pub fn restart_stale_component(
     std::thread::sleep(std::time::Duration::from_millis(250));
 
     if need_overlay && !run_task("rs-overlay") {
-        let pf = PathBuf::from(std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into()));
+        let pf = PathBuf::from(crate::launch::program_files_dir());
         let sh = pf.join(r"rust-explorer\rs-shell.exe");
         // Prefer starting rs-shell directly with the desktop user's normal token: `explorer.exe <shortcut>`
         // shows error -2147219195 when Explorer is replaced by WinRust.
         if !(sh.is_file() && crate::launch::executable_args(&sh, &["--overlay"])) {
-            let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
+            let pd = crate::launch::program_data_dir();
             let lnk = PathBuf::from(pd).join(r"plugin-launcher\rs-overlay.lnk");
             if lnk.is_file() {
-                let _ = std::process::Command::new("explorer.exe").arg(&lnk).spawn();
+                let _ = std::process::Command::new(crate::launch::system_program("explorer.exe")).arg(&lnk).spawn();
             }
         }
     }
     if need_rs_search && run_task_prefix("rs-search-") == 0 {
         use std::os::windows::process::CommandExt;
-        let pf = PathBuf::from(std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into()));
+        let pf = PathBuf::from(crate::launch::program_files_dir());
         let rs = pf.join(r"rs-search\rs.exe");
         if rs.is_file() {
             let _ = std::process::Command::new(rs).arg("--install").creation_flags(0x0800_0000).status();
         }
+    }
+    if let Some(exe) = night_light {
+        crate::launch::executable_args(&exe, &["--nightlight"]);
     }
     for (exe, task) in relaunch {
         let started = task.is_some_and(&run_task);
@@ -227,7 +242,7 @@ pub fn restart_stale_component(
         if still_procs.iter().any(|(pid, p, created)| *pid != my_pid && is_running_stale(p, &target, *created, mtime)) {
             return Err(tf!(
                 "{} всё ещё запущен в старой версии",
-                "{} is still running the old version",
+                "{} is still running the old version", ar: "{} لا يزال يعمل بالإصدار القديم",
                 ja: "{} は古いバージョンのまま実行中です",
                 pt: "{} ainda está executando a versão antiga",
                 zh: "{} 仍在运行旧版本",
@@ -263,5 +278,19 @@ pub fn restart_all_stale_components(
         }
     }
     if errs.is_empty() { Ok(restarted) } else { Err(errs.join("; ")) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rust_settings_component_tracks_wallpaper_player() {
+        let pf = PathBuf::from(crate::launch::program_files_dir());
+        assert_eq!(
+            component_exe_paths("rust-settings"),
+            vec![pf.join(r"rust-settings\rust-settings.exe"), pf.join(r"rust-settings\rs-wallpaper.exe")]
+        );
+    }
 }
 

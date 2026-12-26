@@ -1,11 +1,9 @@
-use crate::lnk::lnk_target_name;
+pub(crate) mod store;
+
+use crate::lnk::lnk_target;
 use crate::shell::{log, wide};
 use crate::{NO_WINDOW, quiet};
-use std::{
-    os::windows::process::CommandExt,
-    ptr,
-    time::{Duration, Instant},
-};
+use std::{os::windows::process::CommandExt, ptr};
 use winrust_common::{reg, startup};
 
 pub(crate) type Values = [(String, u32, Vec<u8>)];
@@ -77,7 +75,7 @@ pub(crate) fn exe_path(cmd: &str) -> Option<String> {
     split_exe_command(cmd).map(|(exe, _)| exe)
 }
 
-fn exe_exists(p: &str) -> bool {
+pub(crate) fn exe_exists(p: &str) -> bool {
     if p.contains(['\\', '/']) {
         return std::path::Path::new(p).exists();
     }
@@ -97,7 +95,7 @@ pub(crate) fn autostart() -> Vec<String> {
         let disabled = startup::disabled_names(scope); // Startup folder items are listed by file name
         for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().to_lowercase();
-            if name == "desktop.ini" || disabled.contains(&name) { continue; }
+            if name == "desktop.ini" || disabled.contains(&name) || e.path().is_dir() { continue; } // Explorer skips subfolders
             v.push(format!("\"{}\"", e.path().display()));
         }
     }
@@ -111,28 +109,24 @@ pub(crate) fn autostart() -> Vec<String> {
 }
 
 
-/// How long after the overlay starts Explorer may be ended even without the markers below: newer Windows builds (26300)
-/// no longer write them, and the overlay then waited forever. Explorer gets through the autostart well within this.
-pub(crate) const AUTOSTART_GRACE: Duration = Duration::from_secs(90);
-
-/// How long Explorer must have started no new program before it may go. It starts the autostart one program at a time
-/// and waits up to 30 s for each GUI app to become idle (`WaitForInputIdle`), so a shorter pause does not mean the pass
-/// is over: 35 s covers that wait and the gap between the Run keys and the Startup folder (#1296).
-pub(crate) const AUTOSTART_QUIET: Duration = Duration::from_secs(35);
-
-/// True once Explorer has begun this session's Run keys and Startup folder. The overlay starts at logon (a scheduled task),
-/// before Explorer gets to them: ending Explorer earlier would lose the user's autostart apps. Explorer writes each marker
-/// just before its pass, not after it (StartupHasBeenRun 30 ms before the first Startup folder app), so a marker alone
-/// does not mean the programs are running: `may_end_explorer` also waits until Explorer stops starting new ones.
+/// True once Explorer has begun this session's Run keys and Startup folder (`RunStuffHasBeenRun` and `StartupHasBeenRun`).
 pub(crate) fn startup_run() -> bool {
     let k = format!(r"HKCU\{}", session_info());
-    // read in place: this runs every 3 s during logon (it started two reg.exe processes each time)
     ["RunStuffHasBeenRun", "StartupHasBeenRun"].iter().all(|n| winrust_common::reg::exists(&format!(r"{k}\{n}"), None))
 }
 
-fn session_info() -> String {
+fn session_id(pid: u32) -> Option<u32> {
     let mut sid = 0;
-    unsafe { windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut sid) };
+    let ok = unsafe { windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(pid, &mut sid) };
+    (ok != 0).then_some(sid)
+}
+
+pub(crate) fn same_session(pid: u32) -> bool {
+    session_id(pid).is_some_and(|id| Some(id) == session_id(std::process::id()))
+}
+
+fn session_info() -> String {
+    let sid = session_id(std::process::id()).unwrap_or_default();
     format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\{sid}")
 }
 
@@ -145,8 +139,13 @@ pub(crate) fn mark_session_value(name: &str) {
     if rc == 0 { unsafe { RegCloseKey(h) }; } else { log(&format!("session marker {name} not written: {rc}")); }
 }
 
-fn session_value(name: &str) -> bool {
+pub(crate) fn session_value(name: &str) -> bool {
     winrust_common::reg::exists(&format!(r"HKCU\{}\{name}", session_info()), None)
+}
+
+/// True once Explorer has begun this session's Startup-folder pass (`StartupHasBeenRun`).
+pub(crate) fn startup_folder_ran() -> bool {
+    session_value("StartupHasBeenRun")
 }
 
 /// Tells ShellAppRuntime this session's Run keys are done. Without the marker it runs them itself, including the entries
@@ -161,15 +160,34 @@ pub(crate) fn autostart_handled() -> bool {
     session_value("WinRustAutostartDone")
 }
 
-pub(crate) fn launch(c: &str) {
+/// The executable actually dispatched and its raw arguments, including Startup shortcut targets.
+pub(crate) fn launch(c: &str) -> Option<(String, String)> {
     if let Some((exe, args)) = split_exe_command(c) {
+        let is_we = std::path::Path::new(&exe).file_name().map(|n| {
+            let n = n.to_string_lossy().to_lowercase();
+            n == "wallpaper32.exe" || n == "wallpaper64.exe"
+        }).unwrap_or(false);
+        if is_we {
+            // WE must run 64-bit with its own install dir as working directory (bare wallpaper32 from System32 cwd stalled
+            // at "Detected monitors (Init)"); executable_args sets current_dir = exe dir and drops elevation to session user.
+            if let Some(dir) = std::path::Path::new(&exe).parent() {
+                let we64 = dir.join("wallpaper64.exe");
+                if we64.exists() {
+                    let ok = winrust_common::launch::executable_args(&we64, &["-silent"]);
+                    log(&format!("start WE wallpaper64 -silent (cwd {}) -> {ok}", dir.display()));
+                    return ok.then(|| (we64.to_string_lossy().into_owned(), "-silent".into()));
+                }
+            }
+        }
         // Uses CreateProcessW -> ShellExecuteW (or as_session_user when elevated), avoiding `cmd /c start` space/metacharacter parsing
         let ok = winrust_common::launch::new_instance(&exe, &args, "");
         log(&format!("start {c} -> {ok}"));
-        return;
+        return ok.then_some((exe, args));
     }
+    let target = lnk_target(c);
     let r = quiet("cmd").raw_arg(format!("/c start \"\" {c}")).creation_flags(NO_WINDOW).spawn();
-    log(&format!("start {c} -> {:?}", r.map(|_| ())));
+    log(&format!("start {c} -> {:?}", r.as_ref().map(|_| ())));
+    r.ok().and(target)
 }
 
 
@@ -179,30 +197,40 @@ pub(crate) fn expected_autostart(list: &[String]) -> (Vec<String>, usize) {
     // Script hosts and command shells run their script and quit at once: waiting for them to stay up would hold Explorer
     // until the grace time when Explorer writes no session markers.
     let transient = |name: &str| matches!(name, "wscript.exe" | "cscript.exe" | "mshta.exe" | "cmd.exe" | "powershell.exe" | "pwsh.exe");
-    let exes: Vec<String> = list
-        .iter()
-        .filter_map(|c| {
-            // Squirrel apps (Discord, Slack...) autostart as `Update.exe --processStart "App.exe"`: Update.exe quits at once,
-            // the app is what keeps running
-            let lc = c.to_lowercase();
-            let name = if let Some(i) = lc.find("--processstart") {
-                let app = c[i + "--processstart".len()..].trim_start().trim_start_matches('"');
-                app.split(['"', ' ']).next().filter(|a| a.to_lowercase().ends_with(".exe")).map(str::to_lowercase)
+    let item_exe = |c: &str| -> Option<String> {
+        // Squirrel apps (Discord, Slack...) autostart as `Update.exe --processStart "App.exe"`: Update.exe quits at once,
+        // the app is what keeps running
+        let lc = c.to_lowercase();
+        let name = if let Some(i) = lc.find("--processstart") {
+            let after = lc[i + "--processstart".len()..].trim_start();
+            let app = if let Some(quoted) = after.strip_prefix('"') {
+                quoted.split('"').next()
             } else {
-                exe_path(c)
-                    .and_then(|p| std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().to_lowercase()))
-                    .or_else(|| lnk_target_name(c))
-            }?;
-            (!transient(&name)).then_some(name)
-        })
-        .collect();
-    let untracked = list.len() - exes.len();
+                after.split_whitespace().next()
+            };
+            app.filter(|a| a.ends_with(".exe")).map(str::to_owned)
+        } else {
+            split_exe_command(c).or_else(|| lnk_target(c))
+                .and_then(|(p, _)| std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().to_lowercase()))
+        }?;
+        if transient(&name) { return None; }
+        // wallpaper32.exe (Run key) and wallpaper64.exe (Steam/manual) are the same app: track one canonical name
+        Some(if name == "wallpaper32.exe" { "wallpaper64.exe".to_string() } else { name })
+    };
+    let mut exes: Vec<String> = list.iter().filter_map(|c| item_exe(c)).collect();
+    exes.sort();
+    exes.dedup();
+    let untracked = list.iter().filter(|c| item_exe(c).is_none()).count();
     (exes, untracked)
 }
 
 /// Records every currently running process name (lowercase) so one-shot helpers and user-closed apps stay marked as started.
 pub(crate) fn record_running(seen: &mut std::collections::HashSet<String>, running: &[(u32, String)]) {
-    seen.extend(running.iter().map(|(_, n)| n.to_lowercase()));
+    for (_, n) in running {
+        let low = n.to_lowercase();
+        if low == "wallpaper32.exe" { seen.insert("wallpaper64.exe".to_string()); }
+        seen.insert(low);
+    }
 }
 
 /// The expected exes that have not been seen running yet.
@@ -210,38 +238,52 @@ pub(crate) fn missing_autostart<'a>(expected: &'a [String], seen: &std::collecti
     expected.iter().filter(|e| !seen.contains(e.as_str())).map(String::as_str).collect()
 }
 
-/// Explorer may go once every program we expect is running and Explorer had its startup delay (~10 s; 30 s when there
-/// are entries we cannot watch, such as Startup folder shortcuts, which it runs in the same pass), or the grace time ran
-/// out (an app that starts and quits at once). Explorer's own markers do not end the wait: it writes them before its pass,
-/// and it can take 30 s per entry, so only `quiet` (35 s with no new child) shows the pass is done (#159, #1296).
-pub(crate) fn may_end_explorer(since_start: Duration, all_running: bool, untracked: usize, quiet: Duration) -> bool {
-    let settle = Duration::from_secs(if untracked > 0 { 30 } else { 15 });
-    quiet >= AUTOSTART_QUIET && (since_start >= AUTOSTART_GRACE || (all_running && since_start >= settle))
-}
-
-/// True when ending Explorer missed autostart entries that we must start ourselves: the first handling this session,
-/// and Explorer had not finished its pass before the overlay started. A later start must not reopen closed apps.
-pub(crate) fn fallback_allowed(handled: bool, markers_at_start: bool, explorer_started: bool) -> bool {
-    !handled && (!markers_at_start || explorer_started)
-}
-
 /// Run commands Explorer never started that we must start ourselves after ending Explorer.
-pub(crate) fn fallback_commands(list: &[String], seen: &std::collections::HashSet<String>, relaunch: bool) -> Vec<String> {
+pub(crate) fn fallback_commands(list: &[String], seen: &std::collections::HashSet<String>, relaunch: bool, include_untracked_startup: bool) -> Vec<String> {
     if !relaunch { return Vec::new(); }
     list.iter()
         .filter(|c| {
             let (exe, _) = expected_autostart(std::slice::from_ref(*c));
-            !exe.is_empty() && !missing_autostart(&exe, seen).is_empty()
+            if !exe.is_empty() {
+                return !missing_autostart(&exe, seen).is_empty();
+            }
+            // Untracked entries (e.g. Startup-folder .lnk whose LinkInfo could not be read): if Explorer was killed
+            // before it ever began its Startup-folder pass, launch local Startup-folder shortcuts so they are never lost.
+            include_untracked_startup && c.to_lowercase().contains("\\startup\\")
         })
         .cloned()
         .collect()
 }
 
-/// When Explorer last started a program: `kids` are its children now, `seen` the ones of the last look. Returns the
-/// new `last` (now if a child is new) and keeps `kids` as the next `seen`.
-pub(crate) fn last_start(seen: &mut Vec<u32>, kids: Vec<u32>, last: Instant, now: Instant) -> Instant {
-    let new = kids.iter().any(|k| !seen.contains(k));
-    *seen = kids;
-    if new { now } else { last }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn squirrel_process_start_handles_unicode_case_expansion() {
+        // U+0130 ('İ') is 2 UTF-8 bytes but lowercases to 3 bytes ("i\u{0307}"), shifting byte offsets in `to_lowercase()`.
+        let cases = [
+            // Multiple 'İ's before --processStart: shifted offset would skip characters in the original string.
+            r"C:\Users\İİ\AppData\Local\Discord\Update.exe --processStart Discord.exe".to_string(),
+            // Quoted entry with 'İ' in path and trailing arguments.
+            r#""C:\Users\İsmail\AppData\Local\Slack\Update.exe" --processStart "Slack.exe" --process-start-args "--startup""#.to_string(),
+            // Quoted app name with spaces and enough 'İ's that a shifted offset would pass the end of the original string.
+            r#""C:\Users\İİİİİİİİİİİİİİİİ\Update.exe" --processStart "My App.exe""#.to_string(),
+            // Shifted offset lands mid-char inside a multi-byte UTF-8 character ('İ') in the original string.
+            r"C:\Users\İİ\Update.exe --processStart İletişim.exe".to_string(),
+            // Unquoted entry with enough 'İ's that the shifted offset would exceed `c.len()`.
+            r"C:\İİİİİİİİİİİİİİİ\Update.exe --processStart a.exe".to_string(),
+        ];
+        let (exes, untracked) = expected_autostart(&cases);
+        let mut expected = vec![
+            "a.exe".to_string(),
+            "discord.exe".to_string(),
+            "İletişim.exe".to_lowercase(),
+            "my app.exe".to_string(),
+            "slack.exe".to_string(),
+        ];
+        expected.sort();
+        assert_eq!((exes, untracked), (expected, 0));
+    }
 }
 

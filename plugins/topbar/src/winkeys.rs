@@ -142,6 +142,11 @@ pub(crate) fn state_of(maximized: bool, frame: [i32; 4], work: [i32; 4], tol: i3
     slot_of(frame, work, tol).map_or(State::Normal, State::Snapped)
 }
 
+/// Does `r` cover the whole work area, as a maximized window does?
+pub(crate) fn covers(r: [i32; 4], work: [i32; 4]) -> bool {
+    r[0] <= work[0] && r[1] <= work[1] && r[2] >= work[2] && r[3] >= work[3]
+}
+
 /// The monitor (index into `all`, work areas) next to `cur` in the arrow's direction: the nearest one whose centre lies
 /// that way. Only Left and Right have a neighbour here.
 pub(crate) fn neighbour(cur: [i32; 4], all: &[[i32; 4]], key: Arrow) -> Option<usize> {

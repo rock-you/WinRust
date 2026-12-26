@@ -110,14 +110,22 @@ pub fn create_key(path: &str) -> bool {
     }
 }
 
+/// Deletes an existing value natively, reporting whether this call actually removed it.
+/// `Ok(true)` = deleted by this call; `Ok(false)` = already missing; `Err(rc)` = Win32 error code.
+pub fn delete_existing_value(path: &str, name: &str) -> Result<bool, u32> {
+    use windows_sys::Win32::{Foundation::{ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_PATH_NOT_FOUND}, System::Registry::RegDeleteKeyValueW};
+    let Some((root, sub)) = split(path) else { return Err(ERROR_INVALID_PARAMETER) };
+    let rc = unsafe { RegDeleteKeyValueW(root, sub.as_ptr(), w(name).as_ptr()) };
+    match rc {
+        0 => Ok(true),
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(false),
+        _ => Err(rc),
+    }
+}
+
 /// Deletes a value natively. true when it is gone (also when it never existed).
 pub fn delete_value(path: &str, name: &str) -> bool {
-    use windows_sys::Win32::{Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND}, System::Registry::*};
-    let Some((root, sub)) = split(path) else { return false };
-    let n = (!name.is_empty()).then(|| w(name));
-    let n_ptr = n.as_ref().map_or(std::ptr::null(), |x| x.as_ptr());
-    let rc = unsafe { RegDeleteKeyValueW(root, sub.as_ptr(), n_ptr) };
-    rc == 0 || rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND
+    delete_existing_value(path, name).is_ok()
 }
 
 /// Deletes a registry key and all its subkeys natively. true when gone (also when already missing).
@@ -345,7 +353,9 @@ mod tests {
         assert_eq!(values(k), [("a".to_string(), 4, 0x8000_0001u32.to_le_bytes().to_vec())]);
         assert!(set_text(k, "s", "hello 世界") && get_text(k, "s").as_deref() == Some("hello 世界"));
         assert!(set_text(k, "", "default text") && get_text(k, "").as_deref() == Some("default text"));
-        assert!(delete_value(k, "a") && get_dword(k, "a").is_none());
+        assert_eq!(delete_existing_value(k, "a"), Ok(true));
+        assert!(get_dword(k, "a").is_none());
+        assert_eq!(delete_existing_value(k, "a"), Ok(false), "already gone reports false");
         assert!(delete_value(k, "a"), "already gone counts as done");
         assert!(set_text(k, "s", "hello") && get_text(k, "s").as_deref() == Some("hello"));
         assert_eq!(get_typed(k, "s"), Some(("REG_SZ".into(), "hello".into())));

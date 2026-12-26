@@ -42,6 +42,7 @@ pub(crate) struct Layout {
     pub(crate) lead: i32, // how many slots the row gives to search and Task View
     pub(crate) wid: (i32, i32), // the mods' widgets, between the tray icons and the system group
     pub(crate) clock: (i32, i32),
+    pub(crate) showdesk_x: i32, // the corner stays at the edge even when a player sits after the clock
     pub(crate) btn_x: Vec<i32>,
     pub(crate) btn_w: Vec<i32>,
     pub(crate) edge: bool, // the row starts at the bar's start end: the first button sits next to the screen edge
@@ -71,7 +72,7 @@ impl Layout {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum DragButton { Pin(Vec<u16>), Window(isize) }
-pub(crate) struct ButtonDrag { pub(crate) button: DragButton, pub(crate) press: TogglePress, pub(crate) new_instance: bool, pub(crate) start_x: i32, pub(crate) start_y: i32, pub(crate) moved: bool, pub(crate) grab: i32, pub(crate) cur_x: i32 } // grab: where on the button it was taken
+pub(crate) struct ButtonDrag { pub(crate) button: DragButton, pub(crate) new_instance: bool, pub(crate) start_x: i32, pub(crate) start_y: i32, pub(crate) moved: bool, pub(crate) grab: i32, pub(crate) cur_x: i32 } // grab: where on the button it was taken
 thread_local! { pub(crate) static BUTTON_DRAG: RefCell<Option<ButtonDrag>> = const { RefCell::new(None) }; }
 thread_local! { pub(crate) static TRAY_DRAG: RefCell<Option<String>> = const { RefCell::new(None) }; } // the tray icon held down
 
@@ -91,8 +92,7 @@ thread_local! {
 }
 
 
-pub(crate) const CHARGE_BARS: i32 = 4;
-pub(crate) const CHARGE_STEP_MS: u64 = 400; // one bar more per step
+pub(crate) const CHARGE_STEP_MS: u64 = 400; // charging pulse
 
 thread_local! {
     pub(crate) static WIN_DIRTY: Cell<bool> = const { Cell::new(false) }; // a window refresh is already scheduled (timer 8)
@@ -101,9 +101,10 @@ thread_local! {
 
 // ITaskbarList3::SetOverlayIcon on the Windows task band. Keep a copy; callers own the original.
 pub(crate) const SET_OVERLAY: u32 = WM_USER + 79;
-// ITaskbarList3::ThumbBarAddButtons / ThumbBarUpdateButtons on the task band we named in TaskbandHWND (#1813).
+// ITaskbarList3::ThumbBarAddButtons / ThumbBarUpdateButtons / ThumbBarSetImageList on the task band we named in TaskbandHWND (#1813).
 pub(crate) const THUMBBAR_ADD: u32 = WM_USER + 76;
 pub(crate) const THUMBBAR_UPDATE: u32 = WM_USER + 77;
+pub(crate) const THUMBBAR_SET_IMAGELIST: u32 = WM_USER + 78;
 // Explorer sends this to the first Shell_TrayWnd (ours) on each touchpad four-finger desktop switch. Answered or not, it must
 // arrive: while UIPI dropped it at the elevated bar, the swipe switched nothing (Ctrl+Win+arrows, which skip it, still did).
 pub(crate) const DESKTOP_SWIPE: u32 = WM_USER + 449;
@@ -114,8 +115,6 @@ thread_local! {
 }
 
 // ---------- input ----------
-
-thread_local! { pub(crate) static DRAG_HOOK: Cell<HHOOK> = const { Cell::new(null_mut()) }; }
 
 
 #[repr(C)]
@@ -194,14 +193,14 @@ pub(crate) unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
         BELL => mac::bell_x(l) + mac::bell_w() / 2,
         SEARCH | TASKVIEW => l.lead_pos(h).unwrap_or(l.x0) + l.bw / 2,
         CLOCK => (l.clock.0 + l.clock.1) / 2,
-        SHOWDESK if win7() && !vert() => l.clock.1 + sc(showdesk_w() / 2),
-        SHOWDESK => l.clock.1 + sc(3),
+        SHOWDESK if win7() && !vert() => l.showdesk_x + sc(showdesk_w() / 2),
+        SHOWDESK => l.showdesk_x + sc(3),
         POW_R | POW_S | POW_H | KEYB => l.power.0 + power_keys().iter().position(|&k| k == h).unwrap_or(0) as i32 * sc(32) + sc(16),
         CPU_METER => l.wid.0 + widgets::meter_width() / 2,
         LANG => l.sys.0 + sc(lang_slot()) / 2,
         WIFI_I => l.sys.0 + sc(lang_slot()) + sc(net_slot()) / 2,
-        VOL_I => l.sys.0 + sc(lang_slot()) + sc(net_slot()) + sc(SYS_VOL) / 2,
-        BAT_I => l.sys.0 + sc(lang_slot()) + sc(net_slot()) + sc(SYS_VOL) + sc(SYS_BAT) / 2,
+        VOL_I => l.sys.0 + sc(lang_slot()) + sc(net_slot()) + sc(vol_slot()) / 2,
+        BAT_I => l.sys.0 + sc(lang_slot()) + sc(net_slot()) + sc(vol_slot()) + sc(SYS_BAT) / 2,
         DEV_I if mac_dock() => {
             let st = mac::status().0;
             l.sys.0 + (st.dev_cut + st.w) / 2

@@ -33,6 +33,9 @@ pub(crate) fn row_clip(rc: RECT, h: i32) -> Option<RECT> {
 /// The x of the divider between the columns (physical px).
 pub(super) fn divider_x() -> i32 { sc(MARGIN + LEFT_W + GAP / 2) }
 
+/// Where the scrollbar of the list ends at the right (logical px): the line between the columns.
+pub(crate) fn list_end() -> i32 { MARGIN + LEFT_W + GAP / 2 }
+
 /// The search box rect at the bottom of the left column, above the footer.
 pub(super) fn search_rect(h: i32) -> RECT {
     let bottom = sc(content_bottom(h));

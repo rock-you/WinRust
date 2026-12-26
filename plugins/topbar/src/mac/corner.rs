@@ -124,6 +124,11 @@ pub(crate) unsafe fn covered(bar: HWND) -> bool {
     app_under(bar)
 }
 
+/// Desktop shell window classes (`rust-explorer --desktop` uses `"Progman"`, whereas `"RustExplorer"` is a folder window).
+pub(crate) fn is_desktop_class(cls: &str) -> bool {
+    matches!(cls, "Progman" | "WorkerW")
+}
+
 /// The topmost window that reaches under the dock is an app that fills the screen (maximized and set to, or snapped
 /// to a side): what shows around the dock is the app, not the desktop.
 unsafe fn app_under(bar: HWND) -> bool {
@@ -144,17 +149,32 @@ unsafe fn app_under(bar: HWND) -> bool {
             if cloak == 0 {
                 let mut cls = [0u16; 32];
                 let n = GetClassNameW(w, cls.as_mut_ptr(), 32).max(0) as usize;
-                if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "RustExplorer") {
+                if is_desktop_class(&String::from_utf16_lossy(&cls[..n])) {
                     return false; // the desktop
                 }
                 // a maximized app that fills the screen, or a window snapped to a side (it runs the screen's whole height)
                 return match zoomed_here(w) {
                     Some(_) => fills(w),
-                    None => IsZoomed(w) == 0 && r.top >= -sc(16) && r.top <= sc(2) && r.bottom >= sh && r.bottom <= sh + sc(16),
+                    None => IsZoomed(w) == 0 && r.top >= mt - sc(16) && r.top <= mt + sc(2) && r.bottom >= sh && r.bottom <= sh + sc(16),
                 };
             }
         }
         w = GetWindow(w, GW_HWNDNEXT);
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_desktop_class;
+
+    #[test]
+    fn only_progman_and_workerw_count_as_desktop() {
+        assert!(is_desktop_class("Progman"));
+        assert!(is_desktop_class("WorkerW"));
+        assert!(!is_desktop_class("RustExplorer"));
+        assert!(!is_desktop_class("CabinetWClass"));
+        assert!(!is_desktop_class("Chrome_WidgetWin_1"));
+        assert!(!is_desktop_class(""));
+    }
 }

@@ -29,6 +29,7 @@ pub(crate) const WM_CLIPCUE: u32 = WM_APP + 12; // posted by WM_CLIPBOARDUPDATE:
 pub(crate) const WM_RENAMED: u32 = WM_APP + 13; // rename finished: wp = Box<(row, name)>
 pub(crate) const WM_SEARCH: u32 = WM_APP + 14; // background local/network search worker -> UI: wp = Box<finding::SearchStep>
 pub(crate) const WM_GONE: u32 = WM_APP + 16; // search hits a finished file job deleted or moved: wp = Box<HashSet<PathBuf>>
+pub(crate) const WM_PICTURE: u32 = WM_APP + 18; // the shell: a picture that was still being made is there (sh/later.rs)
 pub(crate) const WM_IMAGE: u32 = WM_APP + 20; // preview worker -> list: wp = hover seq, lp = HBITMAP
 pub(crate) const WM_DESK_RENDER: u32 = WM_APP + 30; // desktop compositor dirty-rect render trigger
 pub(crate) const WM_APPS: u32 = WM_APP + 31; // appchooser worker -> window: full list is waiting in inbox
@@ -39,10 +40,13 @@ pub(crate) const WM_DESTHUMB: u32 = WM_APP + 42; // desktop thumbnail worker -> 
 pub(crate) const WM_TAB_DRAG: u32 = WM_APP + 43; // a tab dragged from another explorer is over this window: wp = screen x, lp = screen y; result = insert slot + 1, or 0
 pub(crate) const WM_TAB_DRAG_LEAVE: u32 = WM_APP + 44; // that drag left this window
 pub(crate) const WM_TAB_MOVE: u32 = WM_APP + 45; // wp = Box<(slot, folder)>: the tab dropped here becomes a tab of this window
-pub(crate) const WM_LOOK: u32 = WM_APP + 46; // pictures are missing on screen: tell thumbq.rs which rows those are (wp: one of them)
+pub(crate) const WM_LOOK: u32 = WM_APP + 46; // pictures are missing on screen: tell thumbq.rs which rows those are
 pub(crate) const WM_ROWS: u32 = WM_APP + 48; // folder reader -> UI: wp = Box<listing::Answer>
 pub(crate) const WM_LINK_MADE: u32 = WM_APP + 49; // worker of the New shortcut dialog -> dialog: wp = Box<Result<file, error text>>
 pub(crate) const WM_PREVIEW: u32 = WM_APP + 47; // details preview worker -> pane: picture or icon waiting in PREVIEW_DONE
+pub(crate) const WM_FENCE_PROBE: u32 = WM_APP + 51; // fence hang watchdog -> desktop: answer the liveness probe
+pub(crate) const WM_FENCE_RENAME: u32 = WM_APP + 52; // fence menu -> fence: open the inline sheet-name box
+pub(crate) const WM_FENCE_EDIT_KILL: u32 = WM_APP + 53; // fence name box lost focus: commit on the next loop turn
 
 /// Typed handle for a `WM_APP` message whose `WPARAM` carries an owned `Box<T>`.
 pub(crate) struct Msg<T> {
@@ -153,6 +157,7 @@ mod tests {
             ("WM_RENAMED", WM_RENAMED),
             ("WM_SEARCH", WM_SEARCH),
             ("WM_GONE", WM_GONE),
+            ("WM_PICTURE", WM_PICTURE),
             ("WM_IMAGE", WM_IMAGE),
             ("WM_DESK_RENDER", WM_DESK_RENDER),
             ("WM_APPS", WM_APPS),
@@ -165,6 +170,9 @@ mod tests {
             ("WM_TAB_MOVE", WM_TAB_MOVE),
             ("WM_LOOK", WM_LOOK),
             ("WM_PREVIEW", WM_PREVIEW),
+            ("WM_FENCE_PROBE", WM_FENCE_PROBE),
+            ("WM_FENCE_RENAME", WM_FENCE_RENAME),
+            ("WM_FENCE_EDIT_KILL", WM_FENCE_EDIT_KILL),
             ("WM_ROWS", WM_ROWS),
         ];
         let mut seen = HashSet::new();

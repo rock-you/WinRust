@@ -16,7 +16,7 @@ use windows_sys::Win32::Graphics::Gdi::*;
 const PROP_KEY: i32 = 7100; // hover / press easing key of the Properties button
 const GRIP_KEY: i32 = 7200; // hover easing key of the left-edge drag grip (its own window's hover map)
 const WM_MOUSELEAVE: u32 = 0x02A3; // not exported under the enabled features
-const TIMER_DRAG: usize = 1; // coalesces pointer moves into 8 ms layout steps while the grip is dragged
+const TIMER_DRAG: usize = 1; // coalesces pointer moves into one layout step per screen frame while the grip is dragged
 use crate::wm::WM_PREVIEW;
 
 const W_DIP: i32 = 300; // default pane width
@@ -33,12 +33,14 @@ const VALUE_LINE_DIP: i32 = 18; // one wrapped line of a field value
 const CAPTION_DIP: i32 = 15; // one field caption
 const MAX_VALUE_LINES: usize = 2; // a long non-path value wraps to at most two lines
 
+/// A picture's size and time: another pair means that the file was changed.
+type Stamp = (u64, u64);
 /// One decoded preview: the picture fitted into `px`, and the picture's own pixel size (None if it could not be read).
-struct Preview { seq: u64, path: PathBuf, px: i32, bmp: isize, dims: Option<(u32, u32)> }
+struct Preview { seq: u64, path: PathBuf, px: i32, stamp: Stamp, bmp: isize, dims: Option<(u32, u32)> }
 /// What the picture area draws right now.
 #[derive(Clone, Copy)]
 enum Shown { Pending, Failed, Image(isize) }
-struct PreviewReq { seq: u64, hwnd: isize, path: PathBuf, px: i32 }
+struct PreviewReq { seq: u64, hwnd: isize, path: PathBuf, px: i32, stamp: Stamp }
 
 /// A text selection in the pane: offsets into the flattened selectable text, plus that text so a repaint with another
 /// item drops the stale selection.
@@ -63,7 +65,7 @@ thread_local! {
     static PENDING: Cell<Option<i32>> = const { Cell::new(None) }; // DIP width asked for by the latest pointer move, laid out on the next tick
     static ICON: RefCell<Option<(i32, i32, isize)>> = const { RefCell::new(None) }; // (image index, px, HBITMAP) of the icon shown
     static PREVIEW: RefCell<Option<Preview>> = const { RefCell::new(None) }; // the picture preview on screen
-    static PREVIEW_ASKED: RefCell<Option<(PathBuf, i32)>> = const { RefCell::new(None) }; // the (path, px) last requested
+    static PREVIEW_ASKED: RefCell<Option<(PathBuf, i32, Stamp)>> = const { RefCell::new(None) }; // what was last requested
     static SELECTION: RefCell<Option<Selection>> = const { RefCell::new(None) }; // selected text in the pane (None: none)
     static SEL_DRAG: Cell<bool> = const { Cell::new(false) }; // the pointer is dragging out a selection
     static TEXT_HOT: Cell<bool> = const { Cell::new(false) }; // the pointer rests on selectable text
@@ -151,7 +153,7 @@ fn preview_worker() -> &'static mpsc::Sender<PreviewReq> {
                 let bmp = sh::image(&req.path, req.px).unwrap_or(0);
                 if req.seq != PREVIEW_GEN.load(Ord::Relaxed) { drop_bitmap(bmp); continue; }
                 let dims = picture_dims(&req.path);
-                let res = Preview { seq: req.seq, path: req.path, px: req.px, bmp, dims };
+                let res = Preview { seq: req.seq, path: req.path, px: req.px, stamp: req.stamp, bmp, dims };
                 match PREVIEW_DONE.lock() {
                     Ok(mut done) => { if let Some(old) = done.replace(res) { drop_bitmap(old.bmp); } }
                     Err(_) => { drop_bitmap(res.bmp); continue; }
@@ -168,15 +170,15 @@ fn preview_worker() -> &'static mpsc::Sender<PreviewReq> {
 }
 
 /// The preview of `path` at `px`: the bitmap on screen, a fresh request on its way, or a decode that failed. While a
-/// request for another `px` is on its way, the picture already decoded is shown scaled until the new one arrives.
-fn shown_preview(h: HWND, path: &PathBuf, px: i32) -> Shown {
-    let cached = PREVIEW.with_borrow(|p| p.as_ref().filter(|p| &p.path == path && p.px == px).map(|p| p.bmp));
+/// request for another `px` or a changed file is on its way, the picture already decoded is shown scaled until the new one arrives.
+fn shown_preview(h: HWND, path: &PathBuf, px: i32, stamp: Stamp) -> Shown {
+    let cached = PREVIEW.with_borrow(|p| p.as_ref().filter(|p| &p.path == path && p.px == px && p.stamp == stamp).map(|p| p.bmp));
     if let Some(bmp) = cached { return if bmp != 0 { Shown::Image(bmp) } else { Shown::Failed }; }
-    let asked = PREVIEW_ASKED.with_borrow(|a| a.as_ref().is_some_and(|(p, q)| p == path && *q == px));
+    let asked = PREVIEW_ASKED.with_borrow(|a| a.as_ref().is_some_and(|(p, q, s)| p == path && *q == px && *s == stamp));
     if !asked {
-        PREVIEW_ASKED.with_borrow_mut(|a| *a = Some((path.clone(), px)));
+        PREVIEW_ASKED.with_borrow_mut(|a| *a = Some((path.clone(), px, stamp)));
         let seq = PREVIEW_GEN.fetch_add(1, Ord::Relaxed) + 1;
-        let _ = preview_worker().send(PreviewReq { seq, hwnd: h as isize, path: path.clone(), px });
+        let _ = preview_worker().send(PreviewReq { seq, hwnd: h as isize, path: path.clone(), px, stamp });
     }
     let old = PREVIEW.with_borrow(|p| p.as_ref().filter(|p| &p.path == path && p.bmp != 0).map(|p| p.bmp));
     match old {

@@ -14,14 +14,17 @@ pub mod apps;
 pub mod assoc;
 pub mod backbuf;
 pub mod bar_displays;
+pub mod barmenu;
 pub mod borrowlog;
 pub mod config;
 pub mod brightness;
+pub mod bt;
 pub mod crash;
 pub mod desktop;
 #[cfg(feature = "dwrite")]
 pub mod dwrite;
 pub mod eco;
+pub mod edits;
 pub mod fg;
 pub mod files;
 pub mod gdi;
@@ -36,10 +39,12 @@ pub mod live_wallpaper;
 pub mod mem;
 pub mod mft;
 pub(crate) mod mft_walk;
+pub mod mft_read;
 pub mod mft_runs;
 pub mod mods;
 pub mod numbers;
 pub mod frames;
+pub mod hdr;
 pub mod motion;
 pub mod pinyin;
 pub mod pipesec;
@@ -57,8 +62,10 @@ pub mod radios;
 pub mod reg;
 pub mod content;
 pub mod extract;
+pub mod scrollbar;
 pub mod search;
 pub mod settings;
+pub mod shell_block;
 pub mod shortcuts;
 pub mod startup;
 pub mod store;
@@ -192,11 +199,11 @@ macro_rules! en {
 #[macro_export]
 macro_rules! dot {
     () => {
-        matches!($crate::lang!(), $crate::Lang::En | $crate::Lang::Ja | $crate::Lang::Zh | $crate::Lang::ZhTw | $crate::Lang::Ko)
+        matches!($crate::lang!(), $crate::Lang::En | $crate::Lang::Ja | $crate::Lang::Zh | $crate::Lang::ZhTw | $crate::Lang::Ko | $crate::Lang::Ar)
     };
 }
 
-/// `t!("русский", "english", ja: "日本語", pt: "português", ..)`: a text in the current language. The named arms are
+/// `t!("русский", "english", ar: "العربية", ja: "日本語", pt: "português", ..)`: a text in the current language. The named arms are
 /// optional, in any order; a language without its arm shows the English text.
 #[macro_export]
 macro_rules! t {
@@ -210,7 +217,7 @@ macro_rules! t {
     }};
 }
 
-/// `tf!("русский {}", "english {}", ja: "日本語 {}", .., args...)`: format! in the current language (all templates are
+/// `tf!("русский {}", "english {}", ar: "العربية {}", ja: "日本語 {}", .., args...)`: format! in the current language (all templates are
 /// checked at compile time). A language without its arm uses the English one.
 #[macro_export]
 macro_rules! tf {
@@ -253,16 +260,17 @@ macro_rules! __lang {
     (de) => { $crate::Lang::De };
     (es) => { $crate::Lang::Es };
     (uk) => { $crate::Lang::Uk };
+    (ar) => { $crate::Lang::Ar };
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn tests_run_in_russian() {
-        assert_eq!(t!("да", "yes"), "да");
-        assert_eq!(tf!("{} шт", "{} pcs", 3), "3 шт");
-        assert_eq!(t!("да", "yes", ja: "はい", pt: "sim", zh: "是", uk: "так"), "да");
-        assert_eq!(tf!("{} шт", "{} pcs", ja: "{} 個", pt: "{} un.", zh: "{} 个", uk: "{} шт", 3), "3 шт");
+        assert_eq!(t!("да", "yes", ar: "نعم"), "да");
+        assert_eq!(tf!("{} шт", "{} pcs", ar: "{} قطعة", 3), "3 шт");
+        assert_eq!(t!("да", "yes", ar: "نعم", ja: "はい", pt: "sim", zh: "是", uk: "так"), "да");
+        assert_eq!(tf!("{} шт", "{} pcs", ar: "{} قطعة", ja: "{} 個", pt: "{} un.", zh: "{} 个", uk: "{} шт", 3), "3 шт");
     }
 
     #[test]
@@ -279,7 +287,10 @@ mod tests {
         assert_eq!(Lang::Tr.next(), Lang::ZhTw);
         assert_eq!(Lang::ZhTw.next(), Lang::Ko);
         assert_eq!(Lang::Ko.next(), Lang::Uk);
-        assert_eq!(Lang::Uk.next(), Lang::En);
+        assert_eq!(Lang::Uk.next(), Lang::Ar);
+        assert_eq!(Lang::Ar.next(), Lang::En);
+        assert_eq!(Lang::parse("ar-SA"), Lang::Ar);
+        assert_eq!(Lang::parse("ar"), Lang::Ar);
         assert_eq!(Lang::parse("uk-UA"), Lang::Uk);
         assert_eq!(Lang::parse("uk"), Lang::Uk);
         assert_eq!(Lang::parse("ko-KR"), Lang::Ko);
@@ -317,12 +328,24 @@ mod tests {
         s
     }
 
+    fn known_folder_windows() -> String {
+        use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_Windows, SHGetKnownFolderPath}};
+        let mut p: *mut u16 = std::ptr::null_mut();
+        assert_eq!(unsafe { SHGetKnownFolderPath(&FOLDERID_Windows, 0, std::ptr::null_mut(), &mut p) }, 0);
+        assert!(!p.is_null());
+        let n = unsafe { (0..).take_while(|&i| *p.add(i) != 0).count() };
+        let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) });
+        unsafe { CoTaskMemFree(p as *mut _) };
+        s
+    }
+
     #[test]
     fn system_folders_ignore_bogus_environment() {
         let root = std::env::temp_dir().join(format!("winrust-system-folders-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bogus_pf = root.join("ProgramFiles");
         let bogus_pd = root.join("ProgramData");
+        let bogus_win = root.join("Windows");
         let make = |path: &std::path::Path, text: &str| {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
@@ -330,6 +353,7 @@ mod tests {
         for rel in [
             r"rust-explorer\rust-explorer.exe",
             r"rust-settings\rust-settings.exe",
+            r"rust-settings\rs-wallpaper.exe",
             r"rust-shortcuts\rust-shortcuts.exe",
             r"WinRust\WinRust.exe",
             r"WinRust\version.txt",
@@ -339,6 +363,9 @@ mod tests {
             r"rtaskmgr\rtaskmgr-win32.exe",
             r"photoview\photoview.exe",
             r"winrust-disk\wiztree.exe",
+            r"wintools\wintools.exe",
+            r"debloat\debloat.exe",
+            r"purge\purge.exe",
             r"PowerShell\7\pwsh.exe",
             r"bogus-only\probe.exe",
         ] {
@@ -351,14 +378,17 @@ mod tests {
             r"WinRust\autopurge.txt",
             r"WinRust\style.txt",
             r"WinRust\shortcuts.txt",
+            r"WinRust\update-state.txt",
             r"Microsoft\Windows\Start Menu\Programs\Startup\Probe.lnk",
         ] {
             make(&bogus_pd.join(rel), "game");
         }
+        make(&bogus_win.join("explorer.exe"), "decoy");
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "tests::system_folders_ignore_bogus_environment_child"])
             .env("WINRUST_TEST_BOGUS_PF", &bogus_pf)
             .env("WINRUST_TEST_BOGUS_PD", &bogus_pd)
+            .env("WINRUST_TEST_BOGUS_WIN", &bogus_win)
             .status()
             .unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -371,30 +401,48 @@ mod tests {
         use std::path::PathBuf;
         let real_pf = known_folder_program_files();
         let real_pd = known_folder_program_data();
+        let real_win = known_folder_windows();
         let real_pf_path = PathBuf::from(&real_pf);
         let real_pd_path = PathBuf::from(&real_pd);
+        let real_win_path = PathBuf::from(&real_win);
         let bogus_pf = PathBuf::from(std::env::var_os("WINRUST_TEST_BOGUS_PF").expect("bogus ProgramFiles"));
         let bogus_pd = PathBuf::from(std::env::var_os("WINRUST_TEST_BOGUS_PD").expect("bogus ProgramData"));
+        let bogus_win = PathBuf::from(std::env::var_os("WINRUST_TEST_BOGUS_WIN").expect("bogus Windows"));
         // Windows ignores ProgramFiles changes passed through CreateProcess, so set the variables in this process.
         unsafe {
             std::env::set_var("ProgramFiles", &bogus_pf);
             std::env::set_var("ProgramData", &bogus_pd);
+            std::env::set_var("SystemRoot", &bogus_win);
+            std::env::set_var("windir", &bogus_win);
             std::env::remove_var("WINRUST_TEST_BOGUS_PF");
             std::env::remove_var("WINRUST_TEST_BOGUS_PD");
+            std::env::remove_var("WINRUST_TEST_BOGUS_WIN");
             std::env::remove_var("WINRUST_TEST_ROOT");
             std::env::remove_var("WINRUST_SHORTCUTS");
             std::env::remove_var("APPDATA");
         }
         assert_eq!(std::env::var_os("ProgramFiles").as_deref(), Some(bogus_pf.as_os_str()));
         assert_eq!(std::env::var_os("ProgramData").as_deref(), Some(bogus_pd.as_os_str()));
+        assert_eq!(std::env::var_os("SystemRoot").as_deref(), Some(bogus_win.as_os_str()));
+        assert_eq!(std::env::var_os("windir").as_deref(), Some(bogus_win.as_os_str()));
         assert_ne!(real_pf_path, bogus_pf);
         assert_ne!(real_pd_path, bogus_pd);
+        assert_ne!(real_win_path, bogus_win);
         assert_eq!(super::launch::program_files_dir(), real_pf);
         assert_eq!(super::launch::program_data_dir(), real_pd);
+        assert_eq!(super::launch::windows_dir(), real_win);
+        assert_eq!(super::launch::system_program("explorer.exe"), format!(r"{real_win}\explorer.exe"));
         assert_eq!(super::launch::system_program("pwsh"), format!(r"{real_pf}\PowerShell\7\pwsh.exe"));
         assert_eq!(super::install::home(), real_pf_path.join("WinRust"));
         assert_eq!(super::install::self_exe(), real_pf_path.join(r"WinRust\WinRust.exe"));
         assert_eq!(super::install::version_file(), real_pf_path.join(r"WinRust\version.txt"));
+        assert_eq!(super::install::settings_exe(), real_pf_path.join(r"rust-settings\rust-settings.exe"));
+        assert_eq!(super::install::update_state_file(), real_pd_path.join(r"WinRust\update-state.txt"));
+        assert_eq!(
+            super::install::component_exe_paths("rust-settings"),
+            vec![real_pf_path.join(r"rust-settings\rust-settings.exe"), real_pf_path.join(r"rust-settings\rs-wallpaper.exe")]
+        );
+        assert_eq!(super::install::installed_components(), super::install::installed_components_in(&real_pf_path));
         assert_eq!(super::style::data_dir(), Some(real_pd_path.join("WinRust")));
         assert_eq!(super::style::data_file("style.txt"), Some(real_pd_path.join(r"WinRust\style.txt")));
         assert_eq!(super::mem::auto_file(), Some(real_pd_path.join(r"WinRust\autopurge.txt")));
@@ -413,6 +461,7 @@ mod tests {
         let beside = std::env::current_exe().ok().map(|e| e.with_file_name("rust-shortcuts.exe"));
         assert_eq!(super::shortcuts::tool_exe(), [Some(installed), beside].into_iter().flatten().find(|p| p.is_file()));
         assert_eq!(super::eco::profile_file(), Some(real_pd_path.join(r"WinRust\profile.txt")));
+        assert_eq!(super::shell_block::noop_debugger(), format!(r"{real_win}\System32\systray.exe"));
         let own = real_pf_path.join("rust-settings").join("rust-settings.exe");
         assert_eq!(super::settings::own_exe(), own.is_file().then_some(own.clone()));
         assert_eq!(super::settings::rust_explorer_exe(), real_pf_path.join(r"rust-explorer\rust-explorer.exe"));

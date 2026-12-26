@@ -6,17 +6,12 @@ use windows_sys::Win32::Graphics::GdiPlus::*;
 use winrust_common::style::{self, Style};
 
 mod back;
-pub(super) use back::{backdrop, dib, fade};
+pub(super) use back::{aurora_enabled, backdrop, dib, fade, reload_aurora, set_aurora_enabled, solid_base_color, use_aurora};
 
 const WHITE: u32 = 0xFF_FFFF;
 
 pub(super) fn argb(color: u32, a: f32) -> u32 {
     ((a.clamp(0.0, 1.0) * 255.0) as u32) << 24 | (color & 255) << 16 | (color & 0xFF00) | (color >> 16 & 255)
-}
-
-/// Whether the style in use gets the aurora: White road, Ruby, Terminal and Windows 98 keep a background of their own.
-pub(super) fn aurora_style() -> bool {
-    !matches!(style::style(), Style::Road | Style::Ruby | Style::Terminal | Style::Win98)
 }
 
 /// Runs `f` on an anti-aliased GDI+ canvas for `dc`, always releasing it afterwards. When `dc` draws into a `dib`, GDI+
@@ -108,7 +103,7 @@ unsafe fn gradient(g: *mut GpGraphics, r: RECT, from: u32, to: u32, d: i32, acro
     }
 }
 
-unsafe fn outline(g: *mut GpGraphics, r: RECT, color: u32, a: f32, width: f32, d: i32) {
+pub(super) unsafe fn outline(g: *mut GpGraphics, r: RECT, color: u32, a: f32, width: f32, d: i32) {
     unsafe {
         let mut pen = null_mut();
         if GdipCreatePen1(argb(color, a), width, UnitPixel, &mut pen) != Ok || pen.is_null() {

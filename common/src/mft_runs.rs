@@ -29,6 +29,9 @@ pub fn decode(b: &[u8]) -> Option<Vec<(u64, u64)>> {
         let off = le(b, p + 1 + ln, on)?;
         let d = if on == 0 { 0 } else { delta(off, on) };
         lcn = lcn.checked_add(d)?;
+        if on != 0 && lcn < 0 {
+            return None;
+        }
         runs.push((if on == 0 { 0 } else { lcn as u64 }, clusters));
         p += 1 + ln + on;
     }
@@ -63,5 +66,32 @@ mod tests {
     fn a_header_with_more_than_eight_offset_bytes_is_rejected() {
         // on = 9: no u64 LCN can be stored in a 9-byte offset field
         assert_eq!(decode(&[0x91, 0x01, 1, 2, 3, 4, 5, 6, 7, 8, 9]), None);
+    }
+
+    #[test]
+    fn negative_first_non_sparse_lcn_is_rejected() {
+        // first non-sparse run with delta -1 -> cumulative lcn = -1
+        assert_eq!(decode(&[0x11, 0x01, 0xFF, 0x00]), None);
+    }
+
+    #[test]
+    fn negative_delta_back_to_zero_is_valid() {
+        // LCN 5 then delta -5 -> LCN 0
+        let b = [0x11, 0x02, 0x05, 0x11, 0x03, 0xFB, 0x00];
+        assert_eq!(decode(&b), Some(vec![(5, 2), (0, 3)]));
+    }
+
+    #[test]
+    fn negative_delta_past_zero_is_rejected() {
+        // LCN 5 then delta -6 -> LCN -1
+        let b = [0x11, 0x02, 0x05, 0x11, 0x03, 0xFA, 0x00];
+        assert_eq!(decode(&b), None);
+    }
+
+    #[test]
+    fn sparse_run_after_positive_run_keeps_lcn() {
+        // LCN 5, sparse run of 4 (on == 0), then delta +2 -> LCN 7
+        let b = [0x11, 0x02, 0x05, 0x01, 0x04, 0x11, 0x01, 0x02, 0x00];
+        assert_eq!(decode(&b), Some(vec![(5, 2), (0, 4), (7, 1)]));
     }
 }

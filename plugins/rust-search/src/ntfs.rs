@@ -9,7 +9,7 @@ pub(crate) fn open_volume(drive: char) -> Result<HANDLE, String> {
     if h == INVALID_HANDLE_VALUE {
         return Err(winrust_common::tf!(
             "не удалось открыть {drive}: (ошибка {}). Запустите от имени администратора и проверьте, что том использует NTFS.",
-            "cannot open {drive}: (error {}). Run from an elevated (admin) shell; volume must be NTFS.",
+            "cannot open {drive}: (error {}). Run from an elevated (admin) shell; volume must be NTFS.", ar: "تعذر فتح {drive}: (الخطأ {}). شغّله من موجه أوامر بصلاحيات المسؤول؛ يجب أن تكون وحدة التخزين NTFS.",
             zh: "无法打开 {drive}:（错误 {}）。请以管理员身份运行，并确认该卷使用 NTFS。", ja: "{drive}: を開けません（エラー {}）。管理者として実行し、NTFS ボリュームか確認してください。", pt: "Não foi possível abrir {drive}: (erro {}). Execute como administrador e use um volume NTFS.", cs: "Nelze otevřít {drive}: (chyba {}). Spusťte jako správce a ověřte, že svazek používá NTFS.", de: "{drive}: kann nicht geöffnet werden (Fehler {}). Als Administrator ausführen und NTFS-Format prüfen.", fr: "Impossible d’ouvrir {drive}: (erreur {}). Exécutez en tant qu’administrateur et vérifiez que le volume est en NTFS.", tr: "{drive}: açılamadı (hata {}). Yönetici olarak çalıştırın ve birimin NTFS olduğundan emin olun.", ko: "{drive}: 드라이브를 열 수 없습니다(오류 {}). 관리자 권한으로 실행하고 NTFS 볼륨인지 확인하세요.", tw: "無法開啟 {drive}:（錯誤 {}）。請以系統管理員身分執行，並確認磁碟區使用 NTFS。", uk: "не вдалося відкрити {drive}: (помилка {}). Запустіть з оболонки з правами адміністратора; том має бути NTFS.", es: "no se puede abrir {drive}: (error {}). Ejecuta desde una consola con privilegios elevados (administrador); el volumen debe ser NTFS.",
             unsafe { GetLastError() }
         ));
@@ -41,7 +41,15 @@ pub(crate) fn records(b: &[u8], mut f: impl FnMut(u64, u64, u32, String)) {
     }
 }
 
-pub(crate) fn scan(h: HANDLE) -> Result<Index, String> {
+/// All names on the drive.
+pub(crate) fn scan(drive: char, h: HANDLE) -> Result<Index, String> {
+    let mut idx = enumerate(h)?;
+    learn_links(drive, h, &mut idx);
+    Ok(idx)
+}
+
+/// One name of every file.
+pub(crate) fn enumerate(h: HANDLE) -> Result<Index, String> {
     let mut idx = Index::new();
     let mut med = MFT_ENUM_DATA_V0 { StartFileReferenceNumber: 0, LowUsn: 0, HighUsn: i64::MAX };
     let mut buf = vec![0u8; 1 << 20];
@@ -64,7 +72,7 @@ pub(crate) fn scan(h: HANDLE) -> Result<Index, String> {
             return if e == ERROR_HANDLE_EOF {
                 idx.shrink();
                 Ok(idx)
-            } else { Err(winrust_common::tf!("сбой FSCTL_ENUM_USN_DATA (ошибка {e})", "FSCTL_ENUM_USN_DATA failed (error {e})", zh: "FSCTL_ENUM_USN_DATA 失败（错误 {e}）", ja: "FSCTL_ENUM_USN_DATA 失敗（エラー {e}）", pt: "Falha em FSCTL_ENUM_USN_DATA (erro {e})", cs: "Selhání FSCTL_ENUM_USN_DATA (chyba {e})", de: "FSCTL_ENUM_USN_DATA fehlgeschlagen (Fehler {e})", fr: "Échec de FSCTL_ENUM_USN_DATA (erreur {e})", tr: "FSCTL_ENUM_USN_DATA başarısız (hata {e})", ko: "FSCTL_ENUM_USN_DATA 실패(오류 {e})", tw: "FSCTL_ENUM_USN_DATA 失敗（錯誤 {e}）", uk: "Помилка FSCTL_ENUM_USN_DATA (код {e})", es: "FSCTL_ENUM_USN_DATA falló (error {e})")) };
+            } else { Err(winrust_common::tf!("сбой FSCTL_ENUM_USN_DATA (ошибка {e})", "FSCTL_ENUM_USN_DATA failed (error {e})", ar: "فشل FSCTL_ENUM_USN_DATA (الخطأ {e})", zh: "FSCTL_ENUM_USN_DATA 失败（错误 {e}）", ja: "FSCTL_ENUM_USN_DATA 失敗（エラー {e}）", pt: "Falha em FSCTL_ENUM_USN_DATA (erro {e})", cs: "Selhání FSCTL_ENUM_USN_DATA (chyba {e})", de: "FSCTL_ENUM_USN_DATA fehlgeschlagen (Fehler {e})", fr: "Échec de FSCTL_ENUM_USN_DATA (erreur {e})", tr: "FSCTL_ENUM_USN_DATA başarısız (hata {e})", ko: "FSCTL_ENUM_USN_DATA 실패(오류 {e})", tw: "FSCTL_ENUM_USN_DATA 失敗（錯誤 {e}）", uk: "Помилка FSCTL_ENUM_USN_DATA (код {e})", es: "FSCTL_ENUM_USN_DATA falló (error {e})")) };
         }
         let b = &buf[..n as usize];
         med.StartFileReferenceNumber = u64::from_le_bytes(b[..8].try_into().unwrap());
@@ -85,14 +93,14 @@ pub(crate) fn journal(h: HANDLE) -> Result<USN_JOURNAL_DATA_V0, String> {
     }
     let err = unsafe { GetLastError() };
     if err != ERROR_JOURNAL_NOT_ACTIVE {
-        return Err(winrust_common::tf!("журнал USN недоступен (ошибка {err})", "USN journal not available (error {err})", zh: "USN 更改日志不可用（错误 {err}）", ja: "USN ジャーナルを使用できません（エラー {err}）", pt: "Diário USN indisponível (erro {err})", cs: "Deník USN není dostupný (chyba {err})", de: "USN-Journal nicht verfügbar (Fehler {err})", fr: "Journal USN indisponible (erreur {err})", tr: "USN günlüğü kullanılamıyor (hata {err})", ko: "USN 저널을 사용할 수 없습니다(오류 {err})", tw: "無法使用 USN 變更日誌（錯誤 {err}）", uk: "Журнал USN недоступний (помилка {err})", es: "el diario USN no está disponible (error {err})"));
+        return Err(winrust_common::tf!("журнал USN недоступен (ошибка {err})", "USN journal not available (error {err})", ar: "سجل USN غير متاح (الخطأ {err})", zh: "USN 更改日志不可用（错误 {err}）", ja: "USN ジャーナルを使用できません（エラー {err}）", pt: "Diário USN indisponível (erro {err})", cs: "Deník USN není dostupný (chyba {err})", de: "USN-Journal nicht verfügbar (Fehler {err})", fr: "Journal USN indisponible (erreur {err})", tr: "USN günlüğü kullanılamıyor (hata {err})", ko: "USN 저널을 사용할 수 없습니다(오류 {err})", tw: "無法使用 USN 變更日誌（錯誤 {err}）", uk: "Журнал USN недоступний (помилка {err})", es: "el diario USN no está disponible (error {err})"));
     }
     // A drive nobody asked for one yet (a games or data disk) has none and the search used to give up on it. Made with
     // Windows' own default size (32 MB, grown 8 MB at a time), as its indexer would; nothing else on the drive changes.
     let create = CREATE_USN_JOURNAL_DATA { MaximumSize: 32 << 20, AllocationDelta: 8 << 20 };
     let made = unsafe { DeviceIoControl(h, FSCTL_CREATE_USN_JOURNAL, &create as *const _ as _, size_of::<CREATE_USN_JOURNAL_DATA>() as u32, ptr::null_mut(), 0, &mut n, ptr::null_mut()) != 0 };
     if !made || !query(&mut j, &mut n) {
-        return Err(winrust_common::tf!("журнал USN недоступен, создать его не удалось (ошибка {})", "USN journal not available and could not be made (error {})", zh: "USN 更改日志不可用，创建也失败了（错误 {}）", ja: "USN ジャーナルを使用または作成できません（エラー {}）", pt: "Não foi possível acessar nem criar o diário USN (erro {})", cs: "Deník USN není dostupný a nelze jej vytvořit (chyba {})", de: "USN-Journal nicht verfügbar, Erstellung fehlgeschlagen (Fehler {})", fr: "Journal USN indisponible et création impossible (erreur {})", tr: "USN günlüğü kullanılamıyor ve oluşturulamadı (hata {})", ko: "USN 저널을 사용하거나 만들 수 없습니다(오류 {})", tw: "無法使用或建立 USN 變更日誌（錯誤 {}）", uk: "Журнал USN недоступний і не вдалося його створити (помилка {})", es: "el diario USN no está disponible y no se pudo crear (error {})", unsafe { GetLastError() }));
+        return Err(winrust_common::tf!("журнал USN недоступен, создать его не удалось (ошибка {})", "USN journal not available and could not be made (error {})", ar: "سجل USN غير متاح وتعذر إنشاؤه (الخطأ {})", zh: "USN 更改日志不可用，创建也失败了（错误 {}）", ja: "USN ジャーナルを使用または作成できません（エラー {}）", pt: "Não foi possível acessar nem criar o diário USN (erro {})", cs: "Deník USN není dostupný a nelze jej vytvořit (chyba {})", de: "USN-Journal nicht verfügbar, Erstellung fehlgeschlagen (Fehler {})", fr: "Journal USN indisponible et création impossible (erreur {})", tr: "USN günlüğü kullanılamıyor ve oluşturulamadı (hata {})", ko: "USN 저널을 사용하거나 만들 수 없습니다(오류 {})", tw: "無法使用或建立 USN 變更日誌（錯誤 {}）", uk: "Журнал USN недоступний і не вдалося його створити (помилка {})", es: "el diario USN no está disponible y no se pudo crear (error {})", unsafe { GetLastError() }));
     }
     Ok(j)
 }
@@ -118,12 +126,15 @@ pub(crate) fn tail(drive: char, sh: &Mutex<Shared>) {
         Ok(h) => h,
         Err(e) => return eprintln!("{e}"),
     };
-    let mask = USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_RENAME_NEW_NAME;
+    let mask = USN_REASON_HARD_LINK_CHANGE | USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_RENAME_NEW_NAME;
+    let at_end = |usn| journal(h).is_ok_and(|j| usn >= j.NextUsn);
     let mut buf = vec![0u8; 1 << 16];
     let (jid, mut usn) = {
-        let g = lock(sh);
+        let mut g = lock(sh);
+        g.idx.current = at_end(g.usn); // on a quiet drive the first read below waits for the next change
         (g.jid, g.usn)
     };
+    resolve(h, sh);
     loop {
         let rd = READ_USN_JOURNAL_DATA_V0 { StartUsn: usn, ReasonMask: mask, ReturnOnlyOnClose: 0, Timeout: 1, BytesToWaitFor: 1, UsnJournalID: jid };
         let mut n = 0u32;
@@ -131,7 +142,7 @@ pub(crate) fn tail(drive: char, sh: &Mutex<Shared>) {
             DeviceIoControl(h, FSCTL_READ_USN_JOURNAL, &rd as *const _ as _, size_of::<READ_USN_JOURNAL_DATA_V0>() as u32, buf.as_mut_ptr() as _, buf.len() as u32, &mut n, ptr::null_mut())
         };
         if ok == 0 {
-            eprintln!("{}", winrust_common::tf!("ошибка чтения журнала (код {}), индекс создаётся заново", "journal read failed (error {}); rebuilding the index", zh: "读取日志失败（错误 {}），正在重建索引", ja: "ジャーナルの読み取りに失敗（エラー {}）。索引を再構築しています", pt: "Falha ao ler o diário (erro {}). Recriando o índice", cs: "Čtení deníku selhalo (chyba {}). Index se vytváří znovu.", de: "Journal konnte nicht gelesen werden (Fehler {}). Index wird neu erstellt.", fr: "Lecture du journal impossible (erreur {}). Reconstruction de l’index.", tr: "Günlük okunamadı (hata {}). Dizin yeniden oluşturuluyor.", ko: "저널 읽기 실패(오류 {}). 색인을 다시 만드는 중입니다.", tw: "無法讀取變更日誌（錯誤 {}），正在重建索引", uk: "не вдалося прочитати журнал (помилка {}); перебудова індексу", es: "no se pudo leer el diario (error {}); se reconstruye el índice", unsafe { GetLastError() }));
+            eprintln!("{}", winrust_common::tf!("ошибка чтения журнала (код {}), индекс создаётся заново", "journal read failed (error {}); rebuilding the index", ar: "فشلت قراءة السجل (الخطأ {})؛ جارٍ إعادة بناء الفهرس", zh: "读取日志失败（错误 {}），正在重建索引", ja: "ジャーナルの読み取りに失敗（エラー {}）。索引を再構築しています", pt: "Falha ao ler o diário (erro {}). Recriando o índice", cs: "Čtení deníku selhalo (chyba {}). Index se vytváří znovu.", de: "Journal konnte nicht gelesen werden (Fehler {}). Index wird neu erstellt.", fr: "Lecture du journal impossible (erreur {}). Reconstruction de l’index.", tr: "Günlük okunamadı (hata {}). Dizin yeniden oluşturuluyor.", ko: "저널 읽기 실패(오류 {}). 색인을 다시 만드는 중입니다.", tw: "無法讀取變更日誌（錯誤 {}），正在重建索引", uk: "не вдалося прочитати журнал (помилка {}); перебудова індексу", es: "no se pudo leer el diario (error {}); se reconstruye el índice", unsafe { GetLastError() }));
             unsafe { CloseHandle(h) };
             return;
         }
@@ -139,17 +150,14 @@ pub(crate) fn tail(drive: char, sh: &Mutex<Shared>) {
         usn = i64::from_le_bytes(b[..8].try_into().unwrap());
         let mut g = lock(sh);
         if b.len() > 8 {
-            records(b, |frn, parent, reason, name| {
-                if reason & USN_REASON_FILE_DELETE != 0 {
-                    g.idx.remove(frn);
-                } else {
-                    g.idx.insert(frn, parent, &name);
-                }
-            });
+            records(b, |frn, parent, reason, name| apply(&mut g.idx, frn, parent, reason, &name));
         }
         g.usn = usn;
+        let wait = caught_up(from, usn, buf.len());
+        g.idx.current = wait || at_end(usn);
         drop(g);
-        if caught_up(from, usn, buf.len()) {
+        resolve(h, sh);
+        if wait {
             thread::sleep(GATHER);
         }
     }
@@ -178,23 +186,24 @@ pub(crate) fn maintain(drive: char, sh: Arc<Mutex<Shared>>) {
         if catch_unwind(AssertUnwindSafe(|| tail(drive, &sh))).is_err() {
             lock(&sh).saved = Some(i64::MAX); // half a change may be in it: not written to disk, scanned again below
         }
+        lock(&sh).idx.current = false; // nobody follows the journal until then
         backoff = next_backoff(backoff, t0.elapsed());
         thread::sleep(Duration::from_secs(backoff)); // never spin or hammer a resetting disk
         loop {
             match open_volume(drive).and_then(|h| {
                 // cursor first, then scan: nothing is missed
-                let r = journal(h).and_then(|j| scan(h).map(|idx| (idx, j)));
+                let r = journal(h).and_then(|j| scan(drive, h).map(|idx| (idx, j)));
                 unsafe { CloseHandle(h) };
                 r
             }) {
                 Ok((idx, j)) => {
                     *lock(&sh) = Shared { idx, jid: j.UsnJournalID, usn: j.NextUsn, saved: None };
-                    eprintln!("{}", winrust_common::t!("индекс создан заново", "index rebuilt", zh: "索引已重建", ja: "索引を再構築しました", pt: "Índice recriado", cs: "Index byl znovu vytvořen", de: "Index neu erstellt", fr: "Index reconstruit", tr: "Dizin yeniden oluşturuldu", ko: "색인 다시 만들기 완료", tw: "已重建索引", uk: "індекс перебудовано", es: "índice reconstruido"));
+                    eprintln!("{}", winrust_common::t!("индекс создан заново", "index rebuilt", ar: "أُعيد بناء الفهرس", zh: "索引已重建", ja: "索引を再構築しました", pt: "Índice recriado", cs: "Index byl znovu vytvořen", de: "Index neu erstellt", fr: "Index reconstruit", tr: "Dizin yeniden oluşturuldu", ko: "색인 다시 만들기 완료", tw: "已重建索引", uk: "індекс перебудовано", es: "índice reconstruido"));
                     break;
                 }
                 Err(e) => {
                     backoff = (backoff * 2).min(120);
-                    eprintln!("{}", winrust_common::tf!("не удалось пересоздать индекс: {e}. Повтор через {backoff} с", "rebuild failed: {e}; retrying in {backoff}s", zh: "重建索引失败：{e}，{backoff} 秒后重试", ja: "索引の再構築に失敗：{e}。{backoff} 秒後に再試行します", pt: "Falha ao recriar o índice: {e}. Nova tentativa em {backoff} s", cs: "Obnovení indexu selhalo: {e}. Další pokus za {backoff} s", de: "Indexerstellung fehlgeschlagen: {e}. Neuer Versuch in {backoff} s", fr: "Échec de la reconstruction : {e}. Nouvel essai dans {backoff} s", tr: "Dizin oluşturulamadı: {e}. {backoff} sn sonra yeniden denenecek", ko: "색인을 다시 만들지 못했습니다: {e}. {backoff}초 후 재시도합니다.", tw: "重建失敗：{e}。將於 {backoff} 秒後重試。", uk: "не вдалося перебудувати: {e}; повтор через {backoff}с", es: "error al reconstruir: {e}; reintentando en {backoff}s"));
+                    eprintln!("{}", winrust_common::tf!("не удалось пересоздать индекс: {e}. Повтор через {backoff} с", "rebuild failed: {e}; retrying in {backoff}s", ar: "فشلت إعادة البناء: {e}؛ إعادة المحاولة بعد {backoff}s", zh: "重建索引失败：{e}，{backoff} 秒后重试", ja: "索引の再構築に失敗：{e}。{backoff} 秒後に再試行します", pt: "Falha ao recriar o índice: {e}. Nova tentativa em {backoff} s", cs: "Obnovení indexu selhalo: {e}. Další pokus za {backoff} s", de: "Indexerstellung fehlgeschlagen: {e}. Neuer Versuch in {backoff} s", fr: "Échec de la reconstruction : {e}. Nouvel essai dans {backoff} s", tr: "Dizin oluşturulamadı: {e}. {backoff} sn sonra yeniden denenecek", ko: "색인을 다시 만들지 못했습니다: {e}. {backoff}초 후 재시도합니다.", tw: "重建失敗：{e}。將於 {backoff} 秒後重試。", uk: "не вдалося перебудувати: {e}; повтор через {backoff}с", es: "error al reconstruir: {e}; reintentando en {backoff}s"));
                     thread::sleep(Duration::from_secs(backoff));
                 }
             }
@@ -220,11 +229,11 @@ pub(crate) fn save_with(sh: &Mutex<Shared>, persist: impl FnOnce(&[u8]) -> io::R
     let mut bytes = Vec::new();
     {
         let mut g = lock(sh);
-        if g.saved.is_some_and(|at| g.usn - at < SAVE_STEP) {
+        if g.idx.lost || g.saved.is_some_and(|at| g.usn - at < SAVE_STEP) {
             return Ok(());
         }
         // Reserve exactly one snapshot, transiently. A failed allocation leaves `saved` as it was.
-        bytes.try_reserve_exact(48 + 12 * g.idx.ents.len() + g.idx.arena.len()).map_err(io::Error::other)?;
+        bytes.try_reserve_exact(g.idx.snapshot_len()).map_err(io::Error::other)?;
         g.idx.write_to(&mut bytes, g.jid, g.usn)?;
         g.saved = Some(g.usn);
     }
@@ -241,7 +250,7 @@ pub(crate) fn save(drive: char, sh: &Mutex<Shared>) {
         fs::rename(&tmp, &path)
     });
     if let Err(e) = r {
-        eprintln!("{}", winrust_common::tf!("не удалось сохранить индекс в {}: {e}", "cannot save index to {}: {e}", zh: "无法将索引保存到 {}：{e}", ja: "索引を {} に保存できません：{e}", pt: "Não foi possível salvar o índice em {}: {e}", cs: "Index nelze uložit do {}: {e}", de: "Index kann nicht unter {} gespeichert werden: {e}", fr: "Impossible d’enregistrer l’index dans {} : {e}", tr: "Dizin {} konumuna kaydedilemedi: {e}", ko: "{}에 색인을 저장할 수 없습니다: {e}", tw: "無法將索引儲存至 {}：{e}", uk: "не вдалося зберегти індекс до {}: {e}", es: "no se puede guardar el índice en {}: {e}", path.display()));
+        eprintln!("{}", winrust_common::tf!("не удалось сохранить индекс в {}: {e}", "cannot save index to {}: {e}", ar: "تعذر حفظ الفهرس في {}: {e}", zh: "无法将索引保存到 {}：{e}", ja: "索引を {} に保存できません：{e}", pt: "Não foi possível salvar o índice em {}: {e}", cs: "Index nelze uložit do {}: {e}", de: "Index kann nicht unter {} gespeichert werden: {e}", fr: "Impossible d’enregistrer l’index dans {} : {e}", tr: "Dizin {} konumuna kaydedilemedi: {e}", ko: "{}에 색인을 저장할 수 없습니다: {e}", tw: "無法將索引儲存至 {}：{e}", uk: "не вдалося зберегти індекс до {}: {e}", es: "no se puede guardar el índice en {}: {e}", path.display()));
     }
 }
 

@@ -53,8 +53,7 @@ pub(crate) unsafe fn wheel_window(wins: &[HWND], steps: i32) {
         return;
     }
     if to == Shown::Minimized {
-        note_minimize(w);
-        ShowWindowAsync(w, SW_MINIMIZE);
+        minimize(w);
         return;
     }
     if from != Shown::Minimized {

@@ -264,6 +264,7 @@ impl Widget for TextEdit<'_> {
                     if !m.shift {
                         e.anchor = to;
                     }
+                    e.clamp(self.text);
                     continue;
                 }
                 match k {
@@ -346,6 +347,7 @@ impl Widget for TextEdit<'_> {
             if r.pressed && !ui.ctx.input.modifiers.shift {
                 e.anchor = e.cursor;
             }
+            e.clamp(self.text);
         }
         if r.double_clicked {
             e.anchor = prev_word(text_ref, next(text_ref, e.cursor).max(e.cursor));
@@ -584,5 +586,32 @@ mod tests {
         assert!(h.step(true, &mut s, &mut e));
         assert!(h.step(true, &mut s, &mut e));
         assert_eq!(s, "abc");
+    }
+
+    #[test]
+    fn cr_and_mixed_line_endings_with_multibyte_chars_do_not_panic() {
+        use crate::context::Context;
+        use crate::geometry::rect;
+        use crate::input::Event;
+        use crate::widgets::panel::region;
+
+        let mut ctx = Context::new();
+        for initial in ["a\r日", "a\n\r日", "a\r\n日"] {
+            let mut text = initial.to_string();
+            // Click near the end of line 2, then press Backspace and Up/Down.
+            let click = [Event::PointerMoved(vec2(120.0, 42.0)), Event::PointerDown, Event::PointerUp];
+            ctx.begin_frame(vec2(400.0, 200.0), 1.0, 0.0, &click);
+            region(&mut ctx, "page", rect(0.0, 0.0, 400.0, 200.0), |ui| {
+                ui.add(TextEdit::new(&mut text).rows(3).width(240.0));
+            });
+            ctx.end_frame();
+
+            let keys = [Event::Key(Key::Up), Event::Key(Key::Down), Event::Key(Key::Backspace)];
+            ctx.begin_frame(vec2(400.0, 200.0), 1.0, 0.1, &keys);
+            region(&mut ctx, "page", rect(0.0, 0.0, 400.0, 200.0), |ui| {
+                ui.add(TextEdit::new(&mut text).rows(3).width(240.0));
+            });
+            ctx.end_frame();
+        }
     }
 }

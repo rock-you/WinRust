@@ -14,8 +14,8 @@ pub(super) fn row(w: i32, n: i32, gap: i32, min: i32, max: i32, side: i32, left:
     (if left { gap } else { ((w - used) / 2).min(w - side - gap - used).max(gap) }, bw)
 }
 
-/// The right group of a bar: the tray (the chevron, then `icons` cells `cell` px wide) and the clock (`clock_w` px), either
-/// of them hidden by its setting (topbar-second-no-tray.txt, topbar-second-no-clock.txt). Plain numbers in this bar's
+/// The right group of a bar: the widgets (`widgets_w` px), the tray (the chevron, then `icons` cells `cell` px wide) and the
+/// clock (`clock_w` px), each hidden by its setting (topbar-second-no-widgets.txt, -no-tray.txt, -no-clock.txt). Plain numbers in this bar's
 /// pixels, so the slots, the hit test, the paint and the tray's icon rectangles all place it the same way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Side {
@@ -24,16 +24,21 @@ pub(super) struct Side {
     pub(super) icons: usize, // the tray icons shown: 0 with the tray hidden
     pub(super) clock_w: i32, // 0 with the clock hidden: the tray then meets the bar's right edge
     pub(super) cell: i32,
+    pub(super) widgets_w: i32, // 0 without widgets
 }
 
 impl Side {
     pub(super) fn new(tray: bool, clock: bool, icons: usize, clock_w: i32, cell: i32) -> Side {
-        Side { tray, clock, icons: if tray { icons } else { 0 }, clock_w: if clock { clock_w.max(0) } else { 0 }, cell: cell.max(1) }
+        Side { tray, clock, icons: if tray { icons } else { 0 }, clock_w: if clock { clock_w.max(0) } else { 0 }, cell: cell.max(1), widgets_w: 0 }
     }
 
-    /// The room the row of buttons leaves free on the right: the clock, the chevron and the icons shown, 0 with both hidden.
+    pub(super) fn with_widgets(self, widgets_w: i32) -> Side {
+        Side { widgets_w: widgets_w.max(0), ..self }
+    }
+
+    /// The room the row of buttons leaves free on the right: the clock, the chevron, the icons shown and the widgets, 0 with all hidden.
     pub(super) fn width(&self) -> i32 {
-        self.clock_w + if self.tray { (self.icons as i32 + 1) * self.cell } else { 0 }
+        self.widgets_w + self.clock_w + if self.tray { (self.icons as i32 + 1) * self.cell } else { 0 }
     }
 
     /// Left edge of tray cell `k` (the chevron is the leftmost, k = 0) on a bar `width` wide.
@@ -41,14 +46,19 @@ impl Side {
         width - self.clock_w - (self.icons as i32 + 1 - k as i32) * self.cell
     }
 
-    /// CLOCK, CHEV or TAPP + the icon's place at `x` on a bar `width` wide, NONE right of the last cell when no clock follows,
+    /// Left edge of the widgets, the leftmost of the group.
+    pub(super) fn widgets_x(&self, width: i32) -> i32 {
+        width - self.width()
+    }
+
+    /// CLOCK, CHEV or TAPP + the icon's place at `x` on a bar `width` wide, NONE on the widgets and right of the last cell when no clock follows,
     /// None left of the group (all of the bar when nothing is shown there): the buttons' side.
     pub(super) fn hit(&self, width: i32, x: i32) -> Option<i32> {
         if self.clock && x >= width - self.clock_w {
             return Some(CLOCK);
         }
         if !self.tray || x < self.tray_x(width, 0) {
-            return None;
+            return (self.widgets_w > 0 && x >= self.widgets_x(width)).then_some(NONE); // a widget is no button
         }
         Some(match ((x - self.tray_x(width, 0)) / self.cell) as usize {
             0 => CHEV,
@@ -109,13 +119,14 @@ pub(super) fn icons(hwnd: HWND) -> Vec<usize> {
     TAPPS.with_borrow(|t| (0..t.len()).filter(|&i| !t[i].hidden && keys.contains(&t[i].key)).collect())
 }
 
-/// This bar's right group at the scale in effect, and the TAPPS indices of the tray icons it shows (none with the tray hidden).
+/// This bar's end group at the scale in effect, and the TAPPS indices of the tray icons it shows (none with the tray hidden).
 pub(super) fn right(hwnd: HWND) -> (Side, Vec<usize>) {
     let tray = crate::opt(crate::Opt::SecondNoTray) == 0;
     let shown = if tray { icons(hwnd) } else { Vec::new() };
     let clock = crate::opt(crate::Opt::SecondNoClock) == 0;
-    let width = if clock { clock_w() } else { 0 };
-    (Side::new(tray, clock, shown.len(), width, sc(TRAY_W)), shown)
+    let clock_len = if !clock { 0 } else if vert() { vertical::clock_h() } else { clock_w() };
+    let widgets = if crate::opt(crate::Opt::SecondNoWidgets) == 0 { crate::widgets::width() } else { 0 };
+    (Side::new(tray, clock, shown.len(), clock_len, sc(TRAY_W)).with_widgets(widgets), shown)
 }
 
 /// Tray icon `slot` of `side`, `size` px square, on a bar whose client area is `client`.
@@ -133,11 +144,11 @@ pub(crate) unsafe fn tray_icon_rects(index: usize) -> Vec<(HWND, RECT)> {
             let (side, shown) = right(window); // a hidden tray shows no icon: no rectangle to light up or click
             let slot = shown.iter().position(|&i| i == index)?;
             let mut client = RECT::default();
+            let size = sc(crate::tray::tray_px());
             (GetClientRect(window, &mut client) != 0)
-                .then_some((window, tray_icon_bounds(client, &side, slot, sc(crate::tray::tray_px()))))
+                .then_some((window, if vert() { vertical::tray_icon_bounds(client, &side, slot, size) } else { tray_icon_bounds(client, &side, slot, size) }))
         })
     }).collect()
-
 }
 
 pub(super) unsafe fn choose(hwnd: HWND) {
@@ -145,10 +156,10 @@ pub(super) unsafe fn choose(hwnd: HWND) {
     let keys = kept(&kept_file(), monitor);
     let all: Vec<(String, String)> = TAPPS.with_borrow(|t| t.iter().filter(|x| !x.hidden).map(|x| (x.key.clone(), x.tip.lines().next().unwrap_or("").trim().to_string())).collect());
     let items = all.iter().map(|(key, tip)| fly::MItem::new(if tip.is_empty() { key.clone() } else { tip.clone() }).on(keys.contains(key))).collect();
-    let head = (null_mut(), "\u{E7F4}", t!("Значки на этом мониторе", "Icons on this monitor", ja: "このモニターのアイコン", pt: "Ícones neste monitor", zh: "此显示器上的图标", es: "Iconos en este monitor", de: "Symbole auf diesem Monitor", fr: "Icônes sur cet écran", tr: "Bu ekrandaki simgeler", tw: "此顯示器上的圖示", uk: "Значки на цьому моніторі").to_string(), t!("Нажмите, чтобы показать или убрать", "Click to show or hide", ja: "クリックで表示 / 非表示", pt: "Clique para mostrar ou ocultar", zh: "点击显示或隐藏", es: "Haz clic para mostrar u ocultar", de: "Klicken zum Ein- oder Ausblenden", fr: "Cliquez pour afficher ou masquer", tr: "Göstermek veya gizlemek için tıkla", tw: "按一下以顯示或隱藏", uk: "Натисніть, щоб показати або сховати").to_string());
+    let head = (null_mut(), "\u{E7F4}", t!("Значки на этом мониторе", "Icons on this monitor", ja: "このモニターのアイコン", pt: "Ícones neste monitor", zh: "此显示器上的图标", es: "Iconos en este monitor", de: "Symbole auf diesem Monitor", fr: "Icônes sur cet écran", tr: "Bu ekrandaki simgeler", tw: "此顯示器上的圖示", uk: "Значки на цьому моніторі", ar: "الأيقونات على هذه الشاشة").to_string(), t!("Нажмите, чтобы показать или убрать", "Click to show or hide", ja: "クリックで表示 / 非表示", pt: "Clique para mostrar ou ocultar", zh: "点击显示或隐藏", es: "Haz clic para mostrar u ocultar", de: "Klicken zum Ein- oder Ausblenden", fr: "Cliquez pour afficher ou masquer", tr: "Göstermek veya gizlemek için tıklayın", tw: "按一下以顯示或隱藏", uk: "Натисніть, щоб показати або сховати", ar: "انقر للإظهار أو الإخفاء").to_string());
     let mut b: RECT = zeroed();
     GetWindowRect(hwnd, &mut b);
-    fly::menu((b.left + b.right) / 2, Some(head), items, move |i| {
+    fly::menu(if vert() { (b.top + b.bottom) / 2 } else { (b.left + b.right) / 2 }, Some(head), items, move |i| {
         if let Some((key, _)) = all.get(i) {
             let new = flipped(&kept_file(), monitor, key);
             let _ = std::fs::write(tray_file(), &new);
@@ -176,12 +187,27 @@ pub(super) fn pick(btns: &[Entry], own: Option<isize>, no_start: bool, no_pins: 
         // the primary bar's buttons, mirrored
         return (0..btns.len()).filter(|&i| keep(i)).collect();
     };
-    // Start (listed even before BTNS fills, as it always was), then pins with no window here (their primary entry launches,
-    // even when the app runs on another monitor), then this monitor's buttons. With the settings off this is the old pick
-    // exactly, `mon_id` failing (0) included: the primary bar's entries, Start again among them, then count as this bar's own.
-    let idle = |&i: &usize| i > 0 && !no_pins && btns[i].mon == 0 && btns[i].pin.is_some() && !btns.iter().any(|o| o.mon == m && o.pin == btns[i].pin);
-    let here = |&i: &usize| btns[i].mon == m && keep(i);
-    (!no_start).then_some(0).into_iter().chain((0..btns.len()).filter(idle)).chain((0..btns.len()).filter(here)).collect()
+    if m == 0 {
+        // mon_id failed: keep the old pick exactly (the primary entries counted as this bar's own too)
+        let idle = |&i: &usize| i > 0 && !no_pins && btns[i].mon == 0 && btns[i].pin.is_some() && !btns.iter().any(|o| o.mon == m && o.pin == btns[i].pin);
+        return (!no_start).then_some(0).into_iter().chain((0..btns.len()).filter(idle)).chain((0..btns.len()).filter(|&i| btns[i].mon == m && keep(i))).collect();
+    }
+    // Start (listed even before BTNS fills, as it always was), then the pinned slots in their primary order: a pin running
+    // on this monitor takes its own slot instead of the idle pin, followed by this monitor's unpinned buttons.
+    let mut out: Vec<usize> = (!no_start).then_some(0).into_iter().collect();
+    let mut used = vec![false; btns.len()];
+    for i in 1..btns.len() {
+        if btns[i].mon != 0 || btns[i].pin.is_none() { continue; }
+        let local = (0..btns.len()).find(|&j| btns[j].mon == m && btns[j].pin == btns[i].pin && keep(j));
+        if let Some(j) = local {
+            out.push(j);
+            used[j] = true;
+        } else if !no_pins {
+            out.push(i);
+        }
+    }
+    for i in 1..btns.len() { if btns[i].mon == m && !used[i] && keep(i) { out.push(i); } }
+    out
 }
 
 pub(super) fn entries() -> Vec<Entry> {
@@ -208,7 +234,7 @@ pub(super) unsafe fn slots(width: i32, list: &[usize], side: i32) -> Vec<(i32, i
         return Vec::new();
     }
     let gap = sc(BTN_GAP);
-    if !crate::uncombine() && !crate::win7() {
+    if vert() || (!crate::uncombine() && !crate::win7()) {
         return row_slots(width, list.len(), gap, sc(16), sc(BTN_W + crate::spacing_delta()), side, i18n::style::align_left());
     }
     let own = crate::opt(crate::Opt::OwnMonitor) != 0;
@@ -245,18 +271,20 @@ pub(super) fn classify(side: &Side, width: i32, x: i32, slots: &[(i32, i32)], li
 }
 
 /// CLOCK, CHEV, TAPP + the icon's place on this bar, a button index (0 = Start) or NONE.
-pub(super) unsafe fn hit(w: HWND, x: i32) -> i32 {
+/// `pos` is client x on horizontal bars and client y on vertical bars.
+pub(super) unsafe fn hit(w: HWND, pos: i32) -> i32 {
     if crate::mac_dock() {
-        return dock::hit(w, x);
+        return dock::hit(w, pos);
     }
     let mut r: RECT = zeroed();
     GetClientRect(w, &mut r);
+    let axis = if vert() { r.bottom } else { r.right };
     let (side, _) = right(w);
-    if let Some(h) = side.hit(r.right, x) {
+    if let Some(h) = side.hit(axis, pos) {
         return h;
     }
     let list = shown(w);
-    classify(&side, r.right, x, &slots(r.right, &list, side.width()), &list)
+    classify(&side, axis, pos, &slots(axis, &list, side.width()), &list)
 }
 
 /// `hit` for where the pointer is right now: a drag over the bar sends it no mouse messages (drop_target.rs).
@@ -265,7 +293,7 @@ pub(crate) unsafe fn button_at_cursor(hwnd: HWND) -> i32 {
         let mut p = POINT { x: 0, y: 0 };
         GetCursorPos(&mut p);
         ScreenToClient(hwnd, &mut p);
-        hit(hwnd, p.x)
+        hit(hwnd, if vert() { p.y } else { p.x })
     })
 }
 

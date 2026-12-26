@@ -10,6 +10,7 @@ pub struct SysInfo {
     pub l2: u64,
     pub l3: u64,
     pub virt: bool,
+    pub core_kinds: Option<Vec<crate::hw::CoreKind>>,
     #[cfg_attr(not(test), allow(dead_code))] // only the tests read it
     pub gpu_name: String,
 }
@@ -118,6 +119,7 @@ pub fn static_info() -> SysInfo {
         l3: cache[2],
         // «Виртуализация включена»: прошивка разрешила её либо уже работает гипервизор
         virt: unsafe { winapi::um::processthreadsapi::IsProcessorFeaturePresent(21) } != 0 || under_hypervisor(),
+        core_kinds: crate::hw::cpu_core_kinds(),
         gpu_name: gpus.into_iter().next().unwrap_or_default(),
     }
 }

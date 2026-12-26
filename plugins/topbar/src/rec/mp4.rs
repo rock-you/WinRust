@@ -120,7 +120,9 @@ impl<'a> Mp4<'a> {
 
         let coded = mf.picture(&MFVideoFormat_H264, w, h)?;
         coded.SetUINT32(&MF_MT_AVG_BITRATE, bitrate(w, h))?;
-        coded.SetUINT32(&MF_MT_MPEG2_PROFILE, 100)?; // High
+        // Main, not High: a graphics card's encoder can announce High's 8x8 transform in the file's header and not use it, and
+        // every player then shows coloured noise (#2391). Main has no such switch.
+        coded.SetUINT32(&MF_MT_MPEG2_PROFILE, 77)?;
         let video = out.AddStream(&coded)?;
         let raw = mf.picture(&MFVideoFormat_RGB32, w, h)?;
         raw.SetUINT32(&MF_MT_DEFAULT_STRIDE, w as u32 * 4)?; // positive: the top row first
@@ -185,7 +187,7 @@ impl<'a> Mp4<'a> {
 }
 
 /// Reads a file back, for the recording tests: its size, the picture shown at `at` (100 ns) as BGRX from the top row, the
-/// time of the last picture, how many there are, and how many sound frames.
+/// time of the last picture, how many there are, how many sound frames and the loudest one.
 #[cfg(test)]
 pub(super) struct Played {
     pub(super) size: (usize, usize),
@@ -193,6 +195,7 @@ pub(super) struct Played {
     pub(super) end: i64,
     pub(super) frames: usize,
     pub(super) sound: usize,
+    pub(super) peak: u16,
 }
 
 #[cfg(test)]
@@ -208,7 +211,7 @@ pub(super) unsafe fn play(mf: &Mf, path: &Path, at: i64) -> Result<Played> {
     r.SetCurrentMediaType(VIDEO, None, &mf.kind(&MFMediaType_Video, &MFVideoFormat_RGB32)?)?;
     let t = r.GetCurrentMediaType(VIDEO)?;
     let wh = t.GetUINT64(&MF_MT_FRAME_SIZE)?;
-    let mut out = Played { size: ((wh >> 32) as usize, wh as u32 as usize), px: Vec::new(), end: 0, frames: 0, sound: 0 };
+    let mut out = Played { size: ((wh >> 32) as usize, wh as u32 as usize), px: Vec::new(), end: 0, frames: 0, sound: 0, peak: 0 };
     let next = |stream: u32| -> Result<Option<(i64, Vec<u8>)>> {
         loop {
             let (mut flags, mut time, mut s) = (0u32, 0i64, None);
@@ -242,6 +245,7 @@ pub(super) unsafe fn play(mf: &Mf, path: &Path, at: i64) -> Result<Played> {
     if r.SetCurrentMediaType(AUDIO, None, &mf.kind(&MFMediaType_Audio, &MFAudioFormat_PCM)?).is_ok() {
         while let Some((_, pcm)) = next(AUDIO)? {
             out.sound += pcm.len() / 4;
+            out.peak = pcm.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs()).fold(out.peak, u16::max);
         }
     }
     Ok(out)

@@ -20,14 +20,14 @@ mod layout;
 pub(crate) use build::{refresh_buttons, in_seen_order, mon_id, primary_n};
 #[cfg(test)]
 pub(crate) use build::by_monitor;
-pub(crate) use status::{refresh, refresh_windows, refresh_status};
+pub(crate) use status::{refresh, refresh_windows, refresh_status, prune_eject_icons};
 pub(crate) use status::win_meta;
 #[cfg(test)]
 pub(crate) use status::announce_due;
 pub(crate) use drag::{slot_key, compute_widths, glide_frame, slide_x, button_key, key_for_button, save_button_order, reorder_buttons, drag_target};
 #[cfg(test)]
 pub(crate) use drag::{move_item, drag_slot};
-pub(crate) use layout::{layout, hit};
+pub(crate) use layout::{layout, layout_with_inset, hit};
 #[cfg(test)]
 use build::note_seen;
 
@@ -65,7 +65,7 @@ mod seen_tests {
     #[test]
     fn a_press_only_becomes_a_drag_after_leaving_its_button() {
         use super::{ButtonDrag, DragButton::Window, sc};
-        let mut d = ButtonDrag { button: Window(1), press: Default::default(), new_instance: false, start_x: 0, start_y: 0, moved: false, grab: 0, cur_x: 0 };
+        let mut d = ButtonDrag { button: Window(1), new_instance: false, start_x: 0, start_y: 0, moved: false, grab: 0, cur_x: 0 };
         assert!(d.track(sc(6), 0, || Some(Window(1))).is_none()); // click with horizontal jitter (#1423)
         assert!(d.track(0, sc(6), || Some(Window(1))).is_none());
         assert!(d.track(sc(8), 0, || Some(Window(2))).is_some());
@@ -79,4 +79,21 @@ mod seen_tests {
         super::note_seen(&mut seen, &[1, 4, 3]); // 1 came to the front, 2 closed, 4 is new
         assert_eq!(seen, [1, 3, 4]);
     }
+}
+
+// Only permute this app's slots, leaving other programs alone.
+pub(crate) fn order_previews(wins: &[HWND]) {
+    build::SEEN.with_borrow_mut(|seen| {
+        let ids: Vec<_> = wins.iter().map(|w| *w as isize).collect();
+        let ordered: Vec<_> = ids.iter().filter(|w| seen.contains(w)).copied().collect();
+        for (slot, id) in seen.iter_mut().filter(|w| ids.contains(w)).zip(ordered) { *slot = id; }
+    });
+}
+
+#[test]
+fn port_preview_order_survives_refresh() {
+    build::SEEN.set(vec![1, 4, 2, 3]);
+    order_previews(&[3 as HWND, 1 as HWND, 2 as HWND]);
+    build::SEEN.with_borrow_mut(|s| build::note_seen(s, &[4, 1, 2, 3]));
+    assert_eq!(build::SEEN.take(), [3, 4, 1, 2]);
 }

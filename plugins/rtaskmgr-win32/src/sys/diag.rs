@@ -1,30 +1,53 @@
 use std::{collections::HashMap, mem::size_of};
 
-/// Заголовки видимых окон верхнего уровня по PID (без окон-владельцев и без пустых заголовков).
+/// Is a visible window one the user has open? `cloak` is DWMWA_CLOAKED, `uwp` a Store app's frame or core window.
+/// The shell cloaks windows on other virtual desktops (they count) and Store apps it suspended (they do not);
+/// `elsewhere` tells the two apart for a Store app.
+fn is_open(cloak: u32, ex_style: u32, uwp: bool, elsewhere: impl FnOnce() -> bool) -> bool {
+    use winapi::um::winuser::{WS_EX_APPWINDOW, WS_EX_TOOLWINDOW};
+    const DWM_CLOAKED_SHELL: u32 = 2;
+    ex_style & (WS_EX_TOOLWINDOW | WS_EX_APPWINDOW) != WS_EX_TOOLWINDOW && (cloak == 0 || cloak == DWM_CLOAKED_SHELL && (!uwp || elsewhere()))
+}
+
+/// Заголовки открытых окон верхнего уровня по PID (без окон-владельцев, скрытых оболочкой и пустых заголовков).
 pub fn window_titles() -> HashMap<u32, String> {
     use winapi::shared::{minwindef::{BOOL, LPARAM}, windef::HWND};
-    use winapi::um::winuser::{EnumWindows, GetWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, GW_OWNER};
+    use winapi::um::winuser::{EnumWindows, FindWindowExW, GetClassNameW, GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GW_OWNER};
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmGetWindowAttribute(h: HWND, attr: u32, out: *mut u32, size: u32) -> i32;
+    }
+    const CORE: &str = "Windows.UI.Core.CoreWindow";
     unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> BOOL {
         unsafe {
-            let map = &mut *(l as *mut HashMap<u32, String>);
+            let (map, desktops) = &mut *(l as *mut (HashMap<u32, String>, super::desktops::Desktops));
             if IsWindowVisible(h) == 0 || !GetWindow(h, GW_OWNER).is_null() {
                 return 1;
             }
             let mut buf = [0u16; 256];
+            let n = GetClassNameW(h, buf.as_mut_ptr(), 256).max(0) as usize;
+            let class = String::from_utf16_lossy(&buf[..n]);
+            let frame = class == "ApplicationFrameWindow";
+            let mut cloak = 0u32;
+            DwmGetWindowAttribute(h, 14 /*DWMWA_CLOAKED*/, &mut cloak, 4);
+            if !is_open(cloak, GetWindowLongW(h, GWL_EXSTYLE) as u32, frame || class == CORE, || desktops.on_another(h)) {
+                return 1;
+            }
             let n = GetWindowTextW(h, buf.as_mut_ptr(), 256);
             if n > 0 {
+                // a Store app's window belongs to ApplicationFrameHost; the app itself owns the core window inside
+                let core = if frame { FindWindowExW(h, std::ptr::null_mut(), super::wide(CORE).as_ptr(), std::ptr::null()) } else { std::ptr::null_mut() };
                 let mut pid = 0u32;
-                GetWindowThreadProcessId(h, &mut pid);
+                GetWindowThreadProcessId(if core.is_null() { h } else { core }, &mut pid);
                 map.entry(pid).or_insert_with(|| String::from_utf16_lossy(&buf[..n as usize]));
             }
         }
         1
     }
-    let mut map: HashMap<u32, String> = HashMap::new();
-    unsafe { EnumWindows(Some(cb), &mut map as *mut _ as LPARAM) };
-    map
+    let mut found = (HashMap::new(), super::desktops::Desktops::default());
+    unsafe { EnumWindows(Some(cb), &mut found as *mut _ as LPARAM) };
+    found.0
 }
-
 
 // ---------- диагностика ----------
 
@@ -150,6 +173,18 @@ mod diag_tests {
         // время ядра никогда не больше занятости: при рассинхроне счётчиков его обрезает
         let (total, kernel) = core_load(&z, &Spi { idle: 900, kernel: 950, user: 50, ..z });
         assert!(kernel <= total, "kernel {kernel} > total {total}");
+    }
+
+    #[test]
+    fn suspended_store_apps_and_tool_windows_are_not_open() {
+        let open = |cloak, ex, uwp| is_open(cloak, ex, uwp, || false);
+        assert!(open(0, 0, false) && open(0, 0, true));
+        assert!(open(2, 0, false), "on another virtual desktop");
+        assert!(!open(2, 0, true), "a suspended Store app");
+        assert!(is_open(2, 0, true, || true), "a Store app on another virtual desktop");
+        assert!(!open(1, 0, false), "hidden by the program itself");
+        assert!(!open(0, 0x80, false), "a tool window");
+        assert!(open(0, 0x80 | 0x40000, false), "a tool window with a taskbar button");
     }
 
     #[test]

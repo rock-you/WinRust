@@ -54,7 +54,13 @@ impl Ink {
         use winrust_common::{dwrite, style};
         let px = |v: f32| (v * a.dpi as f32 / 96.0).round() as i32;
         let words = std::mem::take(&mut self.items);
-        let how = |w: &Word| w.flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
+        let how = |w: &Word| {
+            if w.flags & DT_WORDBREAK != 0 {
+                w.flags | DT_NOPREFIX | DT_END_ELLIPSIS
+            } else {
+                w.flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS
+            }
+        };
         let runs: Vec<dwrite::Run> = words.iter().map(|w| {
             let (face, weight) = match w.face {
                 Face::Body => (style::ui_face(), 400),
@@ -76,7 +82,15 @@ impl Ink {
             unsafe {
                 let saved = SaveDC(dc);
                 IntersectClipRect(dc, w.clip.left, w.clip.top, w.clip.right, w.clip.bottom);
-                text(dc, a.fonts[font], &w.s, w.r, w.color, w.flags);
+                if w.flags & DT_WORDBREAK != 0 {
+                    SelectObject(dc, a.fonts[font] as _);
+                    SetBkMode(dc, TRANSPARENT as _);
+                    SetTextColor(dc, w.color);
+                    let mut wr = w.r;
+                    DrawTextW(dc, wide(&w.s).as_ptr(), -1, &mut wr, w.flags | DT_NOPREFIX | DT_END_ELLIPSIS);
+                } else {
+                    text(dc, a.fonts[font], &w.s, w.r, w.color, w.flags);
+                }
                 RestoreDC(dc, saved);
             }
         }

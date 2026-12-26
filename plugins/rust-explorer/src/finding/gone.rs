@@ -13,12 +13,13 @@ thread_local! {
 /// The window's title for a search with `n` hits; kept, so that the count follows when hits are deleted.
 pub(super) fn show_title(h: HWND, q: &str, n: usize, where_: &str, more: &str, live: bool) {
     unsafe { SetWindowTextW(h, w(&search_title(q, n, where_, more, live)).as_ptr()) };
+    unsafe { ui::status_dirty(h) }; // it counts the hits, too
     TITLE.set((where_.into(), more.into()));
 }
 
 /// A file job ended: a folder is read again. Search results (also one still running) stay, without the hits that are gone.
 pub(crate) fn after_job(h: HWND) {
-    if !ui::searching() { return reload(h); }
+    if !ui::searching() { return reload_kept(h); }
     let hits: Vec<PathBuf> = ST.with_borrow(|st| st.rows.iter().map(|r| PathBuf::from(&r.name)).collect()); // full paths, unlike a folder's rows
     let to = h as isize;
     std::thread::spawn(move || { // hits can lie on a slow share
@@ -42,10 +43,10 @@ pub(crate) fn drop_hits(h: HWND, gone: HashSet<PathBuf>) {
     let (list, _, keep) = selected();
     put(list, LVM_CANCELEDITLABEL, 0, 0); // an open name box would stay where it is while the rows move, as a reload closes it
     let mark = usize::try_from(put(list, LVM_GETSELECTIONMARK, 0, 0)).ok().and_then(|i| ST.with_borrow(|st| st.rows.get(i).map(|r| r.name.clone())));
-    if !live { reset_thumbs(); }
+    if !live { listing::pictures::renumber(); }
     let n = ST.with_borrow_mut(|st| {
-        st.rows.retain(|r| !is_gone(r));
-        if !live { st.rows.iter_mut().for_each(|r| r.thumb = -2); }
+        listing::pictures::release(st.rows.extract_if(.., |r| is_gone(r)).map(|r| r.thumb).filter(|&t| t >= 0).collect());
+        st.rows.iter_mut().filter(|r| r.thumb == -1).for_each(|r| r.thumb = -2); // asked for by its old number
         st.labels.clear(); // kept by row number too
         st.rows.len()
     });
@@ -56,11 +57,23 @@ pub(crate) fn drop_hits(h: HWND, gone: HashSet<PathBuf>) {
         let mark = mark.and_then(|m| ST.with_borrow(|st| st.rows.iter().position(|r| r.name == m))).or(first);
         put(list, LVM_SETSELECTIONMARK, 0, mark.map_or(-1, |i| i as isize));
         InvalidateRect(list, ptr::null(), 1);
-        ui::status_dirty(h);
     }
     let (where_, more) = TITLE.with_borrow(|t| t.clone());
     show_title(h, &ui::search_query().unwrap_or_default(), n, &where_, &more, live);
     details::refresh();
+}
+
+/// Another view of the search results: the same hits, laid out anew. A search still running starts again, since its hits come
+/// under the numbers of the old list.
+pub(crate) fn relist_hits(h: HWND) {
+    let q = ui::search_query().unwrap_or_default();
+    if search_live() { return if ui::recent() { show_recent(h) } else { search(h, &q) }; }
+    let keep = selected().2;
+    let mut rows = ST.with_borrow_mut(|st| std::mem::take(&mut st.rows));
+    for r in &mut rows { (r.thumb, r.icon) = (-2, r.icon.max(-1)); } // what was asked for comes under the old numbers
+    let (where_, more) = TITLE.with_borrow(|t| t.clone());
+    prepare_search_list(h, &q, rows, &where_, &more, false);
+    unsafe { select_paths(&keep) };
 }
 
 /// The search has ended (`h`), or another one starts (None).
@@ -92,7 +105,7 @@ mod tests {
 
     #[test]
     fn a_finished_job_only_takes_the_deleted_hits_off_the_search_results() {
-        let d = env::temp_dir().join(format!("rx-gone-{}", std::process::id()));
+        let d = env::temp_dir().join(format!("rx-gone-finding-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         let path = |n: &str| d.join(n);
@@ -147,6 +160,22 @@ mod tests {
         drop_hits(host.0, [path("f250")].into());
         assert_eq!((hits().len(), selected().2), (299, vec![path("f2")]));
         assert_eq!(put(list, LVM_GETTOPINDEX, 0, 0), top, "the list stays where it was scrolled to");
+
+        // another view shows the same hits
+        for thumbs in [true, false] {
+            let before = hits();
+            ST.with_borrow_mut(|st| st.thumbs = thumbs);
+            relist(host.0);
+            assert!(ui::searching() && !search_live());
+            assert_eq!((hits(), selected().2), (before, vec![path("f2")]));
+            assert_eq!(put(list, LVM_GETVIEW, 0, 0) == LV_VIEW_DETAILS as isize, !thumbs);
+        }
+
+        // Back leads to the folder behind the results, although nothing was visited before it
+        fs::write(path("e"), "e").unwrap();
+        nav(host.0, true);
+        assert!(!ui::searching() && cur_dir() == d);
+        assert_eq!(hits(), ["b", "c", "e"].map(PathBuf::from));
         let _ = fs::remove_dir_all(&d);
     }
 }

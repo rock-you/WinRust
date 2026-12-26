@@ -1,16 +1,22 @@
 //! rust-explorer: formatting, reading, diffing, and refreshing folder rows.
 
-use super::{auto_sizes_marker, group_by, sort_and_regroup, sort_rows};
+use super::{auto_sizes_marker, group_by, pictures, sort_and_regroup, sort_rows};
 use crate::*;
 
-/// The list is sorted by Size and folder sizes keep arriving: sort again, with the selection and the focus kept on
-/// the same items (by name), so the chosen rows stay chosen when they move. The rows of folded groups take
-/// part too (they are in `hidden`). Nothing to do in the thumbnail views, where sizes are not listed.
-/// False = a name box is open; its row must not move, so the caller tries again later.
+/// The list is sorted by Size and folder sizes keep arriving: sort again. Nothing to do in the thumbnail views, where
+/// sizes are not listed. False = a name box is open; its row must not move, so the caller tries again later.
 pub(crate) fn resort_by_size(list: HWND) -> bool {
     if ST.with_borrow(|st| st.thumbs || st.grouped_icons) { return true; }
     if unsafe { SendMessageW(list, LVM_GETEDITCONTROL, 0, 0) } != 0 { return false; }
-    let (sel, focus, asc) = ST.with_borrow(|st| {
+    let n = resort(list, 3, SORT_ASC.load(Relaxed));
+    if n > 0 { put(list, LVM_REDRAWITEMS, 0, n as isize - 1); }
+    true
+}
+
+/// Sorts the rows with the selection and the focus kept on the same items (by name), so the chosen rows stay chosen when
+/// they move. The rows of folded groups take part too (they are in `hidden`). Returns the number of rows.
+fn resort(list: HWND, col: usize, asc: bool) -> usize {
+    let (sel, focus) = ST.with_borrow(|st| {
         let mut sel = std::collections::HashSet::new();
         let mut i = -1isize;
         loop {
@@ -20,38 +26,58 @@ pub(crate) fn resort_by_size(list: HWND) -> bool {
         }
         let fi = put(st.list, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize);
         let focus = usize::try_from(fi).ok().and_then(|i| st.rows.get(i)).filter(|r| !r.hdr).map(|r| r.name.clone());
-        (sel, focus, SORT_ASC.load(Relaxed))
+        (sel, focus)
     });
     let mut item: LVITEMW = unsafe { std::mem::zeroed() };
     item.stateMask = LVIS_SELECTED | LVIS_FOCUSED; // the old indices hold other rows now
     put(list, LVM_SETITEMSTATE, usize::MAX, &item as *const _ as isize);
-    let n = ST.with_borrow_mut(|st| sort_and_regroup(st, 3, asc));
-    if n == 0 { return true; }
+    let n = ST.with_borrow_mut(|st| sort_and_regroup(st, col, asc));
+    let mut focus_idx = None;
     ST.with_borrow(|st| {
         for (i, r) in st.rows.iter().enumerate() {
+            let is_focus = !r.hdr && focus.as_deref() == Some(r.name.as_str());
+            if is_focus { focus_idx = Some(i); }
             let state = (if !r.hdr && sel.contains(&r.name) { LVIS_SELECTED } else { 0 })
-                | (if !r.hdr && focus.as_deref() == Some(r.name.as_str()) { LVIS_FOCUSED } else { 0 });
+                | (if is_focus { LVIS_FOCUSED } else { 0 });
             if state == 0 { continue; }
             item.stateMask = state;
             item.state = state;
             put(list, LVM_SETITEMSTATE, i, &item as *const _ as isize);
         }
     });
+    put(list, LVM_SETSELECTIONMARK, 0, focus_idx.map_or(-1, |i| i as isize));
+    n
+}
+
+/// Sorts what the list shows by a column, as a click on its header asks; search results stay too.
+pub(crate) fn sort_column(h: HWND, list: HWND, c: usize, asc: bool) {
+    SORT_COL.store(c, Relaxed);
+    SORT_ASC.store(asc, Relaxed);
+    if !desk() && !ui::searching() { folders::remember_sort(h, &cur_dir()); }
+    let n = resort(list, c, asc);
+    unsafe { ui::measure_columns(list, true) }; // the sort arrow moved: keep the widths the user set, widen if the arrow needs it
+    // a new era would also stop a search still streaming in
+    if !search_live() { pictures::renumber(); }
+    if ST.with_borrow(|st| st.thumbs) { unsafe { ui::thumb_spacing(list) }; } // rows moved: fit their labels again
     put(list, LVM_REDRAWITEMS, 0, n as isize - 1);
-    true
+    if c == 3 && !desk() { calc_dir_folder_sizes(h, true, None); }
 }
 
 /// Explorer's "Type" column in short form: "File folder", "TXT file", "File".
 pub(crate) fn type_text(name: &str, dir: bool) -> String {
-    if dir { return t!("Папка с файлами", "File folder", ja: "ファイル フォルダー", pt: "Pasta de arquivos", zh: "文件夹", es: "Carpeta de archivos", de: "Dateiordner", fr: "Dossier", tr: "Dosya klasörü", tw: "檔案資料夾", uk: "Тека з файлами").into(); }
+    if dir { return t!("Папка с файлами", "File folder", ar: "مجلد ملفات", ja: "ファイル フォルダー", pt: "Pasta de arquivos", zh: "文件夹", es: "Carpeta de archivos", de: "Dateiordner", fr: "Dossier", tr: "Dosya klasörü", tw: "檔案資料夾", uk: "Тека з файлами").into(); }
     let file = name.rsplit('\\').next().unwrap_or(name);
-    match file.rsplit_once('.') { Some((stem, e)) if !stem.is_empty() && !e.is_empty() => tf!("Файл {}", "{} file", ja: "{} ファイル", pt: "Arquivo {}", zh: "{} 文件", es: "Archivo {}", de: "{}-Datei", fr: "{} fichier", tr: "{} dosyası", tw: "{} 檔案", uk: "Файл {}", e.to_uppercase()), _ => t!("Файл", "File", ja: "ファイル", pt: "Arquivo", zh: "文件", es: "Archivo", de: "Datei", fr: "Fichier", tr: "Dosya", tw: "檔案", uk: "Файл").into() }
+    match file.rsplit_once('.') { Some((stem, e)) if !stem.is_empty() && !e.is_empty() => tf!("Файл {}", "{} file", ar: "ملف {}", ja: "{} ファイル", pt: "Arquivo {}", zh: "{} 文件", es: "Archivo {}", de: "{}-Datei", fr: "{} fichier", tr: "{} dosyası", tw: "{} 檔案", uk: "Файл {}", e.to_uppercase()), _ => t!("Файл", "File", ar: "ملف", ja: "ファイル", pt: "Arquivo", zh: "文件", es: "Archivo", de: "Datei", fr: "Fichier", tr: "Dosya", tw: "檔案", uk: "Файл").into() }
 }
 
-/// Explorer shows file sizes in KB; the bigger ones read better in MB / GB.
+/// Explorer shows file sizes in KB; the bigger ones read better in MB / GB / TB.
 pub(crate) fn size_text(b: u64) -> String {
-    const MB: u64 = 1 << 20;
-    if b < MB { format!("{} KB", b.div_ceil(1024)) } else if b < 1 << 30 { format!("{:.1} MB", b as f64 / MB as f64) } else { format!("{:.2} GB", b as f64 / (1u64 << 30) as f64) }
+    match b {
+        0..0x10_0000 => format!("{} KB", b.div_ceil(1024)),
+        0x10_0000..0x4000_0000 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
+        0x4000_0000..0x100_0000_0000 => format!("{:.2} GB", b as f64 / (1u64 << 30) as f64),
+        _ => format!("{:.2} TB", b as f64 / (1u64 << 40) as f64),
+    }
 }
 
 pub(crate) fn date_text(ft: u64) -> String {
@@ -70,48 +96,75 @@ pub(crate) fn date_text(ft: u64) -> String {
 pub(crate) fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> { rows_sorted(dir, (SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed))) }
 
 /// The same in the order `(col, asc)`; for a plain folder also away from the UI thread.
-pub(super) fn rows_sorted(dir: &PathBuf, (col, asc): (usize, bool)) -> Option<Vec<Row>> {
-    if this_pc(dir) { return Some(ui::drive_rows()); }
+pub(super) fn rows_sorted(dir: &PathBuf, order: (usize, bool)) -> Option<Vec<Row>> {
+    rows_sorted_res(dir, order).ok()
+}
+
+/// Like `rows_sorted`, keeping the OS error code when reading the target folder itself fails.
+pub(super) fn rows_sorted_res(dir: &PathBuf, order: (usize, bool)) -> Result<Vec<Row>, Option<i32>> {
+    read_sorted(dir, order, false)
+}
+
+/// Refresh a real directory only. A failed network enumeration may stop partway through the listing.
+pub(super) fn rows_sorted_complete(dir: &PathBuf, order: (usize, bool)) -> Option<Vec<Row>> {
+    read_sorted(dir, order, true).ok()
+}
+
+fn read_sorted(dir: &PathBuf, (col, asc): (usize, bool), complete: bool) -> Result<Vec<Row>, Option<i32>> {
+    if this_pc(dir) { return Ok(ui::drive_rows()); }
     if let Some(server) = unc_server(dir) { // bare \\server: its shares, like Explorer's network computer
-        let mut rows: Vec<Row> = shares_of_cached(&server)?.into_iter().map(|name| Row { name, dir: true, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect();
+        let mut rows: Vec<Row> = shares_of_cached(&server).ok_or(None)?.into_iter().map(|name| Row { display_date: None, name, dir: true, size: SIZE_UNKNOWN, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect();
         sort_rows(&mut rows, col, asc, None);
-        return Some(rows);
+        return Ok(rows);
     }
     let by = group_by(dir);
     if sh::is_portable(dir) {
-        let mut rows: Vec<Row> = sh::portable_rows(dir)?.into_iter().map(|(name, folder)| Row { name, dir: folder, size: if folder { SIZE_UNKNOWN } else { 0 }, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect();
+        let mut rows: Vec<Row> = sh::portable_rows(dir).ok_or(None)?.into_iter().map(|(name, folder)| Row { display_date: None, name, dir: folder, size: if folder { SIZE_UNKNOWN } else { 0 }, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect();
         sort_rows(&mut rows, col, asc, None);
-        return Some(rows);
+        return Ok(rows);
     }
-    if !desk() {
+    if !desk() && !complete {
         if let Some((arc, inner)) = zipx::split_zip(dir) { // inside a .zip: its entries are the rows
-            let mut rows: Vec<Row> = zipx::list_dir(&arc, &inner).ok()?.into_iter().map(|i| Row { name: i.name, dir: i.dir, size: i.size, time: zipx::dos_to_filetime(i.time), icon: -1, thumb: -2, hdr: false, grp: -1 }).collect();
+            let mut rows: Vec<Row> = zipx::list_dir(&arc, &inner).map_err(|_| None)?.into_iter().map(|i| Row { display_date: None, name: i.name, dir: i.dir, size: if i.dir { SIZE_UNKNOWN } else { i.size }, time: zipx::dos_to_filetime(i.time), icon: -1, thumb: -2, hdr: false, grp: -1 }).collect();
             sort_rows(&mut rows, col, asc, by);
-            return Some(rows);
+            return Ok(rows);
         }
     }
     let mut dirs = vec![dir.clone()];
     if desk() { dirs.extend(sh::desktop_dirs().into_iter().skip(1)); }
     // the desktop shows the Recycle Bin like Explorer's (#219): a row named by its shell address, opened by Explorer;
     // View -> Show Recycle Bin switches it off (#1073), while the bar's own Recycle Bin button stays independent
-    let mut rows = if desk() && !bin_hidden() { vec![Row { name: BIN.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }] } else { vec![] };
+    let mut rows = if desk() && !bin_hidden() { vec![Row { display_date: None, name: BIN.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }] } else { vec![] };
     for (n, d) in dirs.iter().enumerate() {
-        let Ok(rd) = exact::read_dir(d) else { if n == 0 { return None } else { continue } };
-        for e in rd.flatten() {
+        let rd = match exact::read_dir(d) {
+            Ok(rd) => rd,
+            Err(e) if n == 0 => return Err(e.raw_os_error()),
+            Err(_) => continue,
+        };
+        for entry in rd {
+            let e = match entry {
+                Ok(e) => e,
+                Err(e) if complete => return Err(e.raw_os_error()),
+                Err(_) => continue,
+            };
             let m = e.metadata().ok();
+            // a link's own marks count, not its target's: "Documents and Settings" is hidden, Users is not
+            let shown = !desk() && SHOW_HIDDEN.load(Relaxed);
+            if m.as_ref().is_some_and(|m| concealed(m.file_attributes(), shown, SHOW_SYSTEM.load(Relaxed))) { continue; }
             let m = if m.as_ref().is_none_or(|m| m.is_symlink() || (m.file_attributes() & 0x400 != 0)) {
                 fs::metadata(e.path()).ok().or(m)
             } else {
                 m
             };
-            if (desk() || !SHOW_HIDDEN.load(Relaxed)) && m.as_ref().is_some_and(|m| m.file_attributes() & 2 != 0) { continue; } // FILE_ATTRIBUTE_HIDDEN
             let name = if n == 0 { exact::show_name(&e.file_name()) } else { exact::show_name(e.path().as_os_str()) };
             rows.push(row(name, m.as_ref()));
         }
     }
+    if desk() { let fenced = fences::fenced_names(); rows.retain(|r| !fenced.contains(&r.name) && !Path::new(&r.name).file_name().is_some_and(|n| fenced.contains(&*n.to_string_lossy()))); } // a fence hides the names it holds (public-desktop rows carry their full path)
+    if !desk() { folder_dates::apply(dir, &mut rows); }
     if !desk() { fill_known_sizes(dir, &mut rows); } // sizes found earlier this session: a tab opened again shows them at once
     sort_rows(&mut rows, col, asc, by);
-    Some(rows)
+    Ok(rows)
 }
 
 /// Loads `dir` into the file list and the active tab. Unreadable dir (access denied, gone) leaves the view unchanged.
@@ -121,25 +174,33 @@ pub(crate) fn changed_at(dir: &Path) -> Option<std::time::SystemTime> {
     exact::metadata(dir).and_then(|m| m.modified()).ok()
 }
 
+fn row_eq(a: &Row, b: &Row) -> bool {
+    a.name == b.name && a.dir == b.dir && a.size == b.size && a.time == b.time && a.display_date == b.display_date && a.grp == b.grp
+}
+
+#[cfg(test)]
 pub(super) fn rows_differ(shown: &[&Row], fresh: &[Row]) -> bool {
-    shown.len() != fresh.len()
-        || shown.iter().zip(fresh).any(|(a, b)| a.name != b.name || a.dir != b.dir || a.size != b.size || a.time != b.time || a.grp != b.grp)
+    shown.len() != fresh.len() || shown.iter().zip(fresh).any(|(a, b)| !row_eq(a, b))
 }
 
 pub(super) fn rows_changed_from(dir: &PathBuf, fresh: &[Row]) -> bool {
     ST.with_borrow(|st| {
         if st.dir != *dir { return true; }
-        let mut shown: Vec<&Row> = Vec::with_capacity(fresh.len());
+        let mut i = 0;
         for r in &st.rows {
             if r.hdr {
                 if let Some(bucket) = usize::try_from(r.grp).ok().and_then(|g| st.hidden.get(g)) {
-                    shown.extend(bucket.iter());
+                    for h in bucket {
+                        if fresh.get(i).is_none_or(|b| !row_eq(h, b)) { return true; }
+                        i += 1;
+                    }
                 }
             } else {
-                shown.push(r);
+                if fresh.get(i).is_none_or(|b| !row_eq(r, b)) { return true; }
+                i += 1;
             }
         }
-        rows_differ(&shown, fresh)
+        i != fresh.len()
     })
 }
 

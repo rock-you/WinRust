@@ -1,7 +1,7 @@
 use super::*;
 use super::pill::{windows};
 
-static CARD_REFUSED: AtomicBool = AtomicBool::new(false); // its encoder broke a recording off: not asked again until the bar restarts
+pub(super) static CARD_REFUSED: AtomicBool = AtomicBool::new(false); // its encoder broke a recording off: not asked again until the bar restarts
 const EARLY: i64 = 30_000_000; // 100 ns: a recording that breaks off sooner is started again without the graphics card
 
 pub(crate) fn running() -> bool {
@@ -24,11 +24,12 @@ pub(crate) fn finish() {
 }
 
 /// Records `r` (physical screen pixels) until `stop`.
-pub(crate) fn start(r: Rt, sound: bool) {
+pub(crate) fn start(r: Rt, sound: Sound) {
     if RUNNING.swap(true, Relaxed) {
         return;
     }
     STOP.store(false, Relaxed);
+    PAUSED.store(false, Relaxed);
     TIME.store(0, Relaxed);
     thread::spawn(move || {
         let result = unsafe { session(r, sound) };
@@ -42,7 +43,7 @@ pub(crate) fn start(r: Rt, sound: bool) {
 
 /// Videos\Screen Recordings, where Windows' own recorder puts them.
 fn new_file() -> Result<PathBuf, String> {
-    let dir = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(r"Videos\Screen Recordings");
+    let dir = shot::user_folder(&windows::Win32::UI::Shell::FOLDERID_Videos, "Videos").join("Screen Recordings");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut t: SYSTEMTIME = unsafe { zeroed() };
     unsafe { GetLocalTime(&mut t) };
@@ -50,7 +51,7 @@ fn new_file() -> Result<PathBuf, String> {
     (1..).map(|n| dir.join(if n == 1 { format!("{stem}.mp4") } else { format!("{stem} ({n}).mp4") })).find(|p| !p.exists()).ok_or_else(String::new)
 }
 
-unsafe fn session(r: Rt, sound: bool) -> Result<Film, String> {
+unsafe fn session(r: Rt, sound: Sound) -> Result<Film, String> {
     SetThreadDpiAwarenessContext(-4isize as _);
     let path = new_file()?;
     let (ring, pill) = windows(r);
@@ -73,7 +74,7 @@ unsafe fn session(r: Rt, sound: bool) -> Result<Film, String> {
         DestroyWindow(ring);
     }
     let why = worker.join().unwrap_or_else(|_| Err(String::new()))?;
-    Ok((path.to_string_lossy().into_owned(), why))
+    Ok((path.to_string_lossy().into_owned(), why, NO_MIC.load(Relaxed)))
 }
 
 // ---------- the picture ----------
@@ -205,12 +206,12 @@ unsafe fn open<'a>(mf: &'a mp4::Mf, r: Rt, sound: bool, path: &Path, gpu: bool) 
 
 /// Records until `until` is set. Ok: the file plays; with a reason in it when the recording broke off by itself (the disk
 /// is full). A file that could not be finished is removed.
-pub(super) unsafe fn capture(r: Rt, sound: bool, path: &Path, until: &AtomicBool, gpu: bool) -> Result<Option<String>, String> {
+pub(super) unsafe fn capture(r: Rt, sound: Sound, path: &Path, until: &AtomicBool, gpu: bool) -> Result<Option<String>, String> {
     SetThreadDpiAwarenessContext(-4isize as _);
     let _ = CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
     SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED); // ends with the thread
     let Some(mf) = mp4::Mf::load() else {
-        return Err(t!("В этой Windows нет Media Foundation: установите Media Feature Pack", "This Windows has no Media Foundation: install the Media Feature Pack", ja: "この Windows には Media Foundation がありません。Media Feature Pack をインストールしてください", pt: "Este Windows não tem o Media Foundation: instale o Media Feature Pack", zh: "此 Windows 缺少 Media Foundation：请安装媒体功能包", es: "Este Windows no tiene Media Foundation: instala el Media Feature Pack", tw: "此 Windows 缺少 Media Foundation：請安裝媒體功能套件", uk: "У цій Windows немає Media Foundation: установіть Media Feature Pack").into());
+        return Err(t!("В этой Windows нет Media Foundation: установите Media Feature Pack", "This Windows has no Media Foundation: install the Media Feature Pack", ar: "لا يحتوي Windows هذا على Media Foundation: ثبّت Media Feature Pack", ja: "この Windows には Media Foundation がありません。Media Feature Pack をインストールしてください", pt: "Este Windows não tem o Media Foundation: instale o Media Feature Pack", zh: "此 Windows 缺少 Media Foundation：请安装媒体功能包", es: "Este Windows no tiene Media Foundation: instala el Media Feature Pack", tw: "此 Windows 缺少 Media Foundation：請安裝媒體功能套件", uk: "У цій Windows немає Media Foundation: установіть Media Feature Pack", fr: "Ce Windows n’a pas Media Foundation : installez le Media Feature Pack", de: "Diesem Windows fehlt Media Foundation: Installieren Sie das Media Feature Pack", tr: "Bu Windows'ta Media Foundation yok: Media Feature Pack'i yükleyin").into());
     };
     let gpu = gpu && !CARD_REFUSED.load(Relaxed);
     let mut result = film(&mf, r, sound, path, until, gpu);
@@ -228,8 +229,8 @@ pub(super) unsafe fn capture(r: Rt, sound: bool, path: &Path, until: &AtomicBool
 }
 
 /// One try at the file, see `capture`.
-unsafe fn film(mf: &mp4::Mf, r: Rt, sound: bool, path: &Path, until: &AtomicBool, gpu: bool) -> Result<Option<String>, String> {
-    let (mut source, out) = open(mf, r, sound, path, gpu)?;
+unsafe fn film(mf: &mp4::Mf, r: Rt, sound: Sound, path: &Path, until: &AtomicBool, gpu: bool) -> Result<Option<String>, String> {
+    let (mut source, out) = open(mf, r, sound.any(), path, gpu)?;
     #[cfg(test)]
     tests::ON_GPU.store(matches!(source, Source::Gpu(_)), Relaxed);
     let recorded = record(&mut source, &out, r, sound, until);
@@ -240,36 +241,36 @@ unsafe fn film(mf: &mp4::Mf, r: Rt, sound: bool, path: &Path, until: &AtomicBool
     }
 }
 
-unsafe fn record(source: &mut Source, out: &mp4::Mp4, r: Rt, sound: bool, until: &AtomicBool) -> windows::core::Result<()> {
+unsafe fn record(source: &mut Source, out: &mp4::Mp4, r: Rt, sound: Sound, until: &AtomicBool) -> windows::core::Result<()> {
     let mut pointer = Pointer::new(r);
-    let mut device = if sound { sound::Loopback::open() } else { None };
-    let mut tried = Instant::now();
+    let mut tracks = sound.open();
     let (begin, mut clock) = (Instant::now(), plan::Clock::default());
-    let (mut last, mut written, mut pcm) = (0i64, 0i64, Vec::new());
+    let (mut last, mut written) = (0i64, 0i64);
     while !until.load(Relaxed) {
         let round = Instant::now();
-        let now = clock.tick(((round - begin).as_nanos() / 100) as i64);
+        let real = ((round - begin).as_nanos() / 100) as i64;
+        if PAUSED.load(Relaxed) {
+            clock.skip(real);
+            for t in &mut tracks {
+                t.skip();
+            }
+            thread::sleep(Duration::from_millis(10)); // short: the sound since the last look is in the recording again
+            continue;
+        }
+        let now = clock.tick(real);
         TIME.store(now, Relaxed);
         let n = now * plan::FPS / 10_000_000;
         if n > last {
             source.send(out, &mut pointer, n)?;
             last = n;
         }
-        if sound {
-            if device.as_ref().is_some_and(|d| !d.read(&mut pcm)) {
-                device = None; // another output now: open that one
-            }
-            if device.is_none() && tried.elapsed() > Duration::from_secs(1) {
-                tried = Instant::now();
-                device = sound::Loopback::open();
-            }
-            let hole = plan::silence(now, written + pcm.len() as i64 / 4);
-            pcm.resize(pcm.len() + hole as usize * 4, 0);
-            if !pcm.is_empty() {
-                out.sound(&pcm, written)?;
-                written += pcm.len() as i64 / 4;
-                pcm.clear();
-            }
+        for t in &mut tracks {
+            t.fill(now, written);
+        }
+        let pcm = plan::mix(tracks.iter_mut().map(|t| &mut t.pcm).collect());
+        if !pcm.is_empty() {
+            out.sound(&pcm, written)?;
+            written += pcm.len() as i64 / 4;
         }
         // +1: just past the next picture's time, not just before it
         let next = (last + 1) * 10_000_000 / plan::FPS + 1 - now;

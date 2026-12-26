@@ -2,6 +2,14 @@ use crate::{data::CAP, ui::*};
 use std::collections::VecDeque;
 use winapi::shared::windef::POINT;
 
+/// The top of a graph that has no natural maximum (disk and network rates): 1, 2 or 5 times a power of ten, `least` or more.
+/// Such a label is easy to read, and the scale stays put while the peak wanders below it.
+pub(super) fn round_max(peak: f32, least: f32) -> f32 {
+    let need = (peak * 1.05).max(least);
+    let unit = 10f32.powf(need.log10().floor());
+    [1.0, 2.0, 5.0].into_iter().map(|m| m * unit).find(|&top| top >= need).unwrap_or(10.0 * unit)
+}
+
 // One set of buffers per paint, shared by thumbnails and all graph tiles.
 #[derive(Default)]
 pub(super) struct GraphBuffers {
@@ -33,7 +41,9 @@ impl GraphBuffers {
 
     /// График: сетка, заливка под линией и сама линия; самое новое значение — справа.
     /// `shade` — слой одной заливкой, без линии (время ядра): рисуется поверх заливок рядов, но под их линиями.
-    pub(super) fn draw(&mut self, g: &G, r: R, series: &[(&VecDeque<f32>, Rgb)], shade: Option<(&VecDeque<f32>, Rgb)>, ymax: f32, grid: bool) {
+    /// `tag` — метка типа ядра («P», «E», «LP») в левом верхнем углу плитки и тонкая акцентная полоска сверху.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw(&mut self, g: &G, r: R, series: &[(&VecDeque<f32>, Rgb)], shade: Option<(&VecDeque<f32>, Rgb)>, ymax: f32, grid: bool, tag: Option<&str>) {
         let th = g.th;
         g.fill(r, th.bg.lerp(if th.dark { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) }, 0.12));
         if grid {
@@ -59,6 +69,22 @@ impl GraphBuffers {
             }
         });
         let first = series.first().map_or(th.border, |s| s.1);
+        if let Some(tag) = tag {
+            let bar = g.px(2.0).max(2);
+            if r.w() > 4 && r.h() > bar + 2 {
+                g.fill(R::new(r.l + 1, r.t + 1, r.r - 1, r.t + 1 + bar), first);
+            }
+            if r.w() >= g.px(32.0) && r.h() >= g.px(26.0) {
+                let pad_x = g.px(4.0);
+                let pad_y = g.px(3.0) + bar;
+                let bw = g.text_w(tag, Font::Small) + g.px(6.0);
+                let bh = g.px(14.0);
+                let badge = R::new(r.l + pad_x, r.t + pad_y, (r.l + pad_x + bw).min(r.r - g.px(2.0)), (r.t + pad_y + bh).min(r.b - g.px(2.0)));
+                let bg = th.bg.lerp(first, if th.dark { 0.22 } else { 0.14 });
+                g.fill(badge, bg);
+                g.text_center(badge, tag, Font::Small, first.readable_on(bg, th.text));
+            }
+        }
         g.frame(r, th.bg.lerp(first, 0.75));
     }
 }
@@ -66,6 +92,19 @@ impl GraphBuffers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graph_tops_are_round_and_hold_the_peak() {
+        assert_eq!([0.0, 0.9, 1.0, 37.0, 413.0, 3100.0].map(|v| round_max(v, 1.0)), [1.0, 1.0, 2.0, 50.0, 500.0, 5000.0]);
+        assert_eq!([0.0, 900.0, 301_000.0, 960_000.0].map(|v| round_max(v, 1000.0)), [1000.0, 1000.0, 500_000.0, 2_000_000.0]);
+        for i in 1..5000 {
+            let peak = i as f32 * 0.73;
+            let top = round_max(peak, 1.0);
+            assert!(top >= peak * 1.04 && top <= (peak * 2.7).max(1.0), "{peak} -> {top}");
+        }
+        // a peak that drifts by a tenth does not move the scale
+        assert_eq!(round_max(300.0, 1.0), round_max(330.0, 1.0));
+    }
 
     #[test]
     fn graph_buffers_keep_shade_separate_and_reuse_shorter_lines() {

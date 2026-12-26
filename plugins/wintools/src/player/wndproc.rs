@@ -1,5 +1,5 @@
 use super::layout::{activate, fullscreen, hit, layout, make_menus};
-use super::media::{frac, load_subs, open_all, save_list, seek_to, set_rate, step, tick, toggle};
+use super::media::{frac, load_subs, open_all, save_list, seek_by, seek_to, set_rate, step, tick, toggle};
 use super::paint::{paint_main, paint_screen};
 use super::state::*;
 use crate::{draw, gui::*};
@@ -10,11 +10,26 @@ use windows_sys::Win32::{
 };
 use winrust_common::t;
 
+thread_local!(static WHEEL: std::cell::Cell<i32> = const { std::cell::Cell::new(0) }); // what is left of a row over the playlist
+
 pub(super) unsafe extern "system" fn screen_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => 1,
         WM_PAINT => {
-            draw::paint(h, paint_screen);
+            // the video keeps its frame here, also while it is paused; our own paint would cover it with black
+            let video = SCREEN.with_borrow(|s| *s == ScreenKind::Video);
+            if let Some(p) = player().filter(|_| video) {
+                unsafe {
+                    let mut ps: PAINTSTRUCT = std::mem::zeroed();
+                    let dc = BeginPaint(h, &mut ps);
+                    if p.UpdateVideo().is_err() {
+                        draw::fill(dc, &ps.rcPaint, 0);
+                    }
+                    EndPaint(h, &ps);
+                }
+            } else {
+                draw::paint(h, paint_screen);
+            }
             0
         }
         WM_LBUTTONDOWN => {
@@ -170,14 +185,20 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
             unsafe { ScreenToClient(h, &mut pt) };
             if g.list_shown && draw::inside(&g.playlist, (pt.x, pt.y)) {
                 let delta = (wp >> 16) as i16 as i32;
-                let by = if delta > 0 { -3 } else { 3 };
+                // three rows a notch; touchpads and fine wheels send small parts of one
+                let rest = WHEEL.get();
+                let sum = delta * 3 + if rest.signum() == delta.signum() { rest } else { 0 };
+                WHEEL.set(sum % 120);
+                let by = -(sum / 120);
                 let count = LIST.with_borrow(Vec::len);
                 let max = count.saturating_sub(g.visible) as i32;
                 UI.with_borrow_mut(|u| u.scroll = (u.scroll as i32 + by).clamp(0, max) as usize);
                 redraw(h);
                 return 0;
             }
-            return unsafe { DefWindowProcW(h, msg, wp, lp) };
+            // elsewhere the wheel is the volume: a notch is as much as an arrow key
+            set_vol(volume() + (wp >> 16) as i16 as f32 / 120.0 * 0.05);
+            redraw(h);
         }
         WM_SETCURSOR if wp as HWND == h && (lp & 0xffff) == HTCLIENT as isize => {
             let mut pt = POINT { x: 0, y: 0 };
@@ -209,7 +230,7 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
                 if let Some(p) = open_file(h, "*.srt|*.srt|") {
                     load_subs(h, &p);
                     if SUBS.with_borrow(Vec::is_empty) {
-                        info(h, t!("В файле нет субтитров", "No subtitles in that file", tw: "該檔案中沒有字幕", uk: "У файлі немає субтитрів", es: "Ese archivo no tiene subtítulos"));
+                        info(h, t!("В файле нет субтитров", "No subtitles in that file", ar: "لا توجد ترجمة مرئية في هذا الملف", tw: "該檔案中沒有字幕", uk: "У файлі немає субтитрів", es: "Ese archivo no tiene subtítulos", fr: "Ce fichier ne contient aucun sous-titre", de: "Keine Untertitel in dieser Datei", tr: "Bu dosyada altyazı yok"));
                     }
                 }
             }
@@ -219,7 +240,18 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
                 layout(h);
             }
             25 => fullscreen(h, false),
+            26 => {
+                mute();
+                redraw(h);
+            }
             id @ 30..=35 => set_rate(RATES[id - 30]),
+            id @ 50..=52 => REPEAT.set(REPEATS[id - 50].1),
+            40 => seek_by(h, -5),
+            41 => seek_by(h, 5),
+            id @ 42..=43 => {
+                set_vol(volume() + if id == 42 { 0.05 } else { -0.05 });
+                redraw(h);
+            }
             _ => {}
             }
         }
@@ -234,6 +266,7 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
             open_all(h, files);
         }
         WM_DESTROY => {
+            save_vol();
             unsafe {
                 KillTimer(h, 1);
                 MENUS.with_borrow_mut(|v| for m in v.drain(..) {

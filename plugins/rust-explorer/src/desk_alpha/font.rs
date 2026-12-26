@@ -1,6 +1,6 @@
 use super::*;
-use std::{cell::RefCell, mem::size_of, ptr};
-use crate::{ui, w};
+use std::{cell::RefCell, mem::size_of};
+use crate::ui;
 
 // ---------- Native Icon Font & Per-Item Cached Shadowed Labels ----------
 
@@ -78,13 +78,14 @@ unsafe fn desktop_icon_font() -> (String, i32) {
     (String::from_utf16_lossy(&lf.lfFaceName[..end]), lf.lfHeight.abs())
 }
 
-pub(super) unsafe fn label_font_px() -> f32 {
+pub(crate) unsafe fn label_font_px() -> f32 {
     let (_, base_h) = desktop_icon_font();
     crate::desk_metrics::label_font_px(base_h, crate::desktop_scale())
 }
 
 /// Builds fallback family names for GDI+ when Windows' `ChooseFontW` returns a subfamily name
 /// (e.g. `"Segoe UI Variable Text"` -> `["Segoe UI Variable Text", "Segoe UI Variable"]`).
+#[cfg(test)]
 pub(super) fn font_family_candidates(face: &str) -> Vec<String> {
     const SUFFIXES: [&str; 11] = [
         " ExtraLight", " ExtraBold", " SemiBold", " Semibold", " Variable",
@@ -102,32 +103,6 @@ pub(super) fn font_family_candidates(face: &str) -> Vec<String> {
         }
     }
     out
-}
-
-pub(super) unsafe fn open_gp_font(font_px: f32) -> Option<(*mut GpFontFamily, *mut GpFont)> {
-    let (face, _) = desktop_icon_font();
-    let sz = font_px.max(9.0);
-    for cand in font_family_candidates(&face) {
-        let mut fam: *mut GpFontFamily = ptr::null_mut();
-        if GdipCreateFontFamilyFromName(w(&cand).as_ptr(), ptr::null_mut(), &mut fam) == 0 && !fam.is_null() {
-            for style in [FontStyleRegular, 1 /* Bold */, 2 /* Italic */, 3 /* BoldItalic */] {
-                let mut font: *mut GpFont = ptr::null_mut();
-                if GdipCreateFont(fam, sz, style, UnitPixel, &mut font) == 0 && !font.is_null() {
-                    return Some((fam, font));
-                }
-            }
-            GdipDeleteFontFamily(fam);
-        }
-    }
-    let mut fam: *mut GpFontFamily = ptr::null_mut();
-    let _ = GdipCreateFontFamilyFromName(w("Segoe UI").as_ptr(), ptr::null_mut(), &mut fam);
-    if fam.is_null() { return None; }
-    let mut font: *mut GpFont = ptr::null_mut();
-    if GdipCreateFont(fam, sz, FontStyleRegular, UnitPixel, &mut font) != 0 || font.is_null() {
-        GdipDeleteFontFamily(fam);
-        return None;
-    }
-    Some((fam, font))
 }
 
 /// Scripts that break between characters: CJK ideographs, kana, Hangul and full-width forms.
@@ -158,10 +133,100 @@ fn split_atoms(text: &str) -> Vec<(String, bool)> {
     out
 }
 
+/// One line of a wrapped desktop label/rename text, with its UTF-16 range in the original string (the
+/// whitespace dropped at a line break lies before `start` and belongs to no line).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct WrapLine { pub text: String, pub start: usize, pub end: usize }
+
+struct Atom { s: String, spaced: bool, start: usize, end: usize }
+
+fn split_atoms_utf16(text: &str) -> Vec<Atom> {
+    let mut out: Vec<Atom> = Vec::new();
+    let (mut cur, mut cur_start, mut spaced, mut pos) = (String::new(), 0usize, false, 0usize);
+    for c in text.chars() {
+        let l = c.len_utf16();
+        if c.is_whitespace() {
+            if !cur.is_empty() {
+                let s = std::mem::take(&mut cur);
+                out.push(Atom { s, spaced, start: cur_start, end: pos });
+            }
+            spaced = true;
+        } else if is_cjk(c) {
+            if !cur.is_empty() {
+                let s = std::mem::take(&mut cur);
+                out.push(Atom { s, spaced, start: cur_start, end: pos });
+                spaced = false;
+            }
+            out.push(Atom { s: c.to_string(), spaced, start: pos, end: pos + l });
+            spaced = false;
+        } else {
+            if cur.is_empty() { cur_start = pos; }
+            cur.push(c);
+        }
+        pos += l;
+    }
+    if !cur.is_empty() { out.push(Atom { s: cur, spaced, start: cur_start, end: pos }); }
+    out
+}
+
+/// Wraps `text` into as many lines as it needs (no ellipsis), keeping each line's UTF-16 range so a
+/// rename box can put its caret and selection on the same characters the labels are drawn with.
+pub(super) fn wrap_lines_ranges(text: &str, max_w: i32, measure: &dyn Fn(&str) -> i32) -> Vec<WrapLine> {
+    let atoms = split_atoms_utf16(text);
+    let mut lines: Vec<WrapLine> = Vec::new();
+    let (mut i, mut consumed) = (0usize, 0usize);
+    while i < atoms.len() {
+        let a = &atoms[i];
+        let start = a.start + a.s[..consumed].encode_utf16().count();
+        let (mut line, mut line_end) = (String::new(), start);
+        while i < atoms.len() {
+            let atom = &atoms[i];
+            let word = &atom.s[consumed..];
+            let sep = if line.is_empty() { "" } else if atom.spaced && consumed == 0 { " " } else { "" };
+            let cand = format!("{line}{sep}{word}");
+            if measure(&cand) <= max_w {
+                line = cand;
+                line_end = atom.end;
+                i += 1;
+                consumed = 0;
+                continue;
+            }
+            if line.is_empty() {
+                let mut piece = String::new();
+                let mut used_u16 = 0usize;
+                for ch in word.chars() {
+                    let mut cand = piece.clone();
+                    cand.push(ch);
+                    if measure(&cand) > max_w && !piece.is_empty() { break; }
+                    piece = cand;
+                    used_u16 += ch.len_utf16();
+                }
+                let base = atom.start + atom.s[..consumed].encode_utf16().count();
+                consumed += piece.len();
+                line = piece;
+                line_end = base + used_u16;
+                if consumed == atom.s.len() { i += 1; consumed = 0; }
+            }
+            break;
+        }
+        if line.is_empty() && i < atoms.len() { // a single glyph wider than the box: take it anyway
+            let atom = &atoms[i];
+            let ch = atom.s[consumed..].chars().next().unwrap();
+            consumed += ch.len_utf8();
+            line_end = atom.start + atom.s[..consumed].encode_utf16().count();
+            line.push(ch);
+            if consumed == atom.s.len() { i += 1; consumed = 0; }
+        }
+        lines.push(WrapLine { text: line, start, end: line_end });
+    }
+    if lines.is_empty() { lines.push(WrapLine { text: String::new(), start: 0, end: 0 }); }
+    lines
+}
+
 /// Wraps a label into at most `max_lines` lines no wider than `max_w` (measured with `measure`).
 /// A word wider than the line is cut at a character; whenever the label does not fit, the last
 /// line is shortened and ends with `…`, the way the desktop shows long names.
-pub(super) fn wrap_label(text: &str, max_w: i32, max_lines: usize, measure: &dyn Fn(&str) -> i32) -> Vec<String> {
+pub(crate) fn wrap_label(text: &str, max_w: i32, max_lines: usize, measure: &dyn Fn(&str) -> i32) -> Vec<String> {
     let atoms = split_atoms(text);
     let max_lines = max_lines.max(1);
     let mut lines: Vec<String> = Vec::new();
@@ -202,4 +267,13 @@ pub(super) fn wrap_label(text: &str, max_w: i32, max_lines: usize, measure: &dyn
         }
     }
     lines
+}
+
+/// Usable label width inside the desktop's square-proportioned icon tile. Other icon surfaces (the fences on the
+/// desktop) use this same rule so their wrapping breaks at the same words as the desktop labels.
+pub(crate) fn label_max_width(icon_px: i32, cell_w: i32) -> i32 {
+    let max_w = (icon_px + (icon_px * 11) / 10).max(icon_px + 34);
+    let min_w = icon_px + 26;
+    let tile_w = (cell_w - ui::sc(10)).min(max_w).max(min_w).min(cell_w.max(min_w));
+    (tile_w - ui::sc(4) * 2).max(24)
 }

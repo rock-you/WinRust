@@ -50,7 +50,6 @@ fn modified(p: &Path) -> Option<SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
-/// Changes when another picture is chosen or the current one is rewritten.
 /// Sets the Windows desktop wallpaper to the given image file (any format GDI+ decodes).
 pub fn set(path: &str) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SystemParametersInfoW};
@@ -58,6 +57,7 @@ pub fn set(path: &str) -> bool {
     unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, w.as_ptr() as *mut _, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) != 0 }
 }
 
+/// Changes when another picture is chosen or the current one is rewritten.
 pub fn stamp() -> (Option<PathBuf>, Option<SystemTime>) {
     let src = source();
     let time = src.as_deref().and_then(modified);
@@ -93,6 +93,77 @@ pub fn end_slideshow() {
     if slideshow() { crate::reg::set_dword(BACKGROUND, "BackgroundType", 0); }
 }
 
+/// What the desktop shows: the common picture, then each screen's own, with the time each file was written.
+pub type Stamps = Vec<(String, Option<PathBuf>, Option<SystemTime>)>;
+
+/// Changes when `stamp` does, for the common picture or for a screen's own.
+pub fn stamps() -> Stamps {
+    let (src, time) = stamp();
+    let own = screens().into_iter().map(|(key, p)| { let time = modified(&p); (key, Some(p), time) });
+    [(String::new(), src, time)].into_iter().chain(own).collect()
+}
+
+/// `stamp` for the screen `key`: its own picture, else the common one (also when its own file is gone).
+pub fn screen_stamp(key: &str) -> (Option<PathBuf>, Option<SystemTime>) {
+    let own = screens().into_iter().find(|(k, p)| k.eq_ignore_ascii_case(key) && p.is_file());
+    own.map_or_else(stamp, |(_, p)| { let time = modified(&p); (Some(p), time) })
+}
+
+/// The screens with a picture of their own: `monitor key<TAB>file`, one per line.
+fn screens_file() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(r"WinRust\wallpaper-screens.txt"))
+}
+
+fn parse_screens(s: &str) -> Vec<(String, PathBuf)> {
+    s.lines().filter_map(|l| l.split_once('\t')).filter(|(k, p)| !k.is_empty() && !p.is_empty()).map(|(k, p)| (k.to_owned(), PathBuf::from(p))).collect()
+}
+
+/// `list` with the picture `p` for the screen `key` (device paths do not keep their case the same everywhere).
+fn with_screen(mut list: Vec<(String, PathBuf)>, key: &str, p: &Path) -> Vec<(String, PathBuf)> {
+    list.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
+    list.push((key.to_owned(), p.to_owned()));
+    list
+}
+
+pub fn screens() -> Vec<(String, PathBuf)> {
+    screens_file().and_then(|f| std::fs::read_to_string(f).ok()).map(|s| parse_screens(&s)).unwrap_or_default()
+}
+
+/// Gives the screen `key` a picture of its own; the other screens keep theirs.
+pub fn set_screen(key: &str, p: &Path) -> std::io::Result<()> {
+    let f = screens_file().ok_or(std::io::ErrorKind::NotFound)?;
+    std::fs::create_dir_all(f.parent().unwrap_or(&f))?;
+    let list = with_screen(screens(), key, p);
+    std::fs::write(f, list.iter().map(|(k, p)| format!("{k}\t{}\n", p.display())).collect::<String>())
+}
+
+/// Every screen shows the common picture again.
+pub fn clear_screens() -> std::io::Result<()> {
+    match screens_file().map(std::fs::remove_file) {
+        Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// The picture file as an HBITMAP the caller deletes. 0 = missing, or not a picture GDI+ reads.
+pub fn bitmap(p: &Path) -> isize {
+    use windows_sys::Win32::Graphics::GdiPlus::*;
+    unsafe {
+        let (mut token, mut input): (usize, GdiplusStartupInput) = (0, std::mem::zeroed());
+        input.GdiplusVersion = 1;
+        if GdiplusStartup(&mut token, &input, ptr::null_mut()) != 0 {
+            return 0;
+        }
+        let (mut img, mut bmp) = (ptr::null_mut(), ptr::null_mut());
+        if GdipCreateBitmapFromFile(wide(&p.to_string_lossy()).as_ptr(), &mut img) == 0 {
+            GdipCreateHBITMAPFromBitmap(img, &mut bmp, 0xFF00_0000);
+            GdipDisposeImage(img.cast());
+        }
+        GdiplusShutdown(token);
+        bmp as isize
+    }
+}
+
 /// Makes the BMP and returns the file to show. A failed conversion leaves no stale or missing path behind: the old code
 /// then pointed Windows at a file that did not exist, and the desktop went black until the next reboot (#108, #111).
 /// `changed`: the wallpaper was just switched, so the copy is stale even if the new picture is an older file.
@@ -118,6 +189,20 @@ pub fn bmp(changed: bool) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_screen_keeps_one_picture_of_its_own() {
+        use std::path::{Path, PathBuf};
+        let list = super::parse_screens("A\tC:\\a b.png\r\nbroken line\n\tC:\\x.png\nB\tC:\\b.jpg\n");
+        assert_eq!(list, [("A".to_owned(), PathBuf::from(r"C:\a b.png")), ("B".to_owned(), PathBuf::from(r"C:\b.jpg"))]);
+        let list = super::with_screen(list, "a", Path::new(r"C:\new.png"));
+        assert_eq!(list, [("B".to_owned(), PathBuf::from(r"C:\b.jpg")), ("a".to_owned(), PathBuf::from(r"C:\new.png"))]);
+    }
+
+    #[test]
+    fn a_missing_picture_gives_no_bitmap() {
+        assert_eq!(super::bitmap(std::path::Path::new(r"C:\no such picture.png")), 0);
+    }
+
     #[test]
     fn a_missing_picture_is_not_readable() {
         assert!(!super::readable(std::path::Path::new(r"C:\no such picture.png")));

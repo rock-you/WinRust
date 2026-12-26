@@ -8,35 +8,12 @@ thread_local! {
 
 /// The product name of an exe ("Google Chrome"), else its file name; cached.
 pub(crate) unsafe fn app_name(exe: &str) -> String {
-    use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
     if let Some(n) = NAMES.with_borrow(|m| m.get(exe).cloned()) {
         return n;
     }
     let stem = || std::path::Path::new(exe).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let w = wide(exe);
-    let size = GetFileVersionInfoSizeW(w.as_ptr(), null_mut());
-    let mut name = String::new();
-    if size > 0 {
-        let mut buf = vec![0u8; size as usize];
-        if GetFileVersionInfoW(w.as_ptr(), 0, size, buf.as_mut_ptr() as _) != 0 {
-            // the first language / code page the file lists
-            let (mut p, mut n) = (null_mut(), 0u32);
-            if VerQueryValueW(buf.as_ptr() as _, wide(r"\VarFileInfo\Translation").as_ptr(), &mut p, &mut n) != 0 && n >= 4 {
-                let (lang, cp) = (*(p as *const u16), *(p as *const u16).add(1));
-                for key in ["FileDescription", "ProductName"] {
-                    let q = wide(&format!(r"\StringFileInfo\{lang:04x}{cp:04x}\{key}"));
-                    let (mut v, mut vn) = (null_mut(), 0u32);
-                    if VerQueryValueW(buf.as_ptr() as _, q.as_ptr(), &mut v, &mut vn) != 0 && vn > 1 {
-                        let s = String::from_utf16_lossy(std::slice::from_raw_parts(v as *const u16, vn as usize - 1)).trim().to_string();
-                        if !s.is_empty() && s.len() < 48 {
-                            name = s;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    // the version resource's FileDescription, else its ProductName (`version_strings`)
+    let mut name = crate::apps::version_strings(exe).into_iter().next().unwrap_or_default();
     if name.is_empty() {
         name = stem();
     }
@@ -81,7 +58,7 @@ pub(crate) unsafe fn real_name(exe: &str, w: HWND, pin_id: &str) -> String {
     match found {
         Some(n) => n,
         None if low.is_empty() || is_host(exe) => String::new(),
-        None if low.ends_with("\\explorer.exe") => t!("Проводник", "File Explorer", ja: "エクスプローラー", pt: "Explorador de Arquivos", zh: "文件资源管理器", es: "Explorador de archivos", tw: "檔案總管", uk: "Провідник").into(),
+        None if low.ends_with("\\explorer.exe") => t!("Проводник", "File Explorer", ar: "مستكشف الملفات", ja: "エクスプローラー", pt: "Explorador de Arquivos", zh: "文件资源管理器", es: "Explorador de archivos", tw: "檔案總管", uk: "Провідник", fr: "Explorateur de fichiers", de: "Explorer", tr: "Dosya Gezgini").into(),
         None => app_name(exe),
     }
 }
@@ -103,7 +80,7 @@ pub(super) unsafe fn button_app(i: usize) -> Option<(String, HWND, String, Strin
 /// The name label of dock button `i`: the app's name (not a window title, as on a Mac).
 pub(crate) unsafe fn label(i: i32) -> String {
     if i == 0 {
-        return t!("Пуск", "Start", ja: "スタート", pt: "Iniciar", zh: "开始", es: "Iniciar", tw: "開始", uk: "Пуск").into();
+        return t!("Пуск", "Start", ar: "ابدأ", ja: "スタート", pt: "Iniciar", zh: "开始", es: "Iniciar", tw: "開始", uk: "Пуск", fr: "Démarrer", de: "Start", tr: "Başlat").into();
     }
     let Some((exe, w, pin_id, stem)) = button_app(i as usize) else { return String::new() };
     let name = real_name(&exe, w, &pin_id);
@@ -124,8 +101,7 @@ pub(crate) unsafe fn clock_line() -> String {
         let (a, b) = clock_texts();
         return if b.is_empty() { a } else { format!("{a}  •  {b}") };
     }
-    let mut t: SYSTEMTIME = zeroed();
-    GetLocalTime(&mut t);
+    let t = display_now(); // the clock's own time zone, as the time beside it
     let mut b = [0u16; 40];
     let n = GetDateFormatW(0x0400, 0, &t, wide("ddd d").as_ptr(), b.as_mut_ptr(), 40).max(1) as usize - 1;
     format!("{}  \u{2022}  {}", clock_texts().0, String::from_utf16_lossy(&b[..n]))

@@ -20,6 +20,8 @@ pub(super) struct Job {
 pub(super) static TX: Mutex<Option<SyncSender<(Job, SyncSender<Vec<u8>>)>>> = Mutex::new(None);
 /// Which worker the statics below speak for: `stop` moves it on, so that a retiring one leaves them alone.
 static EPOCH: AtomicU32 = AtomicU32::new(0);
+/// Set once a GPU device has been created: lets a lost-device failure pause and retry instead of giving up.
+static HAD_GPU: AtomicBool = AtomicBool::new(false);
 pub(super) static READY: AtomicBool = AtomicBool::new(false);
 /// 0 = not tried, 1 = starting, 2 = running, 3 = no GPU (or it stopped answering).
 pub(super) static STATE: AtomicU8 = AtomicU8::new(0);
@@ -28,6 +30,9 @@ pub(super) static PAUSED: AtomicU64 = AtomicU64::new(0); // plain surfaces until
 
 /// Starts the GPU worker in the background (it takes seconds on a cold start). Safe to call often.
 pub(crate) fn warm() {
+    if unsafe { crate::now_ms() } < PAUSED.load(Relaxed) {
+        return;
+    }
     if STATE.compare_exchange(0, 1, Relaxed, Relaxed).is_err() {
         return;
     }
@@ -38,16 +43,24 @@ pub(crate) fn warm() {
         EPOCH.load(Relaxed)
     };
     std::thread::spawn(move || {
-        struct Reset(u32);
+        // Bound before `reset` so `reset` clears `TX` and updates `STATE` before `rx` closes.
+        let rx = rx;
+        struct Reset(u32, bool);
         impl Drop for Reset {
             fn drop(&mut self) {
-                if_current(self.0, || {
+                if_current(self.0, |slot| {
+                    *slot = None;
                     READY.store(false, Relaxed);
-                    STATE.store(3, Relaxed);
+                    if self.1 {
+                        PAUSED.store(unsafe { crate::now_ms() } + 30_000, Relaxed);
+                        STATE.store(0, Relaxed);
+                    } else {
+                        STATE.store(3, Relaxed);
+                    }
                 });
             }
         }
-        let _reset = Reset(mine);
+        let mut reset = Reset(mine, HAD_GPU.load(Relaxed));
         if winrust_common::vulkan::crashed() {
             rust_glass::avoid_vulkan();
         }
@@ -57,23 +70,47 @@ pub(crate) fn warm() {
         let Ok(mut hl) = Headless::new(64, 64, 1.0) else {
             return;
         };
+        HAD_GPU.store(true, Relaxed);
+        reset.1 = true;
         hl.set_full_redraw(true);
         let mut scene = Scene { img: None, next: None, shape: [0.0; 5], mat: Mat::Panel, tint: 0.3, clarity: 0.4, light: true };
         // one frame first: shaders and pipelines are built before the first surface needs them
         hl.step(&mut scene, 1.0 / 60.0, &[]);
-        if_current(mine, || {
+        if hl.is_lost() {
+            scene.img = None;
+            if hl.recover().is_err() {
+                return;
+            }
+            hl.step(&mut scene, 1.0 / 60.0, &[]);
+            if hl.is_lost() {
+                return;
+            }
+        }
+        if_current(mine, |_| {
             READY.store(true, Relaxed);
             STATE.store(2, Relaxed);
         });
         // the dock was painted plain so far: now it can be glass
-        unsafe { InvalidateRect(crate::BAR.load(Relaxed) as HWND, std::ptr::null(), 0) };
+        unsafe { invalidate_if_visible(crate::BAR.load(Relaxed) as HWND) };
         while let Ok((mut job, mut reply)) = rx.recv() {
             // only the newest is wanted: a surface whose render is dropped here asks again
             while let Ok(newer) = rx.try_recv() {
                 let other = job.hwnd;
                 (job, reply) = newer; // the older one's reply goes: its surface finds that out and asks again
                 if other != job.hwnd {
-                    unsafe { InvalidateRect(other as HWND, std::ptr::null(), 0) };
+                    unsafe { invalidate_if_visible(other as HWND) };
+                }
+            }
+            if hl.is_lost() {
+                scene.img = None;
+                if hl.recover().is_err() {
+                    if_current(mine, |slot| {
+                        *slot = None;
+                        READY.store(false, Relaxed);
+                    });
+                    let _ = reply.send(Vec::new());
+                    unsafe { invalidate_if_visible(job.hwnd as HWND) };
+                    break;
                 }
             }
             hl.resize(job.w, job.h, job.ppp);
@@ -84,8 +121,25 @@ pub(crate) fn warm() {
             scene.clarity = job.clarity;
             scene.light = job.light;
             hl.step(&mut scene, 1.0 / 60.0, &[]);
-            let _ = reply.send(hl.pixels());
-            unsafe { InvalidateRect(job.hwnd as HWND, std::ptr::null(), 0) };
+            let px = if hl.is_lost() { Vec::new() } else { hl.pixels() };
+            if hl.is_lost() {
+                scene.img = None;
+                let recovered = hl.recover().is_ok();
+                if !recovered {
+                    if_current(mine, |slot| {
+                        *slot = None;
+                        READY.store(false, Relaxed);
+                    });
+                }
+                let _ = reply.send(Vec::new());
+                unsafe { invalidate_if_visible(job.hwnd as HWND) };
+                if !recovered {
+                    break;
+                }
+                continue;
+            }
+            let _ = reply.send(px);
+            unsafe { invalidate_if_visible(job.hwnd as HWND) };
         }
     });
 }
@@ -103,6 +157,7 @@ unsafe fn cards() -> usize {
 /// Lets the GPU go (the style has no glass any more): the worker ends and drops its device. `warm` starts a new one.
 pub(crate) fn stop() {
     super::capture::CACHE.with_borrow_mut(|c| c.clear()); // the pictures of its surfaces are of no use to another style
+    unsafe { super::fade::stop_if_idle() };
     let mut slot = TX.lock().unwrap_or_else(|e| e.into_inner());
     *slot = None;
     EPOCH.fetch_add(1, Relaxed);
@@ -112,15 +167,47 @@ pub(crate) fn stop() {
     PAUSED.store(0, Relaxed);
 }
 
-fn if_current(mine: u32, set: impl FnOnce()) {
-    let _slot = TX.lock().unwrap_or_else(|e| e.into_inner());
+fn if_current(mine: u32, set: impl FnOnce(&mut Option<SyncSender<(Job, SyncSender<Vec<u8>>)>>)) {
+    let mut slot = TX.lock().unwrap_or_else(|e| e.into_inner());
     if EPOCH.load(Relaxed) == mine {
-        set();
+        set(&mut slot);
     }
 }
 
 pub(crate) fn ready() -> bool {
     READY.load(Relaxed) && STATE.load(Relaxed) == 2 && unsafe { crate::now_ms() } >= PAUSED.load(Relaxed)
+}
+
+pub(super) unsafe fn invalidate_if_visible(hwnd: HWND) {
+    if !hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
+        InvalidateRect(hwnd, std::ptr::null(), 0);
+    }
+}
+
+/// Reason a glass render job did not produce usable pixels on this paint.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum GpuMiss {
+    Pending { hung: bool, waited_ms: u32 },
+    Superseded,
+    QueueFull,
+    BadReply,
+    Unavailable,
+}
+
+/// Computes `(next_fails, pause_gpu, retry_paint)` after a missed GPU render.
+/// Only a superseded job on a healthy, visible window triggers an immediate repaint;
+/// a full queue, invalid reply, or paused GPU never spins in a tight `WM_PAINT` loop.
+pub(super) fn miss_action(miss: GpuMiss, prev_fails: u32, worker_ready: bool, visible: bool) -> (u32, bool, bool) {
+    let (cost, hung, retry_candidate) = match miss {
+        GpuMiss::Pending { hung, waited_ms } => (waited_ms.saturating_add(1), hung, false),
+        GpuMiss::Superseded => (1, false, true),
+        GpuMiss::QueueFull | GpuMiss::BadReply => (250, false, false),
+        GpuMiss::Unavailable => (1000, true, false),
+    };
+    let next_fails = prev_fails.saturating_add(cost);
+    let pause = hung || next_fails >= 1000;
+    let retry = retry_candidate && !pause && worker_ready && visible;
+    (if pause { 0 } else { next_fails }, pause, retry)
 }
 
 struct Scene {

@@ -24,3 +24,11 @@ priority changes, rather than every refresh.
 
 This implements the persistent CPU-priority portion of #488. Path matching,
 I/O and memory priorities, affinity, a service, and a driver are separate work.
+
+# Choosing and moving columns
+
+Right-click a column header to show or hide columns, and drag a header left or
+right to move its column. The first column always stays in place. **Reset
+columns** brings back the page's default columns, order, and widths. Each page
+remembers its own columns in `%APPDATA%\rtaskmgr\settings.ini`, and a CSV export
+contains the columns shown.

@@ -4,7 +4,9 @@
 //! hash>.customDestinations-ms: a header, then categories; a custom category is a name and shell links, the tasks are shell
 //! links, and each link is a CLSID followed by the link's own persisted stream. The file of an app is the one whose links
 //! start that app's exe.
-use std::{cell::RefCell, collections::HashMap, path::PathBuf, time::SystemTime};
+use std::{cell::RefCell, collections::HashMap, path::PathBuf, sync::Arc};
+mod worker;
+
 use windows::Win32::{
     Foundation::PROPERTYKEY,
     System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistStream, STREAM_SEEK_CUR, STREAM_SEEK_SET, StructuredStorage::{PropVariantToBoolean, PropVariantToStringAlloc}},
@@ -18,7 +20,19 @@ pub struct Item {
     pub title: String,
     pub target: String,
     pub args: String,
-    pub icon: HICON,
+    pub icon: Arc<MenuIcon>,
+}
+
+// The worker owns the extracted icon until the cache and all menus release it.
+#[derive(Debug)]
+pub struct MenuIcon(pub usize);
+
+impl Drop for MenuIcon {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon(self.0 as HICON); }
+        }
+    }
 }
 
 /// A custom category (`name`), or the app's tasks (`name` = None).
@@ -34,13 +48,8 @@ const TITLE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xf29f85e0_4ff9_
 const SEPARATOR: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3), pid: 6 };
 
 thread_local! {
-    static ICONS: RefCell<HashMap<(String, i32), usize>> = RefCell::new(HashMap::new()); // kept: the menu draws them later
-    // per exe: what it found, and the listing it was read against (number of files, newest change). Reused as long as no
-    // jump list file is added, removed or written: the menu then opens without reading or parsing any file
-    static SEEN: RefCell<HashMap<String, (Listing, Vec<Group>)>> = RefCell::new(HashMap::new());
+    static ICONS: RefCell<HashMap<(String, i32), Arc<MenuIcon>>> = RefCell::new(HashMap::new());
 }
-
-type Listing = (usize, SystemTime);
 
 fn dir() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("APPDATA")?).join(r"Microsoft\Windows\Recent\CustomDestinations"))
@@ -49,50 +58,7 @@ fn dir() -> Option<PathBuf> {
 /// The jump list of the app started by `exe` (a full path), newest file first when several match. Empty when it has none.
 pub fn for_exe(exe: &str) -> Vec<Group> {
     let exe = exe.trim().trim_matches('"').to_lowercase();
-    let Some(stem) = std::path::Path::new(&exe).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty()) else { return vec![] };
-    let Some(rd) = dir().and_then(|d| std::fs::read_dir(d).ok()) else { return vec![] };
-    let mut files: Vec<(SystemTime, PathBuf)> = rd
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("customDestinations-ms")))
-        .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH), e.path()))
-        .collect();
-    files.sort_by(|a, b| b.0.cmp(&a.0));
-    let listing = (files.len(), files.first().map_or(SystemTime::UNIX_EPOCH, |f| f.0));
-    if let Some(g) = SEEN.with_borrow(|m| m.get(&exe).filter(|(l, _)| *l == listing).map(|(_, g)| g.clone())) {
-        return g;
-    }
-    let found = scan(&files, &exe, &stem);
-    SEEN.with_borrow_mut(|m| m.insert(exe, (listing, found.clone())));
-    found
-}
-
-/// The groups of the first file in `files` (newest first) whose links start `exe` (lower case).
-fn scan(files: &[(SystemTime, PathBuf)], exe: &str, stem: &str) -> Vec<Group> {
-    for (_, f) in files {
-        let Ok(data) = std::fs::read(f) else { continue };
-        if !mentions(&data, stem) {
-            continue; // cheap: most files are other apps'
-        }
-        let Some(groups) = parse(&data) else { continue };
-        if groups.iter().flat_map(|g| &g.items).any(|i| i.target.to_lowercase() == exe) {
-            return groups.into_iter().filter(|g| !g.items.is_empty()).collect();
-        }
-    }
-    vec![]
-}
-
-/// The file names `stem` somewhere, ANSI or UTF-16, any case (ASCII letters).
-fn mentions(data: &[u8], stem: &str) -> bool {
-    let w: Vec<u8> = stem.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
-    contains_ci(data, stem.as_bytes()) || contains_ci(data, &w)
-}
-
-/// `n` in `hay`, ASCII case ignored, without a lower-case copy of `hay`: only the spots that start with `n`'s first
-/// byte are compared.
-fn contains_ci(hay: &[u8], n: &[u8]) -> bool {
-    let Some(&first) = n.first() else { return false };
-    let (lo, up) = (first.to_ascii_lowercase(), first.to_ascii_uppercase());
-    hay.windows(n.len()).any(|x| (x[0] == lo || x[0] == up) && x.eq_ignore_ascii_case(n))
+    if exe.ends_with(".exe") { worker::ask(&exe) } else { vec![] }
 }
 
 fn u32_at(d: &[u8], o: usize) -> Option<u32> {
@@ -234,21 +200,39 @@ fn expand(s: &str) -> String {
     out + rest
 }
 
-fn icon(path: &str, idx: i32) -> HICON {
+fn icon(path: &str, idx: i32) -> Arc<MenuIcon> {
     let key = (path.to_lowercase(), idx);
-    if let Some(h) = ICONS.with_borrow(|m| m.get(&key).copied()) {
-        return h as HICON;
+    if let Some(h) = ICONS.with_borrow(|m| m.get(&key).cloned()) {
+        return h;
     }
     let w: Vec<u16> = path.encode_utf16().chain([0]).collect();
     let mut big: HICON = std::ptr::null_mut();
     unsafe { ExtractIconExW(w.as_ptr(), idx, &mut big, std::ptr::null_mut(), 1) };
-    ICONS.with_borrow_mut(|m| m.insert(key, big as usize));
-    big
+    let icon = Arc::new(MenuIcon(big as usize));
+    if !big.is_null() {
+        ICONS.with_borrow_mut(|m| {
+            if m.len() >= 256 { m.retain(|_, v| Arc::strong_count(v) > 1); }
+            m.insert(key, icon.clone());
+        });
+    }
+    icon
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mentions(data: &[u8], stem: &str) -> bool {
+        worker::programs(data).iter().any(|name| name == stem)
+    }
+
+    #[test]
+    fn an_exe_is_found_whatever_the_case_of_its_letters() {
+        let file = |name: &str| -> Vec<u8> { [7u8].into_iter().chain(format!(r"C:\Apps\{name}.exe").encode_utf16().flat_map(u16::to_le_bytes)).collect() };
+        assert!(mentions(&file("Яндекс"), "яндекс") && mentions(&file("ÉDITEUR"), "éditeur"));
+        assert!(mentions(&file("Telegram"), "telegram") && mentions(b"C:\\TELEGRAM.EXE", "telegram"));
+        assert!(!mentions(&file("Яндекс"), "яндексы") && !mentions(&file("Telegram"), "яндекс") && !mentions(&[], "яндекс"));
+    }
 
     #[test]
     fn variables_are_replaced_once() {
@@ -299,7 +283,7 @@ mod tests {
         let g = walk(&d, |at| {
             assert_eq!(d[at], 0xAA);
             n += 1;
-            Some((at + 10, Some(Item { title: format!("t{n}"), target: "x.exe".into(), args: String::new(), icon: std::ptr::null_mut() })))
+            Some((at + 10, Some(Item { title: format!("t{n}"), target: "x.exe".into(), args: String::new(), icon: Arc::new(MenuIcon(0)) })))
         })
         .unwrap();
         assert_eq!(g.len(), 2);

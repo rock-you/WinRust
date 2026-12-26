@@ -2,6 +2,7 @@
 //! (split out of main.rs; shares its items through `super::*`).
 
 mod gone;
+mod indexed;
 mod local;
 mod net;
 mod recent;
@@ -10,17 +11,16 @@ mod sizes;
 
 use super::*;
 use gone::{drop_waiting, show_title};
-pub(crate) use gone::{after_job, drop_hits};
+pub(crate) use gone::{after_job, drop_hits, relist_hits};
 use local::{local_search_note, walk_local_search};
 #[cfg(test)]
 use local::{Listed, scan_dir, wide_path};
 #[cfg(test)]
 pub(super) use local::{flip_layout, local_search};
 pub(super) use net::{clear_shares, map_drive_dialog, net_connect, net_list_shares, shares_of_cached, unc_root_server, unc_server, unc_share};
-pub(crate) use recent::{Recent, opened_label, recent_allowed, recent_answered, recent_label, show_recent};
+pub(crate) use recent::{Recent, opened_label, recent_allowed, recent_answered, recent_label, remote, show_recent};
 pub(crate) use scope::{SearchScope, drive_of, effective_scope, is_drive_root, next_scope, scope_chip_label, search_hint};
-use scope::query_pipes;
-pub(super) use sizes::{AUTO_SIZE_MAX_DIRS, can_calc_folder_sizes, cancel_dir_sizes, dir_size_era, fill_known_sizes, folder_sizes, remember_size, should_auto_calc_folder_sizes};
+pub(super) use sizes::{AUTO_SIZE_MAX_DIRS, can_calc_folder_sizes, cancel_dir_sizes, dir_size_era, fill_known_sizes, folder_sizes, forget_sizes, remember_size, should_auto_calc_folder_sizes};
 #[cfg(test)]
 use sizes::{Flight, can_spill, claim_inflight, clear_inflight, dir_count_within_limit, MAX_QUEUED_CHUNKS, SPILL};
 #[cfg(test)]
@@ -70,16 +70,17 @@ pub(crate) fn find_pattern_wide(dir: &Path) -> Vec<u16> {
 }
 
 fn search_title(q: &str, n: usize, where_: &str, more: &str, live: bool) -> String {
+    if q == ui::RECENT { return recent_label().into(); } // shown like hits, but nobody searched
     if live {
         if n == 0 {
-            tf!("поиск: {} - выполняется…{}", "search: {} - searching…{}", ja: "検索: {} - 検索中…{}", pt: "pesquisa: {} - procurando…{}", zh: "搜索：{} - 正在搜索…{}", es: "búsqueda: {} - buscando…{}", de: "Suche: {} - wird gesucht…{}", fr: "recherche : {} — recherche en cours…{}", tr: "arama: {} - aranıyor…{}", tw: "搜尋：{} - 搜尋中…{}", ko: "검색: {} - 검색 중…{}", uk: "пошук: {} - триває…{}", q, where_)
+            tf!("поиск: {} - выполняется…{}", "search: {} - searching…{}", ar: "بحث: {} - جارٍ البحث…{}", ja: "検索: {} - 検索中…{}", pt: "pesquisa: {} - procurando…{}", zh: "搜索：{} - 正在搜索…{}", es: "búsqueda: {} - buscando…{}", de: "Suche: {} - wird gesucht…{}", fr: "recherche : {} — recherche en cours…{}", tr: "arama: {} - aranıyor…{}", tw: "搜尋：{} - 搜尋中…{}", ko: "검색: {} - 검색 중…{}", uk: "пошук: {} - триває…{}", q, where_)
         } else {
-            tf!("поиск: {} - выполняется… ({}){}", "search: {} - searching… ({} hits){}", ja: "検索: {} - 検索中… ({} 件){}", pt: "pesquisa: {} - procurando… ({} resultados){}", zh: "搜索：{} - 正在搜索… ({} 个结果){}", es: "búsqueda: {} - buscando… ({} resultados){}", de: "Suche: {} - wird gesucht… ({} Treffer){}", fr: "recherche : {} — recherche en cours… ({} résultats){}", tr: "arama: {} - aranıyor… ({} sonuç){}", tw: "搜尋：{} - 搜尋中… ({} 個結果){}", ko: "검색: {} - 검색 중… ({}개){}", uk: "пошук: {} - триває… ({} збігів){}", q, n, where_)
+            tf!("поиск: {} - выполняется… ({}){}", "search: {} - searching… ({} hits){}", ar: "بحث: {} - جارٍ البحث… ({} نتيجة){}", ja: "検索: {} - 検索中… ({} 件){}", pt: "pesquisa: {} - procurando… ({} resultados){}", zh: "搜索：{} - 正在搜索… ({} 个结果){}", es: "búsqueda: {} - buscando… ({} resultados){}", de: "Suche: {} - wird gesucht… ({} Treffer){}", fr: "recherche : {} — recherche en cours… ({} résultats){}", tr: "arama: {} - aranıyor… ({} sonuç){}", tw: "搜尋：{} - 搜尋中… ({} 個結果){}", ko: "검색: {} - 검색 중… ({}개){}", uk: "пошук: {} - триває… ({} збігів){}", q, n, where_)
         }
     } else if n == 0 {
-        tf!("поиск: {} - ничего не найдено{}{}", "search: {} - nothing{}{}", ja: "検索: {} - 見つかりません{}{}", pt: "pesquisa: {} - nada encontrado{}{}", zh: "搜索：{} - 无结果{}{}", es: "búsqueda: {} - nada{}{}", de: "Suche: {} - nichts gefunden{}{}", fr: "recherche : {} — aucun résultat{}{}", tr: "arama: {} - sonuç yok{}{}", tw: "搜尋：{} - 找不到結果{}{}", uk: "пошук: {} - нічого не знайдено{}{}", q, where_, more)
+        tf!("поиск: {} - ничего не найдено{}{}", "search: {} - nothing{}{}", ar: "بحث: {} - لا شيء{}{}", ja: "検索: {} - 見つかりません{}{}", pt: "pesquisa: {} - nada encontrado{}{}", zh: "搜索：{} - 无结果{}{}", es: "búsqueda: {} - nada{}{}", de: "Suche: {} - nichts gefunden{}{}", fr: "recherche : {} — aucun résultat{}{}", tr: "arama: {} - sonuç yok{}{}", tw: "搜尋：{} - 找不到結果{}{}", uk: "пошук: {} - нічого не знайдено{}{}", q, where_, more)
     } else {
-        tf!("поиск: {} - совпадений: {}{}{}", "search: {} - {} hits{}{}", ja: "検索: {} - {} 件{}{}", pt: "pesquisa: {} - {} resultados{}{}", zh: "搜索：{} - {} 个结果{}{}", es: "búsqueda: {} - {} resultados{}{}", de: "Suche: {} - {} Treffer{}{}", fr: "recherche : {} — {} résultats{}{}", tr: "arama: {} - {} sonuç{}{}", tw: "搜尋：{} - {} 個結果{}{}", uk: "пошук: {} - збігів: {}{}{}", q, n, where_, more)
+        tf!("поиск: {} - совпадений: {}{}{}", "search: {} - {} hits{}{}", ar: "بحث: {} - {} نتيجة{}{}", ja: "検索: {} - {} 件{}{}", pt: "pesquisa: {} - {} resultados{}{}", zh: "搜索：{} - {} 个结果{}{}", es: "búsqueda: {} - {} resultados{}{}", de: "Suche: {} - {} Treffer{}{}", fr: "recherche : {} — {} résultats{}{}", tr: "arama: {} - {} sonuç{}{}", tw: "搜尋：{} - {} 個結果{}{}", uk: "пошук: {} - збігів: {}{}{}", q, n, where_, more)
     }
 }
 
@@ -122,14 +123,15 @@ fn start_local_search(h: HWND, root: PathBuf, q: String, where_: String) {
     let hw = h as isize;
     std::thread::spawn(move || {
         let send = |step: SearchStep| { let _ = wm::SEARCH.post(hw, step); };
-        let (fallback, cut, flipped) = walk_local_search(
-            &root,
-            &q,
-            2000,
-            None,
-            || !wm::LISTING.is_live(era),
-            |rows| send(SearchStep { era, q: q.clone(), where_: where_.clone(), rows, done: false, cut: false, flipped: false }),
-        );
+        const MOST: usize = 2000;
+        let gone = || !wm::LISTING.is_live(era);
+        let found = |rows| send(SearchStep { era, q: q.clone(), where_: where_.clone(), rows, done: false, cut: false, flipped: false });
+        let (given, end) = indexed::search_folder(&root, &q, MOST, gone, found);
+        let new = |mut rows: Vec<Row>| {
+            rows.retain(|r| !given.contains(&r.name.to_lowercase()));
+            if !rows.is_empty() { found(rows); }
+        };
+        let (fallback, cut, flipped) = end.unwrap_or_else(|| walk_local_search(&root, &q, MOST, None, gone, new));
         if wm::LISTING.is_live(era) {
             send(SearchStep { era, q, where_, rows: fallback, done: true, cut, flipped });
         }
@@ -140,14 +142,17 @@ pub(super) fn on_search_step(h: HWND, step: SearchStep) {
     if !wm::LISTING.is_live(step.era) {
         return;
     }
-    let (list, n) = ST.with_borrow_mut(|st| {
+    let (list, n, first) = ST.with_borrow_mut(|st| {
+        let first = st.rows.is_empty() && !step.rows.is_empty();
         if !step.rows.is_empty() {
             st.rows.extend(step.rows);
         }
-        (st.list, st.rows.len())
+        (st.list, st.rows.len(), first)
     });
     const LVSICF_NOSCROLL: isize = 0x0002;
     put(list, LVM_SETITEMCOUNT, n, LVSICF_NOSCROLL);
+    // the columns were measured while the list was still empty
+    if first || step.done { unsafe { ui::measure_columns(list, true) }; }
     if step.done {
         SEARCH_LIVE.store(false, Relaxed);
         let more = local_search_note(&step.q, step.cut, step.flipped);
@@ -160,50 +165,55 @@ pub(super) fn on_search_step(h: HWND, step: SearchStep) {
 }
 
 /// Fills the list with search hits scoped to the current folder, current drive, or every drive.
-/// Indexed `rust-search` results appear immediately; folder and network-drive searches stream in
-/// the background using `FindFirstFileExW` without blocking the UI or cutting off slow shares.
+/// Everything is found on workers: whole drives by the `rust-search` service, a folder by the service too and,
+/// unless it has all names there, by a walk that streams in the rest.
 /// Never call with ST borrowed.
 pub(super) fn search(h: HWND, q: &str) {
-    wm::NETWORK_NAV.bump();
+    let request = wm::NETWORK_NAV.bump();
     let dir = cur_dir();
     let scope = effective_scope(ui::search_scope(), &dir);
-    let folder_where = || t!(" в этой папке", " in this folder", ja: "（このフォルダー内）", pt: " nesta pasta", zh: "（仅此文件夹）", es: " en esta carpeta", de: " in diesem Ordner", fr: " dans ce dossier", tr: "  bu klasörde", tw: "（僅此資料夾）", ko: " (이 폴더)", uk: " у цій теці").to_string();
-    match scope {
-        SearchScope::All => {
-            let (rows, more, indexed) = query_pipes('A'..='Z', q);
-            if indexed {
-                prepare_search_list(h, q, rows, "", &more, false);
-            } else {
-                start_local_search(h, dir, q.to_string(), folder_where());
-            }
+    let folder_where = || t!(" в этой папке", " in this folder", ja: "（このフォルダー内）", pt: " nesta pasta", zh: "（仅此文件夹）", es: " en esta carpeta", de: " in diesem Ordner", fr: " dans ce dossier", tr: "  bu klasörde", tw: "（僅此資料夾）", ko: " (이 폴더)", uk: " у цій теці", ar: " في هذا المجلد").to_string();
+    // the drives whose index is asked, and the folder walked when they have none
+    let (drives, root, where_, walked) = match (scope, drive_of(&dir)) {
+        (SearchScope::All, _) => {
+            let walked = if this_pc(&dir) { String::new() } else { folder_where() }; // This PC: every drive, as with an index
+            (('A'..='Z').collect(), dir, String::new(), walked)
         }
-        SearchScope::Drive => match drive_of(&dir) {
-            Some(d) => {
-                let where_ = tf!(" на диске {}:", " on {}:", ja: "（{}: 内）", pt: " em {}:", zh: "（{}: 中）", es: " en {}:", de: " auf {}:", fr: " sur {} :", tr: " ({}:)", tw: "（{}: 中）", ko: " ({}:)", uk: " на диску {}:", d);
-                let (rows, more, indexed) = query_pipes([d], q);
-                if indexed {
-                    prepare_search_list(h, q, rows, &where_, &more, false);
-                } else {
-                    start_local_search(h, PathBuf::from(format!("{d}:\\")), q.to_string(), where_);
-                }
-            }
-            None => start_local_search(h, dir, q.to_string(), folder_where()),
-        },
-        SearchScope::Folder => start_local_search(h, dir, q.to_string(), folder_where()),
+        (SearchScope::Drive, Some(d)) => {
+            let where_ = tf!(" на диске {}:", " on {}:", ja: "（{}: 内）", pt: " em {}:", zh: "（{}: 中）", es: " en {}:", de: " auf {}:", fr: " sur {} :", tr: " ({}:)", tw: "（{}: 中）", ko: " ({}:)", uk: " на диску {}:", ar: " على {}:", d);
+            (vec![d], PathBuf::from(format!("{d}:\\")), where_.clone(), where_)
+        }
+        _ => return start_local_search(h, dir, q.to_string(), folder_where()),
+    };
+    let work = { let q = q.to_string(); move || Found { request, hits: indexed::query_pipes(&drives, &q), q, root, where_, walked } };
+    match listing::on_worker(h, work, listing::Answer::Found) {
+        Ok(Some(found)) => drives_searched(h, found),
+        Ok(None) => prepare_search_list(h, q, Vec::new(), "", "", true), // it takes a while: the title says so
+        Err(()) => {}
+    }
+}
+
+/// What the services know about query `q`; `hits` None = nothing, `root` is walked instead.
+pub(crate) struct Found { request: u32, q: String, hits: Option<indexed::Hits>, root: PathBuf, where_: String, walked: String }
+
+pub(crate) fn drives_searched(h: HWND, f: Found) {
+    if !wm::NETWORK_NAV.is_live(f.request) { return; } // another search, or another folder
+    match f.hits {
+        Some(hits) => prepare_search_list(h, &f.q, hits.rows, &f.where_, &hits.more, false),
+        None => start_local_search(h, f.root, f.q, f.walked),
     }
 }
 
 /// Drops all thumbnails and invalidates in-flight ones (and icons being read); call whenever the rows are replaced.
 pub(super) fn reset_thumbs() {
-    wm::LISTING.bump();
-    forget_asked();
+    listing::pictures::renumber();
     crate::desk_thumbs::reset(); // desktop pictures belong to the old listing too
     let (himl, ghiml) = ST.with_borrow(|st| (st.himl, st.ghiml));
     unsafe {
         ImageList_Remove(himl as _, -1);
         if ghiml != 0 { ImageList_Remove(ghiml as _, -1); }
     }
-    THUMB_ICONS.with_borrow_mut(|m| m.clear());
+    listing::pictures::forget();
 }
 
 #[test]

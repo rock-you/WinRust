@@ -49,20 +49,26 @@ same_as_std!(metadata -> Metadata, symlink_metadata -> Metadata, read_dir -> Rea
 pub(crate) struct File;
 impl File {
     pub(crate) fn open(p: impl AsRef<Path>) -> io::Result<std::fs::File> { std::fs::File::open(exact(p.as_ref())) }
-    pub(crate) fn create(p: impl AsRef<Path>) -> io::Result<std::fs::File> { std::fs::File::create(exact(p.as_ref())) }
+    /// A new file only, which nobody else can write, rename or delete while it is open.
+    pub(crate) fn create_new(p: impl AsRef<Path>) -> io::Result<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().write(true).create_new(true).share_mode(1 /* FILE_SHARE_READ */).open(exact(p.as_ref()))
+    }
 }
 
 pub(crate) fn set_permissions(p: &Path, perm: Permissions) -> io::Result<()> { std::fs::set_permissions(exact(p), perm) }
 pub(crate) fn is_dir(p: &Path) -> bool { metadata(p).is_ok_and(|m| m.is_dir()) }
 
 /// Renames inside its folder what the shell cannot; never onto another file.
-pub(crate) fn rename_in_place(from: &Path, name: &str) -> io::Result<()> {
+/// Returns the trimmed name actually written on disk.
+pub(crate) fn rename_in_place(from: &Path, name: &str) -> io::Result<String> {
     let name = name.trim_end_matches(['.', ' ']); // as the shell does: no new names of this kind
     let mut parts = Path::new(name).components();
     if !matches!((parts.next(), parts.next()), (Some(Component::Normal(n)), None) if n == name) { return Err(io::ErrorKind::InvalidInput.into()); }
     let to = from.with_file_name(name);
     if symlink_metadata(&to).is_ok() && !crate::jobs::is_itself(from, &to) { return Err(io::Error::from_raw_os_error(183)); } // ERROR_ALREADY_EXISTS
-    std::fs::rename(exact(from), exact(&to))
+    std::fs::rename(exact(from), exact(&to))?;
+    Ok(name.to_string())
 }
 
 /// The name for a row: half a surrogate pair becomes U+FFFD and its four hex digits.
@@ -93,5 +99,68 @@ pub(crate) fn row_path(dir: &Path, name: &str) -> PathBuf {
         (true, true) => dir.join("?"), // both exist and the row does not say which: no file rather than the wrong one
         (false, true) => real,
         _ => plain,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(format!(r"\\?\{}", self.0.display())); }
+    }
+    fn temp_dir(tag: &str) -> TempDir {
+        let d = std::env::temp_dir().join(format!("winrust-exact-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(format!(r"\\?\{}", d.display()));
+        std::fs::create_dir_all(&d).unwrap();
+        TempDir(d)
+    }
+
+    #[test]
+    fn row_path_resolves_unpaired_surrogate_and_renames_in_place() {
+        let d = temp_dir("surrogate-rename");
+        let raw_name = OsString::from_wide(&[b'b' as u16, b'a' as u16, b'd' as u16, 0xD83D]);
+        let exact_src = d.0.join(&raw_name);
+        std::fs::write(exact(&exact_src), "surrogate").unwrap();
+        let shown = show_name(&raw_name);
+        assert_eq!(shown, "bad\u{FFFD}D83D");
+
+        let resolved = row_path(&d.0, &shown);
+        assert_eq!(resolved, exact_src);
+        assert_eq!(resolved.file_name().map(show_name).as_deref(), Some(shown.as_str()));
+
+        let final_name = rename_in_place(&resolved, "fixed.txt ").unwrap();
+        assert_eq!(final_name, "fixed.txt");
+        assert!(symlink_metadata(&exact_src).is_err());
+        assert_eq!(std::fs::read_to_string(d.0.join("fixed.txt")).unwrap(), "surrogate");
+    }
+
+    #[test]
+    fn rename_in_place_returns_trimmed_name_for_beyond_shell_source() {
+        let d = temp_dir("trimmed-rename");
+        let src = d.0.join("foo.");
+        assert!(beyond_shell(&src));
+        std::fs::write(exact(&src), "dot").unwrap();
+
+        let final_name = rename_in_place(&src, "bar. ").unwrap();
+        assert_eq!(final_name, "bar");
+        assert!(symlink_metadata(&src).is_err());
+        assert!(symlink_metadata(d.0.join("bar. ")).is_err());
+        assert_eq!(std::fs::read_to_string(d.0.join("bar")).unwrap(), "dot");
+    }
+
+    #[test]
+    fn rename_in_place_rejects_existing_target() {
+        let d = temp_dir("exists-rename");
+        let src = d.0.join("foo.");
+        let taken = d.0.join("bar");
+        std::fs::write(exact(&src), "dot").unwrap();
+        std::fs::write(&taken, "kept").unwrap();
+
+        let err = rename_in_place(&src, "bar. ").unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(183));
+        assert_eq!(read(&src).unwrap(), b"dot");
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "kept");
     }
 }

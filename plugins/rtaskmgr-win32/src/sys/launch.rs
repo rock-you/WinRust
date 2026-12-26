@@ -2,7 +2,7 @@ use std::ptr::null_mut;
 use winapi::um::{
     errhandlingapi::GetLastError,
     handleapi::CloseHandle,
-    winnt::{HANDLE, PROCESS_QUERY_LIMITED_INFORMATION},
+    winnt::{HANDLE, PROCESS_QUERY_LIMITED_INFORMATION, TOKEN_ELEVATION_TYPE, TokenElevationTypeLimited},
 };
 use super::{wide, process::with_proc};
 
@@ -16,10 +16,32 @@ pub fn is_admin() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }
 
-/// Запускает запланированную задачу `rtaskmgr` (её регистрирует установщик, уровень "Highest"): та же программа
-/// с правами администратора и без окна UAC. false — задачи нет или она не запустилась.
+fn elevation_type() -> Option<TOKEN_ELEVATION_TYPE> {
+    use winapi::um::{processthreadsapi::{GetCurrentProcess, OpenProcessToken}, securitybaseapi::GetTokenInformation, winnt::{TOKEN_QUERY, TokenElevationType}};
+    let mut token = null_mut();
+    let mut kind: TOKEN_ELEVATION_TYPE = 0;
+    let mut len = 0;
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let ok = GetTokenInformation(token, TokenElevationType, (&mut kind as *mut TOKEN_ELEVATION_TYPE).cast(), size_of::<TOKEN_ELEVATION_TYPE>() as u32, &mut len);
+        CloseHandle(token);
+        (ok != 0).then_some(kind)
+    }
+}
+
+// For a standard user "Highest" starts another standard instance, which would request the task again.
+fn can_elevate_via_task(kind: Option<TOKEN_ELEVATION_TYPE>) -> bool {
+    kind == Some(TokenElevationTypeLimited)
+}
+
+/// Запускает задачу `rtaskmgr` только для администратора с ограниченным токеном.
 pub fn run_elevated_task() -> bool {
     use std::os::windows::process::CommandExt;
+    if !can_elevate_via_task(elevation_type()) {
+        return false;
+    }
     std::process::Command::new("schtasks").args(["/run", "/tn", "rtaskmgr"]).creation_flags(0x0800_0000).status().is_ok_and(|s| s.success())
 }
 
@@ -28,6 +50,19 @@ pub fn relaunch_as_admin(args: &str) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let (verb, path, params) = (wide("runas"), wide(&exe.to_string_lossy()), wide(args));
     unsafe { winapi::um::shellapi::ShellExecuteW(null_mut(), verb.as_ptr(), path.as_ptr(), params.as_ptr(), std::ptr::null(), 1) as usize > 32 }
+}
+
+/// The Properties window of a file.
+pub fn properties(path: &str) {
+    use winapi::um::{shellapi::{SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW}, winuser::SW_SHOW};
+    let (verb, file) = (wide("properties"), wide(path));
+    unsafe {
+        let mut i: SHELLEXECUTEINFOW = std::mem::zeroed();
+        i.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        i.fMask = SEE_MASK_INVOKEIDLIST;
+        (i.lpVerb, i.lpFile, i.nShow) = (verb.as_ptr(), file.as_ptr(), SW_SHOW);
+        ShellExecuteExW(&mut i);
+    }
 }
 
 // ---------- системный диспетчер задач ----------
@@ -82,7 +117,7 @@ pub fn start_real_taskmgr(args: &str, elevate: bool) -> bool {
 /// explorer.exe, который после закрытия диалога висит ещё десятки секунд (своё время жизни COM-сервера).
 pub fn run_task(cmd: &str) -> bool {
     use winapi::um::processthreadsapi::{CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW};
-    let cmd = cmd.trim();
+    let cmd = &expand(cmd.trim());
     if cmd.is_empty() {
         return false;
     }
@@ -97,9 +132,37 @@ pub fn run_task(cmd: &str) -> bool {
             CloseHandle(pi.hThread);
             return true;
         }
-        let (op, file) = (wide("open"), wide(cmd));
-        winapi::um::shellapi::ShellExecuteW(null_mut(), op.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1) as usize > 32
+        let open = |file: &str, args: &str| {
+            let (op, file, args) = (wide("open"), wide(file), wide(args));
+            winapi::um::shellapi::ShellExecuteW(null_mut(), op.as_ptr(), file.as_ptr(), args.as_ptr(), std::ptr::null(), 1) as usize > 32
+        };
+        // "chrome https://…": only the shell knows where such a program is (App Paths), and it wants its arguments apart
+        open(cmd, "") || split_args(cmd).is_some_and(|(file, args)| open(file, args))
     }
+}
+
+/// The program and its arguments, when there are any.
+fn split_args(cmd: &str) -> Option<(&str, &str)> {
+    let (file, args) = match cmd.strip_prefix('"') {
+        Some(rest) => rest.split_once('"')?,
+        None => cmd.split_once(' ')?,
+    };
+    let args = args.trim();
+    (!args.is_empty()).then_some((file, args))
+}
+
+/// `%VARIABLES%` put in; unknown ones stay as typed.
+fn expand(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some((before, after)) = rest.split_once('%') {
+        out += before;
+        match after.split_once('%').and_then(|(name, tail)| Some((std::env::var(name).ok().filter(|_| !name.is_empty())?, tail))) {
+            Some((value, tail)) => { out += &value; rest = tail; }
+            None => { out.push('%'); rest = after; }
+        }
+    }
+    out + rest
 }
 
 // ---------- запуск с обычными правами ----------
@@ -152,3 +215,31 @@ pub fn run_unelevated(donors: &[u32], cmdline: &str) -> bool {
     false
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_limited_split_token_can_use_the_highest_task() {
+        use winapi::um::winnt::{TokenElevationTypeDefault, TokenElevationTypeFull};
+        assert!(!can_elevate_via_task(Some(TokenElevationTypeDefault)));
+        assert!(!can_elevate_via_task(Some(TokenElevationTypeFull)));
+        assert!(!can_elevate_via_task(None));
+        assert!(can_elevate_via_task(Some(TokenElevationTypeLimited)));
+    }
+
+    #[test]
+    fn a_typed_line_is_split_into_program_and_arguments() {
+        assert_eq!(split_args("msedge https://example.com /x"), Some(("msedge", "https://example.com /x")));
+        assert_eq!(split_args(r#""C:\My Apps\a.exe"  -v"#), Some((r"C:\My Apps\a.exe", "-v")));
+        assert_eq!(split_args("msedge"), None);
+        assert_eq!(split_args(r#""C:\My Apps\a.exe""#), None);
+    }
+
+    #[test]
+    fn known_variables_are_put_in() {
+        let path = std::env::var("PATH").unwrap();
+        assert_eq!(expand("a %PATH% b"), format!("a {path} b"));
+        assert_eq!(expand("50% %no such one% %%"), "50% %no such one% %%");
+    }
+}

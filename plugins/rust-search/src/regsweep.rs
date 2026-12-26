@@ -35,12 +35,12 @@ impl Hit {
         match self.value.as_deref() {
             Some(name) => {
                 let name = if name.is_empty() {
-                    winrust_common::t!("(По умолчанию)", "(Default)", zh: "（默认值）", tw: "（預設值）", ja: "（既定）", pt: "(Padrão)", cs: "(Výchozí)", es: "(Predeterminado)", de: "(Standard)", fr: "(Par défaut)", tr: "(Varsayılan)", ko: "(기본값)", uk: "(За замовчуванням)")
+                    winrust_common::t!("(По умолчанию)", "(Default)", ar: "(افتراضي)", zh: "（默认值）", tw: "（預設值）", ja: "（既定）", pt: "(Padrão)", cs: "(Výchozí)", es: "(Predeterminado)", de: "(Standard)", fr: "(Par défaut)", tr: "(Varsayılan)", ko: "(기본값)", uk: "(За замовчуванням)")
                 } else { name };
                 format!("{r}\\{}  \u{00B7}  {name}", self.key)
             }
             None => {
-                let label = winrust_common::t!("(весь раздел)", "(whole entry)", zh: "（整个项）", tw: "（整個機碼）", ja: "（キー全体）", pt: "(chave inteira)", cs: "(celý klíč)", es: "(clave completa)", de: "(gesamter Schlüssel)", fr: "(clé entière)", tr: "(anahtarın tamamı)", ko: "(키 전체)", uk: "(увесь розділ)");
+                let label = winrust_common::t!("(весь раздел)", "(whole entry)", ar: "(الإدخال كاملًا)", zh: "（整个项）", tw: "（整個機碼）", ja: "（キー全体）", pt: "(chave inteira)", cs: "(celý klíč)", es: "(clave completa)", de: "(gesamter Schlüssel)", fr: "(clé entière)", tr: "(anahtarın tamamı)", ko: "(키 전체)", uk: "(увесь розділ)");
                 format!("{r}\\{}  {label}", self.key)
             }
         }
@@ -74,6 +74,7 @@ fn boundary_after(rest: &str) -> bool {
 /// True if `hay` contains `needle` (lowercase) as a whole path: not glued to a longer name on either side,
 /// so C:\Foo does not match C:\Foobar\x.
 fn refs(hay: &str, needle: &str) -> bool {
+    if needle.is_empty() { return false; }
     let h = hay.to_lowercase();
     let mut from = 0;
     while let Some(i) = h[from..].find(needle) {
@@ -96,6 +97,7 @@ fn only_refs(text: &str, needle: &str) -> bool {
 
 /// True if the path `hay` starts with (quotes stripped) lies at or inside `needle`.
 fn under(hay: &str, needle: &str) -> bool {
+    if needle.is_empty() { return false; }
     let h = hay.trim_start_matches([' ', '"']).to_lowercase();
     h.starts_with(needle) && boundary_after(&h[needle.len()..])
 }
@@ -114,38 +116,47 @@ impl Val {
     }
 }
 
+struct Scratch {
+    name: Vec<u16>,
+    data: Vec<u8>,
+    sub: Vec<u16>,
+}
+impl Scratch {
+    fn new() -> Self {
+        Self { name: vec![0u16; 16384], data: vec![0u8; 1024], sub: vec![0u16; 256] }
+    }
+}
+
 unsafe fn open(parent: HKEY, sub: &str, write: bool) -> Option<HKEY> {
     let mut k: HKEY = std::ptr::null_mut();
     let acc = if write { KEY_READ | KEY_SET_VALUE | DELETE } else { KEY_READ };
     (RegOpenKeyExW(parent, wide(sub).as_ptr(), 0, acc, &mut k) == ERROR_SUCCESS).then_some(k)
 }
 
-unsafe fn read_values(key: HKEY) -> Vec<Val> {
-    let (mut out, mut i, mut data) = (Vec::new(), 0u32, vec![0u8; 1024]);
-    let mut name = vec![0u16; 16384];
+unsafe fn read_values(key: HKEY, scratch: &mut Scratch) -> Vec<Val> {
+    let (mut out, mut i) = (Vec::new(), 0u32);
     loop {
-        let (mut nlen, mut dlen, mut ty) = (name.len() as u32, data.len() as u32, 0u32);
-        match RegEnumValueW(key, i, name.as_mut_ptr(), &mut nlen, std::ptr::null(), &mut ty, data.as_mut_ptr(), &mut dlen) {
+        let (mut nlen, mut dlen, mut ty) = (scratch.name.len() as u32, scratch.data.len() as u32, 0u32);
+        match RegEnumValueW(key, i, scratch.name.as_mut_ptr(), &mut nlen, std::ptr::null(), &mut ty, scratch.data.as_mut_ptr(), &mut dlen) {
             ERROR_SUCCESS => {
-                out.push(Val { name: String::from_utf16_lossy(&name[..nlen as usize]), ty, data: data[..dlen as usize].to_vec() });
+                out.push(Val { name: String::from_utf16_lossy(&scratch.name[..nlen as usize]), ty, data: scratch.data[..dlen as usize].to_vec() });
                 i += 1;
             }
-            ERROR_MORE_DATA => data.resize((dlen as usize).max(data.len() * 2), 0), // retry the same index
+            ERROR_MORE_DATA => scratch.data.resize((dlen as usize).max(scratch.data.len() * 2), 0), // retry the same index
             _ => break, // ERROR_NO_MORE_ITEMS or unreadable
         }
     }
     out
 }
 
-unsafe fn subkeys(key: HKEY) -> Vec<String> {
+unsafe fn subkeys(key: HKEY, scratch: &mut Scratch) -> Vec<String> {
     let (mut out, mut i) = (Vec::new(), 0u32);
-    let mut buf = vec![0u16; 256];
     loop {
-        let mut len = buf.len() as u32;
-        if RegEnumKeyExW(key, i, buf.as_mut_ptr(), &mut len, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) != ERROR_SUCCESS {
+        let mut len = scratch.sub.len() as u32;
+        if RegEnumKeyExW(key, i, scratch.sub.as_mut_ptr(), &mut len, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) != ERROR_SUCCESS {
             break;
         }
-        out.push(String::from_utf16_lossy(&buf[..len as usize]));
+        out.push(String::from_utf16_lossy(&scratch.sub[..len as usize]));
         i += 1;
     }
     out
@@ -158,34 +169,40 @@ fn owns(vals: &[Val], needle: &str) -> bool {
     vals.iter().any(|v| OWNER_VALUES.contains(&v.name.to_lowercase().as_str()) && v.text().is_some_and(|t| !t.is_empty() && under(&t, needle)))
 }
 
-unsafe fn walk(root: Root, key: HKEY, path: &str, needle: &str, depth: u32, hits: &mut Vec<Hit>) {
-    for v in read_values(key) {
+unsafe fn walk(root: Root, key: HKEY, path: &str, needle: &str, depth: u32, hits: &mut Vec<Hit>, scratch: &mut Scratch) {
+    for v in read_values(key, scratch) {
         if refs(&v.name, needle) || v.text().is_some_and(|t| only_refs(&t, needle)) {
             hits.push(Hit { root, key: path.into(), value: Some(v.name) });
         }
     }
     let leaf = path.rsplit('\\').next().unwrap_or("").to_lowercase();
     let container = matches!(leaf.as_str(), "uninstall" | "app paths");
-    for s in subkeys(key) {
+    for s in subkeys(key, scratch) {
         let Some(child) = open(key, &s, false) else { continue };
         let child_path = format!("{path}\\{s}");
-        if container && owns(&read_values(child), needle) {
+        if container && owns(&read_values(child, scratch), needle) {
             hits.push(Hit { root, key: child_path, value: None }); // a program that lived there: the whole entry
         } else if depth < 40 {
-            walk(root, child, &child_path, needle, depth + 1, hits);
+            walk(root, child, &child_path, needle, depth + 1, hits, scratch);
         }
         RegCloseKey(child);
     }
 }
 
+/// Normalizes a scan path and rejects empty, slash-only, or bare drive-root paths.
+fn scan_needle(path: &str) -> Option<String> {
+    let needle = path.trim_end_matches('\\').to_lowercase();
+    (!needle.is_empty() && needle.contains('\\')).then_some(needle)
+}
+
 /// Everything in the registry that points at `path`. Reads only.
 pub fn scan(path: &str) -> Vec<Hit> {
-    let needle = path.trim_end_matches('\\').to_lowercase();
-    let mut hits = Vec::new();
+    let Some(needle) = scan_needle(path) else { return Vec::new() };
+    let (mut hits, mut scratch) = (Vec::new(), Scratch::new());
     for (root, sub) in [(Root::Hkcu, "Software"), (Root::Hklm, "SOFTWARE")] {
         unsafe {
             if let Some(k) = open(root.h(), sub, false) {
-                walk(root, k, sub, &needle, 0, &mut hits);
+                walk(root, k, sub, &needle, 0, &mut hits, &mut scratch);
                 RegCloseKey(k);
             }
         }
@@ -202,19 +219,19 @@ fn reg_line(v: &Val) -> String {
         t => format!("hex({t:x}):{}", hex()), // exact bytes for every other type, strings included
     };
     // the decoded text as a comment, so a human can read the backup
-    let note = v.text().map(|t| format!("; {}\r\n", t.replace('\n', " | "))).unwrap_or_default();
+    let note = v.text().map(|t| format!("; {}\r\n", t.replace("\r\n", "\n").replace(['\r', '\n'], " | "))).unwrap_or_default();
     format!("{note}{name}={data}\r\n")
 }
 
-unsafe fn dump_tree(root: Root, key: HKEY, path: &str, out: &mut String, depth: u32) {
+unsafe fn dump_tree(root: Root, key: HKEY, path: &str, out: &mut String, depth: u32, scratch: &mut Scratch) {
     out.push_str(&format!("\r\n[{}\\{path}]\r\n", root.name()));
-    for v in read_values(key) {
+    for v in read_values(key, scratch) {
         out.push_str(&reg_line(&v));
     }
-    for s in subkeys(key) {
+    for s in subkeys(key, scratch) {
         if let Some(c) = open(key, &s, false) {
             if depth < 40 {
-                dump_tree(root, c, &format!("{path}\\{s}"), out, depth + 1);
+                dump_tree(root, c, &format!("{path}\\{s}"), out, depth + 1, scratch);
             }
             RegCloseKey(c);
         }
@@ -224,17 +241,17 @@ unsafe fn dump_tree(root: Root, key: HKEY, path: &str, out: &mut String, depth: 
 /// Writes every hit, exactly as it is now, to a .reg file (UTF-16, what regedit writes and imports).
 pub fn backup(hits: &[Hit], file: &Path) -> io::Result<()> {
     let mut out = String::from("Windows Registry Editor Version 5.00\r\n");
-    let mut last_header = String::new();
+    let (mut last_header, mut scratch) = (String::new(), Scratch::new());
     for h in hits {
         unsafe {
             let Some(k) = open(h.root.h(), &h.key, false) else { continue };
             match &h.value {
                 None => {
-                    dump_tree(h.root, k, &h.key, &mut out, 0);
+                    dump_tree(h.root, k, &h.key, &mut out, 0, &mut scratch);
                     last_header.clear();
                 }
                 Some(name) => {
-                    if let Some(v) = read_values(k).into_iter().find(|v| v.name == *name) {
+                    if let Some(v) = read_values(k, &mut scratch).into_iter().find(|v| v.name == *name) {
                         let header = format!("[{}\\{}]", h.root.name(), h.key);
                         if header != last_header {
                             out.push_str(&format!("\r\n{header}\r\n"));
@@ -358,5 +375,43 @@ mod tests {
             assert!(!refs(other, n) && !under(other, n), "{other}");
         }
         assert!(refs("C:\\Tools\\Foo /s", n) && refs("C:\\Tools\\Foo --tray", n) && refs("C:\\Tools\\Foo %1", n));
+    }
+
+    #[test]
+    fn empty_needle_never_matches_or_loops() {
+        for hay in ["anything", "", "C:\\Tools\\Foo", "/s"] {
+            assert!(!refs(hay, ""), "{hay}");
+            assert!(!under(hay, ""), "{hay}");
+            assert!(!only_refs(hay, ""), "{hay}");
+        }
+    }
+
+    #[test]
+    fn scan_rejects_empty_and_drive_root_paths() {
+        for bad in ["", "\\", "\\\\", "C:", "C:\\", "C:\\\\", "Foo"] {
+            assert_eq!(scan_needle(bad), None, "{bad}");
+            assert!(scan(bad).is_empty(), "{bad}");
+        }
+        assert_eq!(scan_needle("C:\\Tools\\Foo"), Some("c:\\tools\\foo".into()));
+        assert_eq!(scan_needle("C:\\Tools\\Foo\\"), Some("c:\\tools\\foo".into()));
+    }
+
+    #[test]
+    fn reg_line_escapes_cr_and_crlf_in_comments() {
+        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        for (ty, raw, expected_comment) in [
+            (REG_SZ, "C:\\Foo\rbar\r\nbaz\nqux\0", "; C:\\Foo | bar | baz | qux"),
+            (REG_MULTI_SZ, "C:\\Foo\rfirst\0C:\\Foo\r\nsecond\0\0", "; C:\\Foo | first | C:\\Foo | second"),
+        ] {
+            let v = Val { name: "Val".into(), ty, data: utf16(raw) };
+            let out = reg_line(&v);
+            let lines: Vec<&str> = out.strip_suffix("\r\n").unwrap().split("\r\n").collect();
+            assert_eq!(lines.len(), 2, "{out:?}");
+            assert_eq!(lines[0], expected_comment);
+            assert!(lines[0].starts_with("; "));
+            assert!(!lines[0].contains(['\r', '\n']));
+            assert!(lines[1].starts_with("\"Val\"=hex("));
+            assert!(!lines[1].contains(['\r', '\n']));
+        }
     }
 }

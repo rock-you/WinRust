@@ -29,14 +29,18 @@ pub(super) unsafe fn open_app_search(hwnd: HWND) {
 
 pub(super) static EDIT_PROC: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
+/// Ctrl without Alt: AltGr is Ctrl+Alt and types letters.
+fn ctrl() -> bool { unsafe { GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_MENU as i32) >= 0 } }
+
 /// The field's own procedure, which keeps Enter and Esc (a single-line edit only beeps at them) for the window.
 pub(super) unsafe extern "system" fn edit_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if GetDlgCtrlID(h) == sidebar::NAV_SEARCH {
             match (msg, wp as u16) {
                 (WM_KEYDOWN, VK_RETURN | VK_ESCAPE | VK_UP | VK_DOWN) => { PostMessageW(GetParent(h), WM_NAV_KEY, wp, 0); return 0; }
-                (WM_KEYDOWN, VK_K | VK_F | VK_A) if GetKeyState(VK_CONTROL as i32) < 0 => { SendMessageW(h, EM_SETSEL, 0, -1); return 0; }
-                (WM_CHAR, 1 | 6 | 11 | 13 | 27) => return 0, // what those keys would type (or beep at)
+                (WM_KEYDOWN, VK_K | VK_F | VK_A) if ctrl() => { SendMessageW(h, EM_SETSEL, 0, -1); return 0; }
+                (WM_KEYDOWN, VK_TAB) => { SetFocus(GetParent(h)); PostMessageW(GetParent(h), msg, wp, lp); return 0; } // on to the page
+                (WM_CHAR, 1 | 6 | 9 | 11 | 13 | 27) => return 0, // what those keys would type (or beep at)
                 _ => {}
             }
         }
@@ -44,18 +48,21 @@ pub(super) unsafe extern "system" fn edit_proc(h: HWND, msg: u32, wp: WPARAM, lp
             match wp as u16 {
                 VK_ESCAPE if GetWindowTextLengthW(h) > 0 => { SetWindowTextW(h, wide("").as_ptr()); return 0; }
                 VK_RETURN => { SetFocus(GetParent(h)); return 0; }
+                VK_TAB => { SetFocus(GetParent(h)); PostMessageW(GetParent(h), msg, wp, lp); return 0; }
                 VK_ESCAPE | VK_UP | VK_DOWN => { PostMessageW(GetParent(h), msg, wp, lp); return 0; }
-                VK_K if GetKeyState(VK_CONTROL as i32) < 0 => { PostMessageW(GetParent(h), msg, wp, lp); return 0; }
-                VK_F | VK_A if GetKeyState(VK_CONTROL as i32) < 0 => { SendMessageW(h, EM_SETSEL, 0, -1); return 0; }
+                VK_K if ctrl() => { PostMessageW(GetParent(h), msg, wp, lp); return 0; }
+                VK_F | VK_A if ctrl() => { SendMessageW(h, EM_SETSEL, 0, -1); return 0; }
                 _ => {}
             }
         }
         match msg {
+            WM_SYSKEYDOWN if wp == VK_LEFT as usize => { PostMessageW(GetParent(h), msg, wp, lp); 0 } // back
             WM_KEYDOWN if wp == VK_RETURN as usize || wp == VK_ESCAPE as usize => {
                 PostMessageW(GetParent(h), WM_EDIT_KEY, wp, 0); // posted: the field is destroyed there
                 0
             }
-            WM_CHAR if wp == 13 || wp == 27 || (matches!(wp, 1 | 6 | 11) && GetDlgCtrlID(h) == APP_SEARCH) => 0,
+            WM_CHAR if wp == 13 || wp == 27 || (matches!(wp, 1 | 6 | 9 | 11) && GetDlgCtrlID(h) == APP_SEARCH) => 0,
+            WM_CHAR if wp == winrust_common::edits::CTRL_BACKSPACE => { winrust_common::edits::delete_word(h); 0 }
             _ => CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(EDIT_PROC.load(std::sync::atomic::Ordering::Relaxed)), h, msg, wp, lp),
         }
     }

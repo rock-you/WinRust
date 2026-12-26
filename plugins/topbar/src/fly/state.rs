@@ -15,6 +15,7 @@ thread_local! {
     pub(super) static CAL: Cell<(i32, i32)> = const { Cell::new((2026, 1)) };
     pub(super) static SELDAY: Cell<(i32, i32, i32)> = const { Cell::new((0, 0, 0)) }; // the day clicked in the month; 0 = today
     pub(super) static REM_TEXT: RefCell<String> = const { RefCell::new(String::new()) }; // the reminder being typed
+    pub(super) static REM_EVERY: Cell<crate::rem::Every> = const { Cell::new(crate::rem::Every::Once) }; // how the reminder being typed repeats
     pub(super) static REM_PAST: Cell<bool> = const { Cell::new(false) }; // the last Add was refused: that time has passed, or there is none such
     pub(super) static NETS: RefCell<Vec<Net>> = const { RefCell::new(Vec::new()) };
     pub(super) static NO_ACCESS: Cell<bool> = const { Cell::new(false) };
@@ -70,6 +71,7 @@ pub(super) static LOOSE_WORK: OnceLock<(Mutex<Option<(u64, String, isize)>>, Con
 pub(super) struct NetworkSnapshot {
     pub(super) nets: Vec<Net>,
     pub(super) denied: bool,
+    pub(super) radio: Option<bool>,
 }
 
 // ---------- geometry ----------
@@ -159,7 +161,7 @@ pub use winrust_common::power::sleep_now;
 
 /// Start's restart and shut down buttons finish a waiting Windows update on the way (the macOS style).
 pub(super) fn update_at_power() -> bool {
-    crate::mac() && crate::mac::update_waits()
+    crate::start_mac() && crate::mac::update_waits()
 }
 
 #[derive(Clone, Copy)]
@@ -193,6 +195,7 @@ pub(super) unsafe fn query_changed(hw: HWND) {
     QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
     SCROLL.set(0);
     SCROLL_Y.set(0);
+    reset_start_wheel();
     SEL.set(0);
     find_loose_exes(hw);
 }
@@ -200,11 +203,11 @@ pub(super) unsafe fn query_changed(hw: HWND) {
 /// A row of the night light tile's menu, named as on WinRust Settings' Display page.
 pub(super) fn night_step_label(k: u32) -> String {
     match k {
-        5500 => tf!("Слабый · {} K", "Low · {} K", ja: "弱 · {} K", pt: "Fraco · {} K", zh: "弱 · {} K", es: "Baja · {} K", de: "Schwach · {} K", fr: "Faible · {} K", tr: "Düşük · {} K", tw: "低 · {} K", uk: "Слабкий · {} K", k),
-        4800 => tf!("Средний · {} K", "Medium · {} K", ja: "中 · {} K", pt: "Médio · {} K", zh: "中 · {} K", es: "Media · {} K", de: "Mittel · {} K", fr: "Moyen · {} K", tr: "Orta · {} K", tw: "中 · {} K", uk: "Середній · {} K", k),
-        4200 => tf!("Сильный · {} K", "Strong · {} K", ja: "強 · {} K", pt: "Forte · {} K", zh: "强 · {} K", es: "Fuerte · {} K", de: "Stark · {} K", fr: "Fort · {} K", tr: "Güçlü · {} K", tw: "強 · {} K", uk: "Сильний · {} K", k),
-        3600 => tf!("Очень сильный · {} K", "Very strong · {} K", ja: "とても強 · {} K", pt: "Muito forte · {} K", zh: "很强 · {} K", es: "Muy fuerte · {} K", de: "Sehr stark · {} K", fr: "Très fort · {} K", tr: "Çok güçlü · {} K", tw: "很強 · {} K", uk: "Дуже сильний · {} K", k),
-        _ => tf!("Максимальный · {} K", "Maximum · {} K", ja: "最大 · {} K", pt: "Máximo · {} K", zh: "最高 · {} K", es: "Máxima · {} K", de: "Maximal · {} K", fr: "Maximal · {} K", tr: "En yüksek · {} K", tw: "最高 · {} K", uk: "Максимальний · {} K", k),
+        5500 => tf!("Слабый · {} K", "Low · {} K", ar: "منخفض · {} K", ja: "弱 · {} K", pt: "Fraco · {} K", zh: "弱 · {} K", es: "Baja · {} K", de: "Schwach · {} K", fr: "Faible · {} K", tr: "Düşük · {} K", tw: "低 · {} K", uk: "Слабкий · {} K", k),
+        4800 => tf!("Средний · {} K", "Medium · {} K", ar: "متوسط · {} K", ja: "中 · {} K", pt: "Médio · {} K", zh: "中 · {} K", es: "Media · {} K", de: "Mittel · {} K", fr: "Moyen · {} K", tr: "Orta · {} K", tw: "中 · {} K", uk: "Середній · {} K", k),
+        4200 => tf!("Сильный · {} K", "Strong · {} K", ar: "قوي · {} K", ja: "強 · {} K", pt: "Forte · {} K", zh: "强 · {} K", es: "Fuerte · {} K", de: "Stark · {} K", fr: "Fort · {} K", tr: "Güçlü · {} K", tw: "強 · {} K", uk: "Сильний · {} K", k),
+        3600 => tf!("Очень сильный · {} K", "Very strong · {} K", ar: "قوي جدًا · {} K", ja: "とても強 · {} K", pt: "Muito forte · {} K", zh: "很强 · {} K", es: "Muy fuerte · {} K", de: "Sehr stark · {} K", fr: "Très fort · {} K", tr: "Çok güçlü · {} K", tw: "很強 · {} K", uk: "Дуже сильний · {} K", k),
+        _ => tf!("Максимальный · {} K", "Maximum · {} K", ar: "الحد الأقصى · {} K", ja: "最大 · {} K", pt: "Máximo · {} K", zh: "最高 · {} K", es: "Máxima · {} K", de: "Maximal · {} K", fr: "Maximal · {} K", tr: "En yüksek · {} K", tw: "最高 · {} K", uk: "Максимальний · {} K", k),
     }
 }
 

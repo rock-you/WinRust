@@ -21,6 +21,8 @@ use windows_sys::{
     core::GUID,
 };
 
+mod worksheet;
+
 const MAX_TEXT: usize = 32 << 20;
 
 /// Lowercased text of the file. Some("") = a binary with no text; None = it could not be read this time.
@@ -127,16 +129,21 @@ fn le(d: &[u8], at: usize, n: usize) -> Option<usize> {
 
 /// The parts of a document that hold its text, out of the zip's central directory.
 fn ooxml(zip: &[u8]) -> Option<String> {
+    ooxml_with_budget(zip, MAX_TEXT)
+}
+
+fn ooxml_with_budget(zip: &[u8], mut budget: usize) -> Option<String> {
     let end = zip.windows(4).rposition(|w| w == b"PK\x05\x06")?;
     let (count, mut at) = (le(zip, end.checked_add(10)?, 2)?, le(zip, end.checked_add(16)?, 4)?);
     let mut out = String::new();
-    let mut budget = MAX_TEXT; // for all parts together: any number of entries can point at one big stream
+    let mut parts = Vec::new();
     for _ in 0..count {
         if zip.get(at..at.checked_add(4)?)? != b"PK\x01\x02" {
             return None;
         }
         let method = le(zip, at.checked_add(10)?, 2)?;
         let size = le(zip, at.checked_add(20)?, 4)?;
+        let unpacked = le(zip, at.checked_add(24)?, 4)?;
         let name_len = le(zip, at.checked_add(28)?, 2)?;
         let skip = le(zip, at.checked_add(30)?, 2)?.checked_add(le(zip, at.checked_add(32)?, 2)?)?;
         let local = le(zip, at.checked_add(42)?, 4)?;
@@ -144,8 +151,17 @@ fn ooxml(zip: &[u8]) -> Option<String> {
         let name_end = name_start.checked_add(name_len)?;
         let name = std::str::from_utf8(zip.get(name_start..name_end)?).unwrap_or("");
         at = name_end.checked_add(skip)?;
-        let wanted = name == "word/document.xml" || name == "xl/sharedStrings.xml" || (name.starts_with("ppt/slides/slide") && name.ends_with(".xml"));
-        if !wanted {
+        let sheet = name.strip_prefix("xl/worksheets/").is_some_and(|n| n.ends_with(".xml") && !n.contains('/'));
+        let wanted = sheet || name == "word/document.xml" || name == "xl/sharedStrings.xml" || (name.starts_with("ppt/slides/slide") && name.ends_with(".xml"));
+        if wanted {
+            parts.push((sheet, method, size, unpacked, local));
+        }
+    }
+    // Preserve shared strings even when large worksheets cannot fit in the extraction budget.
+    // Each part still shares the same bounded budget, including duplicate streams.
+    parts.sort_by_key(|part| part.0);
+    for (sheet, method, size, unpacked, local) in parts {
+        if sheet && unpacked > budget {
             continue;
         }
         if zip.get(local..local.checked_add(4)?)? != b"PK\x03\x04" {
@@ -163,7 +179,12 @@ fn ooxml(zip: &[u8]) -> Option<String> {
         };
         let Some(left) = budget.checked_sub(xml.len()) else { break };
         budget = left;
-        strip_tags(&String::from_utf8_lossy(&xml), &mut out);
+        let xml = String::from_utf8_lossy(&xml);
+        if sheet {
+            worksheet::inline_text(&xml, &mut out)?;
+        } else {
+            strip_tags(&xml, &mut out);
+        }
     }
     Some(out)
 }
@@ -175,11 +196,8 @@ fn strip_tags(xml: &str, out: &mut String) {
         if matches!(tag, "/w:p" | "/a:p" | "/si" | "w:tab/" | "w:br/") {
             out.push('\n');
         }
-        if text.contains('&') {
-            out.push_str(&text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&"));
-        } else {
-            out.push_str(text);
-        }
+        // Decode named and numeric references once, so &amp;#233; stays literal.
+        out.push_str(&quick_xml::escape::unescape(text).unwrap_or_else(|_| text.into()));
     }
 }
 
@@ -223,13 +241,16 @@ unsafe fn pdf_filter(path: &[u16]) -> Option<This> {
     }
 }
 
+#[repr(C, align(8))]
+struct ChunkBuf([u32; 32]); // STAT_CHUNK is 64 B, align 8 on 64-bit Windows
+
 #[repr(C)]
 struct FilterVtbl {
     query_interface: usize,
     add_ref: usize,
     release: unsafe extern "system" fn(This) -> u32,
     init: unsafe extern "system" fn(This, u32, u32, *const c_void, *mut u32) -> i32,
-    get_chunk: unsafe extern "system" fn(This, *mut u32) -> i32, // STAT_CHUNK: [1] break type, [2] flags
+    get_chunk: unsafe extern "system" fn(This, *mut ChunkBuf) -> i32, // STAT_CHUNK: [0] idChunk, [1] breakType, [2] flags
     get_text: unsafe extern "system" fn(This, *mut u32, *mut u16) -> i32,
 }
 
@@ -242,13 +263,12 @@ fn filtered(path: &str) -> Option<String> {
             f = pdf_filter(&wide)?;
         }
         let v = &**f;
-        let (mut out, mut flags) = (Vec::<u16>::new(), 0u32);
+        let (mut out, mut flags, mut buf) = (Vec::<u16>::new(), 0u32, [0u16; 4096]);
         // canonical paragraphs, line breaks, hyphens and spaces; apply index attributes
         let ok = (v.init)(f, 1 | 2 | 4 | 8 | 16, 0, std::ptr::null(), &mut flags) >= 0;
-        let mut chunk = [0u32; 32]; // larger than STAT_CHUNK
-        let mut buf = [0u16; 4096];
         while ok && out.len() < MAX_TEXT / 2 {
-            let hr = (v.get_chunk)(f, chunk.as_mut_ptr());
+            let mut chunk = ChunkBuf([0; 32]); // zeroed per call; larger than STAT_CHUNK
+            let hr = (v.get_chunk)(f, &mut chunk);
             // embedding / link unavailable: that chunk only
             if hr == 0x80041707u32 as i32 || hr == 0x80041708u32 as i32 {
                 continue;
@@ -256,10 +276,10 @@ fn filtered(path: &str) -> Option<String> {
             if hr < 0 {
                 break;
             }
-            if chunk[2] & 1 == 0 {
+            if chunk.0[2] & 1 == 0 {
                 continue; // not text
             }
-            if chunk[1] != 0 {
+            if chunk.0[1] != 0 {
                 out.push(b'\n' as u16);
             }
             loop {
@@ -310,6 +330,14 @@ mod tests {
     }
 
     #[test]
+    fn office_text_decodes_numeric_character_references_once() {
+        for part in ["word/document.xml", "ppt/slides/slide1.xml", "xl/sharedStrings.xml"] {
+            let doc = zip(part, b"<t>caf&#233; &#x1F600; &amp;#233; &lt;3</t>");
+            assert_eq!(ooxml(&doc).as_deref(), Some("café 😀 &#233; <3"), "{part}");
+        }
+    }
+
+    #[test]
     fn office_documents_give_their_words() {
         let doc = zip("word/document.xml", "<w:p><w:r><w:t>Го</w:t></w:r><w:r><w:t>довой &amp; отчёт</w:t></w:r></w:p>".as_bytes());
         assert_eq!(ooxml(&doc).unwrap(), "Годовой & отчёт\n");
@@ -317,6 +345,22 @@ mod tests {
         assert_eq!(ooxml(&doc[..doc.len() - 30]), None);
     }
 
+    #[test]
+    fn oversized_worksheet_does_not_hide_shared_strings_or_expand_budget() {
+        use std::io::Cursor;
+        use zip::{ZipWriter, write::SimpleFileOptions};
+        let shared = b"<sst><si><t>known</t></si></sst>";
+        let sheet = b"<worksheet><sheetData><row><c t='inlineStr'><is><t>later</t></is></c></row></sheetData></worksheet>";
+        let mut book = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, part) in [("xl/worksheets/sheet1.xml", &sheet[..]), ("xl/sharedStrings.xml", &shared[..])] {
+            book.start_file(name, SimpleFileOptions::default()).unwrap();
+            book.write_all(part).unwrap();
+        }
+        let zip = book.finish().unwrap().into_inner();
+        assert_eq!(ooxml_with_budget(&zip, shared.len() + sheet.len() - 1).as_deref(), Some("known\n"));
+        assert_eq!(ooxml_with_budget(&zip, shared.len() + sheet.len()).as_deref(), Some("known\nlater\n"));
+        assert_eq!(ooxml_with_budget(&zip, shared.len() - 1), None);
+    }
     #[test]
     fn ooxml_validates_headers_and_compression_methods() {
         let zip_method = |name: &str, body: &[u8], method: u16| {
@@ -345,6 +389,23 @@ mod tests {
         let cd_pos = bad_cd.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
         bad_cd[cd_pos] = b'X';
         assert_eq!(ooxml(&bad_cd), None);
+    }
+
+    #[test]
+    fn stat_chunk_buffer_meets_com_alignment_and_layout() {
+        use std::mem::{align_of, size_of};
+        assert!(align_of::<ChunkBuf>() >= align_of::<*const c_void>());
+        assert!(align_of::<ChunkBuf>() >= 8);
+        assert!(size_of::<ChunkBuf>() >= 64);
+
+        let chunk = ChunkBuf([0; 32]);
+        let base = (&raw const chunk).cast::<u8>();
+        assert_eq!(base.align_offset(align_of::<*const c_void>()), 0);
+        assert_eq!(base.align_offset(8), 0);
+        // STAT_CHUNK starts with ULONG idChunk (0), CHUNK_BREAKTYPE breakType (4), CHUNKSTATE flags (8).
+        assert_eq!(unsafe { (&raw const chunk.0[0]).cast::<u8>().offset_from(base) }, 0);
+        assert_eq!(unsafe { (&raw const chunk.0[1]).cast::<u8>().offset_from(base) }, 4);
+        assert_eq!(unsafe { (&raw const chunk.0[2]).cast::<u8>().offset_from(base) }, 8);
     }
 
     #[test]

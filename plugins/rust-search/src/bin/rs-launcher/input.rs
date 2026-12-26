@@ -112,6 +112,10 @@ pub(crate) unsafe fn handle_pointer(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             editor::press(h, lp as i16 as i32, (lp >> 16) as i16 as i32, false);
             0
         }
+        WM_LBUTTONDBLCLK => {
+            editor::press_word(h, lp as i16 as i32, (lp >> 16) as i16 as i32);
+            0
+        }
         WM_CAPTURECHANGED => { st(|s| s.edit.drag = false); 0 }
         WM_MOUSEMOVE => {
             // Windows also sends this when the content under a *still* cursor changes (window appears,
@@ -157,8 +161,14 @@ pub(crate) unsafe fn handle_pointer(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             if st(|s| s.menu.is_some() || s.purge.is_some()) {
                 return Some(0);
             }
-            move_sel(if ((wp >> 16) as i16) > 0 { -1 } else { 1 });
-            start_anim(h);
+            thread_local!(static WHEEL: std::cell::Cell<i32> = const { std::cell::Cell::new(0) }); // a touchpad sends parts of a notch
+            let d = i32::from((wp >> 16) as i16);
+            let sum = if WHEEL.get().signum() * d < 0 { d } else { WHEEL.get() + d }; // turning back starts over
+            WHEEL.set(sum % 120);
+            if sum / 120 != 0 {
+                move_sel(-(sum / 120) as _);
+                start_anim(h);
+            }
             0
         }
         winrust_common::touch::WM_GESTURENOTIFY => {
@@ -189,6 +199,7 @@ pub(crate) unsafe fn handle_pointer(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                 Some(None) => { close_menu(h); return Some(0); }
                 None => {}
             }
+            if st(|s| s.ta == 0.0) { return Some(0); } // fading out: a double click's second press must not open the row again
             if let Some(i) = row_at(((lp >> 16) & 0xffff) as i16 as i32) {
                 st(|s| s.sel = i);
                 open(h, false);

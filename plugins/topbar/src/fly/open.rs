@@ -38,6 +38,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
         SELALL.set(false);
         SCROLL.set(0);
         SCROLL_Y.set(0);
+        reset_start_wheel();
         SEL.set(0);
         CHOSEN.set(false);
         PASS.set(None);
@@ -51,6 +52,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
         }
         SELDAY.set((0, 0, 0)); // each opening starts on today
         REM_TEXT.set(String::new());
+        REM_EVERY.set(crate::rem::Every::Once);
         quick_time::dismiss();
         REM_PAST.set(false);
         match k {
@@ -61,6 +63,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
                 NET_READY.set(false);
                 // drop any stale radio refusal from before this panel opened
                 crate::quick::take_radio_denied();
+                crate::quick::refresh();
             }
             Kind::Bt => {
                 BT_DEVS.set(Vec::new());
@@ -79,7 +82,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             }
             Kind::Cal => {
                 reset_notes();
-                crate::notif::refresh();
+                crate::notif::opened();
                 crate::days::refresh();
             }
             Kind::Start => {
@@ -107,13 +110,13 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
         let quiet = PREVIEW.load(Relaxed) && crate::liquid::PICTURE.get().is_some(); // drawn into a picture, not shown
         let class = wide("topbar_fly");
         // the macOS style: glass, so not layered (DWM blurs only behind plain windows), and no fade: it is there at once
-        let glass = crate::mac();
+        let glass = fly_glass(k);
         // with Windows' animation effects off the flyout is there opaque at its place at once
         let animate = !glass && winrust_common::motion::enabled();
         // Compute geometry and create the flyout in PER_MONITOR_AWARE_V2 at the main bar monitor's live DPI:
         // topbar is system-DPI-aware, so after a live display-scale change barmon::rect() is virtualized while
         // the flyout window itself runs in physical pixels at the new DPI.
-        let w7 = win7() && k == Kind::Start;
+        let w7 = crate::start_win7() && k == Kind::Start;
         let hw = at_main_bar(|mon, sys_mon| {
             let [ml, mt, mr, mb] = mon;
             let (sw, sh) = (mr - ml, mb - mt);
@@ -211,8 +214,8 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
         if matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Cal) {
             SetTimer(hw, 1, 1000, None);
         }
-        if animate || glass {
-            SetTimer(hw, 3, 15, None);
+        if animate {
+            winrust_common::frames::next(hw, 3);
         }
     }
 }

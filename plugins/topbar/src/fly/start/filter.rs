@@ -1,7 +1,7 @@
 //! Start menu search filtering, Windows recent history, and keyboard/Enter target selection.
 
 use super::*;
-use winrust_common::apps::score_pre;
+use winrust_common::apps::{Query, score_query};
 use super::catalog::grouped;
 use super::favorites::pin_alive;
 use super::layout::pick_recent;
@@ -20,7 +20,7 @@ pub(in crate::fly) fn clear_windows_recent() {
 }
 
 fn note_windows_recent(path: &str) {
-    if crate::mac() || crate::start_recent_layout() == crate::StartRecentLayout::Off {
+    if crate::start_mac() || crate::start_recent_layout() == crate::StartRecentLayout::Off {
         return;
     }
     WINDOWS_RECENT.with_borrow_mut(|recent| push_windows_recent(recent, path));
@@ -35,7 +35,7 @@ pub(super) fn push_windows_recent(recent: &mut Vec<String>, path: &str) {
 
 /// Do not remember document/folder shortcuts when the optional unfiltered Start list is enabled.
 pub(in crate::fly) unsafe fn note_windows_recent_launch(app: &AppEntry) {
-    if crate::mac() || crate::start_recent_layout() == crate::StartRecentLayout::Off || app.loose || !windows_recent_candidate(app) {
+    if crate::start_mac() || crate::start_recent_layout() == crate::StartRecentLayout::Off || app.loose || !windows_recent_candidate(app) {
         return;
     }
     if !app.is_store && app.path_str.to_ascii_lowercase().ends_with(".lnk") {
@@ -85,10 +85,10 @@ fn windows_recent(all: Vec<usize>) -> (Vec<usize>, Seg) {
 
 pub(in crate::fly) fn filtered() -> Vec<usize> {
     let (mut all, mut seg) = filtered_all();
-    if !crate::mac() {
+    if !crate::start_mac() {
         (all, seg) = windows_recent(all);
     }
-    if !(crate::mac() && i18n::style::glass_cfg().favorites) || !QUERY.with_borrow(|q| q.is_empty()) {
+    if !(crate::start_mac() && i18n::style::glass_cfg().favorites) || !QUERY.with_borrow(|q| q.is_empty()) {
         SEG.set(seg);
         return all;
     }
@@ -106,19 +106,20 @@ pub(in crate::fly) fn filtered() -> Vec<usize> {
 /// The list as WinRust shows it: what matches the typed text, or the pinned apps and then the rest.
 fn filtered_all() -> (Vec<usize>, Seg) {
     let cfg = i18n::style::glass_cfg();
-    let recent = if crate::mac() { cfg.recent as usize } else { 0 };
-    let key = (QUERY_GEN.get(), APPS_GEN.load(Acquire), PINNED_GEN.get(), OPEN_GROUP_GEN.get(), crate::RECENT_GEN.load(Relaxed) << 8 | (recent as u64) << 1 | cfg.favorites as u64);
+    let start_mac = crate::start_mac();
+    let recent = if start_mac { cfg.recent as usize } else { 0 };
+    let key = (QUERY_GEN.get(), APPS_GEN.load(Acquire), PINNED_GEN.get(), OPEN_GROUP_GEN.get(), crate::RECENT_GEN.load(Relaxed) << 9 | (recent as u64) << 2 | (start_mac as u64) << 1 | cfg.favorites as u64);
     if let Some(cached) = FILTER_CACHE.with_borrow(|c| c.as_ref().filter(|(k, ..)| *k == key).map(|(_, v, seg)| (v.clone(), *seg))) {
         return cached;
     }
-    let q = QUERY.with_borrow(|q| q.to_lowercase());
+    let q = QUERY.with_borrow(|q| q.trim().to_lowercase());
     // the tiles over the list are not recent apps a second time (asked for before APPS is held: it takes it too)
     let tiles = if recent > 0 && q.is_empty() && cfg.favorites { favorites() } else { vec![] };
     let mut seg = Seg { at: 0, n: 0, new: 0 };
     let mut apps = lock_apps();
     let res: Vec<usize> = if q.is_empty() {
         // Windows Start renders pinned apps in its dedicated Pinned grid above All; macOS/Oxid Start keeps them at the top of the list.
-        let v: Vec<usize> = if crate::mac() {
+        let v: Vec<usize> = if start_mac {
             lock_pins()
                 .all_paths()
                 .into_iter()
@@ -154,22 +155,23 @@ fn filtered_all() -> (Vec<usize>, Seg) {
             seg = Seg { at: v.len(), n: first.len(), new };
             v.extend(first);
         }
-        grouped(&keys, v, &lock_open_group())
+        let first = v.len();
+        // the programs only a search found are no part of the list, unless pinned
+        grouped(&keys, v, &lock_open_group()).into_iter().enumerate().filter(|&(n, i)| n < first || !apps[i].loose).map(|(_, i)| i).collect()
     } else {
         // typed in the wrong layout: those matches come after the direct ones
         let fq = flip_layout(&q);
-        let q_chars = q.chars().count();
-        let fq_chars = fq.chars().count();
         let same_layout = fq == q;
+        let (q, fq) = (Query::new(&q), Query::new(&fq));
         let mut v: Vec<(u8, u32, u8, usize)> = winrust_common::usage::with(|usage_map| apps
             .iter()
             .enumerate()
             .filter(|(_, a)| !a.is_group)
             .filter_map(|(i, a)| {
                 // a Chinese name's pinyin (full and initials) matches after its own letters
-                let s = score_pre(&a.lower, &a.initials, &q, q_chars)
-                    .or_else(|| a.pinyin.iter().filter_map(|(full, ini)| score_pre(full, ini, &q, q_chars)).min().map(|s| s + 4))
-                    .or_else(|| if same_layout { None } else { score_pre(&a.lower, &a.initials, &fq, fq_chars).map(|s| s + 4) })?;
+                let s = score_query(&a.lower, &a.initials, &q)
+                    .or_else(|| a.pinyin.iter().filter_map(|(full, ini)| score_query(full, ini, &q)).min().map(|s| s + 4))
+                    .or_else(|| if same_layout { None } else { score_query(&a.lower, &a.initials, &fq).map(|s| s + 4) })?;
                 let u = usage_map.get(&a.lower).copied().unwrap_or(0);
                 Some((winrust_common::apps::rank_level(s), u32::MAX - u, s, i))
             })

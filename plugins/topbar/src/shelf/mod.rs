@@ -105,7 +105,9 @@ pub(crate) unsafe fn under(pt: POINT) -> bool {
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_PAINT {
         // its glass came (liquid/capture.rs and gpu.rs ask for a paint then): drawn over it
-        ValidateRect(h, null());
+        let mut ps: PAINTSTRUCT = zeroed();
+        BeginPaint(h, &mut ps);
+        EndPaint(h, &ps);
         ST.with_borrow_mut(|s| s.glass = true);
         update();
         return 0;
@@ -142,11 +144,16 @@ pub(crate) unsafe fn update() {
     if v <= 0.0 {
         if !hwnd.is_null() {
             KillTimer(hwnd, 1);
-            if ST.with_borrow_mut(|s| std::mem::replace(&mut s.shown, false)) {
-                ShowWindow(hwnd, SW_HIDE);
-                liquid::forget(hwnd); // its glass is made anew, for what is behind it then
-                ST.with_borrow_mut(|s| (s.sig, s.drawn) = (0, (0, 0)));
-            }
+            KillTimer(hwnd, 2);
+            liquid::aside(hwnd, false);
+            // not merely hidden: a hidden window still gets WM_PAINT painted, and the flood starves the bar's timers
+            ST.with_borrow_mut(|s| {
+                s.hwnd = null_mut();
+                s.glass = false;
+                (s.shown, s.sig, s.drawn, s.fade) = (false, 0, (0, 0), None);
+            });
+            liquid::forget(hwnd); // its glass is made anew, for what is behind it then
+            DestroyWindow(hwnd);
         }
         return;
     }
@@ -161,7 +168,7 @@ pub(crate) unsafe fn update() {
             return;
         }
         ST.with_borrow_mut(|s| s.hwnd = h);
-        liquid::aside(h); // the dock's glass does not see it
+        liquid::aside(h, true); // the dock's glass does not see it
         h
     } else {
         hwnd
@@ -208,7 +215,7 @@ pub(crate) unsafe fn update() {
                     let to = px.to_vec();
                     px.copy_from_slice(&old);
                     s.fade = Some((old, to, t));
-                    SetTimer(hwnd, 2, 30, None);
+                    winrust_common::frames::next(hwnd, 2);
                 }
             }
         });
@@ -262,8 +269,13 @@ unsafe fn fade_step() {
             let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: s.drawn.0, AlphaFormat: AC_SRC_ALPHA as u8 };
             UpdateLayeredWindow(s.hwnd, null_mut(), null(), &size, s.dc, &src, 0, &blend, ULW_ALPHA);
         }
-        if k >= 256 {
-            s.fade = None; KillTimer(s.hwnd, 2); // until then the timer goes on: a slow blend needs no more than its 30 ms steps, as the dock's
+        if k >= 256 || !s.shown || s.hwnd.is_null() {
+            s.fade = None;
+            if !s.hwnd.is_null() {
+                KillTimer(s.hwnd, 2);
+            }
+        } else {
+            winrust_common::frames::next(s.hwnd, 2);
         }
     });
 }

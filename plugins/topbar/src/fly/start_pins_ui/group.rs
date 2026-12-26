@@ -125,6 +125,7 @@ pub(in crate::fly) unsafe fn close_pin_group(hw: HWND, commit: bool) {
         cancel_group_rename(hw);
     }
     OPEN_PIN_GROUP.set(None);
+    reset_start_wheel();
 }
 
 pub(in crate::fly) fn char_byte_idx(s: &str, ci: usize) -> usize {

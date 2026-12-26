@@ -1,8 +1,8 @@
 // NTFS MFT reader shared by rs-du (console) and wiztree (GUI), with a directory-walk fallback for ReFS and other file systems.
-use std::{collections::HashMap, mem::size_of, ptr};
+use std::{collections::{HashMap, HashSet}, ptr};
 use crate::mft_walk::scan_tree;
-use crate::{mft_runs, t, tf};
-use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*, System::{IO::DeviceIoControl, Ioctl::*}};
+use crate::{mft_read::{Table, file_name, text}, mft_runs, tf};
+use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*};
 
 pub const MASK: u64 = 0xFFFF_FFFF_FFFF;
 pub const ROOT: u32 = 5;
@@ -22,12 +22,12 @@ pub struct ScanIssue { pub path: String, pub kind: IssueKind, pub code: u32 }
 impl ScanIssue {
     pub fn message(&self) -> String {
         match self.kind {
-            IssueKind::Open => tf!("не удалось открыть {0} (код {1}); пропущено", "Could not open {0} (error {1}); skipped", ja: "{0} を開けませんでした (エラー {1})。スキップしました", pt: "Não foi possível abrir {0} (erro {1}); ignorado", zh: "无法打开 {0}（错误 {1}）；已跳过", cs: "Nepodařilo se otevřít {0} (chyba {1}); přeskočeno", es: "No se pudo abrir {0} (error {1}); omitido", de: "{0} konnte nicht geöffnet werden (Fehler {1}); übersprungen", fr: "Impossible d’ouvrir {0} (erreur {1}) ; ignoré", tr: "{0} açılamadı (hata {1}); atlandı", tw: "無法開啟 {0}（錯誤 {1}）；已略過", ko: "{0}을(를) 열 수 없습니다(오류 {1}). 건너뜁니다", uk: "не вдалося відкрити {0} (код {1}); пропущено", self.path, self.code),
-            IssueKind::List => tf!("не удалось прочитать {0} (код {1}); пропущено", "Could not list {0} (error {1}); skipped", ja: "{0} を列挙できませんでした (エラー {1})。スキップしました", pt: "Não foi possível listar {0} (erro {1}); ignorado", zh: "无法列出 {0}（错误 {1}）；已跳过", cs: "Nepodařilo se vypsat {0} (chyba {1}); přeskočeno", es: "No se pudo listar {0} (error {1}); omitido", de: "{0} konnte nicht aufgelistet werden (Fehler {1}); übersprungen", fr: "Impossible de lister {0} (erreur {1}) ; ignoré", tr: "{0} listelenemedi (hata {1}); atlandı", tw: "無法列出 {0}（錯誤 {1}）；已略過", ko: "{0}의 내용을 나열할 수 없습니다(오류 {1}). 건너뜁니다", uk: "не вдалося прочитати {0} (код {1}); пропущено", self.path, self.code),
-            IssueKind::PathTooLong => tf!("слишком длинный путь для обхода: {0} (код {1})", "Path too long to scan: {0} (error {1})", ja: "パスが長すぎるため走査できません: {0} (エラー {1})", pt: "Caminho muito longo para examinar: {0} (erro {1})", zh: "路径过长，无法扫描：{0}（错误 {1}）", cs: "Cesta je pro prohledávání příliš dlouhá: {0} (chyba {1})", es: "Ruta demasiado larga para analizar: {0} (error {1})", de: "Pfad zu lang zum Durchsuchen: {0} (Fehler {1})", fr: "Chemin trop long pour l’analyse : {0} (erreur {1})", tr: "Taranamayacak kadar uzun yol: {0} (hata {1})", tw: "路徑過長，無法掃描：{0}（錯誤 {1}）", ko: "스캔하기에 경로가 너무 깁니다: {0} (오류 {1})", uk: "занадто довгий шлях для обходу: {0} (код {1})", self.path, self.code),
-            IssueKind::InvalidEntry => tf!("некорректная запись каталога в {0} (код {1}); остальные записи пропущены", "Invalid directory entry in {0} (error {1}); remaining entries skipped", ja: "{0} に不正なディレクトリ項目があります (エラー {1})。残りをスキップしました", pt: "Entrada de diretório inválida em {0} (erro {1}); restantes ignoradas", zh: "{0} 中存在无效的目录项（错误 {1}）；其余条目已跳过", cs: "Neplatná položka adresáře v {0} (chyba {1}); zbývající položky přeskočeny", es: "Entrada de directorio no válida en {0} (error {1}); se omitieron las restantes", de: "Ungültiger Verzeichniseintrag in {0} (Fehler {1}); restliche Einträge übersprungen", fr: "Entrée de répertoire non valide dans {0} (erreur {1}) ; les suivantes sont ignorées", tr: "{0} içinde geçersiz dizin girdisi (hata {1}); kalanlar atlandı", tw: "{0} 中有無效的目錄項目（錯誤 {1}）；其餘項目已略過", ko: "{0}에 잘못된 디렉터리 항목이 있습니다(오류 {1}). 나머지 항목은 건너뜁니다", uk: "некоректний запис каталогу в {0} (код {1}); решту записів пропущено", self.path, self.code),
-            IssueKind::WorkerStart => tf!("не удалось запустить поток сканирования (код {0}); продолжаем с меньшим числом потоков", "Could not start scan worker (error {0}); continuing with fewer workers", ja: "スキャン ワーカーを開始できませんでした (エラー {0})。少ないワーカーで続行します", pt: "Não foi possível iniciar um worker de verificação (erro {0}); continuando com menos workers", zh: "无法启动扫描工作线程（错误 {0}）；将继续使用更少的工作线程", cs: "Nepodařilo se spustit pracovní vlákno skenování (chyba {0}); pokračuje se s menším počtem", es: "No se pudo iniciar un trabajador de análisis (error {0}); se continúa con menos trabajadores", de: "Scan-Worker konnte nicht gestartet werden (Fehler {0}); es geht mit weniger Workern weiter", fr: "Impossible de démarrer un worker d’analyse (erreur {0}) ; poursuite avec moins de workers", tr: "Tarama işçisi başlatılamadı (hata {0}); daha az işçiyle devam ediliyor", tw: "無法啟動掃描工作執行緒（錯誤 {0}）；將以較少執行緒繼續", ko: "스캔 작업 스레드를 시작할 수 없습니다(오류 {0}). 더 적은 작업 스레드로 계속합니다", uk: "не вдалося запустити потік сканування (код {0}); продовжуємо з меншою кількістю потоків", self.code),
-            IssueKind::DeviceQuery => tf!("не удалось определить характеристики носителя {0} (код {1}); используется число потоков по умолчанию", "Could not query the drive properties for {0} (error {1}); using the default worker count", ja: "{0} のドライブ特性を取得できませんでした (エラー {1})。既定のワーカー数を使用します", pt: "Não foi possível consultar as propriedades da unidade {0} (erro {1}); usando a contagem de workers padrão", zh: "无法查询驱动器 {0} 的属性（错误 {1}）；将使用默认工作线程数", cs: "Nepodařilo se zjistit vlastnosti zařízení {0} (chyba {1}); použije se výchozí počet pracovních vláken", es: "No se pudieron consultar las propiedades de la unidad {0} (error {1}); se usará el número de trabajadores predeterminado", de: "Die Laufwerkseigenschaften für {0} konnten nicht abgefragt werden (Fehler {1}); es wird die Standard-Workeranzahl verwendet", fr: "Impossible d’interroger les propriétés du lecteur {0} (erreur {1}) ; le nombre de workers par défaut est utilisé", tr: "{0} sürücüsünün özellikleri sorgulanamadı (hata {1}); varsayılan işçi sayısı kullanılıyor", tw: "無法查詢磁碟機 {0} 的屬性（錯誤 {1}）；將使用預設工作執行緒數", ko: "{0} 드라이브 속성을 조회할 수 없습니다(오류 {1}). 기본 작업 스레드 수를 사용합니다", uk: "не вдалося визначити характеристики носія {0} (код {1}); використовується кількість потоків за замовчуванням", self.path, self.code),
+            IssueKind::Open => tf!("не удалось открыть {0} (код {1}); пропущено", "Could not open {0} (error {1}); skipped", ar: "تعذر فتح {0} (الخطأ {1})؛ تم التخطي", ja: "{0} を開けませんでした (エラー {1})。スキップしました", pt: "Não foi possível abrir {0} (erro {1}); ignorado", zh: "无法打开 {0}（错误 {1}）；已跳过", cs: "Nepodařilo se otevřít {0} (chyba {1}); přeskočeno", es: "No se pudo abrir {0} (error {1}); omitido", de: "{0} konnte nicht geöffnet werden (Fehler {1}); übersprungen", fr: "Impossible d’ouvrir {0} (erreur {1}) ; ignoré", tr: "{0} açılamadı (hata {1}); atlandı", tw: "無法開啟 {0}（錯誤 {1}）；已略過", ko: "{0}을(를) 열 수 없습니다(오류 {1}). 건너뜁니다", uk: "не вдалося відкрити {0} (код {1}); пропущено", self.path, self.code),
+            IssueKind::List => tf!("не удалось прочитать {0} (код {1}); пропущено", "Could not list {0} (error {1}); skipped", ar: "تعذر سرد {0} (الخطأ {1})؛ تم التخطي", ja: "{0} を列挙できませんでした (エラー {1})。スキップしました", pt: "Não foi possível listar {0} (erro {1}); ignorado", zh: "无法列出 {0}（错误 {1}）；已跳过", cs: "Nepodařilo se vypsat {0} (chyba {1}); přeskočeno", es: "No se pudo listar {0} (error {1}); omitido", de: "{0} konnte nicht aufgelistet werden (Fehler {1}); übersprungen", fr: "Impossible de lister {0} (erreur {1}) ; ignoré", tr: "{0} listelenemedi (hata {1}); atlandı", tw: "無法列出 {0}（錯誤 {1}）；已略過", ko: "{0}의 내용을 나열할 수 없습니다(오류 {1}). 건너뜁니다", uk: "не вдалося прочитати {0} (код {1}); пропущено", self.path, self.code),
+            IssueKind::PathTooLong => tf!("слишком длинный путь для обхода: {0} (код {1})", "Path too long to scan: {0} (error {1})", ar: "المسار طويل جدًا للفحص: {0} (الخطأ {1})", ja: "パスが長すぎるため走査できません: {0} (エラー {1})", pt: "Caminho muito longo para examinar: {0} (erro {1})", zh: "路径过长，无法扫描：{0}（错误 {1}）", cs: "Cesta je pro prohledávání příliš dlouhá: {0} (chyba {1})", es: "Ruta demasiado larga para analizar: {0} (error {1})", de: "Pfad zu lang zum Durchsuchen: {0} (Fehler {1})", fr: "Chemin trop long pour l’analyse : {0} (erreur {1})", tr: "Taranamayacak kadar uzun yol: {0} (hata {1})", tw: "路徑過長，無法掃描：{0}（錯誤 {1}）", ko: "스캔하기에 경로가 너무 깁니다: {0} (오류 {1})", uk: "занадто довгий шлях для обходу: {0} (код {1})", self.path, self.code),
+            IssueKind::InvalidEntry => tf!("некорректная запись каталога в {0} (код {1}); остальные записи пропущены", "Invalid directory entry in {0} (error {1}); remaining entries skipped", ar: "إدخال دليل غير صالح في {0} (الخطأ {1})؛ تم تخطي الإدخالات المتبقية", ja: "{0} に不正なディレクトリ項目があります (エラー {1})。残りをスキップしました", pt: "Entrada de diretório inválida em {0} (erro {1}); restantes ignoradas", zh: "{0} 中存在无效的目录项（错误 {1}）；其余条目已跳过", cs: "Neplatná položka adresáře v {0} (chyba {1}); zbývající položky přeskočeny", es: "Entrada de directorio no válida en {0} (error {1}); se omitieron las restantes", de: "Ungültiger Verzeichniseintrag in {0} (Fehler {1}); restliche Einträge übersprungen", fr: "Entrée de répertoire non valide dans {0} (erreur {1}) ; les suivantes sont ignorées", tr: "{0} içinde geçersiz dizin girdisi (hata {1}); kalanlar atlandı", tw: "{0} 中有無效的目錄項目（錯誤 {1}）；其餘項目已略過", ko: "{0}에 잘못된 디렉터리 항목이 있습니다(오류 {1}). 나머지 항목은 건너뜁니다", uk: "некоректний запис каталогу в {0} (код {1}); решту записів пропущено", self.path, self.code),
+            IssueKind::WorkerStart => tf!("не удалось запустить поток сканирования (код {0}); продолжаем с меньшим числом потоков", "Could not start scan worker (error {0}); continuing with fewer workers", ar: "تعذر بدء عامل الفحص (الخطأ {0})؛ المتابعة بعدد أقل من العمال", ja: "スキャン ワーカーを開始できませんでした (エラー {0})。少ないワーカーで続行します", pt: "Não foi possível iniciar um worker de verificação (erro {0}); continuando com menos workers", zh: "无法启动扫描工作线程（错误 {0}）；将继续使用更少的工作线程", cs: "Nepodařilo se spustit pracovní vlákno skenování (chyba {0}); pokračuje se s menším počtem", es: "No se pudo iniciar un trabajador de análisis (error {0}); se continúa con menos trabajadores", de: "Scan-Worker konnte nicht gestartet werden (Fehler {0}); es geht mit weniger Workern weiter", fr: "Impossible de démarrer un worker d’analyse (erreur {0}) ; poursuite avec moins de workers", tr: "Tarama işçisi başlatılamadı (hata {0}); daha az işçiyle devam ediliyor", tw: "無法啟動掃描工作執行緒（錯誤 {0}）；將以較少執行緒繼續", ko: "스캔 작업 스레드를 시작할 수 없습니다(오류 {0}). 더 적은 작업 스레드로 계속합니다", uk: "не вдалося запустити потік сканування (код {0}); продовжуємо з меншою кількістю потоків", self.code),
+            IssueKind::DeviceQuery => tf!("не удалось определить характеристики носителя {0} (код {1}); используется число потоков по умолчанию", "Could not query the drive properties for {0} (error {1}); using the default worker count", ar: "تعذر الاستعلام عن خصائص محرك الأقراص {0} (الخطأ {1})؛ سيُستخدم عدد العمال الافتراضي", ja: "{0} のドライブ特性を取得できませんでした (エラー {1})。既定のワーカー数を使用します", pt: "Não foi possível consultar as propriedades da unidade {0} (erro {1}); usando a contagem de workers padrão", zh: "无法查询驱动器 {0} 的属性（错误 {1}）；将使用默认工作线程数", cs: "Nepodařilo se zjistit vlastnosti zařízení {0} (chyba {1}); použije se výchozí počet pracovních vláken", es: "No se pudieron consultar las propiedades de la unidad {0} (error {1}); se usará el número de trabajadores predeterminado", de: "Die Laufwerkseigenschaften für {0} konnten nicht abgefragt werden (Fehler {1}); es wird die Standard-Workeranzahl verwendet", fr: "Impossible d’interroger les propriétés du lecteur {0} (erreur {1}) ; le nombre de workers par défaut est utilisé", tr: "{0} sürücüsünün özellikleri sorgulanamadı (hata {1}); varsayılan işçi sayısı kullanılıyor", tw: "無法查詢磁碟機 {0} 的屬性（錯誤 {1}）；將使用預設工作執行緒數", ko: "{0} 드라이브 속성을 조회할 수 없습니다(오류 {1}). 기본 작업 스레드 수를 사용합니다", uk: "не вдалося визначити характеристики носія {0} (код {1}); використовується кількість потоків за замовчуванням", self.path, self.code),
         }
     }
 }
@@ -104,32 +104,30 @@ pub fn parse(b: &mut [u8]) -> Option<(u64, Rec)> {
         let len = rd(b, o + 4, 4)? as usize;
         let attr_end = o.checked_add(len)?;
         if ty == 0xFFFF_FFFF || len == 0 || attr_end > used { break; }
+        if attr_end - o < 9 { o = attr_end; continue; }
         let nonres = rd(b, o + 8, 1)? != 0;
-        if ty == 0x30 && !nonres {
-            if let (Some(co), Some(cl)) = (rd(b, o + 0x14, 2), rd(b, o + 0x10, 4)) {
-                if let (Some(c), Some(val_end)) = (o.checked_add(co as usize), o.checked_add(co as usize).and_then(|c| c.checked_add(cl as usize))) {
-                    let bound = val_end.min(attr_end);
-                    if c.checked_add(0x42).is_some_and(|hdr_end| hdr_end <= bound) {
-                        let n = rd(b, c + 0x41, 1)?;
-                        let nl = rd(b, c + 0x40, 1)? as usize;
-                        if (name.is_none() || (ns == 2 && n != 2)) && c.checked_add(0x42 + 2 * nl).is_some_and(|end| end <= bound) { // prefer a non-DOS name
-                            let u16s: Vec<u16> = (0..nl).map(|i| rd(b, c + 0x42 + 2 * i, 2).unwrap_or(0) as u16).collect();
-                            name = Some(String::from_utf16_lossy(&u16s));
-                            parent = (rd(b, c, 8)? & MASK) as u32;
-                            ns = n;
-                        }
-                    }
-                }
+        if let Some((p, n, utf16)) = file_name(&b[o..attr_end]) {
+            if name.is_none() || (ns == 2 && n != 2) { // prefer a non-DOS name
+                name = Some(text(utf16));
+                parent = (p & MASK) as u32;
+                ns = n;
             }
         } else if ty == 0x80 {
             // Size is the unnamed stream only; disk space is every stream: Compact OS keeps the data in a named one (#1570)
-            let main = rd(b, o + 0x09, 1)? == 0;
-            if !nonres { if main { logical += rd(b, o + 0x10, 4)?; } }
-            else if rd(b, o + 0x10, 8)? == 0 {
-                // compressed or sparse: 0x28 also counts the holes, what is really taken is at 0x40
-                let holes = rd(b, o + 0x0C, 2)? & 0x8001 != 0;
-                alloc += rd(b, o + if holes { 0x40 } else { 0x28 }, 8)?;
-                if main { logical += rd(b, o + 0x30, 8)?; }
+            if !nonres {
+                if attr_end - o >= 0x14 && rd(b, o + 0x09, 1)? == 0 {
+                    logical = logical.saturating_add(rd(b, o + 0x10, 4)?);
+                }
+            } else if attr_end - o >= 0x38 && rd(b, o + 0x10, 8)? == 0 {
+                let (name_len, name_off, aflags) = (rd(b, o + 0x09, 1)?, rd(b, o + 0x0A, 2)?, rd(b, o + 0x0C, 2)?);
+                let (runs_off, comp_unit) = (rd(b, o + 0x20, 2)?, rd(b, o + 0x22, 2)?);
+                // compressed (needs CompressionUnit != 0) or sparse: TotalAllocated at +0x40 only exists in the 0x48-byte extended header
+                let holes = ((aflags & 0x8000 != 0) || (aflags & 0x0001 != 0 && comp_unit != 0))
+                    && attr_end - o >= 0x48
+                    && runs_off >= 0x48
+                    && (name_len == 0 || name_off >= 0x48);
+                alloc = alloc.saturating_add(rd(b, o + if holes { 0x40 } else { 0x28 }, 8)?);
+                if name_len == 0 { logical = logical.saturating_add(rd(b, o + 0x30, 8)?); }
             }
         }
         o += len;
@@ -169,47 +167,16 @@ fn is_ntfs(drive: char) -> Option<bool> {
 fn scan_mft(drive: char) -> Result<HashMap<u32, Rec>, String> {
     let path: Vec<u16> = format!("\\\\.\\{drive}:").encode_utf16().chain([0]).collect();
     let h = unsafe { CreateFileW(path.as_ptr(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, ptr::null(), OPEN_EXISTING, 0, ptr::null_mut()) };
-    if h == INVALID_HANDLE_VALUE { return Err(tf!("не удалось открыть том {0}: (нужны права администратора), код {1}", "cannot open volume {0}: (run as administrator), error {1}", ja: "ボリューム {0}: を開けません (管理者として実行してください)、エラー {1}", pt: "não foi possível abrir o volume {0}: (execute como administrador), erro {1}", zh: "无法打开卷 {0}:（请以管理员身份运行），错误 {1}", es: "no se puede abrir el volumen {0}: (ejecuta como administrador), error {1}", de: "Volume {0}: kann nicht geöffnet werden (als Administrator ausführen), Fehler {1}", tr: "{0} birimi açılamadı: (yönetici olarak aç), hata {1}", tw: "無法開啟磁碟區 {0}:（請以系統管理員身分執行），錯誤 {1}", uk: "не вдалося відкрити том {0}: (потрібні права адміністратора), код {1}", drive, unsafe { GetLastError() })); }
+    if h == INVALID_HANDLE_VALUE { return Err(tf!("не удалось открыть том {0}: (нужны права администратора), код {1}", "cannot open volume {0}: (run as administrator), error {1}", ar: "تعذر فتح وحدة التخزين {0}: (شغّل كمسؤول)، الخطأ {1}", ja: "ボリューム {0}: を開けません (管理者として実行してください)、エラー {1}", pt: "não foi possível abrir o volume {0}: (execute como administrador), erro {1}", zh: "无法打开卷 {0}:（请以管理员身份运行），错误 {1}", es: "no se puede abrir el volumen {0}: (ejecuta como administrador), error {1}", de: "Volume {0}: kann nicht geöffnet werden (als Administrator ausführen), Fehler {1}", tr: "{0} birimi açılamadı: (yönetici olarak aç), hata {1}", tw: "無法開啟磁碟區 {0}:（請以系統管理員身分執行），錯誤 {1}", uk: "не вдалося відкрити том {0}: (потрібні права адміністратора), код {1}", drive, unsafe { GetLastError() })); }
     let h = Volume(h);
-    let mut vd: NTFS_VOLUME_DATA_BUFFER = unsafe { std::mem::zeroed() };
-    let mut n = 0u32;
-    let ok = unsafe { DeviceIoControl(h.0, FSCTL_GET_NTFS_VOLUME_DATA, ptr::null(), 0, &mut vd as *mut _ as _, size_of::<NTFS_VOLUME_DATA_BUFFER>() as u32, &mut n, ptr::null_mut()) };
-    if ok == 0 { return Err(tf!("{0}: не NTFS (код {1})", "{0}: is not NTFS (error {1})", ja: "{0}: は NTFS ではありません (エラー {1})", pt: "{0}: não é NTFS (erro {1})", zh: "{0}: 不是 NTFS（错误 {1}）", es: "{0}: no es NTFS (error {1})", de: "{0}: ist nicht NTFS (Fehler {1})", tr: "{0}: NTFS değil (hata {1})", tw: "{0}: 不是 NTFS（錯誤 {1}）", uk: "{0}: не NTFS (код {1})", drive, unsafe { GetLastError() })); }
-    let (rs, cl) = (vd.BytesPerFileRecordSegment as usize, vd.BytesPerCluster as u64);
-    if rs == 0 { return Err(t!("размер записи MFT равен нулю", "the MFT record size is zero", tw: "MFT 記錄大小為零", zh: "MFT 记录大小为零", es: "el tamaño del registro MFT es cero", uk: "розмір запису MFT дорівнює нулю").to_string()); }
-    // Record 0 is $MFT itself: its data runs say where the whole table lives, then we read it in big chunks.
-    let mut out = vec![0u8; 12 + rs];
-    let inp = NTFS_FILE_RECORD_INPUT_BUFFER { FileReferenceNumber: 0 };
-    let ok = unsafe { DeviceIoControl(h.0, FSCTL_GET_NTFS_FILE_RECORD, &inp as *const _ as _, size_of::<NTFS_FILE_RECORD_INPUT_BUFFER>() as u32, out.as_mut_ptr() as _, out.len() as u32, &mut n, ptr::null_mut()) };
-    if ok == 0 { return Err(tf!("не удалось прочитать запись $MFT, код {0}", "cannot read the $MFT record, error {0}", ja: "$MFT レコードを読めません、エラー {0}", pt: "não foi possível ler o registro $MFT, erro {0}", zh: "无法读取 $MFT 记录，错误 {0}", es: "no se puede leer el registro de $MFT, error {0}", de: "Der $MFT-Eintrag kann nicht gelesen werden, Fehler {0}", tr: "$MFT kaydı okunamadı, hata {0}", tw: "無法讀取 $MFT 記錄，錯誤 {0}", uk: "не вдалося прочитати запис $MFT, код {0}", unsafe { GetLastError() })); }
-    let rec0 = out[12..12 + rs].to_vec();
-    // the ioctl already hands back a record with the fixups undone (raw reads below do not)
-    let runs = data_runs(&rec0).ok_or_else(|| t!("в записи $MFT нет потоков $DATA", "no $DATA runs in the $MFT record", ja: "$MFT レコードに $DATA のランがありません", pt: "não há runs $DATA no registro $MFT", zh: "$MFT 记录里没有 $DATA 数据运行", es: "el registro de $MFT no tiene tramos de $DATA", de: "keine $DATA-Läufe im $MFT-Eintrag", tr: "$MFT kaydında $DATA akışı yok", tw: "$MFT 記錄中沒有 $DATA 資料區段", uk: "у записі $MFT немає потоків $DATA").to_string())?;
-    if vd.MftValidDataLength <= 0 { return Err(t!("размер таблицы MFT равен нулю", "the MFT valid data length is zero", tw: "MFT 有效資料長度為零", uk: "розмір таблиці MFT дорівнює нулю", es: "la longitud de datos válidos de la MFT es cero").to_string()); }
-    let mut left = vd.MftValidDataLength as u64; // bytes of the table still to read
-    let mut recs = HashMap::with_capacity(left as usize / rs / 2);
-    let (mut idx, mut buf) = (0u32, vec![0u8; 4 << 20]);
+    let table = Table::open(h.0, drive)?;
+    let mut recs = HashMap::with_capacity(table.records() / 2);
     let (mut seen, mut magic) = (0u32, 0u32);
-    for (lcn, clusters) in runs {
-        let mut len = (clusters * cl).min(left);
-        left -= len;
-        if lcn == 0 { idx += (len / rs as u64) as u32; continue; } // sparse hole
-        let mut pos = (lcn * cl) as i64;
-        while len > 0 {
-            let want = len.min(buf.len() as u64) as usize;
-            let mut got = 0u32;
-            let ok = unsafe { SetFilePointerEx(h.0, pos, ptr::null_mut(), FILE_BEGIN) != 0 && ReadFile(h.0, buf.as_mut_ptr() as _, want as u32, &mut got, ptr::null_mut()) != 0 };
-            if !ok || got as usize != want { return Err(tf!("не удалось прочитать MFT на байте {0}, код {1}", "reading the MFT failed at byte {0}, error {1}", ja: "バイト {0} で MFT を読めません、エラー {1}", pt: "falha ao ler a MFT no byte {0}, erro {1}", zh: "读取 MFT 在字节 {0} 处失败，错误 {1}", es: "falló la lectura de la MFT en el byte {0}, error {1}", de: "Lesen der MFT bei Byte {0} fehlgeschlagen, Fehler {1}", tr: "MFT okuması {0} bayt konumunda başarısız, hata {1}", tw: "讀取 MFT 時在位元組 {0} 處失敗，錯誤 {1}", uk: "не вдалося прочитати MFT на байті {0}, код {1}", pos, unsafe { GetLastError() })); }
-            for c in buf[..want].chunks_exact_mut(rs) {
-                seen += 1;
-                magic += (&c[..4] == b"FILE") as u32;
-                if let Some((base, r)) = parse(c) { merge(&mut recs, if base == 0 { idx } else { base as u32 }, r); }
-                idx += 1;
-            }
-            pos += want as i64;
-            len -= want as u64;
-        }
-    }
+    table.each(h.0, |idx, c| {
+        seen += 1;
+        magic += (&c[..4] == b"FILE") as u32;
+        if let Some((base, r)) = parse(c) { merge(&mut recs, if base == 0 { idx } else { base as u32 }, r); }
+    })?;
     recs.retain(|_, r| !r.name.is_empty()); // no $FILE_NAME anywhere (e.g. attribute list in a record we never saw)
     eprintln!("mft: {seen} slots read, {magic} with FILE magic, {} named", recs.len());
     Ok(recs)
@@ -249,14 +216,31 @@ pub fn human(b: u64) -> String {
 
 /// Bytes under every record (a folder = everything below it), summed up the parent chain. Skips root and $BadClus.
 pub fn totals(recs: &HashMap<u32, Rec>, logical: bool) -> HashMap<u32, u64> {
-    let mut tot: HashMap<u32, u64> = HashMap::new();
+    let mut tot: HashMap<u32, u64> = HashMap::with_capacity(recs.len());
+    let mut seen_overflow: HashSet<u32> = HashSet::new();
     for (&id, r) in recs {
         let s = if logical { r.logical } else { r.alloc };
         if s == 0 || id == ROOT || id == 8 { continue; } // 8 = $BadClus, a sparse file that claims the whole volume
         let e = tot.entry(id).or_default();
         *e = e.saturating_add(s);
+        let mut seen = [0u32; 32];
+        seen[0] = id;
+        let (mut depth, mut use_set) = (1usize, false);
         let mut p = r.parent;
-        for _ in 0..MAX_CHAIN { // the cap also breaks parent cycles
+        for _ in 0..MAX_CHAIN {
+            if use_set {
+                if !seen_overflow.insert(p) { break; }
+            } else if seen[..depth].contains(&p) {
+                break;
+            } else if depth < seen.len() {
+                seen[depth] = p;
+                depth += 1;
+            } else {
+                seen_overflow.clear();
+                seen_overflow.extend(seen);
+                seen_overflow.insert(p);
+                use_set = true;
+            }
             let e = tot.entry(p).or_default();
             *e = e.saturating_add(s);
             if p == ROOT { break; }
@@ -592,6 +576,8 @@ mod tests {
     #[ignore = "manual ReFS restriction check; set WINRUST_REFS_CHECK_DIR to a folder on ReFS"]
     fn refs_manual_restrictions() {
         use super::*;
+        use std::mem::size_of;
+        use windows_sys::Win32::System::Ioctl::*;
         use crate::mft_walk::{walk_dir, WALK_BUF};
         use std::os::windows::io::AsRawHandle;
         let Some(base) = std::env::var_os("WINRUST_REFS_CHECK_DIR") else {
@@ -700,6 +686,8 @@ mod tests {
             a[8] = 1; // non-resident
             a[9] = named;
             a[0x0C..0x0E].copy_from_slice(&flags.to_le_bytes());
+            let runs_off: u16 = if flags & 0x8001 != 0 { 0x48 } else { 0x40 };
+            a[0x20..0x22].copy_from_slice(&runs_off.to_le_bytes());
             for (at, v) in [(0x28, alloc), (0x30, size), (0x40, taken)] { a[at..at + 8].copy_from_slice(&v.to_le_bytes()); }
             a
         };
@@ -708,6 +696,175 @@ mod tests {
         let mut rec = make_record_with_filename(1, "a", 0x44, &extra);
         let (_, r) = parse(&mut rec).unwrap();
         assert_eq!((r.alloc, r.logical), (8192, 60000));
+    }
+
+    #[test]
+    fn parse_ignores_truncated_data_attributes() {
+        // Truncated resident $DATA (len 0x10 < 0x14) followed by bytes at +0x10..+0x14 from a dummy attribute
+        let mut trunc_res = vec![0u8; 0x10];
+        trunc_res[..4].copy_from_slice(&0x80u32.to_le_bytes());
+        trunc_res[4..8].copy_from_slice(&0x10u32.to_le_bytes());
+        let mut next_attr = vec![0x77u8; 0x18];
+        next_attr[..4].copy_from_slice(&0x99u32.to_le_bytes()); // unrelated attribute type
+        next_attr[4..8].copy_from_slice(&0x18u32.to_le_bytes());
+        let mut extra = trunc_res;
+        extra.extend(&next_attr);
+        let mut rec = make_record_with_filename(1, "a", 0x44, &extra);
+        let (_, r) = parse(&mut rec).unwrap();
+        assert_eq!((r.alloc, r.logical), (0, 0));
+
+        // Truncated non-resident $DATA (len 0x20 < 0x38) followed by a dummy attribute filling +0x28..+0x38
+        let mut trunc_nonres = vec![0u8; 0x20];
+        trunc_nonres[..4].copy_from_slice(&0x80u32.to_le_bytes());
+        trunc_nonres[4..8].copy_from_slice(&0x20u32.to_le_bytes());
+        trunc_nonres[8] = 1;
+        let mut pad_attr = vec![0x55u8; 0x28];
+        pad_attr[..4].copy_from_slice(&0x99u32.to_le_bytes());
+        pad_attr[4..8].copy_from_slice(&0x28u32.to_le_bytes());
+        let mut extra2 = trunc_nonres;
+        extra2.extend(&pad_attr);
+        let mut rec2 = make_record_with_filename(1, "a", 0x44, &extra2);
+        let (_, r2) = parse(&mut rec2).unwrap();
+        assert_eq!((r2.alloc, r2.logical), (0, 0));
+
+        // Truncated sparse/compressed $DATA (len 0x40 < 0x48) must fall back to +0x28 and not read +0x40 from next attr
+        let mut trunc_ext = vec![0u8; 0x40];
+        trunc_ext[..4].copy_from_slice(&0x80u32.to_le_bytes());
+        trunc_ext[4..8].copy_from_slice(&0x40u32.to_le_bytes());
+        trunc_ext[8] = 1;
+        trunc_ext[0x0C..0x0E].copy_from_slice(&0x0001u16.to_le_bytes());
+        trunc_ext[0x20..0x22].copy_from_slice(&0x48u16.to_le_bytes());
+        trunc_ext[0x22..0x24].copy_from_slice(&4u16.to_le_bytes());
+        trunc_ext[0x28..0x30].copy_from_slice(&4096u64.to_le_bytes());
+        trunc_ext[0x30..0x38].copy_from_slice(&1234u64.to_le_bytes());
+        let mut extra3 = trunc_ext;
+        extra3.extend(&pad_attr);
+        let mut rec3 = make_record_with_filename(1, "a", 0x44, &extra3);
+        let (_, r3) = parse(&mut rec3).unwrap();
+        assert_eq!((r3.alloc, r3.logical), (4096, 1234));
+
+        // Minimal 8-byte attribute followed by a valid resident $DATA must not fail parse or bleed into the next attr
+        let mut tiny = vec![0u8; 8];
+        tiny[..4].copy_from_slice(&0x99u32.to_le_bytes());
+        tiny[4..8].copy_from_slice(&8u32.to_le_bytes());
+        let mut res = vec![0u8; 0x18];
+        res[..4].copy_from_slice(&0x80u32.to_le_bytes());
+        res[4..8].copy_from_slice(&0x18u32.to_le_bytes());
+        res[0x10..0x14].copy_from_slice(&42u32.to_le_bytes());
+        tiny.extend(&res);
+        let mut rec4 = make_record_with_filename(1, "a", 0x44, &tiny);
+        let (_, r4) = parse(&mut rec4).unwrap();
+        assert_eq!((r4.alloc, r4.logical), (0, 42));
+    }
+
+    #[test]
+    fn parse_reads_compressed_size_only_for_valid_extended_headers() {
+        let make_nonres = |name_len: u8, name_off: u16, flags: u16, runs_off: u16, comp_unit: u16, alloc: u64, size: u64, at_40: u64| {
+            let mut a = vec![0u8; 0x50];
+            a[..4].copy_from_slice(&0x80u32.to_le_bytes());
+            a[4..8].copy_from_slice(&0x50u32.to_le_bytes());
+            a[8] = 1;
+            a[9] = name_len;
+            a[0x0A..0x0C].copy_from_slice(&name_off.to_le_bytes());
+            a[0x0C..0x0E].copy_from_slice(&flags.to_le_bytes());
+            a[0x20..0x22].copy_from_slice(&runs_off.to_le_bytes());
+            a[0x22..0x24].copy_from_slice(&comp_unit.to_le_bytes());
+            for (at, v) in [(0x28, alloc), (0x30, size), (0x40, at_40)] { a[at..at + 8].copy_from_slice(&v.to_le_bytes()); }
+            a
+        };
+
+        // Sparse flag with 64-byte header (MappingPairsOffset == 0x40): +0x40 holds runlist bytes, must use +0x28
+        let mut rec = make_record_with_filename(1, "a", 0x44, &make_nonres(0, 0, 0x8000, 0x40, 0, 16384, 12000, 0xDEAD_BEEF));
+        assert_eq!(parse(&mut rec).unwrap().1.alloc, 16384);
+
+        // Compressed flag with CompressionUnit == 0: must not read +0x40, must use +0x28
+        let mut rec = make_record_with_filename(1, "a", 0x44, &make_nonres(0, 0, 0x0001, 0x48, 0, 16384, 12000, 0xDEAD_BEEF));
+        assert_eq!(parse(&mut rec).unwrap().1.alloc, 16384);
+
+        // Named sparse attribute where NameOffset == 0x40 (name sits at +0x40 even though MappingPairsOffset >= 0x48): must use +0x28
+        let mut rec = make_record_with_filename(1, "a", 0x44, &make_nonres(4, 0x40, 0x8000, 0x48, 4, 16384, 12000, 0xDEAD_BEEF));
+        assert_eq!(parse(&mut rec).unwrap().1.alloc, 16384);
+
+        // Valid compressed attribute (CompressionUnit != 0, MappingPairsOffset >= 0x48): must read CompressedSize at +0x40
+        let mut rec = make_record_with_filename(1, "a", 0x44, &make_nonres(0, 0, 0x0001, 0x48, 4, 65536, 60000, 4096));
+        assert_eq!(parse(&mut rec).unwrap().1.alloc, 4096);
+
+        // Valid sparse attribute with CompressionUnit != 0 and MappingPairsOffset >= 0x48: must read TotalAllocated at +0x40
+        let mut rec = make_record_with_filename(1, "a", 0x44, &make_nonres(0, 0, 0x8000, 0x48, 4, 65536, 60000, 8192));
+        assert_eq!(parse(&mut rec).unwrap().1.alloc, 8192);
+
+        // Valid NTFS 3.0+ sparse attribute with CompressionUnit == 0 and MappingPairsOffset >= 0x48: must read TotalAllocated at +0x40
+        let mut rec = make_record_with_filename(1, "a", 0x44, &make_nonres(0, 0, 0x8000, 0x48, 0, 65536, 60000, 4096));
+        assert_eq!(parse(&mut rec).unwrap().1.alloc, 4096);
+    }
+
+    #[test]
+    fn parse_saturates_multiple_large_data_attributes() {
+        let big = |alloc: u64, size: u64| {
+            let mut a = vec![0u8; 0x48];
+            a[..4].copy_from_slice(&0x80u32.to_le_bytes());
+            a[4..8].copy_from_slice(&0x48u32.to_le_bytes());
+            a[8] = 1;
+            a[0x20..0x22].copy_from_slice(&0x40u16.to_le_bytes());
+            a[0x28..0x30].copy_from_slice(&alloc.to_le_bytes());
+            a[0x30..0x38].copy_from_slice(&size.to_le_bytes());
+            a
+        };
+        let mut extra = big(u64::MAX - 10, u64::MAX - 10);
+        extra.extend(big(100, 100));
+        let mut rec = make_record_with_filename(1, "a", 0x44, &extra);
+        let (_, r) = parse(&mut rec).unwrap();
+        assert_eq!((r.alloc, r.logical), (u64::MAX, u64::MAX));
+
+        // Non-resident near-MAX logical size plus resident $DATA saturates cleanly
+        let mut res = vec![0u8; 0x18];
+        res[..4].copy_from_slice(&0x80u32.to_le_bytes());
+        res[4..8].copy_from_slice(&0x18u32.to_le_bytes());
+        res[0x10..0x14].copy_from_slice(&100u32.to_le_bytes());
+        let mut extra2 = big(0, u64::MAX - 5);
+        extra2.extend(res);
+        let mut rec2 = make_record_with_filename(1, "a", 0x44, &extra2);
+        let (_, r2) = parse(&mut rec2).unwrap();
+        assert_eq!(r2.logical, u64::MAX);
+    }
+
+    #[test]
+    fn totals_breaks_parent_cycles_without_amplification() {
+        let mut recs = std::collections::HashMap::new();
+        recs.insert(ROOT, Rec { parent: 0, name: String::new(), dir: true, alloc: 0, logical: 0 });
+        // Self-loop: 10 -> 10
+        recs.insert(10, Rec { parent: 10, name: "self".into(), dir: false, alloc: 100, logical: 200 });
+        // 2-node cycle: 20 -> 21 -> 20, plus a tail 30 -> 20
+        recs.insert(20, Rec { parent: 21, name: "a".into(), dir: true, alloc: 100, logical: 10 });
+        recs.insert(21, Rec { parent: 20, name: "b".into(), dir: true, alloc: 50, logical: 20 });
+        recs.insert(30, Rec { parent: 20, name: "leaf".into(), dir: false, alloc: 7, logical: 3 });
+        // Deep chain (> 32 nodes) leading into a 2-node cycle (200 <-> 201)
+        recs.insert(200, Rec { parent: 201, name: "c0".into(), dir: true, alloc: 0, logical: 0 });
+        recs.insert(201, Rec { parent: 200, name: "c1".into(), dir: true, alloc: 0, logical: 0 });
+        let mut parent = 200u32;
+        for i in 0..40u32 {
+            let id = 300 + i;
+            recs.insert(id, Rec { parent, name: format!("d{i}"), dir: true, alloc: 0, logical: 0 });
+            parent = id;
+        }
+        recs.insert(400, Rec { parent, name: "deep_leaf".into(), dir: false, alloc: 13, logical: 29 });
+
+        let alloc = totals(&recs, false);
+        assert_eq!(alloc[&10], 100);
+        assert_eq!(alloc[&30], 7);
+        assert_eq!(alloc[&20], 157);
+        assert_eq!(alloc[&21], 157);
+        assert_eq!(alloc[&200], 13);
+        assert_eq!(alloc[&201], 13);
+        assert_eq!(alloc[&400], 13);
+
+        let logical = totals(&recs, true);
+        assert_eq!(logical[&10], 200);
+        assert_eq!(logical[&30], 3);
+        assert_eq!(logical[&20], 33);
+        assert_eq!(logical[&21], 33);
+        assert_eq!(logical[&200], 29);
+        assert_eq!(logical[&201], 29);
     }
 
     #[test]

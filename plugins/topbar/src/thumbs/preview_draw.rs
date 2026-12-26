@@ -88,6 +88,29 @@ unsafe fn draw_snap_icon(dc: HDC, x: i32, y: i32, size: i32, work: RECT, members
     }
 }
 
+/// Draws a disabled thumbnail-toolbar icon dimmed onto `dc` by blending it over a copy of `dc`'s pixels.
+pub(super) unsafe fn draw_dimmed_icon(dc: HDC, x: i32, y: i32, icon: HICON, size: i32) {
+    if icon.is_null() || size <= 0 {
+        return;
+    }
+    let tmp = CreateCompatibleDC(dc);
+    if tmp.is_null() {
+        DrawIconEx(dc, x, y, icon, size, size, 0, null_mut(), DI_NORMAL);
+        return;
+    }
+    let bmp = CreateCompatibleBitmap(dc, size, size);
+    if !bmp.is_null() {
+        let old = SelectObject(tmp, bmp);
+        BitBlt(tmp, 0, 0, size, size, dc, x, y, SRCCOPY);
+        DrawIconEx(tmp, 0, 0, icon, size, size, 0, null_mut(), DI_NORMAL);
+        let blend = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 100, AlphaFormat: 0 };
+        AlphaBlend(dc, x, y, size, size, tmp, 0, 0, size, size, blend);
+        SelectObject(tmp, old);
+        DeleteObject(bmp);
+    }
+    DeleteDC(tmp);
+}
+
 pub(super) unsafe fn paint_pv(host: HWND, p: &PvState) {
     let mut ps: PAINTSTRUCT = zeroed();
     let dc = BeginPaint(host, &mut ps);
@@ -169,13 +192,18 @@ pub(super) unsafe fn paint_pv(host: HWND, p: &PvState) {
                     } else {
                         // the app's own thumbnail-toolbar buttons (#1813): its icons, as on the Windows taskbar
                         for (j, br) in tb_rects(c, tb.len()).into_iter().enumerate() {
-                            if p.media_hot == Some((k, j as u8)) {
+                            if p.media_hot == Some((k, j as u8)) && tb[j].interactive() && !tb[j].no_background() {
                                 fill(mem, br, mix(pal().hover, pal().text, 0.14), sc(6));
                             }
-                            let ic = tb[j].icon as HICON;
+                            let ic = tb[j].icon.handle();
                             let s = sc(16);
+                            let (ix, iy) = ((br.left + br.right - s) / 2, (br.top + br.bottom - s) / 2);
                             if !ic.is_null() {
-                                DrawIconEx(mem, (br.left + br.right - s) / 2, (br.top + br.bottom - s) / 2, ic, s, s, 0, null_mut(), DI_NORMAL);
+                                if tb[j].enabled() {
+                                    DrawIconEx(mem, ix, iy, ic, s, s, 0, null_mut(), DI_NORMAL);
+                                } else {
+                                    draw_dimmed_icon(mem, ix, iy, ic, s);
+                                }
                             }
                         }
                     }

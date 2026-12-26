@@ -22,30 +22,6 @@ pub(crate) fn next_spot((x, y): (i32, i32), mons: &[[i32; 4]]) -> Option<(i32, i
     Some((part(x, a[0], a[2], b[0], b[2]), part(y, a[1], a[3], b[1], b[3])))
 }
 
-/// Only while a window is being dragged (#314): a middle click carries the pointer, and the window with it, to the next monitor.
-pub(super) unsafe extern "system" fn drag_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if n >= 0 && (w == WM_MBUTTONDOWN as usize || w == WM_MBUTTONUP as usize) {
-        let p = (*(l as *const MSLLHOOKSTRUCT)).pt;
-        if let Some((x, y)) = next_spot((p.x, p.y), &monitors()) {
-            if w == WM_MBUTTONDOWN as usize {
-                SetCursorPos(x, y);
-            }
-            return 1; // the window under the pointer never sees the click
-        }
-    }
-    CallNextHookEx(null_mut(), n, w, l)
-}
-
-pub(crate) unsafe fn drag_watch(on: bool) {
-    let old = DRAG_HOOK.replace(null_mut());
-    if !old.is_null() {
-        UnhookWindowsHookEx(old);
-    }
-    if on && GetSystemMetrics(SM_CMONITORS) > 1 {
-        DRAG_HOOK.set(SetWindowsHookExW(WH_MOUSE_LL, Some(drag_hook), GetModuleHandleW(null()), 0));
-    }
-}
-
 /// Moves a window to the next monitor, left to right and round again (#314); a maximized one stays maximized.
 pub(super) unsafe fn next_monitor(w: HWND) {
     if IsHungAppWindow(w) != 0 {

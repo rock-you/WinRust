@@ -51,8 +51,15 @@ pub fn search_rows(q: &str, all: &Scripts) -> Vec<String> {
         for f in &sc.search {
             if let Ok(d) = sc.call(f, (q.to_string(),)) {
                 for (title, sub, act) in Script::rows(d) {
-                    let act = act.strip_prefix("open:").map_or(act.clone(), |u| format!("sopen:{u}"));
-                    let sub = if sub.is_empty() { tf!("Мод {}", "Mod {}", ja: "MOD {}", pt: "Mod {}", zh: "模组 {}", es: "Mod {}", tw: "模組 {}", uk: "Мод {}", sc.name) } else { sub };
+                    let act = if let Some(u) = act.strip_prefix("open:") {
+                        if !script::may_open_for(u, &sc.perms) {
+                            continue;
+                        }
+                        format!("sopen:{}", u.trim())
+                    } else {
+                        act
+                    };
+                    let sub = if sub.is_empty() { tf!("Мод {}", "Mod {}", ar: "الإضافة {}", ja: "MOD {}", pt: "Mod {}", zh: "模组 {}", es: "Mod {}", tw: "模組 {}", uk: "Мод {}", sc.name) } else { sub };
                     v.push(quick::row(&title, &sub, "\u{EA86}", &act));
                 }
             }
@@ -68,14 +75,24 @@ pub(super) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
     if n >= 0 && (w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize) && k.flags & LLKHF_INJECTED == 0 {
         let down = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
         let mut typed = TYPED.lock().unwrap();
+        // another window, or a click since the last key: the letters before went somewhere else
+        static LAST: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+        let front = GetForegroundWindow() as isize;
+        if LAST.swap(front, Relaxed) != front || GetAsyncKeyState(VK_LBUTTON as i32) != 0 {
+            typed.clear();
+        }
         match k.vkCode as u16 {
             VK_BACK => _ = typed.pop(),
-            VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_CAPITAL => {}
+            VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_CAPITAL | VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_MENU | VK_LMENU | VK_RMENU => {}
             _ if (down(VK_CONTROL) && !down(VK_MENU)) || (down(VK_MENU) && !down(VK_CONTROL)) || down(VK_LWIN) || down(VK_RWIN) => typed.clear(),
             vk => {
                 let mut state = [0u8; 256];
                 if down(VK_SHIFT) {
                     state[VK_SHIFT as usize] = 0x80;
+                }
+                if down(VK_CONTROL) && down(VK_MENU) { // AltGr: @ { [ on many layouts
+                    state[VK_CONTROL as usize] = 0x80;
+                    state[VK_MENU as usize] = 0x80;
                 }
                 if GetKeyState(VK_CAPITAL as i32) & 1 != 0 {
                     state[VK_CAPITAL as usize] = 1;

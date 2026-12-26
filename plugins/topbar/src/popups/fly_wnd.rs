@@ -4,7 +4,62 @@ use super::*;
 use super::overflow::*;
 use super::vol_osd::hint_font;
 
+pub(crate) unsafe fn tray_flyout_on_primary() -> bool {
+    let w = TRAYFLY.get();
+    !w.is_null() && IsWindowVisible(w) != 0 && FLY_OVER.get().0.is_null()
+}
+
+pub(crate) unsafe fn tray_flyout_on_bar(bar: HWND) -> bool {
+    let w = TRAYFLY.get();
+    !bar.is_null() && !w.is_null() && IsWindowVisible(w) != 0 && FLY_OVER.get().0 == bar
+}
+
+pub(super) unsafe fn hide_tray_flyout(window: HWND) {
+    let prev_bar = FLY_OVER.replace((null_mut(), 0)).0;
+    cancel_fly_press(window);
+    tray::hover::leave(window);
+    FHOT.set(-1);
+    TRAY_MENU_OWNER.set(0);
+    TRAY_MENU_UNTIL.set(0);
+    KillTimer(window, 1);
+    ShowWindow(window, SW_HIDE);
+    if prev_bar.is_null() { crate::fullscreen::keep_bar_awake(); } else { crate::second::keep_bar_awake(prev_bar); }
+    let bar = BAR.load(Relaxed) as HWND;
+    if !bar.is_null() {
+        InvalidateRect(bar, null(), 0); // the bar's chevron turns with it
+        second::invalidate();
+    }
+}
+
+unsafe fn is_hidden_explorer_taskbar(w: HWND) -> bool {
+    if IsWindowVisible(w) != 0 { return false; }
+    let mut cls = [0u16; 32];
+    let n = GetClassNameW(w, cls.as_mut_ptr(), cls.len() as i32).max(0) as usize;
+    matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
+pub(crate) unsafe fn tray_foreground_changed(window: HWND, pid: u32) {
+    let flyout = TRAYFLY.get();
+    if window.is_null() { return; }
+    // some apps show their tray menu from a helper process, not the one that owns the icon (#1001)
+    let grace = pid != 0 && window != flyout && now_ms() < TRAY_MENU_UNTIL.get();
+    if grace {
+        TRAY_MENU_UNTIL.set(0);
+        TRAY_MENU_OWNER.set(pid);
+        return;
+    }
+    let own_chrome = window == BAR.load(Relaxed) as HWND || second::is_bar(window) || window == HOST.get() || window == TIPWND.get() || window == thumbs::PVWND.get();
+    let same_owner = pid != 0 && pid == TRAY_MENU_OWNER.get();
+    if fullscreen::should_dismiss_tray_flyout(IsWindowVisible(flyout) != 0, window == flyout, own_chrome, is_hidden_explorer_taskbar(window), grace, same_owner) {
+        hide_tray_flyout(flyout);
+    }
+}
+
 pub(crate) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == winrust_common::fg::WM_FORCE {
+        winrust_common::fg::take_foreground(hwnd);
+        return 0;
+    }
     if matches!(msg, WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE) && IsWindowVisible(hwnd) != 0 {
         fly_refresh();
     }
@@ -36,7 +91,7 @@ pub(crate) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
                         // 16 logical px, the small-icon size apps make theirs for: any other size gets resampled and blurs
                         let r = tray::overflow_icon_bounds(n, cols);
                         let size = r.right - r.left;
-                        icon_contrast::draw(dc, r.left, r.top, ti.icon, size);
+                        icon_contrast::draw_tray(dc, r.left, r.top, ti.icon, size);
                         tray_attention(dc, ix, r.left, r.top, size);
                     }
                 }

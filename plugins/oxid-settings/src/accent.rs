@@ -23,15 +23,28 @@ fn colors_path() -> Option<std::path::PathBuf> {
     std::env::var_os("ProgramData").map(|p| std::path::PathBuf::from(p).join("WinRust").join("colors.txt"))
 }
 
-/// The accent now in colors.txt, as an index into ACCENTS (blue when unset or another colour).
-pub(crate) fn read_accent() -> usize {
+/// The accent now in colors.txt, if one is set.
+fn stored() -> Option<u32> {
     let t = colors_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     t.split(['\n', ';'])
         .filter_map(|l| l.split_once('='))
         .find(|(k, _)| k.trim() == "accent")
         .and_then(|(_, v)| u32::from_str_radix(v.trim(), 16).ok())
-        .and_then(|v| ACCENTS.iter().position(|a| a.2 == v))
-        .unwrap_or(0)
+}
+
+/// The accent in use as an index into ACCENTS: blue when unset, past the end for a colour of the user's own.
+pub(crate) fn read_accent() -> usize {
+    index_of(stored())
+}
+
+pub(crate) fn index_of(stored: Option<u32>) -> usize {
+    stored.map_or(0, |v| ACCENTS.iter().position(|a| a.2 == v).unwrap_or(ACCENTS.len()))
+}
+
+/// The colour of `read_accent`'s index.
+pub(crate) fn accent_color(i: usize) -> Color {
+    static OWN: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); // asked for on every frame
+    hex(ACCENTS.get(i).map_or_else(|| *OWN.get_or_init(|| stored().unwrap_or(ACCENTS[0].2)), |a| a.2))
 }
 
 /// Converts an `ACCENTS` index into a Win32 COLORREF (`None` for default Blue or out-of-range).

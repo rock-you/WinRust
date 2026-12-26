@@ -33,6 +33,12 @@ pub(super) fn open(path: &str, access: u32) -> Result<Key, u32> {
     }
 }
 
+/// Case-insensitive ordinal name match for registry keys and values (covers non-ASCII letters).
+pub(super) fn same_name(a: &str, b: &str) -> bool {
+    use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+    unsafe { CompareStringOrdinal(w(a).as_ptr(), -1, w(b).as_ptr(), -1, 1) == CSTR_EQUAL }
+}
+
 /// common::reg knows four roots; HKEY_CURRENT_CONFIG is listed through its HKLM home.
 pub(super) fn readable(path: &str) -> String {
     path.replacen("HKEY_CURRENT_CONFIG", r"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Hardware Profiles\Current", 1)

@@ -128,10 +128,39 @@ unsafe fn to_monitor(w: HWND, state: crate::winkeys::State, from: [i32; 4], to: 
 unsafe fn remember(w: HWND) {
     let mut r: RECT = zeroed();
     GetWindowRect(w, &mut r);
+    remember_rect(w, r);
+}
+
+/// The same for a window the mouse snaps: its place before the drag. A maximized one took its normal size back when the
+/// drag began: that one. One dragged from a slot to another keeps the way back it has.
+pub(super) unsafe fn remember_drag(w: HWND) {
+    use crate::winkeys::{State, state_of};
+    let Some((_, _, all)) = work_areas_of(w) else { return };
+    let mut r: RECT = zeroed();
+    GetWindowRect(w, &mut r);
+    let from = snapview::from();
+    let tol = 16 * windows_sys::Win32::UI::HiDpi::GetDpiForWindow(w).max(96) as i32 / 96;
+    if !all.iter().any(|&(work, _)| crate::winkeys::covers(from, work)) {
+        if all.iter().any(|&(work, _)| state_of(false, from, work, tol) != State::Normal) {
+            return;
+        }
+        r = RECT { left: from[0], top: from[1], right: from[2], bottom: from[3] };
+    }
+    remember_rect(w, r);
+}
+
+unsafe fn remember_rect(w: HWND, r: RECT) {
     BEFORE_SNAP.with_borrow_mut(|v| {
         v.retain(|&(x, _)| IsWindow(x) != 0 && x != w);
         v.push((w, r));
     });
+}
+
+/// The mouse can pull the window off again: it then gets the size from before the first snap back.
+unsafe fn tell_drag(w: HWND) {
+    if let Some(r) = BEFORE_SNAP.with_borrow(|v| v.iter().find(|&&(x, _)| x == w).map(|&(_, r)| r)) {
+        unsnap::snapped(w, r);
+    }
 }
 
 /// Win+Left/Right/Up/Down (`key` 0..3), with Shift: Left/Right move the window to the next monitor.
@@ -149,7 +178,7 @@ unsafe fn arrow(key: usize, shift: bool) {
     use crate::winkeys::{Arrow, State, Step, is_portrait, neighbour, slot_for_monitor, slot_rect, state_of, step_for};
     let Some(key) = [Arrow::Left, Arrow::Right, Arrow::Up, Arrow::Down].get(key).copied() else { return };
     let w = GetForegroundWindow();
-    if w.is_null() || IsIconic(w) != 0 || !app_windows().contains(&w) {
+    if w.is_null() || IsIconic(w) != 0 || IsHungAppWindow(w) != 0 || !app_windows().contains(&w) {
         return;
     }
     let Some((work, mon, all)) = work_areas_of(w) else { return };
@@ -175,10 +204,12 @@ unsafe fn arrow(key: usize, shift: bool) {
                 remember(w); // a window moved by hand since an earlier snap: its place now is the way back
             }
             place_frame(w, slot_rect(s, work));
+            tell_drag(w);
         }
         Step::SnapNext(s) if sizable => {
             if let Some((next, next_mon)) = neighbour(work, &works, key).map(|i| all[i]) {
                 place_frame(w, slot_rect(slot_for_monitor(s, is_portrait(next_mon)), next));
+                tell_drag(w);
             }
         }
         Step::Maximize if style & WS_MAXIMIZEBOX != 0 => {
@@ -209,14 +240,14 @@ pub(crate) unsafe fn min_windows(what: usize) {
         // back to front, so the window that was in front ends up in front again
         for &w in list.iter().rev() {
             if IsWindow(w) != 0 && IsIconic(w) != 0 {
-                ShowWindow(w, SW_RESTORE);
+                if IsHungAppWindow(w) != 0 { ShowWindowAsync(w, SW_RESTORE) } else { ShowWindow(w, SW_RESTORE) }; // in turn, but never wait for a hung app
             }
         }
     };
     let minimize = |list: &[HWND]| {
         for &w in list {
             note_minimize(w);
-            ShowWindow(w, SW_SHOWMINNOACTIVE);
+            ShowWindowAsync(w, SW_SHOWMINNOACTIVE); // never wait for the app: a busy one held the bar
         }
     };
     match what {
@@ -229,11 +260,15 @@ pub(crate) unsafe fn min_windows(what: usize) {
         }
         1 => restore(MINIMIZED_ALL.take()),
         _ => {
+            let front = GetForegroundWindow();
             let kept = MINIMIZED_OTHERS.take();
             if kept.iter().any(|&w| IsWindow(w) != 0 && IsIconic(w) != 0) {
-                return restore(kept);
+                restore(kept); // each comes up in front: the window worked in stays there
+                if app_windows().contains(&front) {
+                    force_fg(front);
+                }
+                return;
             }
-            let front = GetForegroundWindow();
             let v: Vec<HWND> = app_windows().into_iter().filter(|&w| w != front && IsIconic(w) == 0).collect();
             minimize(&v);
             MINIMIZED_OTHERS.set(v);

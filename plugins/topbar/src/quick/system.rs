@@ -7,7 +7,17 @@ pub fn energy_saver() -> bool {
 }
 
 pub fn set_energy_saver(on: bool) {
-    power_mode::set(if on { Mode::Efficiency } else { Mode::Balanced });
+    static BEFORE: std::sync::Mutex<Option<Mode>> = std::sync::Mutex::new(None); // the mode the tile was switched on over
+    let mut before = BEFORE.lock().unwrap();
+    let now = power_mode::chosen();
+    if on {
+        *before = now;
+        power_mode::set(Mode::Efficiency);
+    } else if now == Some(Mode::Efficiency) {
+        power_mode::set(before.take().filter(|m| *m != Mode::Efficiency).unwrap_or(Mode::Balanced));
+    } else { // Windows' own battery saver lights the tile: only Windows can switch it off
+        unsafe { crate::open(&crate::wide("ms-settings:batterysaver")) };
+    }
 }
 
 // ---- accessibility ----

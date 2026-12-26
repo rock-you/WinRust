@@ -3,17 +3,14 @@ use super::*;
 use std::cell::{Cell};
 
 /// The grouped view's pictures are padded by a DPI-scaled amount, so its image list follows the DPI. A new list
-/// replaces the old one: the rows are marked to be asked for again.
+/// replaces the old one: `reset_thumbs` has the rows ask again.
 pub(crate) unsafe fn resize_group_images() {
     let (himl, glist) = ST.with_borrow(|s| (s.ghiml, s.glist));
     let (mut cx, mut cy) = (0, 0);
     let (w, h) = (thumb(), thumb() + sc(GROUP_HEAD_PAD));
     if himl == 0 || ImageList_GetIconSize(himl as _, &mut cx, &mut cy) == 0 || (cx, cy) == (w, h) { return; }
     let new = crate::replace_normal_imagelist(glist, himl, w, h);
-    ST.with_borrow_mut(|s| {
-        s.ghiml = new;
-        s.rows.iter_mut().for_each(|r| r.thumb = -2);
-    });
+    ST.with_borrow_mut(|s| s.ghiml = new);
     reset_thumbs();
 }
 
@@ -113,17 +110,14 @@ pub(crate) unsafe fn heading_at(list: HWND, x: i32, y: i32) -> Option<usize> {
 /// a hairline underneath and the soft hover tint; the chevron and title sit exactly like the details view's rows.
 pub(crate) unsafe fn draw_group_heading(dc: HDC, area: RECT, title: &str, folded: bool, hot: bool) {
     let bg = listbg();
-    let b = CreateSolidBrush(bg);
-    FillRect(dc, &area, b);
-    DeleteObject(b);
+    fill_rect_solid(dc, &area, bg);
     if hot { fill(dc, area, mix(bg, pal().text, 0.055), 0); }
     SetBkMode(dc, TRANSPARENT as i32);
     let x0 = area.left + sc(14);
-    let glyph = font(11, 400, winrust_common::style::icon_face()) as HFONT;
+    let glyph = kept_font(11, 400, winrust_common::style::icon_face()) as HFONT;
     let ofg = SelectObject(dc, glyph);
     text(dc, if folded { "\u{E76C}" } else { "\u{E70D}" }, rc(x0, area.top + sc(7).min((area.bottom - area.top - sc(23)).max(0)), x0 + sc(18), area.bottom), pal().dim, DT_LEFT);
     SelectObject(dc, ofg);
-    DeleteObject(glyph);
     let of = SelectObject(dc, list_fonts().0 as HFONT);
     text(dc, title, rc(x0 + sc(20), area.top + sc(8).min((area.bottom - area.top - sc(22)).max(0)), area.right, area.bottom), pal().accent, DT_LEFT);
     SelectObject(dc, of);
@@ -143,6 +137,10 @@ pub(crate) unsafe fn grouped_icons_draw(lp: LPARAM) -> LRESULT {
                 let title = ST.with(|c| c.try_borrow().ok().and_then(|s| s.groups.get(b).cloned())).unwrap_or_default();
                 draw_group_heading(dc, band, &title, folded, hot == b as isize);
             }
+            let mut cr: RECT = std::mem::zeroed();
+            GetClientRect(list, &mut cr);
+            draw_link_arrows(list, dc, cr, false);
+            checks::draw_all(list, dc);
             CDRF_DODEFAULT as isize
         }
         _ => CDRF_DODEFAULT as isize,
@@ -165,5 +163,4 @@ pub(crate) unsafe fn draw_dimmed(himl: isize, icon: i32, dc: HDC, x: i32, y: i32
 thread_local! {
     pub(crate) static COL_W: Cell<[i32; 3]> = const { Cell::new([0; 3]) }; // current widths of Date modified, Type, Size (0: not measured yet)
     pub(crate) static COL_MIN: Cell<[i32; 3]> = const { Cell::new([0; 3]) }; // their smallest widths: the header and the widest value must fit
-    pub(crate) static COLDIM: Cell<Option<(usize, i32)>> = const { Cell::new(None) }; // divider drag: column and its left edge
 }

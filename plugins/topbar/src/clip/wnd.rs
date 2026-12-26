@@ -2,6 +2,7 @@
 
 use super::*;
 use super::actions::*;
+use super::draw::sel_bounds;
 use super::input::*;
 use super::paint_view::paint;
 
@@ -69,8 +70,8 @@ pub(super) unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LP
                     && sel.w() >= 12
                     && sel.h() >= 12
                 {
-                    let bounds = Rect { left: 0, top: 0, right: s.w, bottom: s.h };
-                    let sb = ui::selection_layout(sel, bounds, s.top_bar.bar, s.video, !s.strokes.is_empty(), s.scale, &s.toolbar);
+                    let (bounds, top_bar) = sel_bounds(s, sel);
+                    let sb = ui::selection_layout(sel, bounds, top_bar, s.video, !s.strokes.is_empty(), s.scale, &s.toolbar);
                     let b = sb.bar;
                     dirty[1] = Some(RECT { left: b.left - pad, top: (b.top - sel_slide).max(0), right: b.right + pad, bottom: b.bottom + sel_slide });
                 }

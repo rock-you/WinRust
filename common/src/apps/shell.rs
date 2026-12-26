@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Com::{CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ};
 use windows::Win32::UI::Shell::{
-    ACTIVATEOPTIONS, ApplicationActivationManager, BHID_EnumItems, FOLDERID_AppsFolder, IApplicationActivationManager, IEnumShellItems, IShellItem, IShellLinkW,
+    ACTIVATEOPTIONS, AO_NOERRORUI, AO_NONE, ApplicationActivationManager, BHID_EnumItems, FOLDERID_AppsFolder, IApplicationActivationManager, IEnumShellItems, IShellItem, IShellLinkW,
     KF_FLAG_DEFAULT, SHGetKnownFolderItem, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellLink,
 };
 use windows::core::{Interface, PCWSTR};
@@ -52,15 +52,42 @@ pub fn apps_folder() -> Vec<(String, String)> {
     out
 }
 
+/// The app ID of a Store process, empty for a desktop program or an inaccessible process.
+pub fn proc_aumid(pid: u32) -> String {
+    use windows_sys::Win32::{Foundation::CloseHandle, Storage::Packaging::Appx::GetApplicationUserModelId,
+        System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION}};
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if p.is_null() { return String::new(); }
+        let ok = GetApplicationUserModelId(p, &mut len, buf.as_mut_ptr()) == 0;
+        CloseHandle(p);
+        if !ok { return String::new(); }
+    }
+    String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())])
+}
+
 /// Starts a Store app by its app id through the activation manager. This works without Explorer as the shell, where
 /// `shell:AppsFolder\<id>` handed to ShellExecute fails with "class not registered". false = it did not start.
 pub fn activate(aumid: &str) -> bool {
+    activate_with(aumid, "", AO_NONE).is_ok()
+}
+
+/// Sign-in has no caller to dismiss activation errors. Return the PID or HRESULT to the startup worker.
+pub fn activate_startup(aumid: &str, args: &str) -> Result<u32, i32> {
+    activate_with(aumid, args, AO_NOERRORUI)
+}
+
+fn activate_with(aumid: &str, args: &str, options: ACTIVATEOPTIONS) -> Result<u32, i32> {
     let id: Vec<u16> = aumid.encode_utf16().chain([0]).collect();
+    let args: Vec<u16> = args.encode_utf16().chain([0]).collect();
+    let params = if args.len() == 1 { PCWSTR::null() } else { PCWSTR(args.as_ptr()) };
     unsafe {
         let _com = Apartment::new();
         CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_ALL)
-            .and_then(|m| m.ActivateApplication(PCWSTR(id.as_ptr()), PCWSTR::null(), ACTIVATEOPTIONS(0)))
-            .is_ok()
+            .and_then(|m| m.ActivateApplication(PCWSTR(id.as_ptr()), params, options))
+            .map_err(|e| e.code().0)
     }
 }
 

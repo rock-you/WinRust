@@ -1,8 +1,8 @@
 {
-  "plugins/topbar/src/main.rs": 5579,
+  "common/src/tables.rs": 1028,  "plugins/topbar/src/main.rs": 5579,
   "plugins/rust-explorer/src/main.rs": 4337,
   "plugins/rust-settings/src/main.rs": 2782,
-  "vendor/rust-glass/src/gpu/mod.rs": 2368,
+  "vendor/rust-glass/src/gpu/mod.rs": 2462,
   "plugins/rust-settings/src/productivity_ui.rs": 2146,
   "plugins/rtaskmgr-win32/src/draw.rs": 2077,
   "plugins/topbar/src/emoji_tw.rs": 2018,

@@ -1,0 +1,41 @@
+name: comment moderation
+# Acts on comments and issues from outsiders that ask people to run malware commands, also when the command is disguised.
+# Comments: score 90 or more is deleted, 70 to 89 is hidden. Issues: labelled, and closed from 90. A warning is posted.
+# The rules and scores are in .github/moderation/config.json.
+# To try a text without acting on anything: Actions > comment moderation > Run workflow.
+on:
+  issue_comment:
+    types: [created, edited]
+  issues:
+    types: [opened, edited]
+  workflow_dispatch:
+    inputs:
+      sample_text:
+        description: Text to score (nothing is changed)
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  moderate:
+    if: >-
+      github.event.sender.type != 'Bot'
+      && !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR","CONTRIBUTOR"]'),
+        github.event.comment.author_association || github.event.issue.author_association)
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      # these events always check out the default branch, never the code of a pull request
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/moderation
+          persist-credentials: false
+      # the text is read from the event file, never pasted into the command
+      - run: node .github/moderation/github-moderator.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

@@ -11,7 +11,7 @@ pub struct Img {
     pub bgra: Vec<u8>,
 }
 
-const MAX_PIXELS: u64 = 250_000_000; // 1 GB of pixels, past any camera; also keeps w * 4 and i32 sizes from overflowing
+pub(crate) const MAX_PIXELS: u64 = 250_000_000; // 1 GB of pixels, past any camera; also keeps w * 4 and i32 sizes from overflowing
 
 /// Call once on every thread that decodes.
 pub fn com_init() {
@@ -20,15 +20,32 @@ pub fn com_init() {
     }
 }
 
+/// Balances a successful `CoInitializeEx` with `CoUninitialize` when a worker thread exits.
+pub struct ComGuard(bool);
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// Initializes COM (MTA) for the current thread and uninitializes it when the guard drops.
+pub fn com_guard() -> ComGuard {
+    ComGuard(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() })
+}
+
 /// EXIF orientation (1..8) -> the WIC transform that makes the picture upright.
+/// WIC applies flips before rotation, so transpose (5) needs Rotate270|FlipH and transverse (7) Rotate90|FlipH.
 fn transform(orientation: u16) -> i32 {
     match orientation {
         2 => 8,      // mirrored
         3 => 2,      // 180
         4 => 16,     // mirrored vertically
-        5 => 1 | 8,  // transpose
+        5 => 3 | 8,  // transpose
         6 => 1,      // 90 clockwise
-        7 => 3 | 8,  // transverse
+        7 => 1 | 8,  // transverse
         8 => 3,      // 90 counter-clockwise
         _ => 0,
     }
@@ -43,7 +60,9 @@ pub fn decode(path: &str, bg: [u8; 3]) -> Result<Img> {
             .GetMetadataQueryReader()
             .and_then(|q| {
                 let mut v = windows::Win32::System::Com::StructuredStorage::PROPVARIANT::default();
-                q.GetMetadataByName(w!("/app1/ifd/{ushort=274}"), &mut v)?;
+                // a JPEG keeps it in its Exif block, a TIFF (a scan, a fax) in the picture's own directory
+                let tiff = dec.GetContainerFormat()? == GUID_ContainerFormatTiff;
+                q.GetMetadataByName(if tiff { w!("/ifd/{ushort=274}") } else { w!("/app1/ifd/{ushort=274}") }, &mut v)?;
                 u16::try_from(&v)
             })
             .unwrap_or(1);
@@ -71,7 +90,7 @@ pub fn decode(path: &str, bg: [u8; 3]) -> Result<Img> {
 
 /// Premultiplied BGRA made opaque over `bg`: colour + bg * (1 - alpha). Returns how many pixels needed blending.
 /// An opaque pixel (every JPEG, most photos) is already its own result and is skipped.
-fn composite_over(bgra: &mut [u8], bg: [u8; 3]) -> usize {
+pub(crate) fn composite_over(bgra: &mut [u8], bg: [u8; 3]) -> usize {
     let mut blended = 0;
     for p in bgra.as_chunks_mut::<4>().0 {
         if p[3] == 255 {
@@ -285,5 +304,43 @@ mod tests {
         let back = turned(&cw, false);
         assert_eq!((back.w, back.h), (2, 1));
         assert_eq!(back.bgra, img.bgra);
+    }
+
+    #[test]
+    fn exif_orientations_all_transform_to_upright() {
+        const TL: [u8; 4] = [0, 0, 255, 255];
+        const TR: [u8; 4] = [0, 255, 0, 255];
+        const BL: [u8; 4] = [255, 0, 0, 255];
+        const BR: [u8; 4] = [255, 255, 255, 255];
+        let upright = [[TL, TR], [BL, BR]];
+        // Stored 2x2 pixel buffers for TIFF/EXIF orientations 1..=8 (0th row, 0th col -> visual edge).
+        let cases: [(u16, [[[u8; 4]; 2]; 2]); 8] = [
+            (1, [[TL, TR], [BL, BR]]), // top-left
+            (2, [[TR, TL], [BR, BL]]), // top-right
+            (3, [[BR, BL], [TR, TL]]), // bottom-right
+            (4, [[BL, BR], [TL, TR]]), // bottom-left
+            (5, [[TL, BL], [TR, BR]]), // left-top (transpose)
+            (6, [[TR, BR], [TL, BL]]), // right-top
+            (7, [[BR, TR], [BL, TL]]), // right-bottom (transverse)
+            (8, [[BL, TL], [BR, TR]]), // left-bottom
+        ];
+        com_init();
+        unsafe {
+            let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
+            for (orientation, stored) in cases {
+                let src: Vec<u8> = stored.iter().flatten().flatten().copied().collect();
+                let bmp = f.CreateBitmapFromMemory(2, 2, &GUID_WICPixelFormat32bppBGRA, 8, &src).unwrap();
+                let rot = f.CreateBitmapFlipRotator().unwrap();
+                rot.Initialize(&bmp, WICBitmapTransformOptions(transform(orientation))).unwrap();
+                let (mut w, mut h) = (0u32, 0u32);
+                rot.GetSize(&mut w, &mut h).unwrap();
+                assert_eq!((w, h), (2, 2), "EXIF orientation {orientation}");
+                let mut out = [0u8; 16];
+                rot.CopyPixels(std::ptr::null(), 8, &mut out).unwrap();
+                let px = out.as_chunks::<4>().0;
+                let got = [[px[0], px[1]], [px[2], px[3]]];
+                assert_eq!(got, upright, "EXIF orientation {orientation}");
+            }
+        }
     }
 }

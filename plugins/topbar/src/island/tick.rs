@@ -10,7 +10,7 @@ pub(super) unsafe fn watch(t: u64) {
         let rang = s.timer_end != 0 && t >= s.timer_end;
         if rang {
             s.timer_end = 0;
-            s.flash(G_TIMER, t!("Таймер закончился", "Timer finished", tw: "計時器時間到", zh: "计时结束", es: "Temporizador terminado", uk: "Таймер завершився").to_string(), -1, 6000);
+            s.flash(G_TIMER, t!("Таймер закончился", "Timer finished", ar: "انتهى المؤقّت", tw: "計時器時間到", zh: "计时结束", es: "Temporizador terminado", uk: "Таймер завершився", fr: "Minuteur terminé", de: "Timer abgelaufen", tr: "Zamanlayıcı bitti").to_string(), -1, 6000);
         }
         rang
     });
@@ -33,7 +33,7 @@ pub(super) unsafe fn watch(t: u64) {
     let vol = Some(VOL.get()).filter(|v| v.0 >= 0);
     let name = OUTPUT_NAME.with_borrow(Clone::clone);
     let (pct, ac) = BAT.get();
-    let bright = ST.with_borrow(|s| !s.no_lcd && t.saturating_sub(s.last_bright) >= 500).then(crate::fly::brightness_fast);
+    let bright = ST.with_borrow(|s| t.saturating_sub(s.last_bright) >= 500).then(crate::fly::brightness_fast);
     ST.with_borrow_mut(|s| {
         let open = s.hover || s.pinned; // an open island shows these in its own buttons
         if let Some(v) = vol {
@@ -44,16 +44,16 @@ pub(super) unsafe fn watch(t: u64) {
                 s.out = name;
             } else if s.vol.is_some_and(|old| old != v) && !open {
                 if v.1 {
-                    s.flash(G_MUTE, t!("Без звука", "Muted", tw: "已靜音", zh: "已静音", es: "Silenciado", uk: "Без звуку").to_string(), -1, 1600);
+                    s.answer(G_MUTE, t!("Без звука", "Muted", ar: "مكتوم", tw: "已靜音", zh: "已静音", es: "Silenciado", uk: "Без звуку", fr: "Son coupé", de: "Stumm", tr: "Ses kapalı").to_string(), -1, 1600);
                 } else {
-                    s.flash(vol_glyph(v.0), String::new(), v.0, 1600);
+                    s.answer(vol_glyph(v.0), String::new(), v.0, 1600);
                 }
             }
             s.vol = Some(v);
         }
         let plugged = pct >= 0 && s.ac.is_some_and(|a| a != ac);
         if plugged && !open {
-            let what = if ac { t!("Заряжается", "Charging", tw: "充電中", zh: "正在充电", es: "Cargando", uk: "Заряджається") } else { t!("От батареи", "On battery", tw: "使用電池", zh: "使用电池", es: "Con batería", uk: "Від батареї") };
+            let what = if ac { t!("Заряжается", "Charging", ar: "جارٍ الشحن", tw: "充電中", zh: "正在充电", es: "Cargando", uk: "Заряджається", fr: "En charge", de: "Wird geladen", tr: "Şarj oluyor") } else { t!("От батареи", "On battery", ar: "على البطارية", tw: "使用電池", zh: "使用电池", es: "Con batería", uk: "Від батареї", fr: "Sur batterie", de: "Akkubetrieb", tr: "Pilde") };
             s.flash(if ac { "\u{E83E}" } else { "\u{E83F}" }, format!("{what} {pct}%"), -1, 2400);
         }
         if pct >= 0 {
@@ -65,21 +65,28 @@ pub(super) unsafe fn watch(t: u64) {
                 // the panel has one brightness on the charger and one on the battery: plugging in is not a change of it
                 Some(b) => {
                     if s.bright.is_some_and(|old| old != b) && !open && !plugged {
-                        s.flash(G_SUN, String::new(), b, 1600);
+                        s.answer(G_SUN, String::new(), b, 1600);
                     }
                     s.bright = Some(b);
                 }
-                None => s.no_lcd = true, // no such panel: do not ask again
+                None => {
+                    // no such panel, or its lid is closed: ask again in half a minute
+                    s.bright = None;
+                    s.last_bright = t + 30_000;
+                }
             }
         }
     });
 }
 
 /// One frame: the spring, the fade, the window's place, the drawing; returns whether anything still moves.
-pub(super) unsafe fn step(fs: bool) -> bool {
+pub(super) unsafe fn step(screen: Screen) -> bool {
     let m = media();
     let playing = m.as_ref().is_some_and(|m| m.playing);
     let t = now();
+    if ST.with_borrow(|s| t < s.out_until) {
+        return true; // a screenshot is being taken
+    }
     let cov = covered();
     let show = alerting();
     let (hwnd, moving, draw, alert) = ST.with_borrow_mut(|s| {
@@ -94,13 +101,18 @@ pub(super) unsafe fn step(fs: bool) -> bool {
             s.dirty = true;
         }
         let timer = s.timer_end != 0;
-        let size = if on() {
+        let mut size = if on() {
             target(s.hover || s.pinned, s.hud.is_some(), rest_mode(), timer, cov, stats())
         } else if s.hud.is_some() {
             Size::Hud
         } else {
             Size::Hidden
         };
+        if agent::lock().card.is_some() {
+            size = Size::Card; // it asks: over everything
+        } else if matches!(size, Size::Nub | Size::Compact | Size::Hidden) && on() && !timer && !cov && agent::status(t).is_some() {
+            size = Size::Agent;
+        }
         let wide = playing && !timer;
         let (tw, th) = dims(size, wide, m.is_some());
         // real elapsed time: a late WM_TIMER must not slow the animation down (clamped after a rest)
@@ -109,7 +121,7 @@ pub(super) unsafe fn step(fs: bool) -> bool {
         let dt = s.last_frame.replace(at).map_or(0.016, |last| (at - last).as_secs_f32().clamp(0.001, 0.05)) * speed();
         let animate = winrust_common::motion::enabled();
         let ta = match size {
-            _ if fs => 0.0,
+            _ if stays_away(screen, s.hud.as_ref().is_some_and(|h| h.key)) => 0.0,
             Size::Hidden => 0.0,
             Size::Nub => NUB_ALPHA,
             _ => 1.0,
@@ -138,7 +150,7 @@ pub(super) unsafe fn step(fs: bool) -> bool {
         // at rest the clock and the countdown are drawn once a second; the line never changes (drawn again now and
         // then all the same: the colours or the screen's scale may have)
         let every = if matches!(size, Size::Nub | Size::Hidden) { 10_000 } else { 1000 };
-        let draw = animating || s.dirty || s.hover || t.saturating_sub(s.last_draw) >= every;
+        let draw = animating || s.dirty || s.hover || size == Size::Card || t.saturating_sub(s.last_draw) >= every;
         if draw {
             s.last_draw = t;
             s.dirty = false;
@@ -148,7 +160,7 @@ pub(super) unsafe fn step(fs: bool) -> bool {
     let alpha = ST.with_borrow(|s| s.alpha);
     if alpha <= 0.0 {
         if ST.with_borrow(|s| s.shown) {
-            ShowWindow(hwnd, SW_HIDE);
+            screens::hide(hwnd);
             ST.with_borrow_mut(|s| s.shown = false);
         }
         return moving;

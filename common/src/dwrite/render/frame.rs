@@ -13,6 +13,19 @@ pub unsafe fn begin_text_frame(dc: HDC, w: i32, h: i32) {
     }));
 }
 
+/// Draws the labels collected so far and goes on collecting: called before something is painted over them (a popup,
+/// a dragged tile). Nothing without a frame.
+///
+/// # Safety
+/// As `finish_text_frame`.
+pub unsafe fn flush_text_frame() {
+    let Some((dc, w, h)) = LABELS.with_borrow(|f| f.as_ref().map(|f| (f.dc, f.bounds.right, f.bounds.bottom))) else { return };
+    unsafe {
+        finish_text_frame();
+        begin_text_frame(dc, w, h);
+    }
+}
+
 /// # Safety
 /// The buffer passed to begin_text_frame must still be selected.
 pub unsafe fn finish_text_frame() {

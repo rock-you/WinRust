@@ -1,7 +1,18 @@
-use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::PathBuf};
+use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
 use winrust_common::files::name_key;
 
-pub(super) fn sorted(files: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
+pub(super) fn pictures(dir: &Path) -> Vec<PathBuf> {
+    use std::os::windows::fs::FileTypeExt;
+
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    sorted(entries.filter_map(|entry| {
+        let kind = entry.file_type().ok()?;
+        let path = entry.path();
+        ((kind.is_file() || kind.is_symlink_file()) && crate::is_pic(&path)).then_some(path)
+    }))
+}
+
+fn sorted(files: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
     let mut keyed: Vec<_> = files.map(|p| (p.file_name().map(|n| name_key(&n.to_string_lossy())), p)).collect();
     // Compare exact filename UTF-16 only when the Windows keys tie.
     keyed.sort_unstable_by(|(ka, a), (kb, b)| ka.cmp(kb).then_with(|| a.file_name().unwrap_or_default().encode_wide().cmp(b.file_name().unwrap_or_default().encode_wide())));
@@ -17,6 +28,19 @@ pub(super) fn index_of(files: &[PathBuf], path: &OsStr) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_album_skips_folders_named_like_pictures() {
+        let dir = std::env::temp_dir().join(format!("photoview-album-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(dir.join("2.jpg")).unwrap();
+        for name in ["10.PNG", "1.jpg", "notes.txt"] {
+            std::fs::write(dir.join(name), []).unwrap();
+        }
+        let files = pictures(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(files, [dir.join("1.jpg"), dir.join("10.PNG")]);
+    }
 
     #[test]
     fn navigation_uses_the_folders_natural_name_order() {

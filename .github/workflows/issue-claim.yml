@@ -1,0 +1,155 @@
+name: issue claim
+# Lets anyone take an issue before starting work, so two people do not fix the same thing.
+#   /claim   assigns the commenter, adds the "in progress" label and announces the claim
+#   /unclaim releases it
+# A claim with no activity for 2 days expires on the periodic check.
+# When a PR opens with "Fixes #N" and #N is already referenced by another open PR or
+# claimed by someone else, the bot posts one heads-up comment on the PR.
+on:
+  issue_comment:
+    types: [created]
+  # pull_request_target (not pull_request) so the token can comment on PRs from forks;
+  # the job only reads metadata through the API and never checks out or runs PR code.
+  pull_request_target:
+    types: [opened, edited, reopened]
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  claim:
+    if: >-
+      github.event_name == 'issue_comment'
+      && !github.event.issue.pull_request
+      && github.event.sender.type != 'Bot'
+      && (startsWith(github.event.comment.body, '/claim') || startsWith(github.event.comment.body, '/unclaim'))
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const body = (context.payload.comment.body || '').trim();
+            const m = /^\/([a-z-]+)(?:\s|$)/i.exec(body);
+            if (!m) return;
+            const cmd = m[1].toLowerCase();
+            if (cmd !== 'claim' && cmd !== 'unclaim') return;
+            const { owner, repo } = context.repo;
+            const n = context.issue.number;
+            const who = context.payload.comment.user.login;
+            const label = 'in progress';
+            const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number: n });
+            if (issue.state !== 'open') return;
+            const claimed = issue.assignees.map(a => a.login);
+            if (cmd === 'unclaim') {
+              if (!claimed.includes(who)) return;
+              await github.rest.issues.removeAssignees({ owner, repo, issue_number: n, assignees: [who] });
+              if (claimed.length === 1) {
+                await github.rest.issues.removeLabel({ owner, repo, issue_number: n, name: label }).catch(() => {});
+              }
+              await github.rest.issues.createComment({
+                owner, repo, issue_number: n,
+                body: `@${who} released this issue. It is free again: comment \`/claim\` to take it.`,
+              });
+              return;
+            }
+            if (claimed.length > 0 && !claimed.includes(who)) {
+              await github.rest.issues.createComment({
+                owner, repo, issue_number: n,
+                body: `This issue is already claimed by ${claimed.map(u => '@' + u).join(', ')}. Please pick another issue, or wait: a claim expires after 2 days without activity. If your fix is already written, open a draft PR and link it here so the work is not lost.`,
+              });
+              return;
+            }
+            if (claimed.includes(who)) return;
+            try {
+              await github.rest.issues.createLabel({ owner, repo, name: label, color: 'fbca04', description: 'Someone is working on this issue' });
+            } catch (e) {
+              if (e.status !== 422) throw e;
+            }
+            let assigned = true;
+            try {
+              await github.rest.issues.addAssignees({ owner, repo, issue_number: n, assignees: [who] });
+            } catch (e) {
+              assigned = false;
+            }
+            await github.rest.issues.addLabels({ owner, repo, issue_number: n, labels: [label] });
+            await github.rest.issues.createComment({
+              owner, repo, issue_number: n,
+              body: `@${who} claimed this issue${assigned ? '' : ' (GitHub did not let the bot assign you, the label still marks it taken)'}. Keep it moving: a claim with no activity for 2 days expires and the issue becomes free again. Comment \`/unclaim\` to release it now.`,
+            });
+
+  stale:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const label = 'in progress';
+            const DAY = 24 * 60 * 60 * 1000;
+            const STALE = 2 * DAY;
+            const now = Date.now();
+            const issues = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'open', labels: label, per_page: 100 });
+            for (const issue of issues) {
+              if (issue.pull_request) continue;
+              const events = await github.paginate(github.rest.issues.listEventsForTimeline, { owner, repo, issue_number: issue.number, per_page: 100 });
+              const last = events.reduce((t, e) => Math.max(t, Date.parse(e.created_at || e.updated_at || 0) || 0), 0);
+              if (!last || now - last < STALE) continue;
+              const who = (issue.assignees || []).map(a => a.login);
+              if (who.length) {
+                await github.rest.issues.removeAssignees({ owner, repo, issue_number: issue.number, assignees: who }).catch(() => {});
+              }
+              await github.rest.issues.removeLabel({ owner, repo, issue_number: issue.number, name: label }).catch(() => {});
+              await github.rest.issues.createComment({
+                owner, repo, issue_number: issue.number,
+                body: `The claim on this issue expired after 2 days without activity${who.length ? ` (was ${who.map(u => '@' + u).join(', ')})` : ''}. It is free again: comment \`/claim\` to take it.`,
+              });
+            }
+
+  duplicate:
+    if: github.event_name == 'pull_request_target'
+    concurrency:
+      group: issue-claim-dup-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            if (pr.state !== 'open') return;
+            const linked = await github.graphql(
+              'query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { closingIssuesReferences(first: 10) { nodes { number } } } } }',
+              { owner, repo, number: pr.number });
+            const issues = linked.repository.pullRequest.closingIssuesReferences.nodes || [];
+            if (!issues.length) return;
+            const marker = `<!-- claim-bot:${pr.number} -->`;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: pr.number, per_page: 100 });
+            if (comments.some(c => (c.body || '').includes(marker))) return;
+            const lines = [];
+            for (const is of issues) {
+              const q = `repo:${owner}/${repo} is:pr is:open "${'#' + is.number}"`;
+              const res = await github.rest.search.issuesAndPullRequests({ q, per_page: 10 });
+              const others = res.data.items.filter(it => it.number !== pr.number && it.state === 'open');
+              if (others.length) {
+                lines.push(`- #${is.number} is already referenced by open PR ${others.map(o => '#' + o.number).join(', ')}`);
+              }
+              const { data: iss } = await github.rest.issues.get({ owner, repo, issue_number: is.number });
+              const claimed = (iss.assignees || []).map(a => a.login).filter(u => u !== pr.user.login);
+              if (claimed.length) {
+                lines.push(`- #${is.number} is claimed by ${claimed.map(u => '@' + u).join(', ')}`);
+              }
+            }
+            if (!lines.length) return;
+            await github.rest.issues.createComment({
+              owner, repo, issue_number: pr.number,
+              body: `${marker}\nHeads-up: this PR fixes an issue that is already being worked on somewhere else:\n${lines.join('\n')}\n\nPlease coordinate so two fixes for the same issue do not compete: talk on the other PR or issue and agree who continues. Comparing the two drafts is fine; a better UI can always be offered on top of the one that merges.`,
+            });

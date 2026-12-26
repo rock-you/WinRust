@@ -59,13 +59,17 @@ pub(super) fn max_scroll(cw: i32, ch: i32, dpi: i32) -> i32 {
     (TOP + geometry(cw, dpi).height + 24 - ch * 96 / dpi.max(1)).max(0)
 }
 
+/// Every part and its rectangle in a view scrolled by `scroll` (device px).
+pub(super) fn parts(cw: i32, dpi: i32, scroll: i32) -> Vec<(Part, RECT)> {
+    geometry(cw, dpi).parts.iter().map(|(pt, r)| (*pt, place(r, cw, dpi, scroll))).collect()
+}
+
 /// The part under (x, y) (device px): its index, itself and its rectangle.
 pub(super) fn at(a: &App, cw: i32, x: i32, y: i32) -> Option<(usize, Part, RECT)> {
     if y < HEAD * a.dpi / 96 {
         return None;
     }
-    let scroll = a.scroll * a.dpi / 96;
-    geometry(cw, a.dpi).parts.iter().enumerate().map(|(i, (pt, r))| (i, *pt, place(r, cw, a.dpi, scroll))).find(|(_, _, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+    parts(cw, a.dpi, a.scroll * a.dpi / 96).into_iter().enumerate().map(|(i, (pt, r))| (i, pt, r)).find(|(_, _, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
 }
 
 /// A click on a part.

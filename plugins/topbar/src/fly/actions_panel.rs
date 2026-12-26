@@ -12,13 +12,14 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
         }
         Act::Note(id) => crate::notif::dismiss(id),
         Act::NoteOpen(id) => {
+            crate::notif::mark_seen(id);
             if READING.get() == Some(id) {
                 READING.set(None);
             } else if crate::notif::activate(id) {
                 crate::notif::dismiss(id);
                 close();
             } else {
-                NOTE_SCROLL.set(0);
+                reset_note_scroll();
                 READING.set(Some(id));
             }
         }
@@ -27,18 +28,31 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
             let t = display_now();
             CAL.set((t.wYear as i32, t.wMonth as i32));
             SELDAY.set((0, 0, 0));
+            REM_PAST.set(false);
         }
         Act::CalDay(d) => {
             let (y, m) = CAL.get();
             SELDAY.set((y, m, d));
+            REM_PAST.set(false);
         }
+        Act::RemEvery => {
+            use crate::rem::Every;
+            REM_PAST.set(false);
+            REM_EVERY.set(match REM_EVERY.get() {
+                Every::Once => Every::Day,
+                Every::Day => Every::Week,
+                Every::Week => Every::Month(0), // the picked day's number, once it is added
+                Every::Month(_) => Every::Once,
+            });
+        }
+        Act::StartScroll => {} // start_bar takes its presses
         Act::RemTime(choice) => quick_time::activate(choice),
         Act::RemAdd => {
             REM_PAST.set(false);
             rem_commit();
         }
         Act::RemDel(i) => {
-            if let Some(r) = calendar_page().reminders.get(i) {
+            if let Some(r) = calendar_page().reminders.0.get(i) {
                 crate::rem::remove(r);
             }
         }
@@ -53,7 +67,7 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
                 with_iface(&g, |h, g| _ = WlanDisconnect(h, g, null()));
             }
             CONNECTING.set(None);
-            NOTE.set(t!("Отключено", "Disconnected", ja: "切断", pt: "Desconectado", zh: "已断开", es: "Desconectado", de: "Getrennt", fr: "Déconnecté", tr: "Bağlı değil", tw: "已中斷連線", uk: "Відключено").into());
+            NOTE.set(t!("Отключено", "Disconnected", ar: "منقطع الاتصال", ja: "切断", pt: "Desconectado", zh: "已断开", es: "Desconectado", de: "Getrennt", fr: "Déconnecté", tr: "Bağlı değil", tw: "已中斷連線", uk: "Відключено").into());
             networks_changed();
         }
         Act::Ctx(j) => {
@@ -103,9 +117,9 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
             start_group_rename(FH.get(), rect, x);
         }
         Act::PinItem(idx) => {
-            // In Win7 style Start, a pin item is a left-column row: open its app, or open its group card for a group.
-            // Non-Win7 styles activate pins on mouse-up via activate_pin_item in finish_pin_drag.
-            if style() == i18n::style::Style::Win7 {
+            // In Win7 two-column Start, a pin item is a left-column row: open its app, or open its group card for a group.
+            // Other Start layouts activate pins on mouse-up via activate_pin_item in finish_pin_drag.
+            if crate::start_win7() {
                 let item = lock_pins().items.get(idx).cloned();
                 match item {
                     Some(crate::start_pins::StartItem::App(path)) => {
@@ -122,8 +136,8 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
         }
         Act::PinGroupMember(_) => {}
         Act::PowerMenu => {
-            // Win7 Start's shut-down arrow: open or close the power menu above the button.
-            if style() == i18n::style::Style::Win7 {
+            // Two-column Win7 Start's shut-down arrow: open or close the power menu above the button.
+            if crate::start_win7() {
                 let (w, h) = size(Kind::Start);
                 let open = !POWER_MENU.get() && win7::power_menu_rows(w, h, power_order().len()) > 0;
                 POWER_MENU.set(open);
@@ -140,7 +154,7 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
         }
         // lock, sleep, hibernate, restart and shut down ask first (two buttons in place of the icons); nothing happens
         // before the red one is pressed
-        Act::Power(p) if !crate::mac() => {
+        Act::Power(p) if !crate::start_mac() => {
             POWER_MENU.set(false);
             CONFIRM.set(p as i32);
             OVER.set(None); // the question's buttons now sit where the icons were: no stale hover (and name hint) of the icon
@@ -176,6 +190,7 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
                 5 => {
                     let _ = winrust_common::power::Action::SignOut.run();
                 }
+                6 => crate::switch_user(),
                 _ => {
                     let args = winrust_common::power::Action::ShutDown.shutdown_args().unwrap_or(&["/s", "/t", "0"]);
                     let _ = Command::new("shutdown").args(args).creation_flags(NO_WINDOW).spawn();

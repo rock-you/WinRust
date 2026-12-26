@@ -44,7 +44,8 @@ pub(super) unsafe fn replace_dc_bitmap(dc: HDC, old: HBITMAP, next: HBITMAP) -> 
 pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
     let h = cr.bottom;
     let p = pal();
-    let key = key_of((cr.right, h, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, style().light(), format!("{:?}", style()), [p.bg, p.text, p.line, p.accent], SCALE.get().to_bits()));
+    let flat = crate::opt(Opt::FlatBar) != 0;
+    let key = key_of((cr.right, h, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, style().light(), format!("{:?}", style()), [p.bg, p.text, p.line, p.accent], SCALE.get().to_bits(), flat));
     let (mut dc, mut bmp, k) = BG.get();
     if k == key && !dc.is_null() {
         return dc;
@@ -70,71 +71,11 @@ pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
         return dc;
     }
     if win7() {
-        aero_layer(dc, cr);
+        win7::win7_layer(dc, cr);
         return dc;
     }
-    // frosted-glass look: a hairline on top, a faint light catch under it, then the panel colour fading in
-    let lit = mix(pal().bg, pal().text, 0.045);
-    if vert() {
-        fill(dc, cr, pal().bg, 0);
-    } else {
-        for y in 0..h {
-            fill(dc, RECT { left: 0, top: y, right: cr.right, bottom: y + 1 }, mix(lit, pal().bg, (y as f32 / sc(18) as f32).min(1.0)), 0);
-        }
-    }
-    winrust_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
-    if vert() {
-        // the hairline faces the windows
-        let x = if i18n::style::side() == i18n::style::Side::Left { cr.right - 1 } else { 0 };
-        fill(dc, RECT { left: x, top: 0, right: x + 1, bottom: h }, pal().line, 0);
-    }
-    let edge = if at_top() { h - 1 } else { 0 }; // the hairline faces the windows
-    if !vert() {
-        fill(dc, RECT { left: 0, top: edge, right: cr.right, bottom: edge + 1 }, pal().line, 0);
-    }
-    if !at_top() && !vert() {
-        fill(dc, RECT { left: 0, top: 1, right: cr.right, bottom: 2 }, mix(pal().bg, pal().text, 0.08), 0);
-    }
+    super::frosted::frosted_layer(dc, cr, flat);
     dc
-}
-
-/// The Windows 7 style's bar background: Aero glass (a bright upper half with a sharp break to a deeper lower half,
-/// and the hairline facing the windows). The bar is opaque over the desktop; this is the painted look.
-pub(crate) unsafe fn aero_layer(dc: HDC, cr: RECT) {
-    let p = pal();
-    let h = cr.bottom;
-    if vert() {
-        // A vertical bar: the same dark surface, the gradient running left to right, the hairline on the screen side.
-        let w = cr.right;
-        let left = mix(p.bg, 0, 0.12);
-        let right = mix(p.bg, p.text, 0.04);
-        for x in 0..w {
-            let c = if w > 1 { mix(left, right, x as f32 / (w - 1) as f32) } else { right };
-            fill(dc, RECT { left: x, top: 0, right: x + 1, bottom: h }, c, 0);
-        }
-        let left_side = i18n::style::side() == i18n::style::Side::Left;
-        let edge = if left_side { w - 1 } else { 0 };
-        fill(dc, RECT { left: edge, top: 0, right: edge + 1, bottom: h }, mix(p.line, p.text, 0.12), 0);
-        let catch = if left_side { 0 } else { 1 };
-        fill(dc, RECT { left: catch, top: 0, right: catch + 1, bottom: h }, mix(p.bg, p.text, 0.07), 0);
-        return;
-    }
-    let half = (h / 2).max(1);
-    for y in 0..h {
-        let c = if y < half {
-            mix(p.bg, p.text, 0.30 - 0.18 * y as f32 / half as f32)
-        } else {
-            let t = (y - half) as f32 / (h - half).max(1) as f32;
-            mix(mix(p.bg, 0, 0.22), mix(p.bg, p.text, 0.06), t * t)
-        };
-        fill(dc, RECT { left: 0, top: y, right: cr.right, bottom: y + 1 }, c, 0);
-    }
-    // the hairline faces the windows
-    let edge = if at_top() { h - 1 } else { 0 };
-    fill(dc, RECT { left: 0, top: edge, right: cr.right, bottom: edge + 1 }, mix(p.line, p.text, 0.10), 0);
-    if !at_top() {
-        fill(dc, RECT { left: 0, top: 1, right: cr.right, bottom: 2 }, mix(p.bg, p.text, 0.07), 0);
-    }
 }
 
 pub(crate) fn bar_fonts_key(scale: f32, ui: &str, icon: &str, icon_size: u8) -> u64 {
@@ -219,15 +160,16 @@ pub(crate) unsafe fn frame_buffer(slot: &Cell<FrameBuf>, wdc: HDC, w: i32, h: i3
     (f.dc, f.bits)
 }
 
-/// The background alone, taken before anything is drawn over it; empty without per-pixel alpha.
-pub(crate) unsafe fn background(bits: *mut u32, w: i32, h: i32) -> Vec<u32> {
+/// The background alone, into `out`, which the caller keeps across paints (BG_SNAP); empty without a back buffer.
+pub(crate) unsafe fn background(bits: *mut u32, w: i32, h: i32, out: &mut Vec<u32>) {
+    out.clear();
     if bits.is_null() {
-        return Vec::new();
+        return;
     }
     GdiFlush();
     let px = std::slice::from_raw_parts_mut(bits, (w.max(1) * h.max(1)) as usize);
     px.iter_mut().for_each(|p| *p &= 0x00FF_FFFF);
-    px.to_vec()
+    out.extend_from_slice(px);
 }
 
 /// One premultiplied pixel: the background fades to `a`, whatever was drawn over it stays solid. GDI leaves alpha 0

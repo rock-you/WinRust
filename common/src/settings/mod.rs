@@ -15,7 +15,6 @@ use explorer::{
     settings_shell, showing, w, wait,
 };
 use std::{
-    os::windows::process::CommandExt,
     process::{Command, Stdio},
     thread::sleep,
     time::Duration,
@@ -108,8 +107,9 @@ fn own_page(uri: &str) -> Option<Own> {
         "ms-settings:display" | "ms-settings:nightlight" => Some(Own::Page("display")),
         "ms-settings:sound" => Some(Own::Page("sound")),
         "ms-settings:personalization" | "ms-settings:colors" | "ms-settings:personalization-colors" | "ms-settings:themes" => Some(Own::Page("personalization")),
+        "ms-settings:lockscreen" => Some(Own::Page("lockscreen")),
         "ms-settings:powersleep" | "ms-settings:storagesense" | "ms-settings:batterysaver" => Some(Own::Page("power")),
-        "ms-settings:network-status" | "ms-settings:network-wifi" | "ms-settings:network-wifisettings" | "ms-settings:network-vpn" | "ms-settings:network-proxy" | "ms-settings:network-mobilehotspot" => Some(Own::Page("network")),
+        "ms-settings:network" | "ms-settings:network-status" | "ms-settings:network-wifi" | "ms-settings:network-wifisettings" | "ms-settings:network-vpn" | "ms-settings:network-proxy" | "ms-settings:network-mobilehotspot" => Some(Own::Page("network")),
         "ms-settings:bluetooth" | "ms-settings:network-airplanemode" => Some(Own::Page("bluetooth")),
         "ms-settings:appsfeatures" => Some(Own::Page("apps")),
         "ms-settings:windowsupdate" => Some(Own::Page("update")),
@@ -154,6 +154,7 @@ pub fn native_uri(page: &str) -> &'static str {
         "apps" => "ms-settings:appsfeatures",
         "update" => "ms-settings:windowsupdate",
         "personalization" => "ms-settings:personalization",
+        "lockscreen" => "ms-settings:lockscreen",
         "about" => "ms-settings:about",
         _ => "ms-settings:",
     }
@@ -173,6 +174,7 @@ pub fn open_native(uri: &str) {
 /// rust-explorer's `--settings` helper, which lives until Settings is closed and ends the lent Explorer without the caller.
 /// Falls back to [`open_native`] when the helper is not installed.
 pub fn open_native_detached(uri: &str) {
+    use std::os::windows::process::CommandExt;
     let rx = rust_explorer_exe();
     if rx.is_file() {
         let _ = Command::new(rx).args(["--settings", uri]).stdin(Stdio::null()).creation_flags(0x0800_0000).spawn();
@@ -181,15 +183,30 @@ pub fn open_native_detached(uri: &str) {
     open_native(uri);
 }
 
+/// Dispatches an `ms-settings:` URI to `rust-settings.exe` via `launch` (passing no args for home, or `[page]`).
+fn open_own_with(
+    uri: &str,
+    own: bool,
+    exe: impl FnOnce() -> Option<std::path::PathBuf>,
+    launch: impl FnOnce(&std::path::Path, &[&str]) -> bool,
+) -> bool {
+    let (true, Some(target)) = (own, own_page(uri)) else {
+        return false;
+    };
+    let Some(exe) = exe() else {
+        return false;
+    };
+    match target {
+        Own::Home => launch(&exe, &[]),
+        Own::Page(page) => launch(&exe, &[page]),
+    }
+}
+
 fn open_with(uri: &str, own: bool) {
-    if let (true, Some(target), Some(exe)) = (own, own_page(uri), own_exe()) {
-        let mut cmd = Command::new(exe);
-        if let Own::Page(page) = target {
-            cmd.arg(page);
-        }
-        if cmd.stdin(Stdio::null()).creation_flags(0x0800_0000).spawn().is_ok() {
-            return;
-        }
+    // with the desktop user's normal token: topbar runs elevated, and an elevated rust-settings would skip UAC on
+    // security changes, leak elevation to its children, and break drag-and-drop via UIPI (#2822)
+    if open_own_with(uri, own, own_exe, crate::launch::executable_args) {
+        return;
     }
     // run() ends the desktop, so the desktop cannot run it itself: it died half way, with a black screen left (#412)
     if has_desktop(std::process::id()) {
@@ -224,7 +241,8 @@ pub fn default_apps_uri(app: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Own, explorer::should_wait_for_explorer, own_page};
+    use super::{Own, explorer::should_wait_for_explorer, open_own_with, own_page};
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn default_apps_page_escapes_the_registered_name() {
@@ -269,8 +287,11 @@ mod tests {
         assert_eq!(own_page("MS-Settings:Sound"), Some(Own::Page("sound")));
         assert_eq!(own_page("ms-settings:themes"), Some(Own::Page("personalization")));
         assert_eq!(own_page("ms-settings:powersleep"), Some(Own::Page("power")));
+        assert_eq!(own_page("ms-settings:network"), Some(Own::Page("network"))); // the Win+X menu, the bar's network icon
         assert_eq!(own_page("ms-settings:network-status"), Some(Own::Page("network")));
         assert_eq!(own_page("ms-settings:personalization-background"), None);
+        assert_eq!(own_page("ms-settings:lockscreen"), Some(Own::Page("lockscreen")));
+        assert_eq!(own_page("MS-Settings:LockScreen"), Some(Own::Page("lockscreen")));
         assert_eq!(own_page("ms-settings:network-wifi"), Some(Own::Page("network")));
         assert_eq!(own_page("ms-settings:bluetooth"), Some(Own::Page("bluetooth")));
         assert_eq!(own_page("ms-settings:network-mobilehotspot"), Some(Own::Page("network")));
@@ -282,9 +303,46 @@ mod tests {
 
     #[test]
     fn every_own_page_has_a_windows_address_that_comes_back_to_it() {
-        for page in ["display", "sound", "power", "network", "bluetooth", "apps", "update", "personalization", "about"] {
+        for page in ["display", "sound", "power", "network", "bluetooth", "apps", "update", "personalization", "lockscreen", "about"] {
             assert_eq!(own_page(super::native_uri(page)), Some(Own::Page(page)), "{page}");
         }
         assert_eq!(super::native_uri("nope"), "ms-settings:");
+    }
+
+    #[test]
+    fn open_own_with_passes_expected_exe_and_args() {
+        let fake = PathBuf::from(r"C:\Program Files\rust-settings\rust-settings.exe");
+        let mut seen: Option<(PathBuf, Vec<String>)> = None;
+        let ok = open_own_with("ms-settings:", true, || Some(fake.clone()), |exe: &Path, args: &[&str]| {
+            seen = Some((exe.to_path_buf(), args.iter().map(|s| (*s).to_string()).collect()));
+            true
+        });
+        assert!(ok);
+        assert_eq!(seen, Some((fake.clone(), Vec::new())));
+
+        seen = None;
+        let ok = open_own_with("MS-Settings:Network-Wifi", true, || Some(fake.clone()), |exe: &Path, args: &[&str]| {
+            seen = Some((exe.to_path_buf(), args.iter().map(|s| (*s).to_string()).collect()));
+            true
+        });
+        assert!(ok);
+        assert_eq!(seen, Some((fake.clone(), vec!["network".to_string()])));
+
+        // launch failure propagates so open_with can fall back to Windows Settings
+        let ok = open_own_with("ms-settings:display", true, || Some(fake.clone()), |exe: &Path, args: &[&str]| {
+            assert_eq!(exe, fake.as_path());
+            assert_eq!(args, &["display"]);
+            false
+        });
+        assert!(!ok);
+    }
+
+    #[test]
+    fn open_own_with_skips_launch_when_disabled_unmapped_or_missing() {
+        let never_exe = || -> Option<PathBuf> { panic!("exe lookup should be skipped") };
+        let never_launch = |_: &Path, _: &[&str]| -> bool { panic!("launch should be skipped") };
+        assert!(!open_own_with("ms-settings:", false, never_exe, never_launch));
+        assert!(!open_own_with("ms-settings:easeofaccess", true, never_exe, never_launch));
+        assert!(!open_own_with("ms-settings:sound", true, || None, never_launch));
     }
 }

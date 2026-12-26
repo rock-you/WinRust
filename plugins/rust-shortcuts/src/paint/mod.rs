@@ -99,6 +99,8 @@ pub(crate) unsafe fn frame(hwnd: HWND) {
         DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as *const _, 4);
     };
     set(20, !winrust_common::style::style().light() as u32);
+    let bars = if winrust_common::style::style().light() { "Explorer" } else { "DarkMode_Explorer" }; // the scroll bar is Windows' own
+    windows_sys::Win32::UI::Controls::SetWindowTheme(hwnd, wide(bars).as_ptr(), std::ptr::null());
     set(35, t.side);
     set(36, t.fg);
     set(34, t.sep);
@@ -106,20 +108,19 @@ pub(crate) unsafe fn frame(hwnd: HWND) {
 }
 
 pub(crate) fn refresh_fonts() {
-    let mono = winrust_common::style::style().mono();
+    let (face, icons) = (winrust_common::style::ui_face(), winrust_common::style::icon_face());
     APP.with_borrow_mut(|a| {
-        if a.fonts[0] != 0 && a.fonts_dpi == a.dpi && a.mono == mono {
+        if a.fonts[0] != 0 && a.fonts_dpi == a.dpi && a.face == face {
             return;
         }
         let mk = |h: f32, w: i32, face: &str| unsafe {
             CreateFontW(-((h * a.dpi as f32 / 96.0).round() as i32), 0, 0, 0, w, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr()) as isize
         };
-        let (face, icons) = (winrust_common::style::ui_face(), winrust_common::style::icon_face());
         let new = [mk(14.0, 400, face), mk(22.0, 600, face), mk(15.0, 400, icons), mk(11.5, 400, face), mk(12.0, 600, face), mk(12.5, 600, face)];
         for f in a.fonts.into_iter().filter(|&f| f != 0) {
             unsafe { DeleteObject(f as _) };
         }
-        (a.fonts, a.fonts_dpi, a.mono) = (new, a.dpi, mono);
+        (a.fonts, a.fonts_dpi, a.face) = (new, a.dpi, face);
     });
 }
 

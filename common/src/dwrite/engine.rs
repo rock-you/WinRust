@@ -29,7 +29,7 @@ use super::FormatKey;
 
 const MAX_CACHED_FORMATS: usize = 128;
 
-fn dwrite_dlls_present() -> bool {
+pub(super) fn dwrite_dlls_present() -> bool {
     static OK: OnceLock<bool> = OnceLock::new();
     *OK.get_or_init(|| {
         let has = |dll: &str| {

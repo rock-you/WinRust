@@ -6,9 +6,10 @@ use super::notice_draw::paint_notice_bar;
 use super::vol_osd::paint_vol_osd;
 
 pub(crate) unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if TIP_VOL_OSD.get() {
+    if TIP_OSD.get().is_some() {
         match msg {
             WM_NCHITTEST => return HTTRANSPARENT as LRESULT,
+            WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
             WM_ERASEBKGND => return 1,
             _ => {}
         }
@@ -47,8 +48,8 @@ pub(crate) unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
     let wdc = BeginPaint(hwnd, &mut ps);
     let mut r: RECT = zeroed();
     GetClientRect(hwnd, &mut r);
-    if TIP_VOL_OSD.get() {
-        paint_vol_osd(hwnd, wdc, r);
+    if let Some(kind) = TIP_OSD.get() {
+        paint_vol_osd(hwnd, wdc, r, kind);
         EndPaint(hwnd, &ps);
         return 0;
     }

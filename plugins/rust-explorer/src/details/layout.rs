@@ -74,7 +74,7 @@ pub(super) unsafe fn geo_for(h: HWND, cr: RECT, info: &Info) -> Geo {
     let step = sc(PIC_STEP_DIP).max(1);
     let pic_w = ((avail / step).max(1) * step).min(avail);
     let pic_h = (pic_w * 3 / 4).min(sc(PIC_H_DIP));
-    let shown = if info.pic { shown_preview(h, &info.path, pic_w.max(pic_h)) } else { Shown::Failed };
+    let shown = if info.pic { shown_preview(h, &info.path, pic_w.max(pic_h), info.stamp) } else { Shown::Failed };
     let area_h = if info.pic { match shown { Shown::Failed => icon_px, _ => pic_h } } else { icon_px };
     let content_top = pad + area_h + sc(10);
     let content_bottom = btn.top - sc(8);

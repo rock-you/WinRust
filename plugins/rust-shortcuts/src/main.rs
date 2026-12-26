@@ -7,6 +7,7 @@
 extern crate winrust_common;
 
 mod paint;
+mod rows;
 mod state;
 mod wndproc;
 
@@ -99,7 +100,7 @@ fn main() {
             ..zeroed()
         };
         RegisterClassW(&wc);
-        let title = wide(t!("Горячие клавиши WinRust", "WinRust Shortcuts", ja: "WinRust ショートカット", pt: "Atalhos da WinRust", zh: "WinRust 快捷键设置", es: "Atajos de WinRust", tw: "WinRust 快速鍵", uk: "Гарячі клавіші WinRust"));
+        let title = wide(t!("Горячие клавиши WinRust", "WinRust Shortcuts", ar: "اختصارات WinRust", ja: "WinRust ショートカット", pt: "Atalhos da WinRust", zh: "WinRust 快捷键设置", es: "Atajos de WinRust", tw: "WinRust 快速鍵", uk: "Гарячі клавіші WinRust", fr: "Raccourcis WinRust", de: "WinRust-Tastenkürzel", tr: "WinRust Kısayolları"));
         let hwnd = CreateWindowExW(
             0,
             cls.as_ptr(),
@@ -129,8 +130,7 @@ fn main() {
         let mut m: MSG = zeroed();
         while winrust_common::msg::next(&mut m) {
             let translate = match m.message {
-                WM_KEYDOWN => APP.with_borrow(|a| state::should_translate_key(a, false)),
-                WM_SYSKEYDOWN => APP.with_borrow(|a| state::should_translate_key(a, true)),
+                WM_KEYDOWN | WM_SYSKEYDOWN => APP.with_borrow(state::should_translate_key),
                 _ => true,
             };
             if translate {

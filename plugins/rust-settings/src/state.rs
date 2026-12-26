@@ -18,6 +18,7 @@ pub(crate) const PICK_MAX: usize = 8;
 pub(crate) struct App {
     pub(crate) pages: Vec<Page>,
     pub(crate) page: usize,
+    pub(crate) filled: Vec<usize>, // the pages read after the start, see FILL_TIMER
     pub(crate) home: bool, // the overview is on screen instead of `page`
     pub(crate) dpi: i32,
     pub(crate) fonts: [isize; 7], // see refresh_fonts
@@ -28,6 +29,7 @@ pub(crate) struct App {
     pub(crate) scroll: i32,       // how far the rows are scrolled up, logical px
     pub(crate) nav_scroll: i32,   // how far the sidebar is scrolled up, logical px
     pub(crate) hover: Option<usize>, // the clickable row (or part of the overview) under the pointer
+    pub(crate) keyed: Option<usize>, // the one Tab went to, see keys.rs
     pub(crate) nav_hover: Option<sidebar::Nav>,
     pub(crate) nav_query: String, // what the sidebar's search looks for
     pub(crate) prompt: Option<Prompt>, // the bottom bar asks for a Wi-Fi password or a hidden network's name
@@ -40,32 +42,46 @@ pub(crate) struct App {
     pub(crate) pick: Option<Pick>,     // an open drop-down list of values
     pub(crate) arr: Option<ArrDrag>,   // a display of the arrangement picture is being dragged
     pub(crate) layout: Vec<display::Mon>, // the displays as the picture shows them
-    pub(crate) armed: Option<String>,  // the row (by label) whose destructive action waits for a second click
+    pub(crate) armed: Option<String>,  // the row (by label or a video's path) whose destructive action waits for a second click
     pub(crate) apps: Option<Vec<ext::App>>, // the installed programs, read when the page opens
 }
 
 thread_local! { pub(crate) static APP: RefCell<App> = RefCell::new(App::default()) }
 
 /// Words that select each page, in the order of `pages()`.
-pub(crate) const PAGE_KEYS: [&[&str]; 14] = [&["display"], &["sound"], &["power", "battery", "storage"], &["network", "wifi", "ethernet"], &["bluetooth", "airplane"], &["apps"], &["defaultapps", "default"], &["update"], &["personal", "color", "theme"], &["contextmenu", "rightclick"], &["security", "defender"], &["shortcut", "hotkey", "keyboard"], &["winrust", "updater"], &["about"]];
+pub(crate) const PAGE_KEYS: [&[&str]; 16] = [&["display"], &["sound"], &["power", "battery", "storage"], &["network", "wifi", "ethernet", "dns"], &["bluetooth", "airplane"], &["apps"], &["defaultapps", "default"], &["update"], &["personal", "color", "theme"], &["wallpaper", "lockscreen"], &["topbar", "taskbar", "barsettings"], &["contextmenu", "rightclick"], &["security", "defender"], &["shortcut", "hotkey", "keyboard"], &["winrust", "updater"], &["about"]];
 
 pub(crate) const NET_PAGE: usize = 3;
 pub(crate) const BT_PAGE: usize = 4;
 pub(crate) const APPS_PAGE: usize = 5;
 pub(crate) const DEFAULT_APPS_PAGE: usize = 6;
 pub(crate) const WU_PAGE: usize = 7;
-pub(crate) const MENU_PAGE: usize = 9;
-pub(crate) const SECURITY_PAGE: usize = 10;
-pub(crate) const SHORTCUTS_PAGE: usize = 11;
-pub(crate) const WINRUST_UPDATE_PAGE: usize = 12;
+pub(crate) const PERSONAL_PAGE: usize = 8;
+pub(crate) const WALL_PAGE: usize = 9;
+pub(crate) const TOPBAR_PAGE: usize = 10;
+pub(crate) const MENU_PAGE: usize = 11;
+pub(crate) const SECURITY_PAGE: usize = 12;
+pub(crate) const SHORTCUTS_PAGE: usize = 13;
+pub(crate) const WINRUST_UPDATE_PAGE: usize = 14;
+pub(crate) const ABOUT_PAGE: usize = 15;
 
 thread_local! { pub(crate) static EXPANDED: RefCell<Option<String>> = const { RefCell::new(None) } } // the adapter whose details show
 thread_local! { pub(crate) static RADIO: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) } }
 
-pub(crate) static BY_DATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The order of the installed programs; a click on "Sort by" goes to the next one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AppOrder { Name, Date, Size }
+
+impl AppOrder {
+    pub(crate) fn next(self) -> Self {
+        match self { Self::Name => Self::Date, Self::Date => Self::Size, Self::Size => Self::Name }
+    }
+}
+
+pub(crate) static APP_ORDER: std::sync::Mutex<AppOrder> = std::sync::Mutex::new(AppOrder::Name);
 
 /// Icon and tile colour of each page, in the order of `pages()` (the coloured squares of macOS' System Settings).
-pub(crate) const ICONS: [(&str, u32); 14] = [
+pub(crate) const ICONS: [(&str, u32); 16] = [
     ("\u{E7F4}", rgb(10, 132, 255)),
     ("\u{E767}", rgb(255, 55, 95)),
     ("\u{E7E8}", rgb(48, 209, 88)),
@@ -75,6 +91,8 @@ pub(crate) const ICONS: [(&str, u32); 14] = [
     ("\u{E8FB}", rgb(88, 86, 214)),
     ("\u{E895}", rgb(52, 199, 89)),
     ("\u{E771}", rgb(191, 90, 242)),
+    ("\u{E91B}", rgb(255, 100, 130)),
+    ("\u{E8A9}", rgb(88, 86, 214)),
     ("\u{E8FD}", rgb(255, 159, 10)),
     ("\u{E83D}", rgb(48, 176, 199)),
     ("\u{E765}", rgb(50, 173, 230)),
@@ -89,6 +107,7 @@ pub(crate) const ROWS_TOP: i32 = 106;
 pub(crate) const COL_MAX: i32 = 860;
 pub(crate) const SIDE: i32 = 244; // the sidebar
 
+pub(crate) const FILL_TIMER: usize = 6;
 pub(crate) const MSG_TIMER: usize = 5;
 pub(crate) const MSG_MS: u32 = 2500;
 

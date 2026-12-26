@@ -39,7 +39,6 @@ pub(crate) fn is_helper_window(class: &str, title: &str) -> bool {
         "topbar"
             | "QTrayIconMessageWindow"
             | "Chrome_MessageWindow"
-            | "Chrome_WidgetWin_0"
             | "Default IME"
             | "MSCTFIME UI"
             | "CicMarshalWndClass"
@@ -79,11 +78,34 @@ pub(crate) fn too_small(f: &WinFacts<'_>) -> bool {
     !f.iconic && (f.width <= 1 || f.height <= 1)
 }
 
+/// #1948: whether this hidden window is a tray app's real main window. Such an app (Rust `tray-icon`
+/// + GPUI, e.g. class `tray_icon_app`) keeps its only top-level window hidden as an overlay-style
+/// `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` (often `WS_EX_TRANSPARENT`) window with no title and no
+/// `WS_EX_APPWINDOW`, so `hidden_app_score` would otherwise reject it and the pin's click launches a
+/// second instance that forwards to the hidden one and shows nothing. It is still clearly the app's
+/// own main window when it carries a real frame and a real size, so it is accepted and flagged.
+pub(crate) fn is_tray_main_window(f: &WinFacts<'_>) -> bool {
+    (f.ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)) != 0
+        && !f.has_title
+        && (f.ex & WS_EX_APPWINDOW) == 0
+        && (f.style & (WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX)) != 0
+        && (f.style & (WS_CHILD | WS_DISABLED)) == 0
+        && f.width >= 100
+        && f.height >= 60
+}
+
 /// A hidden window that can stand for the app's own main window, scored so the largest real app frame wins.
-/// None for message sinks, helper classes, tool/noactivate overlays, tiny or hung windows.
+/// None for message sinks, helper classes, tiny or hung windows; a tool/noactivate overlay is accepted only
+/// when it is clearly a tray app's main window (#1948, see `is_tray_main_window`).
 pub(crate) fn hidden_app_score(f: &WinFacts<'_>) -> Option<u64> {
     if f.cloaked || f.skipped || f.hung || is_helper_window(f.class, f.title) {
         return None;
+    }
+    // #1948: a tray app's real main window is an overlay-style, untitled window that still has a real
+    // frame and size. Accept it (flagged via `is_tray_main_window`) so its pin can show it directly
+    // instead of launching a second instance that forwards to the hidden one and shows nothing.
+    if is_tray_main_window(f) {
+        return Some(hidden_score(f));
     }
     if (f.ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)) != 0 {
         return None;
@@ -106,6 +128,12 @@ pub(crate) fn hidden_app_score(f: &WinFacts<'_>) -> Option<u64> {
     if f.width < 100 || f.height < 60 {
         return None;
     }
+    Some(hidden_score(f))
+}
+
+/// Area-based score with bonuses for a taskbar-button window and a resizable frame, so the largest
+/// real app frame wins when several hidden windows are candidates.
+fn hidden_score(f: &WinFacts<'_>) -> u64 {
     let mut score = (f.width as u64).saturating_mul(f.height as u64);
     if (f.ex & WS_EX_APPWINDOW) != 0 {
         score = score.saturating_add(1_000_000_000);
@@ -113,7 +141,7 @@ pub(crate) fn hidden_app_score(f: &WinFacts<'_>) -> Option<u64> {
     if (f.style & WS_THICKFRAME) != 0 {
         score = score.saturating_add(500_000_000);
     }
-    Some(score)
+    score
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,8 +153,10 @@ pub(crate) enum PinAction {
 /// A pin with no visible window. A real hidden main window is shown for apps that do not live in the tray (#1193).
 /// An app with a tray icon is launched through its shortcut instead, so the app restores its own window rather than
 /// us force-showing a helper, an off-screen tray window or an unrendered Chromium/CEF frame (#1787, #1405, #1607).
-pub(crate) fn hidden_pin_action(has_hidden_window: bool, has_tray_icon: bool) -> PinAction {
-    if has_hidden_window && !has_tray_icon { PinAction::ShowHidden } else { PinAction::Launch }
+/// The exception (#1948): when the hidden window found *is* that tray app's real main window, it is shown
+/// directly, because launching a single-instance tray app only forwards to the hidden instance and shows nothing.
+pub(crate) fn hidden_pin_action(has_hidden_window: bool, has_tray_icon: bool, hidden_is_tray_main: bool) -> PinAction {
+    if has_hidden_window && (!has_tray_icon || hidden_is_tray_main) { PinAction::ShowHidden } else { PinAction::Launch }
 }
 
 #[cfg(test)]
@@ -152,7 +182,15 @@ mod tests {
         assert!(is_helper_window("", "QTrayIconMessageWindow"));
         assert!(is_helper_window("WxTrayIconMessageWindow", "WeChat"), "WeChat/Qt tray sink (#1405)");
         assert!(is_helper_window("Chrome_MessageWindow", ""));
-        assert!(is_helper_window("Chrome_WidgetWin_0", ""));
+        // Chrome_WidgetWin_0 is also WeChat 4's WeChatAppEx browser window (公众号/小程序). It often has no window
+        // title of its own (the tabs are drawn in the page); keep it, while the real message sinks are popup/tool
+        // windows without an app frame and are still dropped by visible_listable/hidden_app_score.
+        assert!(!is_helper_window("Chrome_WidgetWin_0", ""), "WeChatAppEx's untitled browser window");
+        assert!(!is_helper_window("Chrome_WidgetWin_0", "微信"), "WeChatAppEx's browser window while its title is 微信");
+        let wechat_article = visible("Chrome_WidgetWin_0", "", 0, APP_FRAME);
+        assert!(visible_listable(&wechat_article), "WeChat 4 公众号 tab window is listed even without a title");
+        let chrome_sink = visible("Chrome_WidgetWin_0", "", WS_EX_TOOLWINDOW, WS_POPUP);
+        assert!(!visible_listable(&chrome_sink), "Chromium's tool message sink stays out of the bar");
         assert!(is_helper_window("Default IME", ""));
         assert!(is_helper_window("MSCTFIME UI", ""));
         assert!(is_helper_window("Qt51514QWindowTool", ""));
@@ -284,11 +322,29 @@ mod tests {
     #[test]
     fn a_pin_without_a_visible_window_shows_a_hidden_main_window_or_launches() {
         // no hidden candidate at all (only helper windows exist): launch the program (#1787, #1607)
-        assert_eq!(hidden_pin_action(false, false), PinAction::Launch);
+        assert_eq!(hidden_pin_action(false, false, false), PinAction::Launch);
         // hidden real main window and no tray icon: restore it (#1193)
-        assert_eq!(hidden_pin_action(true, false), PinAction::ShowHidden);
+        assert_eq!(hidden_pin_action(true, false, false), PinAction::ShowHidden);
+        assert_eq!(hidden_pin_action(true, false, true), PinAction::ShowHidden);
         // app lives in the tray (Telegram, Steam, browsers): launch so it restores its own window
-        assert_eq!(hidden_pin_action(true, true), PinAction::Launch);
-        assert_eq!(hidden_pin_action(false, true), PinAction::Launch);
+        assert_eq!(hidden_pin_action(true, true, false), PinAction::Launch);
+        assert_eq!(hidden_pin_action(false, true, false), PinAction::Launch);
+        assert_eq!(hidden_pin_action(false, true, true), PinAction::Launch);
+        // #1948: a tray app whose only hidden window is its real (tray) main window is shown, not launched
+        assert_eq!(hidden_pin_action(true, true, true), PinAction::ShowHidden);
+    }
+
+    #[test]
+    fn a_tray_apps_hidden_main_window_is_a_candidate_and_flagged() {
+        // #1948: Rust tray-icon + GPUI apps hide their real main window as an overlay-style, untitled
+        // window with no app frame (class tray_icon_app, WS_CAPTION only, 960x547).
+        let tray_main = hidden("tray_icon_app", "", WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, WS_CAPTION, 960, 547);
+        assert!(hidden_app_score(&tray_main).is_some(), "the app's real main window must be a candidate");
+        assert!(is_tray_main_window(&tray_main), "and it must be flagged as a tray main window");
+        // overlay-style but no real frame, or too small, is not the main window
+        assert!(!is_tray_main_window(&hidden("tray_icon_app", "", WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_POPUP, 960, 547)));
+        assert!(!is_tray_main_window(&hidden("tray_icon_app", "", WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_CAPTION, 13, 13)));
+        // a titled overlay is still an overlay, not the hidden main window
+        assert!(!is_tray_main_window(&hidden("SomeTool", "Tool", WS_EX_TOOLWINDOW, WS_CAPTION, 500, 400)));
     }
 }

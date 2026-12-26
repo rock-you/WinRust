@@ -1,7 +1,7 @@
 //! The mouse on another monitor's Oxid dock: the main dock's own actions, with the panels and menus they open brought here.
 
 use super::dock::{button_cx, hit, press};
-use super::wnd::press_button;
+use super::wnd::{press_button, wins_here};
 use super::*;
 use crate::{BELL, TASKVIEW, VOL_I};
 
@@ -67,11 +67,34 @@ unsafe fn screen_x(hwnd: HWND, x: i32) -> i32 {
     b.left + x
 }
 
-/// The wheel: the sound's volume, as on the main dock.
-pub(super) unsafe fn wheel(hwnd: HWND, up: bool) {
-    if HOT.get() == (hwnd, TASKVIEW) {
+/// Where the tray overflow of size `fw` by `fh` goes next to the bar `bar` of another monitor, its chevron at `anchor`
+/// (screen x for horizontal bars, screen y for vertical bars). None without such a bar.
+pub(crate) unsafe fn fly_pos((bar, anchor): (HWND, i32), fw: i32, fh: i32) -> Option<(i32, i32)> {
+    let mut b: RECT = zeroed();
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    if bar.is_null() || GetWindowRect(bar, &mut b) == 0 || GetMonitorInfoW(MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
+        return None;
+    }
+    let m = [mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom];
+    let br = [b.left, b.top, b.right, b.bottom];
+    Some(super::vertical::menu_pos(anchor, Some(m), br, fw, fh, sc(8), current_edge()))
+}
+
+/// The wheel, as on the main dock: the app's window over its button, when chosen, else the sound's volume.
+pub(super) unsafe fn wheel(hwnd: HWND, wp: WPARAM) {
+    let h = if HOT.get().0 == hwnd { HOT.get().1 } else { NONE };
+    if h == TASKVIEW {
         return; // the main dock steps through the desktops there; not a place to change the volume by accident
     }
-    crate::status::add_volume(if up { 2 } else { -2 });
+    let wins = if h > 0 && crate::opt(crate::Opt::WheelWindow) != 0 { wins_here(hwnd, h) } else { Vec::new() };
+    let steps = crate::bar_input::wheel_notches(if wins.is_empty() { NONE } else { h }, wp);
+    if steps == 0 {
+        return; // part of a notch, from a touchpad
+    }
+    if !wins.is_empty() {
+        return crate::wheel_window(&wins, steps);
+    }
+    crate::status::add_volume(2 * steps);
     press(hwnd, VOL_I);
 }

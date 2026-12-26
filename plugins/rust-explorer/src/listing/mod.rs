@@ -1,14 +1,18 @@
 //! rust-explorer: reading a folder into rows, sorting and grouping them.
 //! (split out of main.rs; shares its items through `super::*`).
-#[cfg(test)]
-pub(super) use load::fill_icon_groups;
+pub(super) use icon_groups::fill_icon_groups;
 #[cfg(test)]
 pub(super) use rows::rows_of;
 
 mod folder_path;
 mod group;
+mod icon_groups;
 mod load;
+mod locked;
+pub(super) mod pictures;
+mod poll;
 mod reader;
+mod refresh;
 mod rows;
 mod select;
 
@@ -19,15 +23,17 @@ pub(super) use group::{
 };
 #[cfg(test)]
 pub(super) use group::{bucket_of_day, BCTX, BucketCtx};
-pub(super) use load::{icon_groups_changed, load, sync_group_state};
-pub(super) use reader::{Answer, answered, go, refresh_if_changed, reopen};
+pub(super) use icon_groups::{icon_group_label, sync_group_state};
+pub(super) use load::{load, relist};
+pub(super) use reader::{Answer, answered, go, go_tab, front, go_then, loading, on_worker, start, reload, reload_kept, reload_then, reopen};
+pub(super) use refresh::refresh_if_changed;
 pub(super) use rows::{
     calc_dir_folder_sizes, changed_at, date_text, desk_rows_changed, folder_names_for,
-    maybe_auto_calc_folder_sizes, resort_by_size, size_text,
+    maybe_auto_calc_folder_sizes, resort_by_size, size_text, sort_column,
     type_text,
 };
-pub(super) use select::{apply_selection, list_view, reload, select_paths, selected, set_selection};
-pub(crate) use select::small_columns;
+pub(super) use select::{apply_selection, list_view, select_paths, selected, set_selection};
+pub(crate) use select::{chosen, rename_row, small_columns};
 pub(super) use winrust_common::files::name_key;
 
 /// Sorts by a key made once per item; equal ones keep their order, both ways.
@@ -62,11 +68,11 @@ pub(super) fn desk_sort_col(id: i32) -> Option<usize> {
 /// With `by` the rows are then ordered by date bucket or by type, so each heading is followed by its files.
 pub(super) fn sort_rows(rows: &mut [Row], col: usize, asc: bool, by: Option<Group>) {
     fn key(r: &Row) -> &str { r.name.rsplit('\\').next().unwrap_or("") }
-    let mixed = !desk() && mixed_marker().exists();
+    let mixed = !desk() && (mixed_marker().exists() || (col == 3 && winrust_common::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "MixedBySize").unwrap_or(0) != 0));
     // by name first: each later sort keeps the order of the rows that are equal for it
-    sort_by(rows, asc || (1..=3).contains(&col), |r| name_key(key(r)));
+    if col != 2 { sort_by(rows, asc || (1..=3).contains(&col), |r| name_key(key(r))); } // the type key has the name in it
     match col {
-        1 => sort_by(rows, asc, |r| r.time),
+        1 => sort_by(rows, asc, |r| r.shown_time()),
         2 => sort_by(rows, asc, |r| type_key(&r.name, r.dir)),
         3 => sort_by(rows, asc, |r| if r.size == SIZE_UNKNOWN { 0 } else { r.size }),
         _ => {}
@@ -77,8 +83,8 @@ pub(super) fn sort_rows(rows: &mut [Row], col: usize, asc: bool, by: Option<Grou
     match by {
         Some(Group::Date) => {
             bucket_refresh();
-            rows.sort_by(|a, b| bucket(a.time).cmp(&bucket(b.time)));
-            for r in rows { r.grp = bucket(r.time); }
+            rows.sort_by(|a, b| bucket(a.shown_time()).cmp(&bucket(b.shown_time())));
+            for r in rows { r.grp = bucket(r.shown_time()); }
         }
         Some(Group::Type) => {
             rows.sort_by_cached_key(|r| (!mixed && !r.dir, type_text(&r.name, r.dir)));
@@ -135,7 +141,7 @@ pub(super) fn downloads_dir() -> Option<PathBuf> {
     DIR.with(|d| d.get_or_init(|| sh::known_dir(&windows::Win32::UI::Shell::FOLDERID_Downloads)).clone())
 }
 
-pub(super) fn same_path(a: &str, b: &str) -> bool { a.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(b.trim_end_matches(['\\', '/'])) }
+pub(super) fn same_path(a: &str, b: &str) -> bool { a.trim_end_matches(['\\', '/']).to_lowercase() == b.trim_end_matches(['\\', '/']).to_lowercase() }
 
 /// The headings the rows of `dir` are shown under: Windows groups the Downloads folder by date out of the box,
 /// and the folder menu can switch grouping on everywhere (or off in Downloads).

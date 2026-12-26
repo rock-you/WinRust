@@ -124,14 +124,14 @@ pub fn rank_level(score: u8) -> u8 {
 
 /// A lower-case query made ready once for [`score_query`]: its words joined by single spaces and every char count, so
 /// scoring each app of the catalog builds and counts nothing again.
-struct Query<'a> {
+pub struct Query<'a> {
     whole: String,
     whole_chars: usize,
     terms: Vec<(&'a str, usize)>,
 }
 
 impl<'a> Query<'a> {
-    fn new(lower_q: &'a str) -> Self {
+    pub fn new(lower_q: &'a str) -> Self {
         let terms: Vec<(&str, usize)> = lower_q.split_whitespace().map(|t| (t, t.chars().count())).collect();
         let whole = terms.iter().map(|t| t.0).collect::<Vec<_>>().join(" ");
         Self { whole_chars: whole.chars().count(), whole, terms }
@@ -140,13 +140,19 @@ impl<'a> Query<'a> {
 
 /// [`score_pre`] for the whole query; a query of several words that does not match as a whole still matches (as 3) when
 /// every word does on its own ("code visual").
-fn score_query(lower: &str, initials: &str, q: &Query) -> Option<u8> {
+pub fn score_query(lower: &str, initials: &str, q: &Query) -> Option<u8> {
     score_pre(lower, initials, &q.whole, q.whole_chars)
         .or_else(|| (q.terms.len() > 1 && q.terms.iter().all(|&(t, n)| score_pre(lower, initials, t, n).is_some())).then_some(3))
 }
 
 /// The most Apps folder rows one query adds: one typed letter must not push every file off the card.
 pub const MAX_APP_ROWS: usize = 8;
+
+/// "Uninstall Foo", "Foo - Uninstall": the entry that removes a program, by its lower-case name. An app such as
+/// "Revo Uninstaller" is no such entry.
+pub fn is_uninstall_entry(lower: &str) -> bool {
+    lower.split(|c: char| !c.is_alphanumeric()).any(|word| word == "uninstall")
+}
 
 /// Joins the Start Menu shortcuts and the Apps folder entries into one list of apps: an Apps folder entry with the name
 /// of a shortcut is left out (the shortcut stays: it can be shown in its folder and run as administrator), and so is
@@ -159,7 +165,7 @@ pub fn join(shortcuts: impl IntoIterator<Item = String>, folder: impl IntoIterat
             v.push(App::new(name, id));
         }
     }
-    v.retain(|a| !a.lower.contains("uninstall"));
+    v.retain(|a| !is_uninstall_entry(&a.lower));
     v
 }
 
@@ -293,6 +299,12 @@ mod tests {
         // the shortcut wins over the Apps folder entry of the same name, and a Startup entry is no app
         assert_eq!(rows, vec![r"C:\Users\Alice\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Visual Studio Code\Visual Studio Code.lnk".to_string()]);
         assert_eq!(found, vec![r"D:\Tools\code.exe".to_string(), r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup\Code Helper.lnk".to_string()]);
+    }
+
+    #[test]
+    fn uninstaller_apps_are_apps() {
+        assert!(["uninstall tool", "tool - uninstall", "uninstall", "tool (uninstall)"].iter().all(|n| is_uninstall_entry(n)));
+        assert!(["revo uninstaller", "iobit uninstaller 14", "bulk crap uninstaller"].iter().all(|n| !is_uninstall_entry(n)));
     }
 
     #[test]

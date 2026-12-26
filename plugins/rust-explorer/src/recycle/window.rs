@@ -1,5 +1,6 @@
 //! rust-explorer --bin: window procedure and Recycle Bin unit tests.
 
+use super::follow;
 use super::paint::{draw, enabled, label, paint, sort};
 use super::ui::{apply, command, create, drop_big_icon, hit, invalidate_header, layout, reload, selected, style_edit};
 use super::*;
@@ -24,7 +25,13 @@ pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
         return 0;
     }
     match m {
-        WM_CREATE => { create(h); 0 }
+        WM_CREATE => { create(h); follow::watch(h); 0 }
+        follow::WM_BIN_CHANGED => { follow::refresh(h); 0 }
+        follow::WM_BIN_NEWS => {
+            let news = *Box::from_raw(lp as *mut follow::News);
+            if wp as u64 == GEN.get() { follow::show(h, news); }
+            0
+        }
         WM_BIN_LOADED => {
             let mut all = *Box::from_raw(lp as *mut Vec<Item>);
             if wp as u64 == GEN.get() {
@@ -34,6 +41,7 @@ pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 KillTimer(h, TIMER_LOAD);
                 drop_big_icon(); // full / empty may have changed
                 apply(h);
+                if MISSED.replace(false) { follow::refresh(h); }
             }
             0
         }
@@ -130,14 +138,18 @@ pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                         }
                     }
                 }
-                NM_RCLICK if !selected().is_empty() => {
-                    let pm = CreatePopupMenu();
-                    menu::item(pm, RESTORE, "\u{E7A7}", label(RESTORE), false);
-                    menu::item(pm, DELETE, "\u{E74D}", t!("Удалить навсегда", "Delete permanently", ja: "完全に削除", pt: "Excluir permanentemente", zh: "永久删除", es: "Eliminar permanentemente", de: "Endgültig löschen", fr: "Supprimer définitivement", tr: "Kalıcı olarak sil", tw: "永久刪除", uk: "Видалити остаточно"), false);
-                    let id = menu::track(h, pm);
-                    if id > 0 { command(h, id as usize); }
-                }
                 _ => {}
+            }
+            0
+        }
+        // a right click, the menu key or Shift+F10 (lp -1: under the selected row)
+        WM_CONTEXTMENU if wp as HWND == LIST.get() => {
+            if !selected().is_empty() {
+                let pm = CreatePopupMenu();
+                menu::item(pm, RESTORE, "\u{E7A7}", label(RESTORE), false);
+                menu::item(pm, DELETE, "\u{E74D}", t!("Удалить навсегда", "Delete permanently", ja: "完全に削除", pt: "Excluir permanentemente", zh: "永久删除", es: "Eliminar permanentemente", de: "Endgültig löschen", fr: "Supprimer définitivement", tr: "Kalıcı olarak sil", tw: "永久刪除", uk: "Видалити остаточно", ar: "حذف نهائي"), false);
+                let id = menu::track_at(h, pm, (lp as i32 == -1).then(|| crate::handlers::under_selected(LIST.get()).1));
+                if id > 0 { command(h, id as usize); }
             }
             0
         }
@@ -171,6 +183,14 @@ mod tests {
         assert!(!d.join("item").exists());
         assert!(d.join("target/keep.txt").is_file(), "the junction's target is not the bin's to delete");
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_bin_can_be_emptied_while_a_search_finds_nothing() {
+        use super::{enabled, ALL, EMPTY, ITEMS, RESTORE_ALL};
+        assert!(!enabled(EMPTY), "an empty bin");
+        ALL.with_borrow_mut(|v| v.push(super::Item { info: "i".into(), data: "d".into(), orig: "o".into(), size: 1, deleted: 1, dir: false, icon: -1 }));
+        assert!(ITEMS.with_borrow(|v| v.is_empty()) && enabled(EMPTY) && !enabled(RESTORE_ALL)); // no row shown, one item in the bin
     }
 
     #[test]

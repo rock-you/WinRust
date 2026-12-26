@@ -122,7 +122,8 @@ impl Shortcut {
     /// "Win+Shift+S" -> Some; "none" -> Some(NONE). A bare key is refused when `global`.
     pub fn parse(s: &str, global: bool) -> Option<Shortcut> {
         let s = s.trim();
-        if matches!(s.to_ascii_lowercase().as_str(), "none" | "off" | "-") {
+        // "-" is off for a global action (the old launcher file); elsewhere it is the key itself, as `format` writes it
+        if matches!(s.to_ascii_lowercase().as_str(), "none" | "off") || (global && s == "-") {
             return Some(NONE);
         }
         let (mut mods, mut vk) = (0, None);
@@ -169,7 +170,7 @@ impl Shortcut {
         if self.is_none() { "none".into() } else { self.parts().join("+") }
     }
     pub fn display(self) -> String {
-        if self.is_none() { t!("Отключено", "Disabled", ja: "無効", pt: "Desativado", zh: "已禁用", es: "Desactivado", tw: "已停用", uk: "Вимкнено").to_string() } else { self.format() }
+        if self.is_none() { t!("Отключено", "Disabled", ar: "معطّل", ja: "無効", pt: "Desativado", zh: "已禁用", es: "Desactivado", tw: "已停用", uk: "Вимкнено", fr: "Désactivé", de: "Deaktiviert", tr: "Devre dışı").to_string() } else { self.format() }
     }
 }
 
@@ -195,6 +196,8 @@ mod tests {
         assert_eq!(Shortcut::parse("none", true), Some(NONE));
         assert_eq!(Shortcut::parse("Q", true), None, "a bare letter cannot be global");
         assert_eq!(Shortcut::parse("Q", false), Some(sc(0, 0x51)));
+        assert_eq!(Shortcut::parse("-", true), Some(NONE));
+        assert_eq!(Shortcut::parse(&sc(0, 0xBD).format(), false), Some(sc(0, 0xBD)), "a bare minus is a key");
         assert_eq!(Shortcut::parse("Ctrl+Shift", false), None);
         assert_eq!(Shortcut::parse("A+B", false), None);
         assert_eq!(sc(C, 0xE2).format(), "Ctrl+0xE2");
@@ -332,5 +335,49 @@ mod tests {
         assert_eq!(parse_table(&txt), defaults());
         let edited = format!("{txt}\nsearch.open = Ctrl+Space\n");
         assert_eq!(parse_table(&edited)[Action::SearchOpen as usize], sc(C, 0x20));
+    }
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn set_keeps_a_binding_written_since_the_cache() {
+        // #2612: `set` used to build from the up-to-a-second-old cache, so a binding written to the file
+        // by another editor in between was silently reverted by the next save.
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let f = std::env::temp_dir().join(format!("winrust-shortcuts-set-{}-{}.txt", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let _ = std::fs::remove_file(&f);
+        unsafe { std::env::set_var("WINRUST_SHORTCUTS", &f) };
+        super::store::reload(); // cache the (empty) file
+        std::fs::write(&f, "topbar.emoji = none\n").unwrap(); // another editor, no reload in between
+        super::store::set(Action::SearchOpen, NONE).unwrap();
+        let t = parse_table(&std::fs::read_to_string(&f).unwrap());
+        assert_eq!(t[Action::BarEmoji as usize], NONE, "the other editor's change must survive");
+        assert_eq!(t[Action::SearchOpen as usize], NONE);
+        unsafe { std::env::remove_var("WINRUST_SHORTCUTS") };
+        let _ = std::fs::remove_file(&f);
+    }
+
+    #[test]
+    fn concurrent_sets_from_two_threads_keep_both_bindings() {
+        // #2612: two writers reading the same file and replacing it in turn used to lose the first one's
+        // binding; the cross-process lock in `save` must keep both.
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let f = std::env::temp_dir().join(format!("winrust-shortcuts-concurrent-{}-{}.txt", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let _ = std::fs::remove_file(&f);
+        unsafe { std::env::set_var("WINRUST_SHORTCUTS", &f) };
+        super::store::reload();
+        let (a, b) = (Action::SearchOpen, Action::BarEmoji);
+        let mut handles = Vec::new();
+        for action in [a, b] {
+            handles.push(std::thread::spawn(move || super::store::set(action, NONE)));
+        }
+        for h in handles {
+            h.join().unwrap().unwrap();
+        }
+        let t = parse_table(&std::fs::read_to_string(&f).unwrap());
+        assert_eq!(t[a as usize], NONE, "first writer's binding must survive");
+        assert_eq!(t[b as usize], NONE, "second writer's binding must survive");
+        unsafe { std::env::remove_var("WINRUST_SHORTCUTS") };
+        let _ = std::fs::remove_file(&f);
     }
 }

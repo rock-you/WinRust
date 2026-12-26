@@ -1,7 +1,7 @@
 //! Replaces installed exes with a downloaded one, all targets or none. A running exe cannot be overwritten but can be
 //! renamed: the old one becomes `<name>.old` (deleted by the next run). The new file is staged as `<name>.new` first and
 //! moved in with one rename, so a power cut never leaves a half-written exe. Also a test target (std only).
-use std::{fs, path::{Path, PathBuf}};
+use std::{fs, io::Read, path::{Path, PathBuf}};
 
 fn with_ext(p: &Path, ext: &str) -> PathBuf {
     PathBuf::from(format!("{}.{ext}", p.display()))
@@ -83,6 +83,82 @@ pub(crate) fn remove_dir(dir: &Path, tries: u32) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn read_chunk(f: &mut fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut got = 0;
+    while got < buf.len() {
+        match f.read(&mut buf[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(got)
+}
+
+/// True when both paths are readable regular files with identical byte contents.
+pub(crate) fn same_bytes(a: &Path, b: &Path) -> bool {
+    let (Ok(mut fa), Ok(mut fb)) = (fs::File::open(a), fs::File::open(b)) else {
+        return false;
+    };
+    let (Ok(ma), Ok(mb)) = (fa.metadata(), fb.metadata()) else {
+        return false;
+    };
+    if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() {
+        return false;
+    }
+    let (mut ba, mut bb) = (vec![0u8; 65_536], vec![0u8; 65_536]);
+    loop {
+        let (Ok(na), Ok(nb)) = (read_chunk(&mut fa, &mut ba), read_chunk(&mut fb, &mut bb)) else {
+            return false;
+        };
+        if na != nb || ba[..na] != bb[..nb] {
+            return false;
+        }
+        if na == 0 {
+            return true;
+        }
+    }
+}
+
+/// Picks which installer exe should feed `WinRust Updater.exe`: when a newer installed `WinRust.exe`
+/// is kept on disk, keep using it so an older running installer never downgrades `WinRust Updater.exe`.
+pub(crate) fn updater_source<'a>(newer_installed: bool, installed_self: &'a Path, running: &'a Path) -> &'a Path {
+    if newer_installed && installed_self.is_file() { installed_self } else { running }
+}
+
+/// Whether `WinRust Updater.exe` needs to be copied or swapped from `source_exe`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BinarySync {
+    Keep,
+    Copy,
+    Swap,
+}
+
+/// Work `sync_updater_presence` needs to perform for `WinRust Updater.exe` and its Start Menu shortcut.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct UpdaterSyncPlan {
+    pub(crate) binary: BinarySync,
+    pub(crate) write_shortcut: bool,
+}
+
+/// Decides whether `WinRust Updater.exe` and its Start Menu shortcut need updating.
+/// Skips both the full-binary copy/swap and the PowerShell shortcut write when already in sync.
+pub(crate) fn plan_updater_sync(source_exe: &Path, upd_exe: &Path, lnk: &Path) -> UpdaterSyncPlan {
+    let same_path = source_exe.canonicalize().ok().zip(upd_exe.canonicalize().ok()).is_some_and(|(a, b)| a == b);
+    let binary = if same_path || !source_exe.is_file() {
+        BinarySync::Keep
+    } else if !upd_exe.is_file() {
+        BinarySync::Copy
+    } else if same_bytes(source_exe, upd_exe) {
+        BinarySync::Keep
+    } else {
+        BinarySync::Swap
+    };
+    let write_shortcut = binary != BinarySync::Keep || !lnk.is_file();
+    UpdaterSyncPlan { binary, write_shortcut }
 }
 
 #[cfg(test)]
@@ -186,5 +262,71 @@ mod tests {
         assert!(swap_all(&n, &[a.clone(), d.join("no-such-dir").join("b.exe")]).is_err());
         assert_eq!(fs::read_to_string(&a).unwrap(), "old");
         assert!(!d.join("a.exe.new").exists());
+    }
+
+    #[test]
+    fn updater_source_keeps_newer_installed_copy_instead_of_downgrading() {
+        let d = dir("source");
+        let (installed, running) = (d.join("WinRust.exe"), d.join("old-installer.exe"));
+        fs::write(&running, b"v0.8.7").unwrap();
+        // Without an installed copy on disk, fall back to the running installer even if newer_installed is true.
+        assert_eq!(updater_source(true, &installed, &running), running.as_path());
+        fs::write(&installed, b"v0.8.9").unwrap();
+        assert_eq!(updater_source(true, &installed, &running), installed.as_path());
+        assert_eq!(updater_source(false, &installed, &running), running.as_path());
+    }
+
+    #[test]
+    fn same_bytes_checks_equal_different_missing_and_multichunk_files() {
+        let d = dir("same-bytes");
+        let (a, b) = (d.join("a.exe"), d.join("b.exe"));
+        assert!(!same_bytes(&a, &b));
+        fs::write(&a, b"").unwrap();
+        fs::write(&b, b"").unwrap();
+        assert!(same_bytes(&a, &b));
+        let mut big = vec![0x5Au8; 70_000];
+        fs::write(&a, &big).unwrap();
+        fs::write(&b, &big).unwrap();
+        assert!(same_bytes(&a, &b));
+        *big.last_mut().unwrap() = 0xA5;
+        fs::write(&b, &big).unwrap();
+        assert!(!same_bytes(&a, &b));
+        fs::write(&b, b"short").unwrap();
+        assert!(!same_bytes(&a, &b));
+        let sub = d.join("dir");
+        fs::create_dir(&sub).unwrap();
+        assert!(!same_bytes(&a, &sub));
+    }
+
+    #[test]
+    fn plan_updater_sync_skips_when_binary_and_shortcut_are_already_in_sync() {
+        let d = dir("sync-noop");
+        let (src, upd, lnk) = (d.join("WinRust.exe"), d.join("WinRust Updater.exe"), d.join("WinRust Updater.lnk"));
+        let payload = vec![0x33u8; 70_000];
+        fs::write(&src, &payload).unwrap();
+        fs::write(&upd, &payload).unwrap();
+        fs::write(&lnk, b"lnk").unwrap();
+        assert_eq!(plan_updater_sync(&src, &upd, &lnk), UpdaterSyncPlan { binary: BinarySync::Keep, write_shortcut: false });
+        assert_eq!(plan_updater_sync(&upd, &upd, &lnk), UpdaterSyncPlan { binary: BinarySync::Keep, write_shortcut: false });
+    }
+
+    #[test]
+    fn plan_updater_sync_detects_missing_or_changed_binary_and_missing_shortcut() {
+        let d = dir("sync-work");
+        let (src, upd, lnk) = (d.join("WinRust.exe"), d.join("WinRust Updater.exe"), d.join("WinRust Updater.lnk"));
+        // Missing source: nothing to copy, only create shortcut if missing.
+        assert_eq!(plan_updater_sync(&src, &upd, &lnk), UpdaterSyncPlan { binary: BinarySync::Keep, write_shortcut: true });
+        fs::write(&src, b"v2").unwrap();
+        // Missing updater exe -> Copy + write shortcut (whether .lnk exists or not).
+        assert_eq!(plan_updater_sync(&src, &upd, &lnk), UpdaterSyncPlan { binary: BinarySync::Copy, write_shortcut: true });
+        fs::write(&lnk, b"lnk").unwrap();
+        assert_eq!(plan_updater_sync(&src, &upd, &lnk), UpdaterSyncPlan { binary: BinarySync::Copy, write_shortcut: true });
+        // Outdated updater exe -> Swap + rewrite shortcut.
+        fs::write(&upd, b"v1").unwrap();
+        assert_eq!(plan_updater_sync(&src, &upd, &lnk), UpdaterSyncPlan { binary: BinarySync::Swap, write_shortcut: true });
+        // Identical updater exe, missing shortcut -> Keep binary, recreate shortcut only.
+        fs::write(&upd, b"v2").unwrap();
+        fs::remove_file(&lnk).unwrap();
+        assert_eq!(plan_updater_sync(&src, &upd, &lnk), UpdaterSyncPlan { binary: BinarySync::Keep, write_shortcut: true });
     }
 }

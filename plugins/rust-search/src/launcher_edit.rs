@@ -52,9 +52,22 @@ impl St {
         self.edit.offset = 0;
         self.all = all && !self.text.is_empty();
     }
+    /// How many units may take the place of the selection.
+    fn room(&self) -> usize {
+        (if self.run { 2048usize } else { 200 }).saturating_sub(self.text.len() - self.range().len())
+    }
+    /// The first line with something on it, cut to what the field takes; a tab (cells of a table) becomes a space.
+    pub(super) fn paste(&mut self, text: &str) -> bool {
+        let Some(line) = text.lines().find(|l| !l.trim().is_empty()) else { return false };
+        let mut units: Vec<u16> = line.encode_utf16().map(|u| if u < 0x20 { 0x20 } else { u }).take(self.room()).collect();
+        if units.last().is_some_and(|u| (0xd800..0xdc00).contains(u)) {
+            units.pop(); // not half of a character
+        }
+        !units.is_empty() && self.replace_edit(&units)
+    }
     pub(super) fn replace_edit(&mut self, v: &[u16]) -> bool {
         let r = self.range();
-        if self.text.len() - r.len() + v.len() > 200 && !v.is_empty() {
+        if v.len() > self.room() && !v.is_empty() {
             return false;
         }
         let end = r.start + v.len();
@@ -101,6 +114,23 @@ impl St {
             _ => self.advance(key == VK_RIGHT, ctrl),
         };
         self.position(next, shift);
+    }
+    /// A double click: the word at the caret, or the run of spaces or signs there.
+    pub(super) fn select_word(&mut self) {
+        let kind = |i: usize| match char::from_u32(self.text[i].into()) {
+            Some(c) if c.is_whitespace() => 0,
+            Some(c) if !c.is_alphanumeric() && c != '_' => 1,
+            _ => 2, // a letter, or half of a character outside the BMP
+        };
+        let len = self.text.len();
+        let Some(mut i) = len.checked_sub(1).map(|last| self.cursor().min(last)) else { return };
+        if i > 0 && kind(i) != 2 && kind(i - 1) == 2 {
+            i -= 1; // the right half of the last letter puts the caret after the word
+        }
+        let start = (0..i).rev().take_while(|&j| kind(j) == kind(i)).last().unwrap_or(i);
+        let end = (i..len).take_while(|&j| kind(j) == kind(i)).count() + i;
+        self.position(end, false);
+        self.edit.anchor = Some(start);
     }
     pub(super) fn erase(&mut self, forward: bool, word: bool) {
         if self.range().is_empty() {
@@ -187,9 +217,45 @@ pub(super) unsafe fn press(h: HWND, x: i32, y: i32, drag: bool) -> bool {
     }
     ok
 }
+/// The second press of a double click. Outside the text it is one more press.
+pub(super) unsafe fn press_word(h: HWND, x: i32, y: i32) {
+    if press(h, x, y, false) && st(|s| s.edit.drag) {
+        ReleaseCapture(); // a hand that shakes must not drag the selection away from the word
+        st(|s| s.select_word());
+        ime_follow(h);
+        InvalidateRect(h, null(), 0);
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_paste_takes_the_first_line_and_what_fits() {
+        let pasted = |s: &mut St, text: &str| (s.paste(text), String::from_utf16_lossy(&s.text));
+        let mut s = St::default();
+        assert_eq!(pasted(&mut s, "\r\n  \r\nreport\t2024\r\nmore"), (true, "report 2024".into()));
+        assert_eq!(pasted(&mut s, " \n"), (false, "report 2024".into()));
+        s.reset_edit(true);
+        assert_eq!(pasted(&mut s, &"x".repeat(300)), (true, "x".repeat(200)));
+        assert!(!s.paste("y"), "full");
+        s.reset_edit(true);
+        assert_eq!(pasted(&mut s, &format!("{}😀", "x".repeat(199))), (true, "x".repeat(199)));
+        s.run = true;
+        assert_eq!(pasted(&mut s, &"y".repeat(300)).1.len(), 499);
+    }
+
+    #[test]
+    fn a_double_click_selects_the_word_under_it() {
+        let mut s = St { text: "my report_2.pdf 😀中 ".encode_utf16().collect(), ..St::default() };
+        for (caret, word) in [(0, "my"), (1, "my"), (2, "my"), (3, "report_2"), (11, "report_2"), (12, "pdf"), (16, "😀中"), (19, "😀中"), (20, "😀中")] {
+            s.position(caret, false);
+            s.select_word();
+            assert_eq!(s.selected(), word, "{caret}");
+        }
+        s.text.clear();
+        s.select_word();
+        assert!(s.range().is_empty());
+    }
     #[test]
     fn selected_text_and_reopened_history_use_utf16_boundaries() {
         let mut s = St::default();

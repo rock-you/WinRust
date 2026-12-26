@@ -43,7 +43,8 @@ fn remember_in(f: &Path, path: &str) {
         return;
     }
     let mut list = read_file(f);
-    list.retain(|(_, p)| !p.eq_ignore_ascii_case(path) && Path::new(p).exists());
+    // the others are not asked whether they still exist: a drive that is off would hold the card, and lose its entries
+    list.retain(|(_, p)| !p.eq_ignore_ascii_case(path));
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     list.insert(0, (now, path.to_string()));
     list.truncate(MAX);
@@ -140,7 +141,7 @@ mod tests {
     }
 
     #[test]
-    fn remember_moves_to_top_drops_vanished_and_caps() {
+    fn remember_moves_to_top_keeps_the_others_and_caps() {
         let d = scratch("remember");
         let f = d.join("h.tsv");
         let (a, b) = (d.join("a.txt"), d.join("b.txt"));
@@ -154,7 +155,7 @@ mod tests {
         assert_eq!(read_file(&f).iter().map(|e| e.1.clone()).collect::<Vec<_>>(), vec![sa.clone(), sb.clone()]);
         std::fs::remove_file(&b).unwrap();
         remember_in(&f, &sa);
-        assert_eq!(read_file(&f).iter().map(|e| e.1.clone()).collect::<Vec<_>>(), vec![sa.clone()]);
+        assert_eq!(read_file(&f).iter().map(|e| e.1.clone()).collect::<Vec<_>>(), vec![sa.clone(), sb.clone()], "on a drive that may come back");
         for i in 0..60 {
             let p = d.join(format!("x{i}.txt"));
             std::fs::write(&p, "").unwrap();

@@ -1,6 +1,6 @@
 //! topbar: the Windows 10 taskbar menu's window arrangements: cascade, stacked, side by side — and "undo".
 //!
-//! Only the open, not minimized app windows of the work area take part: those a taskbar button could hold.
+//! Only the open, not minimized app windows take part: those a taskbar button could hold. Each stays on its monitor.
 //! Their placements are kept before the arrangement, so the menu's "Undo <arrangement>" (Windows 10 has it too)
 //! puts every window back exactly as it was, maximized ones included. The menu can also be rearranged while an
 //! undo is waiting; the undo stays for the arrangement it names until another is made or it is carried out.
@@ -10,6 +10,7 @@
 //! each change. The pure parts (the filter, the rectangles) sit here for the host's tests.
 
 use super::*;
+use winrust_common::window_list;
 
 pub(crate) static LOCK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0xFF); // 0 off, 1 on, 0xFF not read yet
 
@@ -73,7 +74,9 @@ unsafe extern "system" fn keep(w: HWND, lp: isize) -> i32 {
         exs & WS_EX_TOOLWINDOW != 0,
         exs & WS_EX_APPWINDOW != 0,
         &class,
-    ) {
+    ) && window_list::owner_allows(!GetWindow(w, GW_OWNER).is_null(), exs) // a dialog has no button on the bar: it stays where it is
+        && window_list::listed(GetWindowTextLengthW(w) > 0, exs, GetWindowLongW(w, GWL_STYLE) as u32)
+    {
         v.push(w);
     }
     1
@@ -103,6 +106,12 @@ pub(crate) fn band_rect(work: [i32; 4], i: i32, n: i32, side: bool) -> [i32; 4] 
     }
 }
 
+/// Which window of its monitor the `k`-th is, and how many that monitor has.
+fn place_among<M: PartialEq>(on: &[M], k: usize) -> (i32, i32) {
+    let same = |list: &[M]| list.iter().filter(|m| **m == on[k]).count() as i32;
+    (same(&on[..k]), same(on))
+}
+
 /// One of the three arrangements. Every window that moves gets its old placement back from "Undo".
 pub(crate) unsafe fn arrange(kind: barmenu::Item) {
     let kind = match kind {
@@ -122,30 +131,34 @@ pub(crate) unsafe fn arrange(kind: barmenu::Item) {
             placements.push((w, wp));
         }
         if IsZoomed(w) != 0 {
-            ShowWindow(w, SW_RESTORE); // a maximized window ignores SetWindowPos's size
+            ShowWindowAsync(w, SW_RESTORE); // a maximized window ignores SetWindowPos's size; async: a hung app must not hold the bar
         }
     }
-    let mut work: RECT = zeroed();
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as *mut _, 0);
-    let wa = [work.left, work.top, work.right, work.bottom];
-    let n = wins.len() as i32;
     let dy = GetSystemMetrics(SM_CYCAPTION) + GetSystemMetrics(SM_CYSIZEFRAME);
-    for (i, &w) in wins.iter().enumerate() {
+    let on: Vec<HMONITOR> = wins.iter().map(|&w| MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST)).collect();
+    for (k, &w) in wins.iter().enumerate() {
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(on[k], &mut mi) == 0 { continue; }
+        let wa = [mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom];
+        let (i, n) = place_among(&on, k);
         let (x, y, cw, ch) = match kind {
             barmenu::Item::Cascade => {
-                let [x, y] = cascade_rect(wa, i as i32, n, dy, dy);
-                (x, y, (wa[2] - x).max(wa[2] / 4), (wa[3] - y).max(wa[3] / 4))
+                let [x, y] = cascade_rect(wa, i, n, dy, dy);
+                (x, y, (wa[2] - x).max((wa[2] - wa[0]) / 4), (wa[3] - y).max((wa[3] - wa[1]) / 4))
             }
             barmenu::Item::Stacked => {
-                let [x0, y0, x1, y1] = band_rect(wa, i as i32, n, false);
+                let [x0, y0, x1, y1] = band_rect(wa, i, n, false);
                 (x0, y0, x1 - x0, y1 - y0)
             }
             _ => {
-                let [x0, y0, x1, y1] = band_rect(wa, i as i32, n, true);
+                let [x0, y0, x1, y1] = band_rect(wa, i, n, true);
                 (x0, y0, x1 - x0, y1 - y0)
             }
         };
-        SetWindowPos(w, null_mut(), x, y, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        // a window of a fixed size (Character Map, a settings window) only moves
+        let size = if GetWindowLongW(w, GWL_STYLE) as u32 & WS_THICKFRAME == 0 { SWP_NOSIZE } else { 0 };
+        SetWindowPos(w, null_mut(), x, y, cw, ch, size | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
     }
     UNDO.replace(Some((kind, placements)));
 }
@@ -173,6 +186,12 @@ mod tests {
     use super::*;
 
     const W: [i32; 4] = [0, 0, 1920, 1040];
+
+    #[test]
+    fn windows_are_counted_per_monitor() {
+        let on = ['a', 'b', 'a', 'a', 'b'];
+        assert_eq!([0, 1, 2, 3, 4].map(|k| place_among(&on, k)), [(0, 3), (0, 2), (1, 3), (2, 3), (1, 2)]);
+    }
 
     #[test]
     fn cascade_offsets_shrink_when_windows_crowd() {

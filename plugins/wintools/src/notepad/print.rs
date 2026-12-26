@@ -26,7 +26,10 @@ pub(super) fn print() {
         let (width, height, margin) = (twips(HORZRES, LOGPIXELSX), twips(VERTRES, LOGPIXELSY), 1134);
         let area = RECT { left: margin, top: margin, right: width - margin, bottom: height - margin };
         if StartDocW(dc, &di) > 0 {
-            print_pages(e, dc, area);
+            // without PD_USEDEVMODECOPIES Windows leaves the copies to the program
+            for _ in 0..pd.nCopies.max(1) {
+                print_pages(e, dc, area);
+            }
             EndDoc(dc);
         }
         DeleteDC(dc);

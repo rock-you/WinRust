@@ -2,7 +2,7 @@
 
 use super::*;
 use super::capture::{Area, CACHE};
-use super::tilt_fill::TILT;
+use super::tilt_fill::tilted;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct Key {
@@ -80,14 +80,70 @@ impl Drop for Fade {
     }
 }
 
-pub(super) const FADE_TIMER: usize = 0x4C51; // on the surface's own window, with a procedure of its own
-const FADE_STEP_MS: u32 = 30;
+const FADE_TIMER: usize = 0x4C51;
+const PACER_CLASS: &str = "topbar_liquid_fade";
+
+thread_local! {
+    static PACER: std::cell::Cell<HWND> = const { std::cell::Cell::new(null_mut()) };
+}
+
+unsafe fn pacer() -> HWND {
+    let h = PACER.get();
+    if !h.is_null() && IsWindow(h) != 0 {
+        return h;
+    }
+    let hi = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
+    let cls = crate::wide(PACER_CLASS);
+    RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(pacer_proc), hInstance: hi, lpszClassName: cls.as_ptr(), ..std::mem::zeroed() });
+    let h = CreateWindowExW(0, cls.as_ptr(), std::ptr::null(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), hi, std::ptr::null());
+    PACER.set(h);
+    h
+}
+
+unsafe fn pace() {
+    let h = pacer();
+    if !h.is_null() {
+        winrust_common::frames::next(h, FADE_TIMER);
+    }
+}
+
+pub(super) unsafe fn stop_if_idle() {
+    if CACHE.with_borrow(|c| c.values().any(|e| e.fade.is_some())) {
+        return;
+    }
+    let h = PACER.get();
+    if !h.is_null() && IsWindow(h) != 0 {
+        KillTimer(h, FADE_TIMER);
+    }
+}
+
+unsafe extern "system" fn pacer_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_TIMER && wp == FADE_TIMER {
+        fade_tick(h);
+        return 0;
+    }
+    DefWindowProcW(h, msg, wp, lp)
+}
+
+unsafe fn fade_tick(pacer: HWND) {
+    let targets: Vec<isize> = CACHE.with_borrow(|c| {
+        c.iter().filter_map(|(&id, e)| e.fade.is_some().then_some(id)).collect()
+    });
+    for id in targets {
+        fade_step(id as HWND);
+    }
+    if CACHE.with_borrow(|c| c.values().any(|e| e.fade.is_some())) {
+        winrust_common::frames::next(pacer, FADE_TIMER);
+    } else {
+        KillTimer(pacer, FADE_TIMER);
+    }
+}
 
 /// A step of the way of `hwnd`'s frame to its new glass: the two kept frames mixed and shown, nothing painted.
-unsafe extern "system" fn fade_step(hwnd: HWND, _msg: u32, id: usize, _time: u32) {
-    let leans = TILT.with_borrow(|t| t.hwnd == hwnd as isize && t.k > 0.0);
+unsafe fn fade_step(hwnd: HWND) {
+    let leans = tilted(hwnd);
     let mut wr: RECT = std::mem::zeroed();
-    GetWindowRect(hwnd, &mut wr);
+    let valid = IsWindow(hwnd) != 0 && GetWindowRect(hwnd, &mut wr) != 0;
     let step = CACHE.with_borrow_mut(|c| {
         let e = c.get_mut(&(hwnd as isize))?;
         let f = e.fade.as_ref()?;
@@ -95,8 +151,8 @@ unsafe extern "system" fn fade_step(hwnd: HWND, _msg: u32, id: usize, _time: u32
         // freezing on the half-blended one. `mix(.., 256)` writes exactly `e.last`,
         // which the tail below presents once before ending the way.
         let k = if winrust_common::motion::enabled() { f.k() } else { 256 };
-        // lying down, or of another size by now (its next paint shows it as it is): the way ends here
-        if leans || (f.w, f.h) != (wr.right - wr.left, wr.bottom - wr.top) || e.last.len() != f.from.len() {
+        // closed, lying down, or of another size by now (its next paint shows it as it is): the way ends here
+        if !valid || leans || (f.w, f.h) != (wr.right - wr.left, wr.bottom - wr.top) || e.last.len() != f.from.len() {
             e.fade = None;
             return None;
         }
@@ -109,14 +165,12 @@ unsafe extern "system" fn fade_step(hwnd: HWND, _msg: u32, id: usize, _time: u32
         Some((f.dc, f.w, f.h, k >= 256))
     });
     let Some((dc, w, h, done)) = step else {
-        KillTimer(hwnd, id);
         return;
     };
     let (size, src) = (SIZE { cx: w, cy: h }, POINT { x: 0, y: 0 });
     let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
     UpdateLayeredWindow(hwnd, null_mut(), std::ptr::null(), &size, dc, &src, 0, &blend, ULW_ALPHA);
     if done {
-        KillTimer(hwnd, id);
         CACHE.with_borrow_mut(|c| {
             if let Some(e) = c.get_mut(&(hwnd as isize)) {
                 e.fade = None;
@@ -134,20 +188,20 @@ pub(super) unsafe fn fade_frame(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, l
 
 pub(super) unsafe fn fade_frame_with(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, lean: bool, animate: bool) -> bool {
     let look = winrust_common::style::glass_cfg().look;
-    CACHE.with_borrow_mut(|c| {
-        let Some(e) = c.get_mut(&(hwnd as isize)) else { return false };
+    let (active, pace_it, stopped) = CACHE.with_borrow_mut(|c| {
+        let Some(e) = c.get_mut(&(hwnd as isize)) else { return (false, false, false) };
         if !e.live {
-            return false;
+            return (false, false, false);
         }
+        let had = e.fade.is_some();
         if !animate {
             e.was.clear();
-            if e.fade.take().is_some() {
-                KillTimer(hwnd, FADE_TIMER);
-            }
+            e.fade = None;
             e.last.clear();
             e.last.extend_from_slice(frame);
-            return false;
+            return (false, false, had);
         }
+        let mut started = false;
         let was = std::mem::take(&mut e.was);
         if lean || e.last.len() != frame.len() || e.fade.as_ref().is_some_and(|f| (f.w, f.h) != (w, h)) {
             e.fade = None;
@@ -165,6 +219,7 @@ pub(super) unsafe fn fade_frame_with(hwnd: HWND, frame: &mut [u32], w: i32, h: i
                 e.fade = None;
             } else if let Some(f) = &mut e.fade {
                 (f.from, f.t0, f.ms) = (from, std::time::Instant::now(), crate::fade::length_ms(look));
+                started = true;
             } else {
                 let screen = GetDC(null_mut());
                 let dc = CreateCompatibleDC(screen);
@@ -180,7 +235,7 @@ pub(super) unsafe fn fade_frame_with(hwnd: HWND, frame: &mut [u32], w: i32, h: i
                 } else {
                     let old = SelectObject(dc, bmp);
                     e.fade = Some(Fade { from, t0: std::time::Instant::now(), ms: crate::fade::length_ms(look), w, h, dc, bmp, old, bits });
-                    SetTimer(hwnd, FADE_TIMER, FADE_STEP_MS, Some(fade_step));
+                    started = true;
                 }
             }
         } else if let Some(f) = &mut e.fade {
@@ -191,10 +246,16 @@ pub(super) unsafe fn fade_frame_with(hwnd: HWND, frame: &mut [u32], w: i32, h: i
         match &e.fade {
             Some(f) => {
                 crate::fade::mix(&f.from, &e.last, frame, f.k());
-                true
+                (true, started, false)
             }
-            None => false,
+            None => (false, false, had),
         }
-    })
+    });
+    if pace_it && IsWindow(hwnd) != 0 {
+        pace();
+    } else if stopped {
+        stop_if_idle();
+    }
+    active
 }
 

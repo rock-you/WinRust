@@ -3,8 +3,8 @@
 use super::*;
 use super::capture::{CACHE, trace};
 
+#[derive(Default)]
 pub(super) struct Tilt {
-    pub(super) hwnd: isize,
     pub(super) k: f32, // 0 = it stands, 1 = it lies flat
     pub(super) frame: Vec<u32>,
     pub(super) w: i32,
@@ -12,20 +12,31 @@ pub(super) struct Tilt {
 }
 
 thread_local! {
-    pub(super) static TILT: RefCell<Tilt> = const { RefCell::new(Tilt { hwnd: 0, k: 0.0, frame: Vec::new(), w: 0, h: 0 }) };
+    pub(super) static TILT: RefCell<HashMap<isize, Tilt>> = RefCell::new(HashMap::new());
+}
+
+/// Whether `hwnd` is currently tilted (lying down or standing up).
+pub(super) fn tilted(hwnd: HWND) -> bool {
+    TILT.with_borrow(|m| m.get(&(hwnd as isize)).is_some_and(|t| t.k > 0.0))
+}
+
+/// Drops any cached tilt state for a closed or released window.
+pub(super) fn forget_tilt(hwnd: HWND) {
+    TILT.with_borrow_mut(|m| {
+        m.remove(&(hwnd as isize));
+    });
 }
 
 /// The dock lies down (`k` towards 1) or stands up (towards 0), turning on its lower edge. The frame on screen is
-/// shown again leaning that far, without a paint; frames painted meanwhile lean as well. One window at a time.
+/// shown again leaning that far, without a paint; frames painted meanwhile lean as well. Tracked per window.
 pub(crate) unsafe fn tilt(hwnd: HWND, k: f32) {
     let on = winrust_common::motion::enabled();
-    let again = TILT.with_borrow_mut(|t| {
+    let id = hwnd as isize;
+    let again = TILT.with_borrow_mut(|m| {
         let k = k.clamp(0.0, 1.0);
-        let changed = if on { t.hwnd == hwnd as isize && (t.k - k).abs() > 0.0005 } else { t.hwnd == hwnd as isize && t.k != k };
-        if t.hwnd != hwnd as isize {
-            t.frame.clear();
-        }
-        (t.hwnd, t.k) = (hwnd as isize, k);
+        let t = m.entry(id).or_default();
+        let changed = if on { (t.k - k).abs() > 0.0005 } else { t.k != k };
+        t.k = k;
         changed && !t.frame.is_empty()
     });
     if again {
@@ -36,7 +47,8 @@ pub(crate) unsafe fn tilt(hwnd: HWND, k: f32) {
 /// The kept frame as it looks turned back on its lower edge: shorter, its far (upper) edge a little narrower, and
 /// fading as it comes to lie flat. Two rows of the frame go into one where it is squeezed, so icons do not flicker.
 pub(super) unsafe fn show_tilted(hwnd: HWND) {
-    TILT.with_borrow(|t| {
+    TILT.with_borrow(|m| {
+        let Some(t) = m.get(&(hwnd as isize)) else { return };
         let (w, h) = (t.w, t.h);
         if w <= 0 || h <= 0 || t.frame.len() != (w * h) as usize {
             return;

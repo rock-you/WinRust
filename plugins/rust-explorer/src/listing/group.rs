@@ -14,14 +14,14 @@ thread_local! {
 /// The date headings of "Group by date", in bucket order: shown above the rows of each group.
 fn bucket_name(i: usize) -> &'static str {
     [
-        t!("Сегодня", "Today", ja: "今日", pt: "Hoje", zh: "今天", es: "Hoy", de: "Heute", fr: "Aujourd’hui", tr: "Bugün", tw: "今天", uk: "Сьогодні"),
-        t!("Вчера", "Yesterday", ja: "昨日", pt: "Ontem", zh: "昨天", es: "Ayer", de: "Gestern", fr: "Hier", tr: "Dün", tw: "昨天", uk: "Учора"),
-        t!("Ранее на этой неделе", "Earlier this week", ja: "今週", pt: "No início desta semana", zh: "本周早些时候", es: "Anteriormente esta semana", de: "Früher in dieser Woche", fr: "Plus tôt cette semaine", tr: "Bu hafta", tw: "本週較早", uk: "Раніше цього тижня"),
-        t!("На прошлой неделе", "Last week", ja: "先週", pt: "Semana passada", zh: "上周", es: "La semana pasada", de: "Letzte Woche", fr: "La semaine dernière", tr: "Geçen hafta", tw: "上週", uk: "Минулого тижня"),
-        t!("Ранее в этом месяце", "Earlier this month", ja: "今月", pt: "No início deste mês", zh: "本月早些时候", es: "Anteriormente este mes", de: "Früher in diesem Monat", fr: "Plus tôt ce mois-ci", tr: "Bu ay", tw: "本月較早", uk: "Раніше цього місяця"),
-        t!("В прошлом месяце", "Last month", ja: "先月", pt: "Mês passado", zh: "上个月", es: "El mes pasado", de: "Letzter Monat", fr: "Le mois dernier", tr: "Geçen ay", tw: "上個月", uk: "Минулого місяця"),
-        t!("Ранее в этом году", "Earlier this year", ja: "今年", pt: "No início deste ano", zh: "今年早些时候", es: "Anteriormente este año", de: "Früher in diesem Jahr", fr: "Plus tôt cette année", tr: "Bu yıl", tw: "今年較早", uk: "Раніше цього року"),
-        t!("Давно", "A long time ago", ja: "ずっと前", pt: "Há muito tempo", zh: "很久以前", es: "Hace mucho tiempo", de: "Vor langer Zeit", fr: "Il y a longtemps", tr: "Uzun zaman önce", tw: "很久以前", uk: "Давно"),
+        t!("Сегодня", "Today", ar: "اليوم", ja: "今日", pt: "Hoje", zh: "今天", es: "Hoy", de: "Heute", fr: "Aujourd’hui", tr: "Bugün", tw: "今天", uk: "Сьогодні"),
+        t!("Вчера", "Yesterday", ar: "أمس", ja: "昨日", pt: "Ontem", zh: "昨天", es: "Ayer", de: "Gestern", fr: "Hier", tr: "Dün", tw: "昨天", uk: "Учора"),
+        t!("Ранее на этой неделе", "Earlier this week", ar: "في وقت سابق من هذا الأسبوع", ja: "今週", pt: "No início desta semana", zh: "本周早些时候", es: "Anteriormente esta semana", de: "Früher in dieser Woche", fr: "Plus tôt cette semaine", tr: "Bu hafta", tw: "本週較早", uk: "Раніше цього тижня"),
+        t!("На прошлой неделе", "Last week", ar: "الأسبوع الماضي", ja: "先週", pt: "Semana passada", zh: "上周", es: "La semana pasada", de: "Letzte Woche", fr: "La semaine dernière", tr: "Geçen hafta", tw: "上週", uk: "Минулого тижня"),
+        t!("Ранее в этом месяце", "Earlier this month", ar: "في وقت سابق من هذا الشهر", ja: "今月", pt: "No início deste mês", zh: "本月早些时候", es: "Anteriormente este mes", de: "Früher in diesem Monat", fr: "Plus tôt ce mois-ci", tr: "Bu ay", tw: "本月較早", uk: "Раніше цього місяця"),
+        t!("В прошлом месяце", "Last month", ar: "الشهر الماضي", ja: "先月", pt: "Mês passado", zh: "上个月", es: "El mes pasado", de: "Letzter Monat", fr: "Le mois dernier", tr: "Geçen ay", tw: "上個月", uk: "Минулого місяця"),
+        t!("Ранее в этом году", "Earlier this year", ar: "في وقت سابق من هذا العام", ja: "今年", pt: "No início deste ano", zh: "今年早些时候", es: "Anteriormente este año", de: "Früher in diesem Jahr", fr: "Plus tôt cette année", tr: "Bu yıl", tw: "今年較早", uk: "Раніше цього року"),
+        t!("Давно", "A long time ago", ar: "منذ زمن طويل", ja: "ずっと前", pt: "Há muito tempo", zh: "很久以前", es: "Hace mucho tiempo", de: "Vor langer Zeit", fr: "Il y a longtemps", tr: "Uzun zaman önce", tw: "很久以前", uk: "Давно"),
     ][i]
 }
 
@@ -123,11 +123,11 @@ pub(crate) fn insert_headers(rows: &mut Vec<Row>, titles: &[String], collapsed: 
     let mut out = Vec::with_capacity(rows.len() + titles.len());
     let mut last = None;
     for mut r in rows.drain(..) {
-        let b = (if r.grp >= 0 { r.grp } else { bucket(r.time) } as usize).min(titles.len() - 1);
+        let b = (if r.grp >= 0 { r.grp } else { bucket(r.shown_time()) } as usize).min(titles.len() - 1);
         r.grp = b as i32;
         if last != Some(b) {
             last = Some(b);
-            out.push(Row { name: format!("?{}", titles[b]), dir: false, size: 0, time: 0, icon: -1, thumb: -1, hdr: true, grp: b as i32 });
+            out.push(Row { display_date: None, name: format!("?{}", titles[b]), dir: false, size: 0, time: 0, icon: -1, thumb: -1, hdr: true, grp: b as i32 });
         }
         if collapsed.contains(&titles[b]) { hidden[b].push(r); } else { out.push(r); }
     }
@@ -143,7 +143,7 @@ fn take_group(rows: &mut Vec<Row>, b: usize) -> Vec<Row> {
 
 #[test]
 fn take_group_moves_only_the_group_rows_and_keeps_both_orders() {
-    let row = |name: &str, hdr, grp| Row { name: name.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr, grp };
+    let row = |name: &str, hdr, grp| Row { display_date: None, name: name.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr, grp };
     let mut rows = vec![row("Today", true, 0), row("a", false, 0), row("Old", true, 7), row("b", false, 7), row("c", false, 0), row("d", false, 7), row("e", false, -1)];
     let moved = take_group(&mut rows, 7);
     let names = |v: &[Row]| v.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
@@ -212,6 +212,6 @@ pub(crate) fn sort_and_regroup(st: &mut State, col: usize, asc: bool) -> usize {
     sort_rows(&mut st.rows, col, asc, by);
     st.groups = group_titles(&st.rows, by);
     st.hidden = insert_headers(&mut st.rows, &st.groups, &st.collapsed);
-    st.rows.iter_mut().for_each(|r| r.thumb = -2);
+    st.rows.iter_mut().filter(|r| r.thumb == -1).for_each(|r| r.thumb = -2); // asked for by its old number
     st.rows.len()
 }

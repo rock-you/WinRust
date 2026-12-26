@@ -60,8 +60,12 @@ impl Widget for Segmented<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let k = self.scale;
         let h = 34.0 * k;
+        if self.labels.is_empty() {
+            let w = self.width.unwrap_or(0.0).max(0.0);
+            return ui.allocate_response(vec2(w, h), Sense::Hover);
+        }
         let font = 12.8 * k;
-        let n = self.labels.len().max(1);
+        let n = self.labels.len();
         let quiet = TextStyle::new(font).weight(Weight::Medium);
         let loud = TextStyle::new(font).weight(Weight::Semibold);
         let texts: Vec<_> =
@@ -78,8 +82,11 @@ impl Widget for Segmented<'_> {
             Some(w) => w,
             None => total.min(ui.available_width().max(60.0)),
         };
-        let mut widths: Vec<f32> =
-            if self.fit { natural.iter().map(|x| x * w / total).collect() } else { vec![w / n as f32; n] };
+        let mut widths: Vec<f32> = if self.fit && total > 0.0 {
+            natural.iter().map(|x| x * w / total).collect()
+        } else {
+            vec![w / n as f32; n]
+        };
         if widths.is_empty() {
             widths.push(w);
         }
@@ -218,5 +225,27 @@ impl Ui<'_> {
     /// chosen label.
     pub fn segmented(&mut self, selected: &mut usize, labels: &[&str]) -> Response {
         self.add(Segmented::new(selected, labels))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::Context;
+    use crate::geometry::rect;
+    use crate::widgets::panel::region;
+
+    #[test]
+    fn empty_labels_does_not_panic() {
+        let mut ctx = Context::new();
+        let mut selected = 2;
+        ctx.begin_frame(vec2(400.0, 200.0), 1.0, 0.0, &[]);
+        region(&mut ctx, "page", rect(0.0, 0.0, 400.0, 200.0), |ui| {
+            let r1 = ui.segmented(&mut selected, &[]);
+            assert!(!r1.changed);
+            let r2 = ui.add(Segmented::new(&mut selected, &[]).width(120.0).fit());
+            assert_eq!(r2.rect.width(), 120.0);
+        });
+        ctx.end_frame();
     }
 }

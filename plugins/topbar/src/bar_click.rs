@@ -3,10 +3,11 @@
 
 use super::*;
 
-pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) { click_after_press(h, left, mid, None); }
-
-pub(crate) unsafe fn click_after_press(h: i32, left: bool, mid: bool, press: Option<TogglePress>) {
+pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
     liquid::note(&format!("click {h} left {left}"));
+    if h <= 0 || !left || mid {
+        clear_toggle();
+    }
     match h {
         // the wide pill is a search field itself: typing goes into it, the results open over it (#228)
         SEARCH if left && lead_keys().iter().filter(|&&k| k == SEARCH).count() > 1 => {
@@ -49,7 +50,7 @@ pub(crate) unsafe fn click_after_press(h: i32, left: bool, mid: bool, press: Opt
             NetRightClick::SettingsMenu => {
                 // right click with no wireless adapter: only Network settings (like Windows 11's Ethernet icon)
                 let items = vec![
-                    fly::MItem::new(t!("Параметры сети", "Network settings", ja: "ネットワーク設定", pt: "Configurações de rede", zh: "网络设置", es: "Configuración de red", de: "Netzwerkeinstellungen", fr: "Paramètres réseau", tr: "Ağ ayarları", tw: "網路設定", uk: "Параметри мережі")),
+                    fly::MItem::new(t!("Параметры сети", "Network settings", ar: "إعدادات الشبكة", ja: "ネットワーク設定", pt: "Configurações de rede", zh: "网络设置", es: "Configuración de red", de: "Netzwerkeinstellungen", fr: "Paramètres réseau", tr: "Ağ ayarları", tw: "網路設定", uk: "Параметри мережі")),
                 ];
                 fly::menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), WIFI_I), None, items, |_| {
                     open(&wide("ms-settings:network"));
@@ -74,7 +75,7 @@ pub(crate) unsafe fn click_after_press(h: i32, left: bool, mid: bool, press: Opt
         KEYB if left => fly::touch_keyboard(),
         TRASH if left => { open(&wide("shell:RecycleBinFolder")); }
         TRASH => {
-            let items = vec![fly::MItem::new(t!("Очистить корзину", "Empty Recycle Bin", ja: "ごみ箱を空にする", pt: "Esvaziar Lixeira", zh: "清空回收站", es: "Vaciar la Papelera", de: "Papierkorb leeren", fr: "Vider la Corbeille", tr: "Geri Dönüşüm Kutusunu boşalt", tw: "清理資源回收筒", ko: "휴지통 비우기", uk: "Очистити Кошик"))];
+            let items = vec![fly::MItem::new(t!("Очистить корзину", "Empty Recycle Bin", ar: "إفراغ سلة المحذوفات", ja: "ごみ箱を空にする", pt: "Esvaziar Lixeira", zh: "清空回收站", es: "Vaciar la Papelera", de: "Papierkorb leeren", fr: "Vider la Corbeille", tr: "Geri Dönüşüm Kutusunu boşalt", tw: "清理資源回收筒", ko: "휴지통 비우기", uk: "Очистити Кошик"))];
             fly::menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), TRASH), None, items, |_| {
                 // Windows asks before it deletes; its own thread, a big bin takes a while
                 crate::shared::spawn(|| _ = unsafe { windows_sys::Win32::UI::Shell::SHEmptyRecycleBinW(null_mut(), null(), 0) });
@@ -119,6 +120,7 @@ pub(crate) unsafe fn click_after_press(h: i32, left: bool, mid: bool, press: Opt
             match (wins.first(), left) {
                 // not running: launch the pinned app (a Store app may have updated since the pins were loaded)
                 (None, true) => {
+                    clear_toggle();
                     let launch = PINS.with_borrow_mut(|pins| pin.and_then(|i| pins.get_mut(i)).map(|p| {
                         if !p.file_manager {
                             p.target = fix_msix_pin(&p.lnk, &p.target).unwrap_or(std::mem::take(&mut p.target));
@@ -137,11 +139,13 @@ pub(crate) unsafe fn click_after_press(h: i32, left: bool, mid: bool, press: Opt
                         } else {
                             // a hidden main window is restored for apps that do not live in the tray (#1193); an app with
                             // a tray icon, a hidden helper or a Chromium/CEF frame is launched through its shortcut so it
-                            // restores its own real window (#1787, #1405, #1607)
+                            // restores its own real window (#1787, #1405, #1607). Exception (#1948): when the hidden window
+                            // is that tray app's real main window it is shown directly, because launching only forwards to
+                            // the hidden instance and shows nothing.
                             let hidden = hidden_window_of(&target);
                             let tray = app_has_tray_icon(&target, 0);
-                            if hidden_pin_action(hidden.is_some(), tray) == PinAction::ShowHidden {
-                                if let Some(w) = hidden {
+                            if hidden_pin_action(hidden.is_some(), tray, hidden.is_some_and(|(_, tray_main)| tray_main)) == PinAction::ShowHidden {
+                                if let Some((w, _)) = hidden {
                                     let cmd = if IsIconic(w) != 0 { SW_RESTORE } else { SW_SHOW };
                                     ShowWindowAsync(w, cmd); // never wait for a busy app on the bar's thread
                                     bring(w);
@@ -155,6 +159,7 @@ pub(crate) unsafe fn click_after_press(h: i32, left: bool, mid: bool, press: Opt
                 (Some(&w), false) => close_window(w), // right / middle click
                 // several windows of one app: pick which one (the same list the right-click menu opens with)
                 (Some(_), true) if wins.len() > 1 => {
+                    clear_toggle();
                     if !click_group(&wins) {
                         let bar = BAR.load(Relaxed) as HWND;
                         if opt(Opt::MenuClick) != 0 || !thumbs::show_preview(h, tip_cx(&bar_layout(bar), h)) {
@@ -164,18 +169,22 @@ pub(crate) unsafe fn click_after_press(h: i32, left: bool, mid: bool, press: Opt
                 }
                 (Some(&w), true) => {
                     // like the Windows taskbar: the active app's button minimizes it, a minimized one restores, any other raises
-                    if press.is_some_and(|p| p.repeats(w as usize)) { return; }
                     let fg = GetForegroundWindow();
-                    if wins.contains(&fg) && IsIconic(fg) == 0 {
-                        note_minimize(fg);
-                        ShowWindowAsync(fg, SW_MINIMIZE); // never wait for the app: a busy one held the bar
-                    } else {
-                        bring(w);
-                    }
+                    // the button's cached list can miss a window the app made or swapped while in front (#2211):
+                    // when it does, ask whether the foreground window is still the button's app by identity
+                    let active = wins.contains(&fg) || (!fg.is_null() && same_app_window(fg, w));
+                    toggle_window(w, fg, active && IsIconic(fg) == 0);
                 }
                 _ => {}
             }
         }
         _ => {}
     }
+}
+
+/// Whether `fg` is a window of the app the button's `w` stands for (#2211): the same executable and, when a
+/// host process needs it to tell hosted apps apart, the same AppUserModelID — the rule the buttons group by
+/// (`grouping::same_app`). Read fresh rather than from the button's cached list, which is what can lag.
+unsafe fn same_app_window(fg: HWND, w: HWND) -> bool {
+    grouping::same_app(&exe_of(fg), &win_meta(fg).0, &exe_of(w), &win_meta(w).0)
 }

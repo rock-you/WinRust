@@ -1,19 +1,19 @@
 use super::*;
 use super::volume::{seek_penalty};
-use super::walk::{Entry, JobProduct, free_name, spawn, walk};
+use super::walk::{Entry, JobError, JobProduct, free_name, spawn, walk};
 use crate::exact as fs;
 use std::{path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering::Relaxed}}};
 use winrust_common::{t, tf};
 
-// ---------- ZIP / 7z ----------
+// ---------- ZIP / 7z / TAR / RAR ----------
 
 /// Files at most this big are compressed on worker threads in memory; bigger ones are streamed by the writer itself.
 const PAR_MAX: u64 = 64 << 20;
 
 pub fn zip(h: isize, from: Vec<PathBuf>, dest: PathBuf) -> bool {
-    let what = tf!("Упаковка {}", "Packing {}", ja: "{} を圧縮中", pt: "Compactando {}", zh: "正在压缩 {}", es: "Comprimiendo {}", de: "{} wird gepackt", fr: "Création de l’archive {}", tr: "{} paketleniyor", tw: "正在壓縮 {}", uk: "Пакування {}", dest.file_name().unwrap_or_default().to_string_lossy());
+    let what = tf!("Упаковка {}", "Packing {}", ar: "جارٍ حزم {}", ja: "{} を圧縮中", pt: "Compactando {}", zh: "正在压缩 {}", es: "Comprimiendo {}", de: "{} wird gepackt", fr: "Création de l’archive {}", tr: "{} paketleniyor", tw: "正在壓縮 {}", uk: "Пакування {}", dest.file_name().unwrap_or_default().to_string_lossy());
     spawn(h, what, move |p| {
-        let r = zip_now(&from, &dest, p).inspect_err(|_| _ = fs::remove_file(&dest));
+        let r = zip_now(&from, &dest, p);
         if p.cancelled() { return Ok(JobProduct::None); }
         r.map(|_| JobProduct::Invalidate).map_err(Into::into)
     })
@@ -25,7 +25,6 @@ pub(super) fn zip_name(rel: &Path) -> String {
 }
 
 pub(super) fn zip_now(from: &[PathBuf], dest: &Path, p: &Progress) -> Result<(), String> {
-    use crate::zipx::{self, Prepared, Writer};
     let mut entries = vec![];
     let mut taken = std::collections::HashSet::new(); // lowercased: Windows unpacks names that differ in case onto one file
     for src in from {
@@ -38,10 +37,17 @@ pub(super) fn zip_now(from: &[PathBuf], dest: &Path, p: &Progress) -> Result<(),
     entries.retain(|e| e.0 != dest); // packing the folder the archive is written into
     p.total_files.store(entries.iter().filter(|e| e.2.is_some()).count() as u64, Relaxed);
     p.total_bytes.store(entries.iter().filter_map(|e| e.2).sum(), Relaxed);
-    let file = fs::File::create(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    // only a file this job made is written and, on failure, removed: the name may have been taken since it was chosen (#2594)
+    let file = fs::File::create_new(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    write_zip(file, from, dest, &entries, p).inspect_err(|_| _ = fs::remove_file(dest))
+}
+
+fn write_zip(file: std::fs::File, from: &[PathBuf], dest: &Path, entries: &[Entry], p: &Progress) -> Result<(), String> {
+    use crate::zipx::{self, Prepared, Writer};
+    let cancelled = || t!("Отменено", "Cancelled", ar: "أُلغي", ja: "キャンセルされました", pt: "Cancelado", zh: "已取消", es: "Cancelado", de: "Abgebrochen", fr: "Annulé", tr: "İptal edildi", tw: "已取消", uk: "Скасовано").to_string();
     let mut w = Writer::new(std::io::BufWriter::with_capacity(1 << 20, file));
     let err = |e: &dyn std::fmt::Display, path: &Path| format!("{}: {e}", path.display());
-    for (src, rel, size) in &entries {
+    for (src, rel, size) in entries {
         if size.is_none() {
             w.add_dir(&zip_name(rel), zipx::dos_time(src)).map_err(|e| err(&e, src))?;
         }
@@ -67,9 +73,7 @@ pub(super) fn zip_now(from: &[PathBuf], dest: &Path, p: &Progress) -> Result<(),
         }
         drop(tx);
         for r in rx {
-            if !p.wait() {
-                return Err(t!("Отменено", "Cancelled", ja: "キャンセルされました", pt: "Cancelado", zh: "已取消", es: "Cancelado", de: "Abgebrochen", fr: "Annulé", tr: "İptal edildi", tw: "已取消", uk: "Скасовано").to_string());
-            }
+            if !p.wait() { return Err(cancelled()); }
             let f = r?;
             let n = f.uncompressed_size();
             w.add_prepared(f).map_err(|e| e.to_string())?;
@@ -80,53 +84,65 @@ pub(super) fn zip_now(from: &[PathBuf], dest: &Path, p: &Progress) -> Result<(),
     });
     written?;
     for (src, rel, _) in entries.iter().filter(|e| e.2.is_some_and(|s| s > PAR_MAX)) {
-        if !p.wait() { return Err(t!("Отменено", "Cancelled", ja: "キャンセルされました", pt: "Cancelado", zh: "已取消", es: "Cancelado", de: "Abgebrochen", fr: "Annulé", tr: "İptal edildi", tw: "已取消", uk: "Скасовано").to_string()); }
+        if !p.wait() { return Err(cancelled()); }
         p.set_current(rel);
         w.add_stream(zip_name(rel), src, |n| { p.bytes.fetch_add(n, Relaxed); p.wait() }).map_err(|e| err(&e, src))?;
         p.files.fetch_add(1, Relaxed);
     }
+    if !p.wait() { return Err(cancelled()); } // the workers only stop: without this an empty archive would stay
     w.finish().map_err(|e| err(&e, dest))?;
     Ok(())
 }
 
 pub fn is_archive(p: &Path) -> bool {
-    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("7z"))
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("7z")) || tar_rar::stem(p).is_some()
 }
 
 /// Unpacks each archive into a new folder named after it, in the folder given with it.
 pub fn extract(h: isize, archives: Vec<(PathBuf, PathBuf)>) -> bool {
-    let what = tf!("Распаковка {}", "Extracting {}", ja: "{} を展開中", pt: "Extraindo {}", zh: "正在解压 {}", es: "Extrayendo {}", de: "{} wird entpackt", fr: "Extraction de {}", tr: "{} çıkarılıyor", tw: "正在解壓縮 {}", uk: "Розпакування {}", archives.iter().map(|(a, _)| a.file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "));
+    let what = tf!("Распаковка {}", "Extracting {}", ar: "جارٍ استخراج {}", ja: "{} を展開中", pt: "Extraindo {}", zh: "正在解压 {}", es: "Extrayendo {}", de: "{} wird entpackt", fr: "Extraction de {}", tr: "{} çıkarılıyor", tw: "正在解壓縮 {}", uk: "Розпакування {}", archives.iter().map(|(a, _)| a.file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "));
     spawn(h, what, move |p| {
         p.total_files.store(archives.len() as u64, Relaxed);
+        let mut failed = Vec::new(); // one bad archive does not keep the others packed
         for (a, dir) in &archives {
             if !p.wait() { return Ok(JobProduct::None); }
             p.set_current(a);
-            let stem = a.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let stem = tar_rar::stem(a).unwrap_or_else(|| a.file_stem().unwrap_or_default().to_string_lossy().into_owned());
             let out = free_name(dir, &stem, true);
             let r = extract_with(a, &out, p);
             if r.is_err() && p.cancelled() {
-                let _ = fs::remove_dir_all(&out); // the folder is the one just made for this archive
                 return Ok(JobProduct::None);
             }
-            r.map_err(|e| format!("{}: {e}", a.display()))?;
+            if let Err(e) = r { failed.push(format!("{}: {e}", a.display())); }
             p.files.fetch_add(1, Relaxed);
         }
-        Ok(JobProduct::Invalidate)
+        if failed.is_empty() { return Ok(JobProduct::Invalidate); }
+        Err(JobError { message: failed.join("\n"), invalidate_undo: failed.len() < archives.len() })
     })
 }
 
 /// Takes the chosen things of a browsed archive out into `out`, a folder that does not exist yet.
 pub fn extract_names(h: isize, archive: PathBuf, names: Vec<String>, out: PathBuf) -> bool {
-    let what = tf!("Распаковка {}", "Extracting {}", ja: "{} を展開中", pt: "Extraindo {}", zh: "正在解压 {}", es: "Extrayendo {}", de: "{} wird entpackt", fr: "Extraction de {}", tr: "{} çıkarılıyor", tw: "正在解壓縮 {}", uk: "Розпакування {}", archive.file_name().unwrap_or_default().to_string_lossy());
+    let what = tf!("Распаковка {}", "Extracting {}", ar: "جارٍ استخراج {}", ja: "{} を展開中", pt: "Extraindo {}", zh: "正在解压 {}", es: "Extrayendo {}", de: "{} wird entpackt", fr: "Extraction de {}", tr: "{} çıkarılıyor", tw: "正在解壓縮 {}", uk: "Розпакування {}", archive.file_name().unwrap_or_default().to_string_lossy());
     spawn(h, what, move |p| {
         p.set_current(&archive);
         let r = crate::zipx::extract_some_with(&archive, &names, &out, |t| _ = p.total_bytes.fetch_add(t, Relaxed), |n| { p.bytes.fetch_add(n, Relaxed); p.wait() });
-        if r.is_err() && p.cancelled() {
-            let _ = fs::remove_dir_all(&out); // made just now, for this
-            return Ok(JobProduct::None);
-        }
+        if r.is_err() && p.cancelled() { return Ok(JobProduct::None); }
         r.map_err(|e| format!("{}: {e}", archive.display()))?;
         Ok(JobProduct::Invalidate)
+    })
+}
+
+/// Takes `names` out of a .zip into the new temp folder `out`, to open the file or for the clipboard.
+pub fn take_out(h: isize, archive: PathBuf, names: Vec<String>, out: PathBuf, open: bool) -> bool {
+    let what = tf!("Распаковка {}", "Extracting {}", ar: "جارٍ استخراج {}", ja: "{} を展開中", pt: "Extraindo {}", zh: "正在解压 {}", es: "Extrayendo {}", de: "{} wird entpackt", fr: "Extraction de {}", tr: "{} çıkarılıyor", tw: "正在解壓縮 {}", uk: "Розпакування {}", archive.file_name().unwrap_or_default().to_string_lossy());
+    spawn(h, what, move |p| {
+        p.set_current(&archive);
+        let r = crate::zipx::extract_some_with(&archive, &names, &out, |t| _ = p.total_bytes.fetch_add(t, Relaxed), |n| { p.bytes.fetch_add(n, Relaxed); p.wait() });
+        if r.is_err() { let _ = fs::remove_dir_all(&out); } // made just now, for this
+        if p.cancelled() { return Ok(JobProduct::None); }
+        r.map_err(|e| format!("{}: {e}", archive.display()))?;
+        Ok(JobProduct::Taken(crate::taken_out(&out, &names), open))
     })
 }
 
@@ -148,17 +164,21 @@ pub(super) fn extract_one(archive: &Path, out: &Path) -> Result<(), String> {
 }
 
 fn extract_with(archive: &Path, out: &Path, p: &Progress) -> Result<(), String> {
-    if !p.wait() { return Err(t!("Отменено", "Cancelled", ja: "キャンセルされました", pt: "Cancelado", zh: "已取消", es: "Cancelado", de: "Abgebrochen", fr: "Annulé", tr: "İptal edildi", tw: "已取消", uk: "Скасовано").to_string()); }
+    if !p.wait() { return Err(t!("Отменено", "Cancelled", ar: "أُلغي", ja: "キャンセルされました", pt: "Cancelado", zh: "已取消", es: "Cancelado", de: "Abgebrochen", fr: "Annulé", tr: "İptal edildi", tw: "已取消", uk: "Скасовано").to_string()); }
+    if tar_rar::stem(archive).is_some() { return tar_rar::extract(archive, out, p); }
     let is7z = archive.extension().is_some_and(|e| e.eq_ignore_ascii_case("7z"));
     if is7z {
         // the library's own path lets a drive letter inside a name ("a/D:/x") leave the folder: take ours, as for ZIP
+        let mut made = crate::zipx::Made::default();
+        made.add(out);
         let r = sevenz_rust2::decompress_file_with_extract_fn(archive, out, |entry, data, _| {
             if !p.wait() { return Ok(false); }
             let Some(path) = crate::zipx::safe_path(out, entry.name()).map_err(|e| sevenz_rust2::Error::Other(e.into()))? else { return Ok(true) };
             let path = if entry.is_directory() { path } else { crate::zipx::unused(path) };
+            made.add(&path);
             sevenz_rust2::default_entry_extract_fn(entry, &mut Stoppable(data, p), &path)
         });
-        if p.cancelled() { return Err("cancelled".into()); }
+        if p.cancelled() { made.remove(); return Err("cancelled".into()); }
         return r.map_err(|e| e.to_string());
     }
     crate::zipx::extract(archive, out, |t| _ = p.total_bytes.fetch_add(t, Relaxed), |n| { p.bytes.fetch_add(n, Relaxed); p.wait() })

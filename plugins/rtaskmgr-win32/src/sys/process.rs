@@ -23,20 +23,24 @@ pub(super) fn with_proc<T>(pid: u32, access: u32, f: impl FnOnce(HANDLE) -> T) -
 }
 
 pub static PRIORITIES: std::sync::LazyLock<[(&'static str, u32); 5]> = std::sync::LazyLock::new(|| [
-    (t!("Низкий", "Low", ja: "低", pt: "Baixa", zh: "低", es: "Baja", de: "Niedrig", fr: "Faible", tr: "Düşük", tw: "低", uk: "Низький"), IDLE_PRIORITY_CLASS),
-    (t!("Ниже среднего", "Below normal", ja: "通常以下", pt: "Abaixo do normal", zh: "低于正常", es: "Por debajo de lo normal", de: "Niedriger als normal", fr: "Inférieure à la normale", tr: "Normalin altında", tw: "低於標準", uk: "Нижче середнього"), BELOW_NORMAL_PRIORITY_CLASS),
-    (t!("Обычный", "Normal", ja: "通常", pt: "Normal", zh: "正常", es: "Normal", tw: "標準", ko: "기본", uk: "Звичайний"), NORMAL_PRIORITY_CLASS),
-    (t!("Выше среднего", "Above normal", ja: "通常以上", pt: "Acima do normal", zh: "高于正常", es: "Por encima de lo normal", de: "Höher als normal", fr: "Supérieure à la normale", tr: "Normalin üstünde", tw: "高於標準", uk: "Вище середнього"), ABOVE_NORMAL_PRIORITY_CLASS),
-    (t!("Высокий", "High", ja: "高", pt: "Alta", zh: "高", es: "Alta", de: "Hoch", fr: "Élevée", tr: "Yüksek", tw: "高", uk: "Високий"), HIGH_PRIORITY_CLASS),
+    (t!("Низкий", "Low", ar: "منخفضة", ja: "低", pt: "Baixa", zh: "低", es: "Baja", de: "Niedrig", fr: "Faible", tr: "Düşük", tw: "低", uk: "Низький"), IDLE_PRIORITY_CLASS),
+    (t!("Ниже среднего", "Below normal", ar: "أدنى من العادية", ja: "通常以下", pt: "Abaixo do normal", zh: "低于正常", es: "Por debajo de lo normal", de: "Niedriger als normal", fr: "Inférieure à la normale", tr: "Normalin altında", tw: "低於標準", uk: "Нижче середнього"), BELOW_NORMAL_PRIORITY_CLASS),
+    (t!("Обычный", "Normal", ar: "عادي", ja: "通常", pt: "Normal", zh: "正常", es: "Normal", tw: "標準", ko: "기본", uk: "Звичайний"), NORMAL_PRIORITY_CLASS),
+    (t!("Выше среднего", "Above normal", ar: "أعلى من العادية", ja: "通常以上", pt: "Acima do normal", zh: "高于正常", es: "Por encima de lo normal", de: "Höher als normal", fr: "Supérieure à la normale", tr: "Normalin üstünde", tw: "高於標準", uk: "Вище середнього"), ABOVE_NORMAL_PRIORITY_CLASS),
+    (t!("Высокий", "High", ar: "عالية", ja: "高", pt: "Alta", zh: "高", es: "Alta", de: "Hoch", fr: "Élevée", tr: "Yüksek", tw: "高", uk: "Високий"), HIGH_PRIORITY_CLASS),
 ]);
 
 pub fn set_priority(pid: u32, class: u32) -> bool {
     with_proc(pid, PROCESS_SET_INFORMATION, |h| unsafe { SetPriorityClass(h, class) != 0 }).unwrap_or(false)
 }
 
+pub fn priority_class(pid: u32) -> Option<u32> {
+    with_proc(pid, PROCESS_QUERY_LIMITED_INFORMATION, |h| unsafe { GetPriorityClass(h) }).filter(|&c| c != 0)
+}
+
 pub fn priority_name(pid: u32) -> String {
-    let c = with_proc(pid, PROCESS_QUERY_LIMITED_INFORMATION, |h| unsafe { GetPriorityClass(h) }).unwrap_or(0);
-    PRIORITIES.iter().find(|p| p.1 == c).map_or("—".into(), |p| p.0.into())
+    let c = priority_class(pid);
+    PRIORITIES.iter().find(|p| Some(p.1) == c).map_or("—".into(), |p| p.0.into())
 }
 
 /// Return true only when a running process's priority was successfully changed.
@@ -71,6 +75,20 @@ pub fn set_affinity(pid: u32, half: bool) -> bool {
         SetProcessAffinityMask64(h, mask) != 0
     })
     .unwrap_or(false)
+}
+
+/// true: the process runs on the half of the cores `set_affinity` picks, false: on all of them; None: on others, or not allowed to look.
+pub fn half_the_cores(pid: u32) -> Option<bool> {
+    with_proc(pid, PROCESS_QUERY_LIMITED_INFORMATION, |h| unsafe {
+        let (mut pm, mut sm) = (0usize, 0usize);
+        (GetProcessAffinityMask(h, &mut pm, &mut sm) != 0).then(|| halved(pm, sm)).flatten()
+    })
+    .flatten()
+}
+
+pub(super) fn halved(mask: usize, all: usize) -> Option<bool> {
+    let cores = all.count_ones();
+    if mask == all { Some(false) } else { (mask == first_n_bits(all, cores / 2)).then_some(true) }
 }
 
 /// Первые n установленных бит маски.
@@ -174,11 +192,18 @@ pub fn process_user(pid: u32) -> Option<String> {
     .flatten()
 }
 
-
 /// Завершает процесс (TerminateProcess).
 pub fn kill(pid: u32) -> bool {
     use winapi::um::{processthreadsapi::TerminateProcess, winnt::PROCESS_TERMINATE};
     with_proc(pid, PROCESS_TERMINATE, |h| unsafe { TerminateProcess(h, 1) != 0 }).unwrap_or(false)
+}
+
+/// Ends a process the user chose. One that has already gone (children leave with their parent) counts as ended.
+pub fn end(pid: u32) -> bool {
+    use winapi::{shared::winerror::ERROR_INVALID_PARAMETER, um::{errhandlingapi::GetLastError, processthreadsapi::TerminateProcess, synchapi::WaitForSingleObject, winnt::{PROCESS_TERMINATE, SYNCHRONIZE}}};
+    winrust_common::mem::enable_privilege("SeDebugPrivilege"); // an administrator may end other accounts' processes, as taskkill /F does
+    with_proc(pid, PROCESS_TERMINATE | SYNCHRONIZE, |h| unsafe { TerminateProcess(h, 1) != 0 || WaitForSingleObject(h, 0) == 0 })
+        .unwrap_or_else(|| unsafe { GetLastError() } == ERROR_INVALID_PARAMETER) // no such PID
 }
 
 /// Ends a process and waits until it is gone, at most `ms` (not for the UI thread). Err is the Win32 error code.

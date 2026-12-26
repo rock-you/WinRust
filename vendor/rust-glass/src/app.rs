@@ -220,6 +220,15 @@ pub(crate) fn run_ui(
     }
 }
 
+/// Picks the surface format, preferring non-sRGB 8-bit formats.
+fn pick_surface_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat> {
+    formats
+        .iter()
+        .copied()
+        .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
+        .or_else(|| formats.first().copied())
+}
+
 /// The device, surface and renderer for `window`.
 fn graphics(
     window: &Arc<Window>,
@@ -229,12 +238,8 @@ fn graphics(
     let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
     let gpu = Gpu::new(instance, Some(&surface), o.low_power)?;
     let caps = surface.get_capabilities(&gpu.adapter);
-    let format = caps
-        .formats
-        .iter()
-        .copied()
-        .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
-        .unwrap_or(caps.formats[0]);
+    let format =
+        pick_surface_format(&caps.formats).ok_or("the surface is not supported by the adapter")?;
     let size = window.inner_size();
     let mut config = surface
         .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
@@ -802,5 +807,23 @@ fn open_url(u: &str) {
     let r = std::process::Command::new("xdg-open").arg(u).spawn();
     if let Err(e) = r {
         log::warn!("could not open {u}: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pick_surface_format_handles_empty_and_prefers_unorm() {
+        assert_eq!(pick_surface_format(&[]), None);
+        assert_eq!(
+            pick_surface_format(&[wgpu::TextureFormat::Bgra8UnormSrgb, wgpu::TextureFormat::Rgba8Unorm]),
+            Some(wgpu::TextureFormat::Rgba8Unorm),
+        );
+        assert_eq!(
+            pick_surface_format(&[wgpu::TextureFormat::Bgra8UnormSrgb]),
+            Some(wgpu::TextureFormat::Bgra8UnormSrgb),
+        );
     }
 }

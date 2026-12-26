@@ -63,13 +63,7 @@ pub(super) unsafe fn read() -> Option<Content> {
     if excluded || (!has_text && !has_dib) {
         return None;
     }
-    // it may be open elsewhere for a moment
-    if !(0..5).any(|i| {
-        if i > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(30));
-        }
-        OpenClipboard(null_mut()) != 0
-    }) {
+    if !open(null_mut()) {
         return None;
     }
     let can_include_fmt = format("CanIncludeInClipboardHistory");
@@ -105,7 +99,7 @@ pub(super) unsafe fn read() -> Option<Content> {
         let h = GetClipboardData(CF_DIB);
         if !h.is_null() {
             let len = GlobalSize(h as _);
-            if (40..=MAX_IMAGE_BYTES).contains(&len) {
+            if (40..=MAX_RAW_IMAGE_BYTES).contains(&len) {
                 let p = GlobalLock(h as _) as *const u8;
                 if !p.is_null() {
                     let bytes = std::slice::from_raw_parts(p, len).to_vec();
@@ -122,6 +116,16 @@ pub(super) unsafe fn read() -> Option<Content> {
     captured.or_else(|| image.map(|(dib, w, h)| Content::Image { thumb: thumbnail(&dib, w, h), dib: Packed::new(dib), w, h }))
 }
 
+/// Opens the clipboard; another program may have it open for a moment.
+pub(crate) unsafe fn open(owner: HWND) -> bool {
+    (0..5).any(|i| {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        OpenClipboard(owner) != 0
+    })
+}
+
 unsafe fn set_bytes(bar: HWND, fmt: u32, bytes: &[u8]) -> bool {
     let g = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
     if g.is_null() {
@@ -130,7 +134,7 @@ unsafe fn set_bytes(bar: HWND, fmt: u32, bytes: &[u8]) -> bool {
     let p = GlobalLock(g) as *mut u8;
     std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
     GlobalUnlock(g);
-    if OpenClipboard(bar) == 0 {
+    if !open(bar) {
         GlobalFree(g);
         return false;
     }

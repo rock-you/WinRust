@@ -81,7 +81,7 @@ def main():
     bad = False
     for fp in files:
         try:
-            with open(fp, encoding="utf-8") as fh:
+            with open(fp, encoding="utf-8", newline="") as fh:
                 m = parse(fh.read())
             errs = validate(m)
             if errs:

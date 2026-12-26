@@ -152,7 +152,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             });
         }
         WM_MOUSEWHEEL => {
-            let (steps, vis) = (((wp >> 16) as i16 as i32) / 120 * 3, vis_of(h));
+            thread_local!(static REST: std::cell::Cell<i32> = const { std::cell::Cell::new(0) });
+            let (steps, rest) = wheel_steps(REST.get(), (wp >> 16) as i16 as i32 * 3); // three rows a notch
+            REST.set(rest);
+            let vis = vis_of(h);
             CH.with_borrow_mut(|c| if let Some(c) = c { c.top = (c.top as i32 - steps).clamp(0, c.shown.len().saturating_sub(vis) as i32) as usize; });
             InvalidateRect(h, ptr::null(), 0);
         }
@@ -182,6 +185,7 @@ unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id
     match m {
         WM_KEYDOWN if matches!(wp as u16, VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_RETURN | VK_ESCAPE) => { SendMessageW(GetParent(h), WM_KEYSTEP, wp, 0); return 0; }
         WM_CHAR if wp == 13 || wp == 27 => return 0, // no beep
+        WM_CHAR if wp == winrust_common::edits::CTRL_BACKSPACE => { winrust_common::edits::delete_word(h); return 0; }
         WM_MOUSEWHEEL => { SendMessageW(GetParent(h), m, wp, lp); return 0; }
         _ => {}
     }
@@ -217,7 +221,7 @@ pub(super) unsafe fn choose(h: HWND, file: &Path) {
     AdjustWindowRectEx(&mut r, style, 0, ex);
     let (ww, wh) = (r.right - r.left, r.bottom - r.top);
     let (x, y) = centred(owner, ww, wh);
-    let title = w(t!("Выберите приложение", "Choose an app", ja: "アプリを選択", pt: "Escolha um aplicativo", zh: "选择应用", es: "Elige una aplicación", de: "App auswählen", fr: "Choisir une application", tr: "Bir uygulama seçin", tw: "選擇應用程式", uk: "Виберіть програму"));
+    let title = w(t!("Выберите приложение", "Choose an app", ar: "اختيار تطبيق", ja: "アプリを選択", pt: "Escolha um aplicativo", zh: "选择应用", es: "Elige una aplicación", de: "App auswählen", fr: "Choisir une application", tr: "Bir uygulama seçin", tw: "選擇應用程式", uk: "Виберіть програму"));
     let win = CreateWindowExW(ex, class.as_ptr(), title.as_ptr(), style, x, y, ww, wh, owner, ptr::null_mut(), inst, ptr::null());
     if win.is_null() {
         CH.set(None);
@@ -229,7 +233,7 @@ pub(super) unsafe fn choose(h: HWND, file: &Path) {
     let l = lay(cr.right, cr.bottom);
     let edit = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32, l.pill.left + sc(38), (l.pill.top + l.pill.bottom - sc(20)) / 2, l.pill.right - l.pill.left - sc(50), sc(20), win, 0 as _, inst, ptr::null());
     SendMessageW(edit, WM_SETFONT, ui_font as usize, 1);
-    SendMessageW(edit, 0x1501, 1, w(t!("Поиск приложений", "Search apps", ja: "アプリを検索", pt: "Pesquisar aplicativos", zh: "搜索应用", es: "Buscar aplicaciones", de: "Apps suchen", fr: "Rechercher des applications", tr: "Uygulama ara", tw: "搜尋應用程式", uk: "Пошук програм")).as_ptr() as isize); // EM_SETCUEBANNER
+    SendMessageW(edit, 0x1501, 1, w(t!("Поиск приложений", "Search apps", ar: "البحث في التطبيقات", ja: "アプリを検索", pt: "Pesquisar aplicativos", zh: "搜索应用", es: "Buscar aplicaciones", de: "Apps suchen", fr: "Rechercher des applications", tr: "Uygulama ara", tw: "搜尋應用程式", uk: "Пошук програм")).as_ptr() as isize); // EM_SETCUEBANNER
     SetWindowSubclass(edit, Some(edit_proc), 1, 0);
     CH.with_borrow_mut(|c| if let Some(c) = c { c.win = win; c.edit = edit; });
     ui::dark_title(win);

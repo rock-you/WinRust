@@ -11,6 +11,10 @@ permissions: {}
 jobs:
   pr-labeler:
     if: github.event_name == 'pull_request_target'
+    concurrency:
+      group: labeler-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -22,6 +26,7 @@ jobs:
 
   issue-component-labeler:
     if: github.event_name == 'issues'
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     permissions:
       issues: write

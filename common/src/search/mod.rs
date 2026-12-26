@@ -220,7 +220,9 @@ pub fn sort_paths(paths: &mut [String], q: &str) {
     paths.sort_by_cached_key(|p| rank_key(p, &full_q, first));
 }
 
+mod folder;
 mod rules;
+pub use folder::{NAMED, NAMED_ALL, NAMED_MAX, names_in};
 pub use rules::{
     Exclude, exclude_file, excludes, hidden, is_pinned, parse_excludes, pin_first, pins, pins_file,
     request, toggle_pin,

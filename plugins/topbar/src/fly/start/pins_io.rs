@@ -33,8 +33,60 @@ pub(in crate::fly) fn save_pins(layout: &crate::start_pins::PinLayout) {
     let _ = winrust_common::style::write_atomic_bytes(&pin_file(), layout.serialize().as_bytes()); // never half a list
 }
 
+fn resolved_pin_target(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.to_ascii_lowercase().ends_with(".lnk") {
+        let target = unsafe { crate::lnk_target(&wide(trimmed)) };
+        if !target.is_empty() {
+            return target.to_lowercase();
+        }
+    }
+    trimmed.to_lowercase()
+}
+
+fn pin_exe_name(target: &str) -> Option<String> {
+    let name = std::path::Path::new(target).file_name()?.to_string_lossy().to_lowercase();
+    name.ends_with(".exe").then_some(name)
+}
+
+/// Collapsed name of a pinned shortcut or exe, ignoring separators and a trailing "app" ("Simple Live.lnk",
+/// "simple_live.lnk" and "simple_live_app.exe" all become "simplelive").
+fn pin_name_key(path: &str) -> String {
+    let stem = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    let key: String = stem.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    match key.strip_suffix("app") {
+        Some(base) if !base.is_empty() => base.to_string(),
+        _ => key,
+    }
+}
+
+/// Whether two Start paths show the same app. Windows' Start catalog keeps one row per name, so two shortcuts of the
+/// same app (for example an all-users shortcut and a per-user shortcut pointing at two install folders) collapse to
+/// one visible tile; pinning and unpinning must treat them as that one app or the remaining copy looks like a no-op.
+fn same_start_app(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    let (ta, tb) = (resolved_pin_target(a), resolved_pin_target(b));
+    if !ta.is_empty() && ta.eq_ignore_ascii_case(&tb) {
+        return true;
+    }
+    match (pin_exe_name(&ta), pin_exe_name(&tb)) {
+        (Some(fa), Some(fb)) if fa == fb => {
+            let (na, nb) = (pin_name_key(a), pin_name_key(b));
+            !na.is_empty() && na == nb
+        }
+        _ => false,
+    }
+}
+
 pub fn start_pinned(path: &str) -> bool {
-    lock_pins().contains(path)
+    let layout = lock_pins();
+    layout.all_paths().into_iter().any(|p| same_start_app(p, path))
 }
 
 /// Files dropped on the open Start panel are added to it; the panel stays open and the new row pulses.
@@ -52,9 +104,9 @@ pub(in crate::fly) unsafe fn on_files(hw: HWND, hd: HDROP) {
     }
     DragFinish(hd);
     note(&match added.len() {
-        0 => t!("Уже в Пуске", "Already in Start", ja: "すでにスタートにあります", pt: "Já está no Iniciar", zh: "已在开始菜单中", es: "Ya está en Inicio", de: "Bereits im Start", fr: "Déjà dans Démarrer", tr: "Zaten Başlat'ta", tw: "已在開始功能表中", uk: "Уже в «Пуску»").to_string(),
-        1 => winrust_common::tf!("Added to Start: {}", "Added to Start: {}", zh: "已添加到开始菜单：{}", es: "Agregado a Inicio: {}", tw: "已將「{}」釘選到「開始」", uk: "Додано до Пуску: {}", added[0]),
-        n => winrust_common::tf!("Added {n} items to Start", "Added {n} items to Start", zh: "已将 {n} 项添加到开始菜单", es: "Se agregaron {n} elementos a Inicio", tw: "已將 {n} 個項目釘選到「開始」", uk: "Додано елементів до Пуску: {n}"),
+        0 => t!("Уже в Пуске", "Already in Start", ar: "موجود في قائمة ابدأ بالفعل", ja: "すでにスタートにあります", pt: "Já está no Iniciar", zh: "已在开始菜单中", es: "Ya está en Inicio", de: "Bereits im Start", fr: "Déjà dans Démarrer", tr: "Zaten Başlat'ta", tw: "已在開始功能表中", uk: "Уже в «Пуску»").to_string(),
+        1 => winrust_common::tf!("Добавлено в «Пуск»: {}", "Added to Start: {}", ar: "أُضيف إلى قائمة ابدأ: {}", zh: "已添加到开始菜单：{}", es: "Agregado a Inicio: {}", tw: "已將「{}」釘選到「開始」", uk: "Додано до Пуску: {}", fr: "Ajouté à Démarrer : {}", de: "Zu Start hinzugefügt: {}", tr: "Başlat'a eklendi: {}", added[0]),
+        n => winrust_common::tf!("Добавлено в «Пуск» элементов: {n}", "Added {n} items to Start", ar: "أُضيفت {n} عناصر إلى قائمة ابدأ", zh: "已将 {n} 项添加到开始菜单", es: "Se agregaron {n} elementos a Inicio", tw: "已將 {n} 個項目釘選到「開始」", uk: "Додано елементів до Пуску: {n}", fr: "{n} éléments ajoutés à Démarrer", de: "{n} Elemente zu Start hinzugefügt", tr: "Başlat'a {n} öğe eklendi"),
     });
     KillTimer(hw, 6);
     InvalidateRect(hw, null(), 0);
@@ -66,7 +118,11 @@ pub fn start_pin(path: &str) -> bool {
     pinned_load();
     let added = {
         let mut layout = lock_pins();
-        let added = layout.pin(path);
+        let added = if layout.all_paths().into_iter().any(|p| same_start_app(p, path)) {
+            false
+        } else {
+            layout.pin(path)
+        };
         if added {
             save_pins(&layout);
         }
@@ -83,7 +139,15 @@ pub fn start_toggle(path: &str) {
     pinned_load(); // the search card writes the same file
     let empty_now = {
         let mut layout = lock_pins();
-        layout.toggle(path);
+        let pinned_paths: Vec<String> = layout.all_paths().into_iter().filter(|p| same_start_app(p, path)).map(str::to_string).collect();
+        if pinned_paths.is_empty() {
+            layout.pin(path);
+        } else {
+            // Remove every visible copy of the app, not only the exact shortcut that was clicked.
+            for p in pinned_paths {
+                layout.unpin(&p);
+            }
+        }
         save_pins(&layout);
         layout.is_empty()
     };
@@ -166,5 +230,21 @@ pub(in crate::fly) fn find_loose_exes(hw: HWND) {
     let (lock, cvar) = loose_worker();
     *lock.lock().unwrap() = Some((gen_, q, hw as isize));
     cvar.notify_one();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_shortcut_names_collapse_to_one_app() {
+        let a = r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Simple Live.lnk";
+        let b = r"C:\Users\June\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\simple_live.lnk";
+        let c = r"C:\softwares\SimpleLive\simple_live_app.exe";
+        assert_eq!(pin_name_key(a), "simplelive");
+        assert_eq!(pin_name_key(a), pin_name_key(b));
+        assert_eq!(pin_name_key(a), pin_name_key(c));
+        assert_ne!(pin_name_key(r"C:\x\Chrome.lnk"), pin_name_key(r"C:\x\Chrome Beta.lnk"));
+    }
 }
 

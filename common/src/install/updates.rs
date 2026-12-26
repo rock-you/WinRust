@@ -1,26 +1,27 @@
 //! Release version parsing, friendly update error formatting, and unelevated GitHub check.
 use super::write_update_state;
-use crate::t;
-use std::path::PathBuf;
+use crate::{t, tf};
 
 /// Official signed releases base URL.
 pub const RELEASE_BASE: &str = "https://github.com/HuhDept/WinRust/releases";
 
 /// Releases carry x64 exes only. A build for another CPU must not take them: the updater would replace its native programs
 /// with emulated ones. Such a build is updated by building a newer one and running it.
-pub const RELEASES_FIT_CPU: bool = cfg!(target_arch = "x86_64");
+pub const RELEASES_FIT_CPU: bool = super::releases_fit_arch(std::env::consts::ARCH);
 
 /// What the update checks answer when `RELEASES_FIT_CPU` is false.
 pub fn no_release_for_cpu() -> String {
-    t!("Для ARM64 нет готовых выпусков: соберите новую версию из исходников.", "No ARM64 releases: build the newer version from source.", ja: "ARM64 版のリリースはありません。新しいバージョンはソースからビルドしてください。", pt: "Não há versões para ARM64: compile a versão mais nova a partir do código-fonte.", zh: "没有 ARM64 版本：请从源代码构建新版本。", cs: "Pro ARM64 nejsou vydání: sestavte novější verzi ze zdrojového kódu.", es: "No hay versiones para ARM64: compila la versión nueva desde el código fuente.", de: "Keine ARM64-Releases: Die neuere Version aus dem Quellcode erstellen.", fr: "Pas de version ARM64 : compilez la nouvelle version à partir du code source.", tr: "ARM64 sürümü yok: yeni sürümü kaynak koddan derleyin.", tw: "沒有 ARM64 版本：請從原始碼建置新版本。", ko: "ARM64 릴리스가 없습니다. 새 버전은 소스에서 빌드하세요.", uk: "Для ARM64 немає готових випусків: зберіть нову версію з вихідного коду.").into()
+    t!("Для ARM64 нет готовых выпусков: соберите новую версию из исходников.", "No ARM64 releases: build the newer version from source.", ar: "لا توجد إصدارات ARM64: ابنِ الإصدار الأحدث من المصدر.", ja: "ARM64 版のリリースはありません。新しいバージョンはソースからビルドしてください。", pt: "Não há versões para ARM64: compile a versão mais nova a partir do código-fonte.", zh: "没有 ARM64 版本：请从源代码构建新版本。", cs: "Pro ARM64 nejsou vydání: sestavte novější verzi ze zdrojového kódu.", es: "No hay versiones para ARM64: compila la versión nueva desde el código fuente.", de: "Keine ARM64-Releases: Die neuere Version aus dem Quellcode erstellen.", fr: "Pas de version ARM64 : compilez la nouvelle version à partir du code source.", tr: "ARM64 sürümü yok: yeni sürümü kaynak koddan derleyin.", tw: "沒有 ARM64 版本：請從原始碼建置新版本。", ko: "ARM64 릴리스가 없습니다. 새 버전은 소스에서 빌드하세요.", uk: "Для ARM64 немає готових випусків: зберіть нову версію з вихідного коду.").into()
 }
 
-/// Parses a version string like `v0.8.7` or `0.8.7` into numeric components.
+/// Parses a strict numeric version token like `v0.8.7` or `0.8.7` into numeric components.
+/// Rejects whitespace, signs, quotes, control characters, and trailing arguments.
 pub fn parse_ver(s: &str) -> Option<Vec<u64>> {
-    let s = s.trim();
-    let s = s.strip_prefix(['v', 'V']).unwrap_or(s);
-    let parts: Option<Vec<u64>> = s.split('.').map(|p| p.parse::<u64>().ok()).collect();
-    parts.filter(|v| !v.is_empty())
+    let rest = s.strip_prefix(['v', 'V']).unwrap_or(s);
+    if rest.is_empty() {
+        return None;
+    }
+    rest.split('.').map(|p| (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())).then(|| p.parse::<u64>().ok()).flatten()).collect()
 }
 
 /// Strictly parses `winrust-update://apply/v0.8.8` and returns `Some("v0.8.8")` only for valid version strings.
@@ -66,6 +67,21 @@ pub fn parse_manifest_version(text: &str) -> Option<String> {
     None
 }
 
+/// What the updater logs and saves when there was nothing to replace.
+pub fn up_to_date(version: &str) -> String {
+    tf!("{}: всё актуально", "{}: up to date", ja: "{}: 最新です", pt: "{}: atualizado", zh: "{}：已是最新", es: "{}: al día", de: "{}: auf dem neuesten Stand", fr: "{} : à jour", tr: "{}: güncel", tw: "{}：已是最新版本", uk: "{}: усе актуально", version)
+}
+
+/// How `up_to_date` ends in each language: the saved note stays in the language of the moment it was written.
+const UP_TO_DATE: [&str; 11] = ["всё актуально", "up to date", "最新です", "atualizado", "已是最新", "al día", "auf dem neuesten Stand", "à jour", "güncel", "已是最新版本", "усе актуально"];
+
+/// A saved update note or log line that says "nothing to update", in whatever language it was written.
+pub fn is_up_to_date(note: &str) -> bool {
+    note == "Up to date" || !note.is_empty() && note.split("; ").all(|n| {
+        n.split_once([':', '：']).is_some_and(|(v, rest)| parse_ver(v.trim()).is_some() && UP_TO_DATE.contains(&rest.trim()))
+    })
+}
+
 /// Turns raw curl / HTTP / network / updater errors into concise, user-friendly messages.
 pub fn friendly_update_error(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
@@ -78,7 +94,7 @@ pub fn friendly_update_error(raw: &str) -> String {
     {
         return t!(
             "Ошибка обновления: превышен лимит запросов GitHub. Попробуйте позже.",
-            "Update failed: GitHub rate limit reached. Please try again later.",
+            "Update failed: GitHub rate limit reached. Please try again later.", ar: "فشل التحديث: تم بلوغ حد معدل GitHub. حاول مرة أخرى لاحقًا.",
             ja: "更新エラー: GitHub のレート制限に達しました。しばらくしてから再試行してください。",
             pt: "Falha na atualização: limite de requisições do GitHub atingido. Tente novamente mais tarde.",
             zh: "更新失败：已达到 GitHub 请求频率限制，请稍后再试。",
@@ -97,7 +113,7 @@ pub fn friendly_update_error(raw: &str) -> String {
     {
         return t!(
             "Ошибка обновления: нет подключения к интернету или не найден GitHub.",
-            "Update failed: No internet connection or could not reach GitHub.",
+            "Update failed: No internet connection or could not reach GitHub.", ar: "فشل التحديث: لا يوجد اتصال بالإنترنت أو تعذر الوصول إلى GitHub.",
             ja: "更新エラー: インターネット接続がないか、GitHub に接続できません。",
             pt: "Falha na atualização: sem conexão com a internet ou não foi possível acessar o GitHub.",
             zh: "更新失败：没有网络连接或无法访问 GitHub。",
@@ -112,7 +128,7 @@ pub fn friendly_update_error(raw: &str) -> String {
     if lower.contains("curl: (28)") || lower.contains("timed out") || lower.contains("timeout") {
         return t!(
             "Ошибка обновления: время ожидания GitHub истекло. Попробуйте снова.",
-            "Update failed: Connection to GitHub timed out. Please try again.",
+            "Update failed: Connection to GitHub timed out. Please try again.", ar: "فشل التحديث: انتهت مهلة الاتصال بـ GitHub. حاول مرة أخرى.",
             ja: "更新エラー: GitHub への接続がタイムアウトしました。もう一度お試しください。",
             pt: "Falha na atualização: tempo esgotado ao conectar ao GitHub. Tente novamente.",
             zh: "更新失败：连接 GitHub 超时，请重试。",
@@ -127,7 +143,7 @@ pub fn friendly_update_error(raw: &str) -> String {
     if lower.contains("curl: (7)") || lower.contains("failed to connect") || lower.contains("connection refused") {
         return t!(
             "Ошибка обновления: не удалось подключиться к GitHub. Проверьте сеть.",
-            "Update failed: Could not connect to GitHub. Check your network and try again.",
+            "Update failed: Could not connect to GitHub. Check your network and try again.", ar: "فشل التحديث: تعذر الاتصال بـ GitHub. تحقق من الشبكة وحاول مرة أخرى.",
             ja: "更新エラー: GitHub に接続できませんでした。ネットワークを確認してください。",
             pt: "Falha na atualização: não foi possível conectar ao GitHub. Verifique sua rede.",
             zh: "更新失败：无法连接到 GitHub，请检查网络。",
@@ -142,7 +158,7 @@ pub fn friendly_update_error(raw: &str) -> String {
     if lower.contains("502") || lower.contains("503") || lower.contains("504") || lower.contains("bad gateway") || lower.contains("service unavailable") {
         return t!(
             "Ошибка обновления: серверы GitHub временно недоступны. Попробуйте позже.",
-            "Update failed: GitHub servers are temporarily unavailable. Please try again later.",
+            "Update failed: GitHub servers are temporarily unavailable. Please try again later.", ar: "فشل التحديث: خوادم GitHub غير متوفرة مؤقتًا. حاول مرة أخرى لاحقًا.",
             ja: "更新エラー: GitHub サーバーが一時的に利用できません。しばらくしてから再試行してください。",
             pt: "Falha na atualização: servidores do GitHub temporariamente indisponíveis. Tente novamente mais tarde.",
             zh: "更新失败：GitHub 服务器暂时不可用，请稍后再试。",
@@ -157,7 +173,7 @@ pub fn friendly_update_error(raw: &str) -> String {
     if lower.contains("returned error: 404") || lower.contains("http 404") {
         return t!(
             "Ошибка обновления: файлы релиза не найдены на GitHub.",
-            "Update failed: Release files were not found on GitHub (404).",
+            "Update failed: Release files were not found on GitHub (404).", ar: "فشل التحديث: لم يتم العثور على ملفات الإصدار على GitHub (404).",
             ja: "更新エラー: GitHub 上にリリースファイルが見つかりませんでした (404)。",
             pt: "Falha na atualização: arquivos da versão não encontrados no GitHub (404).",
             zh: "更新失败：在 GitHub 上未找到发布文件 (404)。",
@@ -172,7 +188,7 @@ pub fn friendly_update_error(raw: &str) -> String {
     if lower.contains("access is denied") || lower.contains("os error 5") {
         return t!(
             "Ошибка обновления: нет прав доступа. Разрешите запрос UAC и попробуйте снова.",
-            "Update failed: Permission denied. Approve the administrator prompt and try again.",
+            "Update failed: Permission denied. Approve the administrator prompt and try again.", ar: "فشل التحديث: تم رفض الإذن. وافق على مطالبة المسؤول وحاول مرة أخرى.",
             ja: "更新エラー: アクセスが拒否されました。管理者プロンプトを許可して再試行してください。",
             pt: "Falha na atualização: acesso negado. Aprove a permissão de administrador e tente novamente.",
             zh: "更新失败：权限不足，请允许管理员权限提示后重试。",
@@ -187,7 +203,7 @@ pub fn friendly_update_error(raw: &str) -> String {
     if lower.contains("hash") || lower.contains("signature") || lower.contains("invalid sig") {
         return t!(
             "Ошибка обновления: проверка подписи или хеша не пройдена.",
-            "Update failed: Verification failed (invalid signature or file hash).",
+            "Update failed: Verification failed (invalid signature or file hash).", ar: "فشل التحديث: فشل التحقق (توقيع أو تجزئة ملف غير صالحة).",
             ja: "更新エラー: 署名またはハッシュの検証に失敗しました。",
             pt: "Falha na atualização: falha na verificação (assinatura ou hash inválido).",
             zh: "更新失败：校验失败（签名或文件哈希无效）。",
@@ -211,8 +227,7 @@ pub fn check_latest_unelevated(installed_ver: &str) -> Result<Option<String>, St
         return Err(no_release_for_cpu());
     }
     let url = format!("{RELEASE_BASE}/latest/download/manifest.txt");
-    let curl = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\curl.exe");
-    let out = std::process::Command::new(curl)
+    let out = std::process::Command::new(crate::launch::system_program("curl.exe"))
         .args(["-sSL", "--retry", "1", "--max-time", "15", "-w", "\n__HTTP__%{http_code}", &url])
         .creation_flags(0x0800_0000)
         .output()
@@ -239,10 +254,10 @@ pub fn check_latest_unelevated(installed_ver: &str) -> Result<Option<String>, St
     let Some(latest) = parse_manifest_version(body) else {
         return Err(friendly_update_error(if !body.trim().is_empty() { body } else { "invalid manifest response" }));
     };
-    let Some(cur) = parse_ver(installed_ver) else {
+    let Some(cur) = parse_ver(installed_ver.trim()) else {
         return Err(t!(
             "Версия установленного WinRust не найдена.",
-            "Installed WinRust version not found.",
+            "Installed WinRust version not found.", ar: "لم يتم العثور على إصدار WinRust المثبت.",
             ja: "インストール済み WinRust のバージョンが見つかりません。",
             pt: "Versão instalada do WinRust não encontrada.",
             zh: "未找到已安装的 WinRust 版本。",

@@ -62,8 +62,12 @@ pub(crate) unsafe fn win_icon(w: HWND, aumid: &str) -> HICON {
             return ic;
         }
     }
-    let ic = cached_exe_icon(&exe, || {
-        let ic = msix_exe_icon(&exe);
+    // the app id the window names picks its entry of the package: one exe can run several apps of it (ChatGPT and
+    // Skydive are both ChatGPT.exe, #2072)
+    let exe_l = exe.to_lowercase();
+    let key = if aumid.is_empty() { exe_l } else { format!("{exe_l}|{}", aumid.to_lowercase()) };
+    let ic = cached_exe_icon(&key, || {
+        let ic = msix_exe_icon(&exe, || aumid.to_string());
         if ic.is_null() { item_icon(&exe, icon_px()) } else { ic }
     });
     if ic.is_null() { own(w) } else { ic }
@@ -193,16 +197,4 @@ unsafe fn app_aumid_icon(aumid: &str) -> HICON {
     cached_aumid_icon(&key, px, || item_icon(&format!(r"shell:AppsFolder\{aumid}"), px))
 }
 
-/// The app id of a store app's process ("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"), "" for any other program.
-pub(crate) unsafe fn proc_aumid(pid: u32) -> String {
-    use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
-    let p = OpenProcess(windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-    if p.is_null() {
-        return String::new();
-    }
-    let mut buf = [0u16; 256];
-    let mut len = buf.len() as u32;
-    let ok = GetApplicationUserModelId(p, &mut len, buf.as_mut_ptr()) == 0;
-    CloseHandle(p);
-    if ok { wstr_of(&buf) } else { String::new() }
-}
+pub(crate) use winrust_common::apps::proc_aumid;

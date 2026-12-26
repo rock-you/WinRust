@@ -11,7 +11,7 @@ pub(crate) fn external_capture_running() -> bool {
 }
 
 fn is_external_capture_exe(name: &str) -> bool {
-    ["ShareX.exe", "Greenshot.exe", "Snipaste.exe", "PicPick.exe"].iter().any(|exe| name.eq_ignore_ascii_case(exe))
+    ["ShareX.exe", "Greenshot.exe", "Snipaste.exe", "PicPick.exe", "Snipit.exe"].iter().any(|exe| name.eq_ignore_ascii_case(exe))
 }
 
 fn session_of(pid: u32) -> Option<u32> {
@@ -199,6 +199,15 @@ mod tests {
         assert!(is_external_capture_exe("Greenshot.exe"));
         assert!(!is_external_capture_exe("ShareX-helper.exe"));
         assert!(!is_external_capture_exe("SnippingTool.exe"));
+    }
+
+    #[test]
+    fn snipit_is_a_recognized_capture_tool() {
+        // #1925: Snipit sets itself up to own Print Screen; until the bar recognises its exe the bar's
+        // intercept takes the key first and Snipit never sees it. Matched exactly, like the others.
+        assert!(is_external_capture_exe("Snipit.exe"));
+        assert!(is_external_capture_exe("snipit.EXE"));
+        assert!(!is_external_capture_exe("Snipit-helper.exe"));
     }
 
     #[test]

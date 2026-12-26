@@ -17,6 +17,7 @@ mod icons;
 mod process;
 mod win_icon;
 mod msix;
+mod msix_id;
 mod winfilter;
 
 pub(crate) use exe::{exe_of, exe_raw, collect, hidden_window_of, app_has_tray_icon, expand_env, lnk_path, read_link, lnk_target};
@@ -24,9 +25,11 @@ pub(crate) use winfilter::{hidden_pin_action, PinAction};
 use exe::resolve_cmd;
 pub(crate) use icons::{lnk_icon_at, lnk_icon, icon_px, labeled_icon_cap, item_icon, reload_icons};
 use icons::msix_exe_icon;
-pub(crate) use process::{end_app};
+pub(crate) use process::{end_app, end_app_later};
 pub(crate) use win_icon::{is_app_frame, win_icon, store_frame_aumid, store_icon_at, proc_aumid};
 pub(crate) use msix::{msix_family, fix_msix_pin, package_dir, pin_order_file, save_pin_order, pin_key, lnk_aumid, win_text_prop, icon_res, win_relaunch_icon, win_relaunch_name, relaunch_icon, win_aumid};
+pub(crate) use msix::{version_strings, exe_names};
+pub(crate) use msix_id::pick_app_id;
 #[cfg(test)]
 pub(crate) use exe::app_style;
 #[cfg(test)]
@@ -128,18 +131,29 @@ mod tests {
     /// for all of them, and each answer is what an unshared listing gives.
     #[test]
     fn one_icon_pass_lists_the_apps_folder_once() {
-        let listing = || vec!["Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_string(), "Claude_pzs8!Claude".to_string(), "claude_pzs8!Second".to_string()];
-        let families = ["claude_pzs8", "microsoft.windowscalculator_8wekyb3d8bbwe", "whatsapp_cv1g", "claude_pzs8"];
+        let listing = || vec![
+            ("Calculator".to_string(), "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_string()),
+            ("Claude".to_string(), "Claude_pzs8!Claude".to_string()),
+            ("Skydive".to_string(), "OpenAI.Codex_pzs8!Skydive".to_string()),
+            ("ChatGPT".to_string(), "OpenAI.Codex_pzs8!App".to_string()),
+        ];
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let asks: [(&str, &str, &[&str]); 4] = [
+            ("claude_pzs8", "", &["claude"]),
+            ("microsoft.windowscalculator_8wekyb3d8bbwe", "", &[]),
+            ("whatsapp_cv1g", "", &[]),
+            ("openai.codex_pzs8", "", &[]),
+        ];
         let ids: AppIds = RefCell::new(None);
-        let unshared: Vec<_> = families.iter().map(|f| family_app_id(&ids, f, listing)).collect();
-        assert_eq!(unshared, [Some("Claude_pzs8!Claude".to_string()), Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_string()), None, Some("Claude_pzs8!Claude".to_string())]);
+        let unshared: Vec<_> = asks.iter().map(|&(f, known, n)| family_app_id(&ids, f, known, &names(n), listing)).collect();
+        assert_eq!(unshared, [Some("Claude_pzs8!Claude".to_string()), Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_string()), None, Some("OpenAI.Codex_pzs8!App".to_string())]);
 
         let calls = Cell::new(0);
-        let shared = with_app_ids(&ids, || families.iter().map(|f| family_app_id(&ids, f, || { calls.set(calls.get() + 1); listing() })).collect::<Vec<_>>());
+        let shared = with_app_ids(&ids, || asks.iter().map(|&(f, known, n)| family_app_id(&ids, f, known, &names(n), || { calls.set(calls.get() + 1); listing() })).collect::<Vec<_>>());
         assert_eq!(shared, unshared);
         assert_eq!(calls.get(), 1, "four lookups, one listing");
         assert!(ids.borrow().is_none(), "the pass forgets the listing");
-        family_app_id(&ids, "claude_pzs8", || { calls.set(calls.get() + 1); listing() });
+        family_app_id(&ids, "claude_pzs8", "", &names(&["claude"]), || { calls.set(calls.get() + 1); listing() });
         assert_eq!(calls.get(), 2, "after the pass a lookup lists again: apps are installed and removed");
     }
 
@@ -149,15 +163,15 @@ mod tests {
     fn a_nested_icon_pass_joins_the_outer_one() {
         let ids: AppIds = RefCell::new(None);
         let calls = Cell::new(0);
-        let list = || { calls.set(calls.get() + 1); vec!["a_x!App".to_string()] };
+        let list = || { calls.set(calls.get() + 1); vec![("App".to_string(), "a_x!App".to_string())] };
         with_app_ids(&ids, || {
-            let inner = family_app_id(&ids, "a_x", || {
-                assert_eq!(with_app_ids(&ids, || family_app_id(&ids, "a_x", list)), Some("a_x!App".to_string()));
+            let inner = family_app_id(&ids, "a_x", "", &[], || {
+                assert_eq!(with_app_ids(&ids, || family_app_id(&ids, "a_x", "", &[], list)), Some("a_x!App".to_string()));
                 list()
             });
             assert_eq!(inner, Some("a_x!App".to_string()));
             assert!(ids.borrow().is_some(), "the inner pass must not end the outer one");
-            assert_eq!(family_app_id(&ids, "a_x", list), Some("a_x!App".to_string()));
+            assert_eq!(family_app_id(&ids, "a_x", "", &[], list), Some("a_x!App".to_string()));
         });
         assert_eq!(calls.get(), 2, "the re-entrant lookup and the outer one listed; later lookups shared");
         assert!(ids.borrow().is_none());

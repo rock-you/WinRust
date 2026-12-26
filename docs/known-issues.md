@@ -10,7 +10,7 @@ Related issue: [#1120](https://github.com/HuhDept/WinRust/issues/1120) (open).
 ### Affected setup
 
 - Windows 10 Pro 21H2, build 19044, x64
-- WinRust v0.8.8 (latest GitHub Release)
+- WinRust v0.8.8
 - `rust-explorer` installed with **Replace Explorer** enabled, alongside `topbar`,
   `rust-search`, `rtaskmgr-win32`, `rust-settings`, `rust-shortcuts`, `photoview`
 

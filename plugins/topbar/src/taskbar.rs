@@ -121,6 +121,20 @@ pub(super) unsafe fn show_taskbar(state: usize) {
     }
 }
 
+/// `--restore`: what a killed bar left behind. Its strips go first, as when the bar closes: Explorer reserves the room of
+/// its own taskbars when they leave auto-hide, and the whole screen set after that let maximized windows cover them
+/// (#2244). A bar that closed by itself left no file and has given the room back already.
+pub(super) unsafe fn restore_taskbar() {
+    let saved = saved_taskbar_state();
+    if saved.is_some() || tray()[0].is_null() {
+        let [l, t, r, b] = barmon::rect();
+        set_work_area(RECT { left: l, top: t, right: r, bottom: b });
+        second::restore_work_areas();
+    }
+    show_taskbar(saved.unwrap_or(ABS_ALWAYSONTOP as usize));
+    forget_taskbar_state();
+}
+
 // explorer re-shows its taskbar on hover / restart; hide it again
 pub(super) unsafe fn hide_taskbar_if_shown() {
     if CLOSING.load(Relaxed) {

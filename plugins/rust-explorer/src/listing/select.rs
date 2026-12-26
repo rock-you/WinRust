@@ -1,10 +1,10 @@
 //! rust-explorer: list view mode setup, columns, and selection helpers.
 
-use super::load::load;
 use crate::*;
 
 pub(crate) fn list_view(list: HWND, drives: bool) {
-    let icons = if viewmode::small() { LV_VIEW_SMALLICON } else { LV_VIEW_ICON };
+    unsafe { ui::margin_dirty(list) };
+    let icons = if viewmode::small() && !drives { LV_VIEW_SMALLICON } else { LV_VIEW_ICON };
     if ST.with_borrow(|st| st.grouped_icons) {
         if put(list, LVM_GETVIEW, 0, 0) != icons as isize { put(list, LVM_SETVIEW, icons as usize, 0); }
         small_columns(list);
@@ -12,7 +12,8 @@ pub(crate) fn list_view(list: HWND, drives: bool) {
         return;
     }
     ui::drive_columns(list, drives);
-    let thumbs = ST.with_borrow(|st| st.thumbs) && !drives;
+    let thumbs = ST.with_borrow(|st| st.thumbs);
+    if !(thumbs && drives) { unsafe { ui::drive_tiles::leave(list) }; }
     let mode = if thumbs { icons } else { LV_VIEW_DETAILS };
     if put(list, LVM_GETVIEW, 0, 0) != mode as isize {
         ui::row_height(list, !thumbs);
@@ -35,8 +36,6 @@ pub(crate) fn small_columns(list: HWND) {
     BUSY.set(false);
 }
 
-pub(crate) fn reload(h: HWND) { load(h, cur_dir()); }
-
 /// (list, current dir, full paths of the selected rows)
 pub(crate) fn selected() -> (HWND, PathBuf, Vec<PathBuf>) {
     ST.with_borrow(|st| {
@@ -50,6 +49,24 @@ pub(crate) fn selected() -> (HWND, PathBuf, Vec<PathBuf>) {
         }
         (st.list, st.dir.clone(), sel)
     })
+}
+
+/// The paths of the selected rows, drives of This PC too.
+pub(crate) fn chosen() -> Vec<PathBuf> {
+    if !showing_drives() { return selected().2; }
+    let list = ST.with_borrow(|st| st.list);
+    let next = |i: isize| Some(put(list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize)).filter(|&i| i >= 0);
+    std::iter::successors(next(-1), |&i| next(i)).filter_map(drive_at).collect()
+}
+
+/// The first selected row a new name can be typed in: with everything selected in a grouped folder, a heading comes first.
+pub(crate) fn rename_row(list: HWND) -> Option<usize> {
+    let mut i = -1isize;
+    loop {
+        i = put(list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
+        let row = usize::try_from(i).ok()?;
+        if !ST.with_borrow(|st| st.rows.get(row).is_some_and(|r| r.hdr)) { return Some(row); }
+    }
 }
 
 /// Preserve display order, including the first selected row that F5 scrolls into view.
@@ -85,6 +102,7 @@ pub(crate) unsafe fn set_selection(paths: &[PathBuf], clear_on_miss: bool) -> (H
             it.state = LVIS_SELECTED | if n == 0 { LVIS_FOCUSED } else { 0 };
             put(list, LVM_SETITEMSTATE, i, &it as *const _ as isize);
         }
+        put(list, LVM_SETSELECTIONMARK, 0, hits.first().map_or(-1, |&i| i as isize));
     }
     (list, hits.first().copied())
 }
@@ -92,10 +110,45 @@ pub(crate) unsafe fn set_selection(paths: &[PathBuf], clear_on_miss: bool) -> (H
 #[test]
 fn restoring_selection_uses_row_order_and_ignores_headers_and_missing_paths() {
     let dir = Path::new(r"C:\folder");
-    let row = |name: &str, hdr| Row { name: name.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr, grp: 0 };
+    let row = |name: &str, hdr| Row { display_date: None, name: name.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr, grp: 0 };
     let rows = [row("a", true), row("b", false), row("a", false), row("c", false)];
     let paths = ["a", "gone", "a", "b"].map(|name| dir.join(name));
     assert_eq!(selection_indices(dir, &rows, &paths), vec![1, 2]);
     assert!(selection_indices(dir, &rows, &[]).is_empty());
     assert!(selection_indices(Path::new(r"C:\other"), &rows, &paths).is_empty());
+}
+
+/// A refresh leaves the chosen files chosen, whatever came before them; so it does for the drives of This PC.
+#[test]
+fn a_refresh_keeps_the_selection() {
+    use windows_sys::Win32::UI::Controls::{ICC_LISTVIEW_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx};
+    let d = env::temp_dir().join(format!("rx-kept-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    for n in ["b", "c", "d"] { fs::write(d.join(n), n).unwrap(); }
+    unsafe {
+        InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES });
+        let host = CreateWindowExW(0, w("STATIC").as_ptr(), ptr::null(), WS_POPUP, 0, 0, 300, 220, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null());
+        let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | LVS_REPORT | LVS_OWNERDATA, 0, 0, 280, 200, host, ptr::null_mut(), ptr::null_mut(), ptr::null());
+        ST.with_borrow_mut(|st| { (st.list, st.main_list, st.dir) = (list, list, d.clone()); st.tabs.push(Tab::new(d.clone())); });
+        load(host, d.clone());
+        let two = vec![d.join("b"), d.join("d")];
+        select_paths(&two);
+        fs::write(d.join("a"), "a").unwrap(); // the rows move down
+        let keep = chosen();
+        load(host, d.clone());
+        assert!(chosen().is_empty(), "their numbers are other files now");
+        select_paths(&keep);
+        assert_eq!((keep, chosen()), (two.clone(), two));
+
+        let drive = |n: &str| Row { display_date: None, name: n.into(), dir: true, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 };
+        ST.with_borrow_mut(|st| { st.dir = THIS_PC.into(); st.rows = vec![drive(r"C:\"), drive(r"D:\")]; });
+        put(list, LVM_SETITEMCOUNT, 2, 0);
+        select_paths(&[r"D:\".into()]);
+        assert_eq!(chosen(), [PathBuf::from(r"D:\")]);
+        assert!(selected().2.is_empty(), "a drive is no file to cut or delete");
+        DestroyWindow(host);
+        ST.with_borrow_mut(|st| { st.rows.clear(); st.tabs.clear(); (st.list, st.main_list) = (ptr::null_mut(), ptr::null_mut()); });
+    }
+    let _ = fs::remove_dir_all(&d);
 }

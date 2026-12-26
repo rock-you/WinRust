@@ -13,22 +13,35 @@ pub(super) struct Info {
     pub(super) icon: i32, // system image-list index; -1 = no icon
     pub(super) can_props: bool,
     pub(super) pic: bool, // a picture or icon file: show its own image (and resolution) instead of the type icon
+    pub(super) stamp: Stamp, // that file's size and time
 }
 
-fn type_label() -> &'static str { t!("Тип", "Type", ja: "種類", pt: "Tipo", zh: "类型", es: "Tipo", de: "Typ", fr: "Type", tr: "Tür", tw: "類型", ko: "유형", uk: "Тип") }
-fn size_label() -> &'static str { t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小", es: "Tamaño", de: "Größe", fr: "Taille", tr: "Boyut", tw: "大小", ko: "크기", uk: "Розмір") }
-fn resolution_label() -> &'static str { t!("Разрешение", "Resolution", ja: "解像度", pt: "Resolução", zh: "分辨率", es: "Resolución", de: "Auflösung", fr: "Résolution", tr: "Çözünürlük", tw: "解析度", ko: "해상도", uk: "Роздільна здатність") }
-pub(super) fn location_label() -> &'static str { t!("Расположение", "Location", ja: "場所", pt: "Local", zh: "位置", es: "Ubicación", de: "Speicherort", fr: "Emplacement", tr: "Konum", tw: "位置", ko: "위치", uk: "Розташування") }
-fn modified_label() -> &'static str { t!("Дата изменения", "Date modified", ja: "更新日時", pt: "Data de modificação", zh: "修改日期", es: "Fecha de modificación", de: "Änderungsdatum", fr: "Date de modification", tr: "Değiştirilme tarihi", tw: "修改日期", ko: "수정한 날짜", uk: "Дата змінення") }
+fn type_label() -> &'static str { t!("Тип", "Type", ar: "النوع", ja: "種類", pt: "Tipo", zh: "类型", es: "Tipo", de: "Typ", fr: "Type", tr: "Tür", tw: "類型", ko: "유형", uk: "Тип") }
+fn size_label() -> &'static str { t!("Размер", "Size", ar: "الحجم", ja: "サイズ", pt: "Tamanho", zh: "大小", es: "Tamaño", de: "Größe", fr: "Taille", tr: "Boyut", tw: "大小", ko: "크기", uk: "Розмір") }
+fn resolution_label() -> &'static str { t!("Разрешение", "Resolution", ar: "الدقة", ja: "解像度", pt: "Resolução", zh: "分辨率", es: "Resolución", de: "Auflösung", fr: "Résolution", tr: "Çözünürlük", tw: "解析度", ko: "해상도", uk: "Роздільна здатність") }
+pub(super) fn location_label() -> &'static str { t!("Расположение", "Location", ar: "الموقع", ja: "場所", pt: "Local", zh: "位置", es: "Ubicación", de: "Speicherort", fr: "Emplacement", tr: "Konum", tw: "位置", ko: "위치", uk: "Розташування") }
+fn modified_label() -> &'static str { t!("Дата изменения", "Date modified", ar: "تاريخ التعديل", ja: "更新日時", pt: "Data de modificação", zh: "修改日期", es: "Fecha de modificación", de: "Änderungsdatum", fr: "Date de modification", tr: "Değiştirilme tarihi", tw: "修改日期", ko: "수정한 날짜", uk: "Дата змінення") }
 
 /// "3 items selected" title when more than one row is selected.
 fn selected_title(n: usize) -> String {
-    tf!("Выбрано: {}", "{} items selected", ja: "{} 個の項目を選択", pt: "{} itens selecionados", zh: "已选择 {} 项", es: "{} elementos seleccionados", de: "{} Elemente ausgewählt", fr: "{} éléments sélectionnés", tr: "{} öğe seçildi", tw: "已選取 {} 個項目", ko: "{}개 항목 선택됨", uk: "Вибрано елементів: {}", n)
+    tf!("Выбрано: {}", "{} items selected", ar: "تم تحديد {} من العناصر", ja: "{} 個の項目を選択", pt: "{} itens selecionados", zh: "已选择 {} 项", es: "{} elementos seleccionados", de: "{} Elemente ausgewählt", fr: "{} éléments sélectionnés", tr: "{} öğe seçildi", tw: "已選取 {} 個項目", ko: "{}개 항목 선택됨", uk: "Вибрано елементів: {}", n)
 }
 
 /// The folder that holds `path`, or "This PC" for a drive root (there is no parent folder above it).
 pub(super) fn location_of(path: &Path) -> String {
     path.parent().filter(|p| !p.as_os_str().is_empty()).map_or_else(|| pc_label().to_string(), |p| p.to_string_lossy().into_owned())
+}
+
+/// What the pane tells about a drive: its kind, its size and what is left on it, if Windows can tell.
+fn drive_fields(kind: &str, cap: Option<(u64, u64)>) -> Vec<Field> {
+    let mut fields = vec![];
+    if !kind.is_empty() { fields.push(Field { cap: type_label(), val: kind.to_string() }); }
+    if let Some((free, total)) = cap {
+        fields.push(Field { cap: size_label(), val: size_text(total) });
+        fields.push(Field { cap: ui::free_label(), val: size_text(free) });
+    }
+    fields.push(Field { cap: location_label(), val: pc_label().to_string() });
+    fields
 }
 
 /// System image-list index of `path`; an item inside a .zip takes the archive's icon.
@@ -42,17 +55,17 @@ fn info_icon(path: &PathBuf, is_dir: bool) -> i32 {
 struct SelectedRows {
     first: Option<(String, bool, u64, u64, i32)>,
     count: usize,
-    file_bytes: u64,
+    bytes: u64, // a folder counts once its size is known, as in the status line
 }
 
 impl SelectedRows {
     fn include(&mut self, row: &Row, drive_view: bool) {
         if row.hdr { return; }
         if self.first.is_none() {
-            self.first = Some((row.name.clone(), row.dir, row.size, row.time, row.icon));
+            self.first = Some((row.name.clone(), row.dir, row.size, row.shown_time(), row.icon));
         }
         self.count += 1;
-        if !drive_view && !row.dir { self.file_bytes += row.size; }
+        if !drive_view && row.size != SIZE_UNKNOWN { self.bytes += row.size; }
     }
 }
 
@@ -71,23 +84,20 @@ pub(super) fn snapshot() -> Info {
     if drive_view {
         if let Some((root, _, _, _, icon)) = sel.first.as_ref().filter(|_| sel.count == 1) {
             let (title, kind, cap) = ui::drive_info(root).unwrap_or_else(|| (root.clone(), "", None));
-            let mut fields = vec![];
-            if !kind.is_empty() { fields.push(Field { cap: type_label(), val: kind.to_string() }); }
-            if let Some((_, total)) = cap { fields.push(Field { cap: size_label(), val: size_text(total) }); }
-            fields.push(Field { cap: location_label(), val: pc_label().to_string() });
+            let fields = drive_fields(kind, cap);
             let path = PathBuf::from(root);
             let icon = if *icon >= 0 { *icon } else { info_icon(&path, true) };
-            return Info { path, name: title, fields, icon, can_props: true, pic: false };
+            return Info { path, name: title, fields, icon, can_props: true, pic: false, stamp: (0, 0) };
         }
         let name = if sel.count == 0 { pc_label().to_string() } else { selected_title(sel.count) };
-        return Info { path: PathBuf::from(THIS_PC), name, fields: vec![], icon: ui::stock_icon(SIID_DESKTOPPC), can_props: false, pic: false };
+        return Info { path: PathBuf::from(THIS_PC), name, fields: vec![], icon: ui::stock_icon(SIID_DESKTOPPC), can_props: false, pic: false, stamp: (0, 0) };
     }
     if let Some((name, is_dir, size, time, icon)) = &sel.first {
         if sel.count > 1 {
             let mut fields = vec![];
-            if sel.file_bytes > 0 { fields.push(Field { cap: size_label(), val: size_text(sel.file_bytes) }); }
+            if sel.bytes > 0 { fields.push(Field { cap: size_label(), val: size_text(sel.bytes) }); }
             let icon = if *icon >= 0 { *icon } else { info_icon(&dir.join(name), *is_dir) };
-            return Info { path: dir, name: selected_title(sel.count), fields, icon, can_props: false, pic: false };
+            return Info { path: dir, name: selected_title(sel.count), fields, icon, can_props: false, pic: false, stamp: (0, 0) };
         }
         let path = dir.join(name);
         let display = shown_name(name, false);
@@ -109,21 +119,24 @@ pub(super) fn snapshot() -> Info {
             icon: if *icon >= 0 { *icon } else { info_icon(&path, *is_dir) },
             can_props: name != BIN && !in_zip() && !sh::is_portable(&dir),
             pic,
+            stamp: (*size, *time),
         };
     }
     // nothing selected: the current folder itself
     if this_pc(&dir) {
-        return Info { path: dir, name: pc_label().to_string(), fields: vec![], icon: ui::stock_icon(SIID_DESKTOPPC), can_props: false, pic: false };
+        return Info { path: dir, name: pc_label().to_string(), fields: vec![], icon: ui::stock_icon(SIID_DESKTOPPC), can_props: false, pic: false, stamp: (0, 0) };
     }
-    let name = label(&dir);
     let zip_or_portable = in_zip() || sh::is_portable(&dir);
-    let mut fields = vec![Field { cap: type_label(), val: type_text(&dir.to_string_lossy(), true) }];
-    fields.push(Field { cap: location_label(), val: location_of(&dir) });
-    if !zip_or_portable && !dir.to_string_lossy().starts_with(r"\\") {
+    let (name, mut fields) = match ui::drive_info(&dir.to_string_lossy()) {
+        Some((title, kind, cap)) => (title, drive_fields(kind, cap)),
+        None => (label(&dir), vec![Field { cap: type_label(), val: type_text(&dir.to_string_lossy(), true) }, Field { cap: location_label(), val: location_of(&dir) }]),
+    };
+    let there = !listing::loading(); // a slow disk is not asked while it reads the folder
+    if there && !zip_or_portable && !dir.to_string_lossy().starts_with(r"\\") {
         let date = fs::metadata(&dir).map(|m| date_text(m.last_write_time())).unwrap_or_default();
         if !date.is_empty() { fields.push(Field { cap: modified_label(), val: date }); }
     }
-    Info { path: dir.clone(), name, fields, icon: info_icon(&dir, true), can_props: !zip_or_portable, pic: false }
+    Info { path: dir.clone(), name, fields, icon: if there { info_icon(&dir, true) } else { general_icon(&dir.to_string_lossy(), true) }, can_props: !zip_or_portable, pic: false, stamp: (0, 0) }
 }
 
 /// The Properties button: a fixed-width button at the bottom left, whatever the pane width.
@@ -181,12 +194,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selection_skips_headers_keeps_first_item_and_totals_only_files() {
+    fn a_drive_tells_its_size_and_what_is_left() {
+        let told: Vec<_> = drive_fields("Local disk", Some((3 << 30, 8 << 30))).into_iter().map(|f| (f.cap, f.val)).collect();
+        let place = (location_label(), pc_label().to_string());
+        assert_eq!(told, [(type_label(), "Local disk".to_string()), (size_label(), size_text(8 << 30)), (ui::free_label(), size_text(3 << 30)), place]);
+        assert_eq!(drive_fields("", None).len(), 1, "an empty card reader");
+    }
+
+    #[test]
+    fn selection_skips_headers_keeps_first_item_and_totals_known_sizes() {
         let mut sel = SelectedRows::default();
-        let mut row = Row { name: "folder".into(), dir: true, size: SIZE_UNKNOWN, time: 12, icon: 7, thumb: -2, hdr: true, grp: 0 };
+        let mut row = Row { display_date: None, name: "folder".into(), dir: true, size: SIZE_UNKNOWN, time: 12, icon: 7, thumb: -2, hdr: true, grp: 0 };
         sel.include(&row, false);
         assert!(sel.first.is_none());
         row.hdr = false;
+        sel.include(&row, false);
+        row.size = 100; // the background walk has found it
         sel.include(&row, false);
         row.dir = false;
         row.name = "file".into();
@@ -194,8 +217,8 @@ mod tests {
             row.size = size;
             sel.include(&row, false);
         }
-        assert_eq!(sel.count, 3);
-        assert_eq!(sel.file_bytes, 24);
+        assert_eq!(sel.count, 4);
+        assert_eq!(sel.bytes, 124);
         assert_eq!(sel.first, Some(("folder".into(), true, SIZE_UNKNOWN, 12, 7)));
     }
 }

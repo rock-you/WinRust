@@ -326,6 +326,63 @@ mod tray_cases {
     }
 
     #[test]
+    fn readding_an_icon_with_new_uid_and_same_tooltip_does_not_duplicate() {
+        unsafe {
+            let make = || CreateWindowExW(WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), null(),
+                WS_POPUP, -28000, -24900, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            let (w, w2) = (make(), make());
+            assert!(!w.is_null() && !w2.is_null());
+            TAPPS.set(Vec::new());
+            let add = |hwnd: HWND, uid: u32, tip: &str| {
+                let mut m = vec![0u8; TRAY_DATA];
+                m[12..16].copy_from_slice(&(hwnd as isize as i32).to_le_bytes());
+                m[16..20].copy_from_slice(&uid.to_le_bytes());
+                m[20..24].copy_from_slice(&4u32.to_le_bytes()); // NIF_TIP
+                for (i, u) in tip.encode_utf16().take(127).enumerate() {
+                    m[32 + i * 2..34 + i * 2].copy_from_slice(&u.to_le_bytes());
+                }
+                m
+            };
+            assert_eq!(tray_msg(&add(w, 1, "My App")), (true, true));
+            assert_eq!(tray_msg(&add(w, 2, "My App")), (true, false));
+            assert_eq!(TAPPS.with_borrow(|t| (t.len(), t[0].uid)), (1, 2));
+            assert_eq!(tray_msg(&add(w, 3, "My App - Secondary")), (true, true));
+            assert_eq!(tray_msg(&add(w2, 4, "My App")), (true, true)); // distinct live window stays separate
+            assert_eq!(tray_msg(&add(w, 5, "")), (true, true)); // empty tooltips stay separate
+            assert_eq!(tray_msg(&add(w, 6, "")), (true, true));
+            assert_eq!(TAPPS.with_borrow(|t| t.len()), 5);
+            TAPPS.set(Vec::new());
+            DestroyWindow(w);
+            DestroyWindow(w2);
+        }
+    }
+
+    #[test]
+    fn readding_an_icon_after_destroying_old_window_reuses_the_entry() {
+        unsafe {
+            let make = || CreateWindowExW(WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), null(),
+                WS_POPUP, -28000, -24900, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            let a = make();
+            assert!(!a.is_null());
+            TAPPS.set(Vec::new());
+            let add = |w: HWND, uid: u32| {
+                let mut m = vec![0u8; TRAY_DATA];
+                m[12..16].copy_from_slice(&(w as isize as i32).to_le_bytes());
+                m[16..20].copy_from_slice(&uid.to_le_bytes());
+                m
+            };
+            assert_eq!(tray_msg(&add(a, 5)), (true, true));
+            DestroyWindow(a);
+            let b = make();
+            assert!(!b.is_null());
+            assert_eq!(tray_msg(&add(b, 5)), (true, false));
+            assert_eq!(TAPPS.with_borrow(|t| (t.len(), t[0].hwnd)), (1, b));
+            TAPPS.set(Vec::new());
+            DestroyWindow(b);
+        }
+    }
+
+    #[test]
     fn a_version_0_icon_gets_no_extra_messages() {
         unsafe {
             let owner = CreateWindowExW(WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), null(),

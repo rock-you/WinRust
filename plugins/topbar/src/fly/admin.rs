@@ -27,7 +27,7 @@ impl LaunchVerb {
 pub(crate) fn diff_user_label() -> &'static str {
     t!(
         "Запуск от имени другого пользователя",
-        "Run as different user",
+        "Run as different user", ar: "تشغيل كمستخدم مختلف",
         ja: "別のユーザーとして実行",
         pt: "Executar como outro usuário",
         zh: "以其他用户身份运行",
@@ -179,11 +179,11 @@ pub(crate) fn start_admin_key(msg: &MSG) -> bool {
     let held = |key: u16| unsafe { GetKeyState(key as i32) < 0 };
     if !chord(held(VK_CONTROL), held(VK_SHIFT), [VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(held)) { return false; }
     if msg.lParam & (1 << 30) != 0 { return true; }
-    // outside the macOS layout the keyboard selection counts the pins first; a hovered row does not
-    let hovered = matches!(unsafe { pointer_target(FH.get()) }, (true, Some(Act::App(_))));
-    let pins = if crate::mac() || hovered { 0 } else if style() == i18n::style::Style::Win7 { win7_rows().0 } else { visible_pin_count(QUERY.with_borrow(|q| q.is_empty())) };
-    let covered = !crate::mac() && (OPEN_PIN_GROUP.get().is_some() || POWER_MENU.get());
-    let index = match enter_target(FH.get()) {
+    // outside the macOS layout plain Enter starts the keyboard selection, which counts the pins first, whatever is hovered
+    let pins = if crate::start_win7() { win7_rows().0 } else if crate::start_mac() { 0 } else { visible_pin_count(QUERY.with_borrow(|q| q.is_empty())) };
+    let covered = !crate::start_mac() && (OPEN_PIN_GROUP.get().is_some() || (crate::start_win7() && POWER_MENU.get()) || asks_power());
+    let target = if crate::start_mac() { enter_target(FH.get()) } else { Act::App(SEL.get()) };
+    let index = match target {
         Act::Fav(ai) => Some(ai),
         Act::App(i) => match start_row(i, pins, covered) {
             Some(StartRow::Pin(i)) => {

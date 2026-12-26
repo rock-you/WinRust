@@ -1,13 +1,13 @@
 //! DisplayConfig queries and mutations: topology (Win+P), per-display DPI scaling, and HDR.
 
-use super::{PREV_SCALE, PREV_TOPO, current_dm, name_text, selected};
+use super::{Name, PREV_SCALE, PREV_TOPO, current_dm, name_text, refresh::path_refresh_rate, selected};
 use std::ptr::{null, null_mut};
 
 // ---- scale and HDR of the selected display (DisplayConfig) ----
-// HDR ("advanced color") is documented (Windows 10 1709+). The scale is not: types -3 / -4 of DisplayConfig(Get|Set)DeviceInfo are
+// HDR is in winrust_common::hdr. The scale is not documented: types -3 / -4 of DisplayConfig(Get|Set)DeviceInfo are
 // what Windows' own Settings app uses (stable since Windows 10 1607); the values are steps relative to the recommended scale.
 use windows_sys::Win32::Devices::Display::*;
-use windows_sys::Win32::{Foundation::POINT, Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint}};
+use windows_sys::Win32::{Foundation::{ERROR_INSUFFICIENT_BUFFER, POINT}, Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint}};
 
 const SCALES: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
 
@@ -21,33 +21,58 @@ fn active_paths() -> Vec<DISPLAYCONFIG_PATH_INFO> {
     paths_of(QDC_ONLY_ACTIVE_PATHS).map_or(vec![], |p| p.0)
 }
 
+/// The paths, mode info entries, and (for QDC_DATABASE_CURRENT) current screen mode for `flags`.
+fn query_config(flags: u32) -> Option<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>, i32)> {
+    unsafe {
+        for _ in 0..2 {
+            let (mut np, mut nm) = (0u32, 0u32);
+            if GetDisplayConfigBufferSizes(flags, &mut np, &mut nm) != 0 {
+                return None;
+            }
+            let mut paths = vec![std::mem::zeroed::<DISPLAYCONFIG_PATH_INFO>(); np as usize];
+            let mut modes = vec![std::mem::zeroed::<DISPLAYCONFIG_MODE_INFO>(); nm as usize];
+            let mut topo: DISPLAYCONFIG_TOPOLOGY_ID = 0;
+            let topo_ptr = if flags == QDC_DATABASE_CURRENT { &mut topo as *mut _ } else { null_mut() };
+            let err = QueryDisplayConfig(flags, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), topo_ptr);
+            if err == 0 {
+                paths.truncate(np as usize);
+                modes.truncate(nm as usize);
+                return Some((paths, modes, topo));
+            }
+            if err != ERROR_INSUFFICIENT_BUFFER {
+                return None;
+            }
+        }
+        None
+    }
+}
+
 /// The paths for `flags` and, for QDC_DATABASE_CURRENT, the current screen mode.
 fn paths_of(flags: u32) -> Option<(Vec<DISPLAYCONFIG_PATH_INFO>, i32)> {
+    query_config(flags).map(|(paths, _, topo)| (paths, topo))
+}
+
+fn source_matches(p: &DISPLAYCONFIG_PATH_INFO, want: &Name) -> bool {
     unsafe {
-        let (mut np, mut nm) = (0u32, 0u32);
-        if GetDisplayConfigBufferSizes(flags, &mut np, &mut nm) != 0 {
-            return None;
-        }
-        let mut paths = vec![std::mem::zeroed::<DISPLAYCONFIG_PATH_INFO>(); np as usize];
-        let mut modes = vec![std::mem::zeroed::<DISPLAYCONFIG_MODE_INFO>(); nm as usize];
-        let mut topo: DISPLAYCONFIG_TOPOLOGY_ID = 0;
-        let topo_ptr = if flags == QDC_DATABASE_CURRENT { &mut topo as *mut _ } else { null_mut() };
-        if QueryDisplayConfig(flags, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), topo_ptr) != 0 {
-            return None;
-        }
-        paths.truncate(np as usize);
-        Some((paths, topo))
+        let mut n: DISPLAYCONFIG_SOURCE_DEVICE_NAME = std::mem::zeroed();
+        n.header = header(DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>(), p, false);
+        DisplayConfigGetDeviceInfo(&mut n.header) == 0 && &n.viewGdiDeviceName == want
     }
+}
+
+/// The active DisplayConfig refresh rate `(numerator, denominator)` for GDI display `want`.
+/// Queries with `QDC_VIRTUAL_REFRESH_RATE_AWARE` first (Windows 11 / WDDM 3.0+ VRR/DRR) and
+/// falls back to `QDC_ONLY_ACTIVE_PATHS` on older Windows versions.
+pub(super) fn refresh_rate_for(want: &Name) -> Option<(u32, u32)> {
+    let (paths, modes, _) = query_config(QDC_ONLY_ACTIVE_PATHS | QDC_VIRTUAL_REFRESH_RATE_AWARE)
+        .or_else(|| query_config(QDC_ONLY_ACTIVE_PATHS))?;
+    paths.iter().filter(|p| source_matches(p, want)).find_map(|p| path_refresh_rate(p, &modes))
 }
 
 /// The active path whose source is the selected display.
 pub(super) fn selected_path() -> Option<DISPLAYCONFIG_PATH_INFO> {
     let want = selected()?.0;
-    active_paths().into_iter().find(|p| unsafe {
-        let mut n: DISPLAYCONFIG_SOURCE_DEVICE_NAME = std::mem::zeroed();
-        n.header = header(DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>(), p, false);
-        DisplayConfigGetDeviceInfo(&mut n.header) == 0 && n.viewGdiDeviceName == want
-    })
+    active_paths().into_iter().find(|p| source_matches(p, &want))
 }
 
 #[repr(C)]
@@ -201,40 +226,14 @@ pub fn set_scale_index(i: usize) -> bool {
     true
 }
 
-#[repr(C)]
-struct ColorGet {
-    h: DISPLAYCONFIG_DEVICE_INFO_HEADER,
-    value: u32, // bit 0 supported, bit 1 enabled, bit 2 wide colour enforced, bit 3 force disabled
-    encoding: i32,
-    bits: u32,
-}
-
-#[repr(C)]
-struct ColorSet {
-    h: DISPLAYCONFIG_DEVICE_INFO_HEADER,
-    enable: u32,
-}
-
-/// HDR of the selected display: None = it cannot do HDR (or advanced color is forced off), else on or off.
+/// HDR of the selected display: None = it cannot do HDR, else on or off.
 pub fn hdr() -> Option<bool> {
-    let p = selected_path()?;
-    let mut g = ColorGet { h: header(DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, size_of::<ColorGet>(), &p, true), value: 0, encoding: 0, bits: 0 };
-    if unsafe { DisplayConfigGetDeviceInfo(&mut g.h) } != 0 {
-        return None;
-    }
-    hdr_state(g.value)
-}
-
-pub(super) fn hdr_state(value: u32) -> Option<bool> {
-    (value & 1 != 0 && value & 8 == 0).then_some(value & 2 != 0)
+    winrust_common::hdr::state(&selected_path()?)
 }
 
 pub fn set_hdr(on: bool) -> bool {
-    let Some(p) = selected_path() else { return false };
-    let s = ColorSet { h: header(DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE, size_of::<ColorSet>(), &p, true), enable: on as u32 };
-    unsafe { DisplayConfigSetDeviceInfo(&s.h) == 0 }
+    selected_path().is_some_and(|p| winrust_common::hdr::set(&p, on))
 }
-
 
 /// Sets the scale of the selected display to the raw step `rel` (relative to the recommended scale).
 pub(super) fn set_scale_rel(rel: i32) -> bool {

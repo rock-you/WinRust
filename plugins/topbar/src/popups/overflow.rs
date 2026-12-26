@@ -20,9 +20,9 @@ pub(super) unsafe fn cancel_fly_press(hwnd: HWND) {
 
 pub(super) fn fly_hint(empty: bool) -> &'static str {
     if empty {
-        t!("Больше значков нет", "No more icons", ja: "これ以上アイコンはありません", pt: "Não há mais ícones", zh: "没有更多图标", es: "No hay más iconos", de: "Keine weiteren Symbole", fr: "Plus d’icônes", tr: "Başka simge yok", tw: "沒有更多圖示", uk: "Більше значків немає")
+        t!("Больше значков нет", "No more icons", ar: "لا توجد أيقونات أخرى", ja: "これ以上アイコンはありません", pt: "Não há mais ícones", zh: "没有更多图标", es: "No hay más iconos", de: "Keine weiteren Symbole", fr: "Plus d’icônes", tr: "Başka simge yok", tw: "沒有更多圖示", uk: "Більше значків немає")
     } else {
-        t!("Средняя кнопка или Ctrl+клик: на панель", "Middle click or Ctrl+click: move to the bar", ja: "中クリックまたは Ctrl+クリック: バーに移動", pt: "Clique do meio ou Ctrl+clique: mover para a barra", zh: "中键或 Ctrl+单击：移到任务栏", es: "Clic central o Ctrl+clic: mover a la barra", fr: "Clic du milieu ou Ctrl+clic\u{00A0}: déplacer vers la barre", tw: "按中鍵或 Ctrl+按一下：移至工作列", uk: "Середня кнопка або Ctrl+клік: на панель")
+        t!("Средняя кнопка или Ctrl+клик: на панель", "Middle click or Ctrl+click: move to the bar", ar: "النقر الأوسط أو Ctrl+النقر: نقل إلى الشريط", ja: "中クリックまたは Ctrl+クリック: バーに移動", pt: "Clique do meio ou Ctrl+clique: mover para a barra", zh: "中键或 Ctrl+单击：移到任务栏", es: "Clic central o Ctrl+clic: mover a la barra", fr: "Clic du milieu ou Ctrl+clic\u{00A0}: déplacer vers la barre", tw: "按中鍵或 Ctrl+按一下：移至工作列", uk: "Середня кнопка або Ctrl+клік: на панель")
     }
 }
 
@@ -100,6 +100,7 @@ fn measure_fly(count: usize) -> (usize, i32, i32) {
 
 /// Screen position of the tray overflow for its current size.
 unsafe fn fly_pos(fw: i32, fh: i32) -> (i32, i32) {
+    if let Some(at) = second::fly_pos(FLY_OVER.get(), fw, fh) { return at; }
     let (ml, mw, mt, mh) = (crate::barmon::left(), crate::barmon::width(), crate::barmon::top(), crate::barmon::height());
     let (bx, bw) = bar_x_w();
     let cx = bx + layout(if vert() { axis_len() } else { bw }).apps.0 + sc(12); // above the chevron
@@ -128,7 +129,7 @@ pub(crate) unsafe fn fly_refresh() {
         return;
     }
     if !tray::chevron_shown() {
-        hide_tray_flyout(w); // the last hidden icon moved to the bar: the flyout and its chevron are gone
+        super::fly_wnd::hide_tray_flyout(w); // the last hidden icon moved to the bar: the flyout and its chevron are gone
         return;
     }
     let (x, y, fw, fh) = fly_layout(w, TF_ANIM.get().0);
@@ -139,71 +140,38 @@ pub(crate) unsafe fn fly_refresh() {
 pub(crate) unsafe fn fly_toggle() {
     let w = TRAYFLY.get();
     if IsWindowVisible(w) != 0 {
-        hide_tray_flyout(w);
+        super::fly_wnd::hide_tray_flyout(w);
         return;
     }
     TRAY_MENU_OWNER.set(0);
     FHOT.set(-1);
+    FLY_OVER.set((null_mut(), 0));
     let (x, y, fw, fh) = fly_layout(w, now_ms());
     let animate = winrust_common::motion::enabled();
     SetLayeredWindowAttributes(w, 0, if animate { 0 } else { 255 }, LWA_ALPHA); // tf_step fades it in; opaque at once with animation effects off
     let slide = if animate { tf_slide(0.0) } else { 0 };
     SetWindowPos(w, HWND_TOPMOST, x, y + slide, fw, fh, SWP_SHOWWINDOW);
+    crate::fullscreen::keep_bar_awake();
     InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0); // the bar's chevron turns with it
     if animate {
-        SetTimer(w, 1, 15, None);
+        winrust_common::frames::next(w, 1);
     }
-    SetForegroundWindow(w); // Escape dismisses the panel while it has focus
+    force_fg(w); // Escape dismisses the panel while it has focus
 }
 
 /// The open tray flyout goes above `cx` (screen x) of another monitor's bar, where its chevron was clicked.
 pub(crate) unsafe fn fly_over(bar: HWND, cx: i32) {
     let w = TRAYFLY.get();
     if IsWindowVisible(w) == 0 { return; }
-    let mut b: RECT = zeroed();
-    GetWindowRect(bar, &mut b);
-    let mut mi: MONITORINFO = zeroed();
-    mi.cbSize = size_of::<MONITORINFO>() as u32;
-    if GetMonitorInfoW(MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
-        return;
-    }
+    FLY_OVER.set((bar, cx)); // it stays there when `fly_refresh` lays it out again
+    crate::second::keep_bar_awake(bar);
     let (_, fw, fh) = fly_size();
     let (start, _, was) = TF_ANIM.get();
     let mut now: RECT = zeroed();
     GetWindowRect(w, &mut now);
-    let x = (cx - fw / 2).min(mi.rcMonitor.right - fw - sc(8)).max(mi.rcMonitor.left + sc(8));
-    let y = (b.top - sc(8) - fh).max(mi.rcMonitor.top + sc(8));
+    let Some((x, y)) = second::fly_pos((bar, cx), fw, fh) else { return };
     TF_ANIM.set((start, x, y));
     SetWindowPos(w, null_mut(), x, y + now.top - was, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); // still sliding in
-}
-
-pub(super) unsafe fn hide_tray_flyout(window: HWND) {
-    cancel_fly_press(window);
-    tray::hover::leave(window);
-    FHOT.set(-1);
-    TRAY_MENU_OWNER.set(0);
-    TRAY_MENU_UNTIL.set(0);
-    KillTimer(window, 1);
-    ShowWindow(window, SW_HIDE);
-    let bar = BAR.load(Relaxed) as HWND;
-    if !bar.is_null() {
-        InvalidateRect(bar, null(), 0); // the bar's chevron turns with it
-        second::invalidate();
-    }
-}
-
-pub(crate) unsafe fn tray_foreground_changed(window: HWND, pid: u32) {
-    let flyout = TRAYFLY.get();
-    // some apps show their tray menu from a helper process, not the one that owns the icon (#1001)
-    if pid != 0 && window != flyout && now_ms() < TRAY_MENU_UNTIL.get() {
-        TRAY_MENU_UNTIL.set(0);
-        TRAY_MENU_OWNER.set(pid);
-        return;
-    }
-    if !window.is_null() && window != flyout && IsWindowVisible(flyout) != 0
-        && (pid == 0 || pid != TRAY_MENU_OWNER.get()) {
-        hide_tray_flyout(flyout);
-    }
 }
 
 /// Deduplicates tray menu entries by process key (`toggle_shown` acts on the exe key), keeping first-seen order and
@@ -235,8 +203,8 @@ pub(crate) unsafe fn choose_shown() {
     let head = (
         null_mut(),
         "\u{E7F4}",
-        t!("Значки на панели", "Icons on the bar", ja: "バー上のアイコン", pt: "Ícones na barra", zh: "任务栏上的图标", es: "Iconos en la barra", fr: "Icônes de la barre", tw: "工作列上的圖示", uk: "Значки на панелі").to_string(),
-        t!("Нажмите, чтобы показать или убрать", "Click to show or hide", ja: "クリックで表示 / 非表示", pt: "Clique para mostrar ou ocultar", zh: "点击显示或隐藏", es: "Haz clic para mostrar u ocultar", de: "Klicken zum Ein- oder Ausblenden", fr: "Cliquez pour afficher ou masquer", tr: "Göstermek veya gizlemek için tıkla", tw: "按一下以顯示或隱藏", uk: "Натисніть, щоб показати або сховати").to_string(),
+        t!("Значки на панели", "Icons on the bar", ja: "バー上のアイコン", pt: "Ícones na barra", zh: "任务栏上的图标", es: "Iconos en la barra", fr: "Icônes de la barre", tw: "工作列上的圖示", uk: "Значки на панелі", ar: "الأيقونات على الشريط").to_string(),
+        t!("Нажмите, чтобы показать или убрать", "Click to show or hide", ja: "クリックで表示 / 非表示", pt: "Clique para mostrar ou ocultar", zh: "点击显示或隐藏", es: "Haz clic para mostrar u ocultar", de: "Klicken zum Ein- oder Ausblenden", fr: "Cliquez pour afficher ou masquer", tr: "Göstermek veya gizlemek için tıklayın", tw: "按一下以顯示或隱藏", uk: "Натисніть, щоб показати або сховати", ar: "انقر للإظهار أو الإخفاء").to_string(),
     );
     let bar = BAR.load(Relaxed) as HWND;
     fly::menu(tip_cx(&bar_layout(bar), TAPP), Some(head), items, move |i| {

@@ -56,16 +56,37 @@ The head comment (`name`, `author`, `description`, `permissions`) is shown in th
 | `on clipboard(text) { ... }` | when the clipboard changes · needs `clipboard` |
 | `on search_opened { ... }` | when the search card opens (Run, Win+R, does not count). The block gets nothing: not what is typed. A `say` box takes the keyboard, which closes the card |
 | `on search_closed { ... }` | when the search card closes, or turns into Run |
-| `widget "Name" 30.sec { "text" }` | the block's text shows on the bar, refreshed at that interval (5 s if left out) |
+| `widget "Name" 30.sec { "text" }` | the block's text (or drawing, below) shows on the bar, refreshed at that interval (5 s if left out) |
 | `search q { [ ... ] }` | adds rows to the search card for the typed text `q`: return a string, an array of strings, or maps `#{title: "...", subtitle: "...", copy: "..."}` / `#{title: "...", open: "https://..."}` |
 | `expand ";mail" { "me@example.com" }` | typing the trigger replaces it with the block's text · needs `keyboard` |
+
+### Drawn widgets
+
+A `widget` block may return a drawing instead of a text: a map with `draw`, a list of parts the bar paints in a row, in its theme's colours. A part is a text or a map with one of these keys:
+
+```rust
+widget "Pulse" 2.sec {
+    #{ draw: [#{ graph: [12, 40, 33, cpu()] }, `${cpu()}%`, #{ meter: ram() }, #{ battery: battery() }] }
+}
+```
+
+| Part | Draws |
+|---|---|
+| `"text"` | a text (the texts of one widget: 40 characters in all) |
+| `#{ graph: [v, ...] }` | bars of 0–100, oldest first, up to 12 (like the bar's processor graph) |
+| `#{ meter: v }` | a level of 0–100 along a short track |
+| `#{ ring: v }` | progress of 0–100 round a ring |
+| `#{ battery: v, charging: true }` | a battery charged 0–100, with a bolt while charging |
+| `#{ icon: "sun" }` | an icon: `sun`, `moon`, `cloud`, `partly`, `rain`, `snow`, `fog`, `storm`, `up`, `down`, `dot`, `clock` |
+
+At most 8 parts; an unknown part is left out. The colours come from the theme, so a drawn widget fits every style.
 
 ### Functions
 
 | Function | | Permission |
 |---|---|---|
 | `say(text)`, `say(title, text)` | a message box | |
-| `open(target)` | a web page (`https://...`), a Settings page (`ms-settings:...`), a shell folder (`shell:Downloads`, a name only), a folder or a document. Never a program or a script: returns `false` | |
+| `open(target)` | a web page (`https://...`), a Settings page (`ms-settings:...`), a shell folder (`shell:Downloads`, a name only), a folder or a safe document/media file. Never a program, installer or script: returns `false`. When a mod also declares `clipboard`, `windows`, `system` or `net:`, web URLs must be `https://` to a host listed in `net:` | |
 | `now()`, `today()`, `time()` | `"2026-11-29 12:34:56"`, `"2026-11-29"`, `"12:34"` | |
 | `setting(key, default)` | a value the user can change: the store's settings button opens the mod's settings file. It comes back as the kind of value `default` is: a number, `true` / `false`, an array or a map, else text. So compare it with `5` or `true`, not with `"5"` or `"true"`. Where a number or `true` / `false` is expected and the user wrote something else, it stays text | |
 | `save(key, value)`, `load(key, default)` | the mod's own memory, kept between restarts; `load` goes by the kind of `default` too | |

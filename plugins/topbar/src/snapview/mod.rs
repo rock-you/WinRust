@@ -62,7 +62,25 @@ pub(crate) fn edge_rule(pt: POINT, m: RECT, a: RECT) -> Option<(Edge, RECT)> {
     }
 }
 
+/// A pointer within `reach` of an edge of monitor `m` counts as on it, so that snapping does not ask for the very last
+/// pixel. Not on an edge shared with another monitor (`outside` of it is no screen at all): windows cross there.
+pub(crate) fn stretch(mut pt: POINT, m: RECT, reach: i32, outside: impl Fn(POINT) -> bool) -> POINT {
+    let at = |x, y| POINT { x, y };
+    if pt.x - m.left < reach && outside(at(m.left - 1, pt.y)) {
+        pt.x = m.left;
+    } else if m.right - 1 - pt.x < reach && outside(at(m.right, pt.y)) {
+        pt.x = m.right - 1;
+    }
+    if pt.y - m.top < reach && outside(at(pt.x, m.top - 1)) {
+        pt.y = m.top;
+    } else if m.bottom - 1 - pt.y < reach && outside(at(pt.x, m.bottom)) {
+        pt.y = m.bottom - 1;
+    }
+    pt
+}
+
 /// `edge_rule` for a window: only a resizable window that is not maximized snaps.
+#[cfg(test)]
 pub(crate) fn decide(pt: POINT, m: RECT, a: RECT, resizable: bool, maximized: bool) -> Option<(Edge, RECT)> {
     if !resizable || maximized {
         return None;
@@ -76,7 +94,7 @@ pub(crate) const INNER_BAND: i32 = 12;
 
 /// The point `edge_rule` gets for a pointer near a side edge that leads to another monitor. The pointer passes over such an
 /// edge on its way to the next monitor, so it counts only where it `rested`: then the whole band is the edge, before that
-/// (and while a window is resized) none of it is. An edge is shared only as far as the other monitor reaches: above and
+/// none of it is. An edge is shared only as far as the other monitor reaches: above and
 /// below that the pointer stops, as at an outer edge. `on_monitor`: is there a monitor at this point? `band`: its width in px.
 pub(crate) fn inner_edge(pt: POINT, m: RECT, band: i32, rested: bool, on_monitor: impl Fn(POINT) -> bool) -> POINT {
     let at = |x| POINT { x, y: pt.y };
@@ -103,7 +121,11 @@ pub(crate) const CAP_MS: u64 = 120_000;
 /// The preview sits this far inside the target, like Windows'.
 pub(crate) const INSET: i32 = 8;
 const TICK_MS: u32 = 16;
+/// Slower liveness poll when neither drag-snap nor auto-tiling can show a preview during this drag.
+const LIVENESS_TICK_MS: u32 = 250;
 const TIMER: usize = 1;
+/// Snap groups are read again once the dropped window has arrived.
+const ARRIVED: usize = 2;
 /// Opacity of the whole preview (fill and border).
 const ALPHA: u8 = 0x70;
 
@@ -147,16 +169,54 @@ pub(crate) fn alive(age: u64, exists: bool, moving: bool, hung: bool) -> bool {
     age <= CAP_MS && exists && moving && !hung
 }
 
+/// Ends a drag watch: tears down the preview state and releases `DRAG_HOOK`.
+pub(crate) fn end_drag(clear_preview: impl FnOnce(), release_hook: impl FnOnce()) {
+    clear_preview();
+    release_hook();
+}
 
+/// Checks on a timer tick whether the watched drag is still alive; when not, stops the watch and releases `DRAG_HOOK`.
+pub(crate) fn check_drag(
+    drag_started: Option<u64>,
+    now: u64,
+    exists: bool,
+    moving: bool,
+    hung: bool,
+    clear_preview: impl FnOnce(),
+    release_hook: impl FnOnce(),
+) -> bool {
+    if drag_started.is_some_and(|t0| alive(now.saturating_sub(t0), exists, exists && moving, exists && hung)) {
+        return true;
+    }
+    end_drag(clear_preview, release_hook);
+    false
+}
+
+
+mod cache;
+mod overlay;
 mod window;
 
-pub(crate) use window::{edge_target, put, start, stop};
+pub(crate) use window::{edge_target, from, invalidate_monitors, moving, refresh_later, start, stop};
 #[cfg(test)]
-use window::{Pmv2, PREVIEW, DRAG, show_at};
+use overlay::{Pmv2, PREVIEW, show_at};
+#[cfg(test)]
+use window::DRAG;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapping_reaches_from_an_outer_edge_but_not_from_one_between_monitors() {
+        let m = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let right_is_a_monitor = |p: POINT| p.x < 1920;
+        let s = |x, y| { let p = stretch(POINT { x, y }, m, 14, right_is_a_monitor); (p.x, p.y) };
+        assert_eq!(s(10, 500), (0, 500));
+        assert_eq!(s(1915, 500), (1915, 500));
+        assert_eq!(s(5, 1070), (0, 1079));
+        assert_eq!(s(900, 500), (900, 500));
+    }
 
     fn p(x: i32, y: i32) -> POINT {
         POINT { x, y }
@@ -422,6 +482,32 @@ mod tests {
         assert!(!alive(10, false, false, false));
         assert!(!alive(10, true, false, false));
         assert!(!alive(10, true, true, true));
+    }
+
+    #[test]
+    fn aborted_drag_stops_preview_and_releases_drag_hook() {
+        // Active drag keeps running without tearing down preview or DRAG_HOOK.
+        let (mut preview_stopped, mut hook_released) = (false, false);
+        assert!(check_drag(Some(1_000), 1_500, true, true, false, || preview_stopped = true, || hook_released = true));
+        assert!(!preview_stopped && !hook_released);
+
+        // Every abort condition (closed window, exited move-size, hung, timed out, missing drag state) releases DRAG_HOOK.
+        for (started, now, exists, moving, hung) in [
+            (Some(1_000), 1_100, false, false, false),
+            (Some(1_000), 1_100, true, false, false),
+            (Some(1_000), 1_100, true, true, true),
+            (Some(1_000), 1_000 + CAP_MS + 1, true, true, false),
+            (None, 1_100, true, true, false),
+        ] {
+            let order = RefCell::new(Vec::new());
+            assert!(!check_drag(started, now, exists, moving, hung, || order.borrow_mut().push("preview"), || order.borrow_mut().push("hook")));
+            assert_eq!(order.take(), ["preview", "hook"]);
+        }
+
+        // Direct stop path also releases DRAG_HOOK.
+        let order = RefCell::new(Vec::new());
+        end_drag(|| order.borrow_mut().push("preview"), || order.borrow_mut().push("hook"));
+        assert_eq!(order.take(), ["preview", "hook"]);
     }
 
     /// Live: shows the preview for every target on every monitor under a scratch window of this test, in a process that

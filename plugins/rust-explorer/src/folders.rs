@@ -3,7 +3,7 @@
 //! score, day of the last visit and path, tab-separated. The old 4-column format (without the view) is still read.
 //! A cache in memory avoids re-reading the whole file on every navigation; only a changed file stamp reloads it.
 
-use std::{collections::HashMap, sync::{Mutex, MutexGuard, OnceLock, atomic::{AtomicBool, Ordering::{AcqRel, Release}}}, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{collections::HashMap, hash::{DefaultHasher, Hash, Hasher}, sync::{Mutex, MutexGuard, OnceLock, atomic::{AtomicBool, Ordering::{AcqRel, Release}}}, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 use super::*;
 
@@ -11,6 +11,7 @@ const LIMIT: usize = 400; // folders without a sort order or view of their own; 
 const VIEW_LIMIT: usize = 5000; // folders with a saved view: much larger, still bounded
 const HALF_LIFE: f32 = 30.0; // days after which a visit counts half
 const FLUSH_MS: u64 = 300; // visit-only changes are written after a short pause
+const EVERYWHERE: &str = "*"; // no folder has this name: the entry with the order of the folders without one of their own
 
 #[derive(Clone, Debug, PartialEq)]
 struct Folder { sort: Option<(usize, bool)>, view: Option<(bool, i32)>, score: f32, day: u32, path: String }
@@ -59,7 +60,7 @@ fn format(v: &[Folder]) -> String {
 }
 
 fn norm(path: &str) -> String {
-    path.trim_end_matches(['\\', '/']).chars().map(|c| if c.is_ascii_uppercase() { c.to_ascii_lowercase() } else { c }).collect()
+    path.trim_end_matches(['\\', '/']).to_lowercase()
 }
 
 #[cfg(test)]
@@ -110,7 +111,6 @@ struct Cache {
 
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 static FLUSHING: AtomicBool = AtomicBool::new(false);
-static LAST_CHANGED: Mutex<Option<String>> = Mutex::new(None);
 
 fn cache() -> &'static Mutex<Cache> {
     CACHE.get_or_init(|| Mutex::new(Cache { v: Vec::new(), index: HashMap::new(), stamp: None, dirty: false }))
@@ -176,7 +176,7 @@ fn schedule_flush() {
 }
 
 /// Re-reads the file before each change: other windows write it too.
-fn edit_entry(from: HWND, dir: &Path, today: u32, edit: impl FnOnce(&mut Folder)) {
+fn edit_entry(from: HWND, dir: &Path, today: u32, edit: impl FnOnce(&mut [Folder], usize)) {
     let mut c = synced();
     let key = norm(&dir.to_string_lossy());
     let i = match c.index.get(&key) {
@@ -188,7 +188,7 @@ fn edit_entry(from: HWND, dir: &Path, today: u32, edit: impl FnOnce(&mut Folder)
             i
         }
     };
-    edit(&mut c.v[i]);
+    edit(&mut c.v, i);
     (c.v[i].score, c.v[i].day) = (c.v[i].score_on(today) + 1.0, today);
     prune(&mut c.v, &dir.to_string_lossy(), today);
     reindex(&mut c);
@@ -198,9 +198,8 @@ fn edit_entry(from: HWND, dir: &Path, today: u32, edit: impl FnOnce(&mut Folder)
     } else {
         c.dirty = true;
     }
-    *LAST_CHANGED.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
     drop(c);
-    broadcast(from);
+    broadcast(from, id(&key));
 }
 
 pub(super) fn changed_msg() -> u32 {
@@ -208,15 +207,20 @@ pub(super) fn changed_msg() -> u32 {
     *MSG.get_or_init(|| unsafe { RegisterWindowMessageW(crate::w("WinRustFoldersChanged").as_ptr()) })
 }
 
-fn broadcast(from: HWND) {
-    let m = changed_msg();
-    if m != 0 { unsafe { PostMessageW(HWND_BROADCAST, m, from as usize, 0); } }
+/// A folder in a message to the other windows: each of them is a process of its own, so a path in memory does not reach it.
+fn id(key: &str) -> isize {
+    let mut h = DefaultHasher::new();
+    key.hash(&mut h);
+    h.finish() as isize
 }
 
-pub(super) fn changed_path_is(dir: &Path) -> bool {
-    let p = LAST_CHANGED.lock().unwrap_or_else(|e| e.into_inner());
-    p.as_deref().is_some_and(|s| same_path(s, &dir.to_string_lossy()))
+fn broadcast(from: HWND, folder: isize) {
+    let m = changed_msg();
+    if m != 0 { unsafe { PostMessageW(HWND_BROADCAST, m, from as usize, folder); } }
 }
+
+/// Whether the `lp` of a `changed_msg` is about `dir` or a folder above it, whose view `dir` may be shown in.
+pub(super) fn changed_is(lp: isize, dir: &Path) -> bool { lp == id(EVERYWHERE) || dir.ancestors().any(|d| lp == id(&norm(&d.to_string_lossy()))) }
 
 /// The view for folders with no entry of their own: the global value before the per-folder migration.
 pub(super) fn default_view() -> (bool, i32) {
@@ -224,30 +228,49 @@ pub(super) fn default_view() -> (bool, i32) {
     *DEFAULT.get_or_init(|| (thumbs_marker().exists(), saved_thumb_size()))
 }
 
+/// A details view is saved without a picture size (0): the icons it can be switched to get the usual one.
+fn sized((thumbs, size): (bool, i32), usual: i32) -> (bool, i32) { (thumbs, if size == 0 { usual } else { size }) }
+
 /// The order and view `dir` is shown in, in one cache lookup.
-/// Sort defaults to Downloads newest first and the rest by name; view defaults to `default_view()`.
+/// Sort defaults to the one picked for all folders, else Downloads newest first and the rest by name; view defaults to that of
+/// the nearest folder above with one, else `default_view()`, This PC's to details.
 pub(super) fn for_dir(dir: &Path) -> ((usize, bool), (bool, i32)) {
-    let default_sort = if is_downloads(dir) { (1, false) } else { (0, true) };
+    let default_view = || if this_pc(dir) { (false, default_view().1) } else { default_view() };
     let c = synced();
-    match c.index.get(&norm(&dir.to_string_lossy())) {
-        Some(&i) => {
-            let f = &c.v[i];
-            (f.sort.unwrap_or(default_sort), f.view.unwrap_or_else(default_view))
-        }
-        None => (default_sort, default_view()),
-    }
+    let everywhere = c.index.get(EVERYWHERE).and_then(|&i| c.v[i].sort).filter(|_| !this_pc(dir));
+    let default_sort = everywhere.unwrap_or(if is_downloads(dir) { (1, false) } else { (0, true) });
+    let own = c.index.get(&norm(&dir.to_string_lossy())).map(|&i| &c.v[i]);
+    let view = own.and_then(|f| f.view).or_else(|| view_above(dir, |key| c.index.get(key).and_then(|&i| c.v[i].view)));
+    (own.and_then(|f| f.sort).unwrap_or(default_sort), view.map_or_else(default_view, |v| sized(v, default_view().1)))
+}
+
+/// The view picked for the nearest folder above `dir` that has one. A drive's or share's own root keeps its view to itself:
+/// large icons for `D:\` are not meant for everything on it.
+fn view_above(dir: &Path, view_of: impl Fn(&str) -> Option<(bool, i32)>) -> Option<(bool, i32)> {
+    dir.ancestors().skip(1).filter(|d| d.parent().is_some()).find_map(|d| view_of(&norm(&d.to_string_lossy())))
 }
 
 /// The user picked the order shown now for `dir`.
 pub(super) fn remember_sort(from: HWND, dir: &Path) {
     if ui::recent() { return; } // the order of the recent files, not of the folder behind them
     let sort = (SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
-    edit_entry(from, dir, today(), |f| f.sort = Some(sort));
+    edit_entry(from, dir, today(), |v, i| v[i].sort = Some(sort));
+}
+
+/// The user wants the order shown now in every folder: those picked for single folders go.
+pub(super) fn sort_everywhere(from: HWND) {
+    let sort = (SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
+    edit_entry(from, Path::new(EVERYWHERE), today(), |v, i| only_sort(v, i, sort));
+}
+
+fn only_sort(v: &mut [Folder], i: usize, sort: (usize, bool)) {
+    v.iter_mut().for_each(|f| f.sort = None);
+    v[i].sort = Some(sort);
 }
 
 /// The user picked the view `(thumbs, logical size)` shown now for `dir`.
 pub(super) fn remember_view(from: HWND, dir: &Path, view: (bool, i32)) {
-    edit_entry(from, dir, today(), |f| f.view = Some(view));
+    edit_entry(from, dir, today(), |v, i| v[i].view = Some(view));
 }
 
 /// `dir` was opened: score it in memory and write back after a pause.
@@ -304,15 +327,56 @@ mod tests {
         assert_eq!(parse_view("t256"), Some((true, 256)));
         assert_eq!(parse_view("t16"), Some((true, viewmode::SMALL)));
         assert_eq!(parse_view("t999"), None);
+        assert_eq!(sized(parse_view("d").unwrap(), 96), (false, 96));
+        assert_eq!(sized((true, 256), 96), (true, 256));
         assert_eq!(parse_view("-"), None);
         assert_eq!(format_view(Some((false, 96))), "d");
         assert_eq!(format_view(Some((true, 96))), "t96");
     }
 
     #[test]
+    fn a_change_names_its_folder_to_the_other_windows() {
+        let lp = id(&norm(r"C:\Users\Me\Pictures"));
+        assert!(changed_is(lp, Path::new(r"c:\users\me\pictures\")));
+        assert!(!changed_is(lp, Path::new(r"C:\Users\Me\Music")));
+        assert!(changed_is(id(&norm(EVERYWHERE)), Path::new(r"C:\Users\Me\Music")), "an order for all folders is about each of them");
+    }
+
+    #[test]
+    fn a_folder_without_a_view_takes_the_one_of_the_nearest_folder_above() {
+        let views = HashMap::from([(r"c:\users\me\pictures", (true, 96)), (r"c:\users\me\pictures\scans", (false, 0)), ("d:", (true, 256)), (r"\\nas\media", (true, 48))]);
+        let above = |p: &str| view_above(Path::new(p), |key| views.get(key).copied());
+        assert_eq!(above(r"C:\Users\Me\Pictures\2026\May"), Some((true, 96)));
+        assert_eq!(above(r"C:\Users\Me\Pictures\Scans\Bills"), Some((false, 0)), "details picked on the way stop it");
+        assert_eq!(above(r"C:\Users\Me\Pictures"), None, "its own view is not one from above");
+        assert_eq!(above(r"C:\Users\Me\Pictures2\May"), None);
+        assert_eq!((above(r"D:\Games"), above(r"\\nas\media\films")), (None, None), "the root of a drive or a share is not passed on");
+    }
+
+    #[test]
+    fn a_change_is_also_about_the_folders_below() {
+        let lp = id(&norm(r"C:\Users\Me\Pictures"));
+        assert!(changed_is(lp, Path::new(r"C:\Users\Me\Pictures\2026\May")));
+        assert!(!changed_is(lp, Path::new(r"C:\Users\Me")));
+    }
+
+    #[test]
+    fn an_order_for_all_folders_replaces_the_picked_ones_and_keeps_the_views() {
+        let mut v = Vec::new();
+        entry(&mut v, r"C:\a", 1).sort = Some((3, true));
+        entry(&mut v, r"C:\a", 1).view = Some((true, 96));
+        entry(&mut v, EVERYWHERE, 1);
+        only_sort(&mut v, 1, (1, false));
+        assert_eq!((v[0].sort, v[0].view, v[1].sort), (None, Some((true, 96)), Some((1, false))));
+        assert_eq!(parse(&format(&v)), v);
+    }
+
+    #[test]
     fn normalized_keys_match_same_path() {
         assert_eq!(norm(r"C:\Users\Me\Downloads\"), norm(r"c:\users\me\downloads"));
         assert_eq!(norm(r"\\Server\Share\Dir"), norm(r"\\server\share\dir\"));
+        assert_eq!(norm(r"C:\Фото"), norm(r"c:\фото"));
+        assert!(same_path(r"C:\Фото", r"c:\фото\"));
     }
 
     #[test]

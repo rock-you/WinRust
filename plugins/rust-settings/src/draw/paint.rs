@@ -47,9 +47,12 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 overview::paint(mem, a, &t, cw, ch, scroll, &mut ink);
             } else if a.page == SECURITY_PAGE && security::is_home() {
                 security::paint_home(mem, a, &t, cw, ch, scroll);
+            } else if a.page == TOPBAR_PAGE && topbar_opts::is_home() {
+                topbar_opts::paint_home(mem, a, &t, cw, ch, scroll, &mut ink);
             } else {
                 paint_rows(mem, a, t, view, scroll, hover, &mut ink);
             }
+            keys::paint(mem, a, &t, cw, scroll);
             RestoreDC(mem, saved);
             glass::fade(mem, view, 1.0 - come);
             (ink.clip, ink.alpha) = (rc, 1.0);
@@ -104,9 +107,16 @@ unsafe fn paint_header(mem: HDC, a: &App, t: &Theme, cw: i32, app_search: bool, 
             (overview::title().to_string(), overview::subtitle())
         } else if a.page == SECURITY_PAGE && security::is_home() {
             (pg.title.clone(), security::subtitle().to_string())
+        } else if a.page == TOPBAR_PAGE && topbar_opts::is_home() {
+            (pg.title.clone(), topbar_opts::subtitle().to_string())
         } else {
-            let heads: Vec<&str> = pg.rows.iter().filter_map(|r| if let Row::Header(s) = r { Some(s.as_str()) } else { None }).filter(|s| *s != pg.title).collect();
-            (if a.page == SECURITY_PAGE { security::page_title() } else { pg.title.clone() }, heads.join(" • "))
+            let name = match a.page {
+                SECURITY_PAGE => security::page_title(),
+                TOPBAR_PAGE => topbar_opts::page_title(),
+                _ => pg.title.clone(),
+            };
+            let heads: Vec<&str> = pg.rows.iter().filter_map(|r| if let Row::Header(s) = r { Some(s.as_str()) } else { None }).filter(|s| *s != pg.title && *s != name).collect();
+            (name, heads.join(" • "))
         };
         // the title ends before the caption buttons, the line under it runs below them
         ink.bold(25.0, &name, RECT { left: l, top: p(18), right: right.min(chrome::title_right(cw, a.dpi)), bottom: p(56) }, t.fg, DT_LEFT);

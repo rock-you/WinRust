@@ -33,7 +33,7 @@
 
 <p align="center"><a href="README.md">English</a> · <a href="README.ru.md">Русский</a> · <a href="README.uk.md">Українська</a> · <a href="README.ja.md">日本語</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.zh.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文（台灣）</a> · <a href="README.ko.md">한국어</a> · <a href="README.fr.md">Français</a> · <b>Türkçe</b></p>
 
-<p align="center"><img src="docs/screenshots/taskbar.webp" alt="Normal temasında WinRust masaüstü. Üstteki koyu renkli çubukta uygulama simgeleri, işlemci ve bellek göstergeleri yer alıyor. Arka planda Windows 11 duvar kâğıdı var." width="100%"></p>
+<p align="center"><img src="docs/screenshots/taskbar.webp" alt="Normal stilinde WinRust masaüstü. Mavi ve turuncu duvar kâğıdının üzerinde Rust Explorer ve Ayarlar, altta uygulama simgelerini, işlemciyi ve belleği gösteren çubuk" width="100%"></p>
 
 > [!WARNING]
 > **Başlamadan önce okuyun.** WinRust, Windows Search hizmetini devre dışı bırakır, görev çubuğunu gizler ve Explorer’ın Windows kabuğu olarak çalışmasını durdurabilir. Çalıştırılabilir dosyada kod imzası bulunmadığından SmartScreen uyarı verir. Kurulum programı önce bir geri yükleme noktası oluşturmaya çalışır. Windows bunu yalnızca Sistem Koruması açıksa ve 24 saatte en fazla bir kez yapar. Bu nedenle WinRust’ı önce yedek bir bilgisayarda veya sanal makinede deneyin.
@@ -65,32 +65,27 @@
 
 ## Neden WinRust?
 
-**185 kat** daha hızlı arama · Kabuk için **46 MB** bellek · **9** stil · **13** dil
+**185 kat** daha hızlı arama · Kabuk için **46 MB** bellek · **13** stil · **14** dil
 
 - **Hızlı.** Klasör penceresi 420 ms yerine 60 ms’de açılır. C: sürücüsünün tamamında arama 45 ms sürer. [Ölçümlere bakın](#performans-ölçümleri).
 - **Hafif.** Kabuğun tamamı 46 MB bellek kullanır. Testte explorer.exe 366 MB kullandı.
 - **Yerel uygulamalar.** Küçük Win32 programları .NET veya Electron gerektirmez.
 - **Geri alınabilir ayarlar.** Her değer değiştirilmeden önce kaydedilir ve kaldırma sırasında geri yüklenir. Tek düğmeyle tüm bileşenleri kaldırabilirsiniz.
-- **Kişiselleştirme.** Liquid Glass efektli Oxid (BETA) dâhil dokuz stil arasından seçim yapın, görünümlerinizi kaydedin, dilediğiniz rengi seçin ve çubuğu ekranın istediğiniz kenarına taşıyın. 13 dil desteklenir.
+- **Kişiselleştirme.** Liquid Glass efektli Oxid (BETA) dâhil on üç stil arasından seçim yapın, görünümlerinizi kaydedin, dilediğiniz rengi seçin ve çubuğu ekranın istediğiniz kenarına taşıyın. 14 dil desteklenir.
 - **Topluluk.** [Discord’da](https://discord.gg/5H4r7kBsxP) İngilizce ve Rusça yardım alabilir, fikirlerinizi ve masaüstü düzeninizi paylaşabilirsiniz.
 
 ## Ekran görüntüleri
 
-![Rust Explorer — Sekmeler, Hızlı Erişim, sürücüler ve WinRustDemo proje klasörü](docs/screenshots/explorer.webp)
-
-*Rust Explorer — Sekmeler, Hızlı Erişim, sürücüler ve WinRustDemo proje klasörü (Normal teması)*
-
-![Görev Yöneticisi — Performans sayfasında işlemci grafiği, bellek, diskler, Ethernet ve GPU](docs/screenshots/task-manager.webp)
-
-*Görev Yöneticisi — Performans sayfasında işlemci grafiği, bellek, diskler, Ethernet ve GPU (Normal teması)*
-
-![Ayarlar — Ekran, ses, güç, depolama ve ağ seçenekleri](docs/screenshots/settings.webp)
-
-*Ayarlar — Ekran, ses, güç, depolama ve ağ seçenekleri (Normal teması)*
-
-![Not Defteri — WinRust temasına uyum sağlayan sekmeli metin düzenleyicisi ve örnek notlar](docs/screenshots/notepad.webp)
-
-*Not Defteri — WinRust temasına uyum sağlayan sekmeli metin düzenleyicisi ve örnek notlar (Normal teması)*
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/explorer.webp" alt="Rust Explorer — Sekmeler, Hızlı Erişim, sürücüler ve WinRustDemo proje klasörü"><br><sub><b>Rust Explorer</b> · Sekmeler, Hızlı Erişim, sürücüler ve WinRustDemo proje klasörü</sub></td>
+<td width="50%" valign="top"><img src="docs/screenshots/task-manager.webp" alt="Görev Yöneticisi — Performans sayfasında işlemci grafiği, bellek, diskler, Ethernet ve GPU"><br><sub><b>Görev Yöneticisi</b> · Performans sayfasında işlemci grafiği, bellek, diskler, Ethernet ve GPU</sub></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/settings.webp" alt="WinRust Ayarları — kenar çubuğu ve Ekran ve Sistem genel görünümü"><br><sub><b>Ayarlar</b> · Ekran, ses, güç, depolama ve ağ seçenekleri</sub></td>
+<td width="50%" valign="top"><img src="docs/screenshots/personalization.webp" alt="WinRust Ayarları’nın 13 stilin önizlemelerini gösteren Kişiselleştirme sayfası"><br><sub><b>Kişiselleştirme</b> · 13 stilin tamamı, kendi renkleriniz ve dil seçimi</sub></td>
+</tr>
+</table>
 
 ## Kurulum
 
@@ -107,13 +102,15 @@ Windows Search isteğe bağlıdır. Bu hizmetin çıkarıldığı sadeleştirilm
 
 Kullanıcı Hesabı Denetimi (UAC) **başka bir yöneticinin** parolasını isterse kullanıcıya özel ayarlar yine oturum açmış kullanıcıya uygulanır. Bunlara başlangıç girdileri, zamanlanmış görevler, PowerShell profili ve arama izinleri dahildir. Kurulum programı oturum açan kullanıcıyı belirleyemezse hiçbir değişiklik yapmadan durur.
 
-**Otomatik güncellemeler.** İlk kurulumdan sonra `WinRust-update` adlı zamanlanmış görev, SYSTEM hesabıyla UAC istemi göstermeden sistem açılışında ve günde bir kez son sürümü denetler. Yeni `WinRust.exe` dosyasını ve sürümle ayrıca dağıtılan programları indirir. Her dosyayı proje anahtarıyla imzalanmış dosya listesine göre doğrular. Değiştirilmiş veya imzasız sürümleri reddeder. Yeni `WinRust.exe` yalnızca önceden kurulmuş ve pakettekinden farklı olan dosyaları değiştirir. Açık programlar bir sonraki çalıştırmada, örneğin oturum açıldığında veya bilgisayar yeniden başlatıldığında yeni sürüme geçer. Günlük için `%ProgramData%\plugin-launcher\install.log` dosyasındaki `autoupdate:` satırlarına bakın. Otomatik güncellemeleri kapatmak için Görev Zamanlayıcı’da `WinRust-update` görevini devre dışı bırakın. **WinRust’ı kaldır** seçeneği bu görevi siler.
+**Otomatik güncellemeler.** İlk kurulumdan sonra `WinRust-update` adlı zamanlanmış görev, SYSTEM hesabıyla UAC istemi göstermeden sistem açılışında ve çevrimiçiyken her saat başı son sürümü denetler (`rs-du`’nun 30 günlük karantina temizliğini de arka planda başlatır). Yeni `WinRust.exe` dosyasını ve sürümle ayrıca dağıtılan programları indirir. Her dosyayı proje anahtarıyla imzalanmış dosya listesine göre doğrular. Değiştirilmiş veya imzasız sürümleri reddeder. Yeni `WinRust.exe` yalnızca önceden kurulmuş ve pakettekinden farklı olan dosyaları değiştirir. Açık programlar bir sonraki çalıştırmada, örneğin oturum açıldığında veya bilgisayar yeniden başlatıldığında yeni sürüme geçer. Günlük için `%ProgramData%\plugin-launcher\install.log` dosyasındaki `autoupdate:` satırlarına bakın. Otomatik güncellemeleri kapatmak için Görev Zamanlayıcı’da `WinRust-update` görevini devre dışı bırakın. **WinRust’ı kaldır** seçeneği bu görevi siler.
+
+**Güncel `main` derlemeleri.** Bir sonraki sürümden önce birleştirilmiş düzeltmeleri denemek için her `main` gönderiminde **Actions → `build`** altında yüklenen **`WinRust`** (x64) ve **`WinRust-arm64`** paketlerini indirebilirsiniz.
 
 **Elle güncelleme.** Sürümler sayfasından yeni `WinRust.exe` dosyasını indirin, yönetici olarak çalıştırın ve ilk sayfada **Güncelle… (Update…)** düğmesine basın. Düğme, kurulu bileşenlerden en az biri pakettekinden farklıysa görünür. Farklı bileşenler işaretlidir. Değişmesini istemediklerinizin işaretini kaldırıp **Güncelle** düğmesine basın. Ayarlarınız ve Windows’un kaydedilmiş ilk değerleri korunur.
 
-**Dil seçimi.** Kurulum programı İngilizce açılır. Pencerenin köşesindeki açılır menüden **Türkçe** seçebilirsiniz. Desteklenen diller İngilizce, Rusça, Japonca, Brezilya Portekizcesi, Basitleştirilmiş Çince, Çekçe, İspanyolca, Almanca, Fransızca, Türkçe, Geleneksel Çince (Tayvan), Korece ve Ukraynacadır. Çevirisi eksik metinler İngilizce görünür. Aynı listeye çubuktaki dişli simgesinden **Bar settings → Language** (Çubuk ayarları → Dil) veya rust-settings uygulamasında **Kişiselleştirme → Arayüz dili** üzerinden ulaşabilirsiniz.
+**Dil seçimi.** Kurulum programı İngilizce açılır. Pencerenin köşesindeki açılır menüden **Türkçe** seçebilirsiniz. Desteklenen diller İngilizce, Rusça, Japonca, Brezilya Portekizcesi, Basitleştirilmiş Çince, Çekçe, İspanyolca, Almanca, Fransızca, Türkçe, Geleneksel Çince (Tayvan), Korece, Ukraynaca ve Arapçadır. Çevirisi eksik metinler İngilizce görünür. Aynı listeye çubuktaki dişli simgesinden **Bar settings → Language** (Çubuk ayarları → Dil) veya rust-settings uygulamasında **Kişiselleştirme → Arayüz dili** üzerinden ulaşabilirsiniz.
 
-Seçim `%ProgramData%\WinRust\lang.txt` dosyasına kaydedilir (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`, `ko`, `uk`). Çalışan tüm WinRust programları bir saniye içinde yeni dile geçer. Yeniden başlatmak gerekmez. Pencere açılırken oluşturulan menüler ve sütun başlıkları gibi metinler pencereyi yeniden açtığınızda güncellenir.
+Seçim `%ProgramData%\WinRust\lang.txt` dosyasına kaydedilir (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`, `ko`, `uk`, `ar`). Çalışan tüm WinRust programları bir saniye içinde yeni dile geçer. Yeniden başlatmak gerekmez. Pencere açılırken oluşturulan menüler ve sütun başlıkları gibi metinler pencereyi yeniden açtığınızda güncellenir.
 
 </details>
 
@@ -161,7 +158,7 @@ Dosya sonuçlarının üzerinde hesap makinesi (`2+2*2` yazın, Enter ile sonucu
 
 ### rtaskmgr-win32
 
-Ctrl+Shift+Esc ile Görev Yöneticisi açılır. Sistem dosyasına dokunulmadan `taskmgr.exe` çağrıları bu uygulamaya yönlendirilir. **rs-du** disk temizleyicisi de kurulur.
+Ctrl+Shift+Esc ile Görev Yöneticisi açılır. Sistem dosyasına dokunulmadan `taskmgr.exe` çağrıları bu uygulamaya yönlendirilir. **rs-du** disk temizleyicisi de kurulur (30 günlük karantina saatlik güncelleme görevi tarafından arka planda temizlenir; sürücü harfi verilmeyen `--restore` / `--purge` tüm sürücüleri kapsar). Ayarlardan birden çok işlemi veya işlem ağacını sonlandırma onayı da kapatılabilir.
 
 **Hız** sayfasında isteğe bağlı, geri alınabilen ayarlar bulunur.
 
@@ -182,7 +179,7 @@ Windows 11 tarzı çubukta pencereler, saat, ses düzeyi ve menüler bulunur. Ex
 - Uygulamaları ortalayabilir, her çubukta yalnızca o monitörün pencerelerini gösterebilir, birden çok pencerenin önizlemesini tıklayarak açabilirsiniz. PrtSc ile bölge yakalayabilir, Alt+Tab’da fareyle üzerine gelme davranışını ve mağaza duyurusunu kapatabilirsiniz.
 - v0.8.7 ile sürüklerken pencere yerleşim önizlemesi, Explorer olmadan Win+ok tuşları, Görev Görünümü’nden sanal masaüstlerine erişim ve uygulama atlama listeleri eklendi. Dosyayı bir uygulamanın düğmesine bırakırsanız o uygulamada açılır.
 - Hızlı ayarlarda VPN kutucuğu ve ses düzeyi karıştırıcısı, tarih alanının altında takvim bulunur. Kilitleme, uyku ve kapatma öncesi onay istenebilir. Geri Dönüşüm Kutusu düğmesi ve GPU göstergesi eklenebilir. Bildirim alanı simgelerinin boyutu ve aralığı ayarlanabilir.
-- Win+Shift+S ile bir bölgeyi, pencereyi veya tüm ekranı görüntü ya da video olarak yakalayabilirsiniz. Win+Shift+R kaydı başlatır ve bitirir. Sistem sesiyle birlikte kaydedilen MP4 dosyaları `Videos\Screen Recordings` klasörüne gider.
+- Win+Shift+S ile bir bölgeyi, pencereyi veya tüm ekranı görüntü ya da video olarak yakalayabilirsiniz. Win+Shift+R kaydı başlatır ve bitirir. Sistem sesiyle ve isterseniz mikrofonla birlikte kaydedilen MP4 dosyaları `Videos\Screen Recordings` klasörüne gider.
 
 **Windows’ta yapılan değişiklikler.** Standart görev çubuğu gizlenir. **reshell** ve **rs-du** kurulur. PowerShell profilinize `zoxide`, `grep`=rg, `ll`=eza ve `cat`=bat için bir bölüm eklenir. İlgili araçlar yoksa bölüm etkisizdir. topbar beklenmedik biçimde kapanırsa reshell Windows görev çubuğunu geri getirir.
 
@@ -194,7 +191,7 @@ Windows 11 tarzı çubukta pencereler, saat, ses düzeyi ve menüler bulunur. Ex
 | Win+I | Ayarlar’ı açma |
 | Win+E | Dosya yöneticisini açma |
 
-Dişli simgesi veya sağ tıklama menüsündeki **Çubuk ayarları** seçeneği ayar penceresini açar. Sol tarafta şu bölümler bulunur.
+**rust-settings** de kuruluysa **Çubuk ayarları**, WinRust Ayarları içindeki **Topbar** sayfasını açar (8 kartlık düzen, canlı önizlemeler, yerel çubuk menüsü düzenleyicisi ve saat/ses simgesi görünürlük anahtarları). **rust-settings** olmadan dişli simgesi veya sağ tıklama menüsündeki **Çubuk ayarları** seçeneği bağımsız ayar penceresini açar. Sol tarafta şu bölümler bulunur.
 
 - **Tema ve renkler** ile stili, çubuk ve pencere renklerini, çubuğun opaklığını ayarlayın.
 - **Kayıtlı görünümler** ile kendi görünümlerinizi kaydedin ve aralarında geçiş yapın.
@@ -205,9 +202,11 @@ Dişli simgesi veya sağ tıklama menüsündeki **Çubuk ayarları** seçeneği 
 
 Değişiklikler hemen uygulanır. Ok tuşları, Enter, Tab ve Esc kullanılabilir. Uygulama düğmelerini sürükleyerek sıralayabilirsiniz. Başlat, uygulamaları Başlat menüsündeki klasörlerine göre gruplar. Sabitlenenler üstte, diğerleri listede kalır. Geniş arama alanına doğrudan yazabilirsiniz. Sonuçlar alanın üzerinde açılır. İşlemci ve bellek göstergeleri yerleşiktir. Her ek monitörün çubuğunda kendi bildirim simgeleri gösterilebilir. Bir pencereyi sürüklerken farenin orta tuşuna basarsanız pencere sonraki monitöre taşınır.
 
+Ayrıca çubukta çalan parçayı gösteren [View Bar Spotify](plugins/view-bar-spotify/README.md) aracını da kurar (`viewbar` açar, `viewbar off` kapatır).
+
 ### rust-explorer
 
-Sekmeli dosya yöneticisini ve masaüstünü sağlar. Sol bölmede Geri Dönüşüm Kutusu, WSL ve OneDrive bulunur. Klasörleri Terminal’de veya VS Code’da açabilir, tüm klasörleri tek pencerede toplayabilir, telefonla bilgisayar arasında dosya kopyalayabilirsiniz. F11 tam ekranı açar. Ctrl+Y geri alınan işlemi yineler. Dosyalar arka planda Geri Dönüşüm Kutusu’na taşınır. `\\server` ile paylaşımları listeleyebilir, ağ klasörlerini sabitleyebilir ve masaüstü simge düzenlerini kaydedip geri yükleyebilirsiniz.
+Sekmeli dosya yöneticisini ve masaüstünü sağlar. Sol bölmede Geri Dönüşüm Kutusu, WSL ve OneDrive bulunur. Klasörleri Terminal’de veya VS Code’da açabilir, tüm klasörleri tek pencerede toplayabilir, telefonla bilgisayar arasında dosya kopyalayabilirsiniz. F11 tam ekranı açar. Ctrl+Y geri alınan işlemi yineler. Dosyalar arka planda Geri Dönüşüm Kutusu’na taşınır. `\\server` ile paylaşımları listeleyebilir, ağ klasörlerini sabitleyebilir masaüstü simge düzenlerini kaydedip geri yükleyebilir, sağ tuşla sürükleme menüsünü (Geri Dönüşüm Kutusu ve yürütülebilir dosyalar için onaylı) ve kilitli sürücülerde BitLocker kilit açma istemini kullanabilirsiniz.
 
 **topbar gerektirir.** Klasör ve sürücüler rust-explorer ile açılır. **Explorer artık Windows kabuğu olarak çalışmaz.** topbar çalışmayı durdurursa Explorer kendiliğinden geri gelir. Yeni kurulumlarda özgün değerler yedeklenebiliyorsa InventorySvc ve DoSvc hizmetlerinin başlangıç ayarlarıyla svchost gruplama eşiği değiştirilir.
 
@@ -239,7 +238,7 @@ IFEO üzerinden Not Defteri, Hesap Makinesi, regedit, Olay Görüntüleyicisi, A
 
 Rust ile yazılmış Ayarlar uygulaması şu seçenekleri sunar.
 
-- Çözünürlük, yenileme hızı, gece ışığı, ekranları sürükleyerek düzenleme, ses düzeyi, uygulama başına ses ve cihaz seçimi, güç planı ve sürücü alanı.
+- Çözünürlük, yenileme hızı, gece ışığı, ekranları sürükleyerek düzenleme, ses düzeyi, uygulama başına ses ve cihaz seçimi, güç planı, sürücü alanı ve (`topbar` kuruluysa) **Topbar** ayarları.
 - Ağ bağdaştırıcıları, her bağdaştırıcı için Wi-Fi (parola veya 802.1X), VPN, ara sunucu, mobil etkin nokta adı ve parolası, Bluetooth ve Bluetooth ile dosya aktarımı. Her bağdaştırıcının aldığı ve gönderdiği veri miktarı da gösterilir.
 - Boyut ve yükleme tarihiyle uygulamalar, Windows Update, disk temizleme, tema, kısayolların özeti ve Hakkında sayfası.
 - **Sağ tıklama menüsü** sayfasında programların menüye eklediği öğeleri devre dışı bırakabilirsiniz. Değişiklik geri alınabilir ve dosya yöneticisi yeniden başlatıldığında uygulanır.
@@ -260,9 +259,9 @@ Telemetriyi ve ilgili zamanlanmış görevleri, tanılamayı, Copilot’u, Recal
 
 ### purge
 
-Tiny11 gibi Clipchamp, Haberler, Hava Durumu, Xbox ekran katmanları, Teams, Cortana, Pencere Öğeleri, Skype ve benzeri önceden yüklenmiş uygulamaları ve telemetri görevlerini kaldırır.
+Tiny11 gibi Clipchamp, Haberler, Hava Durumu, Xbox ekran katmanları, Cortana, Pencere Öğeleri, Skype ve benzeri önceden yüklenmiş uygulamaları ve telemetri görevlerini kaldırır.
 
-**Bu işlem geri alınamaz.** Uygulamalar tüm kullanıcı hesaplarından ve Windows kalıbından kaldırılır. Store, Ayarlar, Başlat ve çalışma zamanları korunur. Önce `purge.exe` çalıştırın. Parametresiz çalıştırıldığında yalnızca liste gösterir. Yalnızca komut satırından `install purge --yes` ile kullanılabilir. OneDrive ve Edge için komut `purge.exe --apply --onedrive --edge` şeklindedir.
+**Bu işlem geri alınamaz.** Uygulamalar tüm kullanıcı hesaplarından ve Windows kalıbından kaldırılır. Store, Ayarlar, Başlat ve çalışma zamanları korunur. Önce `purge.exe` çalıştırın. Parametresiz çalıştırıldığında yalnızca liste gösterir. Yalnızca komut satırından `install purge --yes` ile kullanılabilir. OneDrive, Edge ve Outlook, Teams gibi sık kullanılan uygulamalar için komut `purge.exe --apply --onedrive --edge --all` şeklindedir.
 
 ### Masaüstü menüleri
 
@@ -276,17 +275,31 @@ Kaldırma işlemi değişikliklerden önce kaydedilen ayarları geri yükler. `p
 
 Çubuğun sol ucundaki dişli simgesi **Çubuk ayarları** penceresini açar. **Tema** sayfasında seçtiğiniz stil çubuğa, dosya yöneticisine (rust-explorer) ve arama penceresine (Alt+Boşluk) hemen uygulanır.
 
-| Stil | Görünüm |
-|---|---|
-| **Normal** | Windows 11 mavisi ve ekranın altında görev çubuğu |
-| **Terminal** | Siyah üzerine yeşil yazı, Consolas yazı tipi ve köşeli hatlar |
-| **Floating dock** | Ortada, uçları yuvarlatılmış bir çubuk. Pencereler büyütüldüğünde tüm ekranı kaplar. Çubuk kayarak gizlenir ve imleci alt kenara getirdiğinizde geri gelir. |
-| **Tiling** | Üstte ince çubuk, kehribar vurgular ve Normal stilindeki yuvarlatılmış köşeler. “Pencereleri döşe” açık pencereleri yan yana dizer. |
-| **White road** | Açık fildişi ve altın tonları. Çubuğun, panellerin ve rust-settings’in arka planında bazı kenarları altın çizgili, soluk üçgen desenleri bulunur. |
-| **Ruby** | Koyu lal ve parlak yakut tonları. Çubuk ve panellerin arkasında yukarıdan aşağıya hafif parlak, yumuşak bir renk geçişi vardır. |
-| **Windows 98** (BETA) | Klasik gri, lacivert vurgular, köşeli hatlar ve Tahoma yazı tipi. Çubuk ve Gezgin’de üç boyutlu kabartma kenarlar. |
-| **Windows 7** (BETA) | Aero benzeri cam efektli mavi ve beyaz yazı |
-| **Oxid** (BETA, [@bloodyhill](https://github.com/bloodyhill)) | GPU ile çizilen Liquid Glass efektli çubuk ve paneller. Cam efekti kapatılabilir. |
+<table>
+<tr>
+<td width="33%" valign="top"><img src="docs/screenshots/styles/normal.webp" alt="Normal"><br><b>Normal</b><br><sub>Windows 11 mavisi ve ekranın altında görev çubuğu</sub></td>
+<td width="33%" valign="top"><img src="docs/screenshots/styles/terminal.webp" alt="Terminal"><br><b>Terminal</b><br><sub>Siyah üzerine yeşil yazı, Consolas yazı tipi ve köşeli hatlar</sub></td>
+<td width="33%" valign="top"><img src="docs/screenshots/styles/dock.webp" alt="Floating dock"><br><b>Floating dock</b><br><sub>Ortada, uçları yuvarlatılmış bir çubuk. Pencereler büyütüldüğünde tüm ekranı kaplar. Çubuk kayarak gizlenir ve imleci alt kenara getirdiğinizde geri gelir.</sub></td>
+</tr>
+<tr>
+<td width="33%" valign="top"><img src="docs/screenshots/styles/tiling.webp" alt="Tiling"><br><b>Tiling</b><br><sub>Üstte ince çubuk, kehribar vurgular ve Normal stilindeki yuvarlatılmış köşeler. “Pencereleri döşe” açık pencereleri yan yana dizer.</sub></td>
+<td width="33%" valign="top"><img src="docs/screenshots/styles/road.webp" alt="White road"><br><b>White road</b><br><sub>Açık fildişi ve altın tonları. Çubuğun, panellerin ve rust-settings’in arka planında bazı kenarları altın çizgili, soluk üçgen desenleri bulunur.</sub></td>
+<td width="33%" valign="top"><img src="docs/screenshots/styles/ruby.webp" alt="Ruby"><br><b>Ruby</b><br><sub>Koyu lal ve parlak yakut tonları. Çubuk ve panellerin arkasında yukarıdan aşağıya hafif parlak, yumuşak bir renk geçişi vardır.</sub></td>
+</tr>
+<tr>
+<td width="33%" valign="top"><img src="docs/screenshots/styles/win98.webp" alt="Windows 98"><br><b>Windows 98</b> (BETA)<br><sub>Klasik gri, lacivert vurgular, köşeli hatlar ve Tahoma yazı tipi. Çubuk ve Gezgin’de üç boyutlu kabartma kenarlar.</sub></td>
+<td width="33%" valign="top"><img src="docs/screenshots/styles/win7.webp" alt="Windows 7"><br><b>Windows 7</b><br><sub>Aero benzeri cam efektli mavi ve beyaz yazı</sub></td>
+<td width="33%" valign="top"><img src="docs/screenshots/styles/win11-light.webp" alt="Windows 11 Light"><br><b>Windows 11 Light</b><br><sub>Windows 11’in açık gri tonları ve mavi vurgular</sub></td>
+</tr>
+<tr>
+<td width="33%" valign="top"><img src="docs/screenshots/styles/win11-dark.webp" alt="Windows 11 Dark"><br><b>Windows 11 Dark</b><br><sub>Windows 11’in koyu gri tonları ve açık mavi vurgular</sub></td>
+<td width="33%" valign="top"><img src="docs/screenshots/styles/oxid.webp" alt="Oxid"><br><b>Oxid</b> (BETA, <a href="https://github.com/bloodyhill">@bloodyhill</a>)<br><sub>GPU ile çizilen Liquid Glass efektli çubuk ve paneller. Cam efekti kapatılabilir.</sub></td>
+<td width="33%" valign="top"><img src="docs/screenshots/styles/sakura.webp" alt="Sakura"><br><b>Sakura</b><br><sub>Pembeden lilaya yumuşak geçişli soluk pembe</sub></td>
+</tr>
+<tr>
+<td width="33%" valign="top"><img src="docs/screenshots/styles/lagoon.webp" alt="Lagün"><br><b>Lagün</b><br><sub>Yeşilden maviye geçişli koyu turkuaz</sub></td>
+</tr>
+</table>
 
 <details>
 <summary><b>Kayıtlı görünümler, tema dosyaları ve önizleme saydamlığı</b></summary>
@@ -402,13 +415,18 @@ flowchart LR
     rsshell["rs-shell"]
     search["rust-search"]
     launcher["rs-launcher"]
+    oxid["oxid-settings"]
+    spotify["view-bar-spotify"]
   end
 
   subgraph tools["Uygulamalar ve araçlar"]
     taskmgr["rtaskmgr-win32"]
     rsdu["rs-du"]
+    wiztree["wiztree"]
+    photoview["photoview"]
     wintools["wintools"]
     settings["rust-settings"]
+    wallpaper["rs-wallpaper"]
     shortcuts["rust-shortcuts"]
   end
 
@@ -419,12 +437,17 @@ flowchart LR
   installer --> wintools
   installer --> settings
   installer --> shortcuts
+  installer --> wiztree
+  installer --> photoview
 
   topbar --> reshell
   topbar --> rsdu
+  topbar --> oxid
+  topbar --> spotify
   explorer --> rsshell
   search --> launcher
   taskmgr --> rsdu
+  settings --> wallpaper
 ```
 
 Tüm bileşenler tek bir kurulum programına gömülür ve bağımlılık sırasına göre kurulur. Her eklenti değiştirdiği Windows ayarlarının önceki değerlerini kaydeder. Böylece kaldırma sırasında bu değerler geri yüklenebilir.
@@ -436,7 +459,7 @@ src/            Kurulum programı (plugin-launcher.exe)
   main.rs         PLUGINS tablosu. Ad, metinler, kurma ve kaldırma işlevleri, simge
   install/        Her eklentinin yaptığı değişiklikler ve geri alma işlemleri (eklenti başına bir dosya)
   cli.rs, ui.rs   Komut satırı ve pencere. İkisi de aynı kurulum işlevlerini çağırır.
-common/         winrust-common. Dil seçimi (t!/tf!, 13 dil), arayüz stilleri ve paletleri,
+common/         winrust-common. Dil seçimi (t!/tf!, 14 dil), arayüz stilleri ve paletleri,
                 reg.exe çıktı ayrıştırıcısı ve NTFS MFT okuyucusu
 plugins/        Her eklentinin kaynak kodu ayrı bir Rust paketinde (crate)
 ReShell/        topbar ile gelen reshell (masaüstü kısayolları ve topbar için kurtarma işlevi)
@@ -449,17 +472,17 @@ Proje tek bir Cargo çalışma alanında bulunur. Tek bir `Cargo.lock` vardır v
 
 ### Dil ekleme
 
-`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어", uk: "українська")` ve `tf!(…)` metni geçerli dilde döndürür. Rusça ve İngilizce zorunludur. Diğer diller isteğe bağlıdır (`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`, `uk:`). Çeviri eksikse İngilizce metin gösterilir. Diller `common/src/lib.rs` dosyasındaki `Lang` enum türünde tanımlanır.
+`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어", uk: "українська")` ve `tf!(…)` metni geçerli dilde döndürür. Rusça ve İngilizce zorunludur. Diğer diller isteğe bağlıdır (`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`, `uk:`). Çeviri eksikse İngilizce metin gösterilir. Diller `common/src/i18n.rs` dosyasındaki `Lang` enum türünde tanımlanır.
 
 ### Derleme
 
-Windows x64, MSVC araç zinciri ve Rust’ın kararlı sürümü (1.88 veya üzeri) gerekir. Açık bir kurulum programı varsa önce kapatın.
+Windows x64, MSVC araç zinciri ve Rust’ın kararlı sürümü (1.95 veya üzeri) gerekir. Açık bir kurulum programı varsa önce kapatın.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 ```
 
-Tüm eklentileri içeren `target\release\plugin-launcher.exe` oluşturulur. Testler için `cargo test --workspace` ve `plugins\rust-search` dizininde `cargo test` çalıştırın. CI her gönderimde aynı işlemleri yapar (`.github/workflows/build.yml`).
+Tüm eklentileri içeren `target\release\plugin-launcher.exe` oluşturulur. Testler için `cargo test --workspace` ve `plugins\rust-search` dizininde `cargo test` çalıştırın. CI her gönderimde x64 ve ARM64 için aynı işlemleri yapar (`.github/workflows/build.yml`).
 
 | Betik | İşlev |
 |---|---|

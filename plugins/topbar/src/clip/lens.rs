@@ -26,9 +26,11 @@ pub(super) unsafe fn nudge(hw: HWND, key: u16, ctrl: bool, shift: bool) {
         if !ctrl && !shift {
             let offset = |p: &mut (i32, i32)| { p.0 += next.left - r.left; p.1 += next.top - r.top; };
             for item in s.strokes.iter_mut().chain(&mut s.undone) {
-                match item {
+                match &mut item.stroke {
                     Stroke::Pen(pts) => pts.iter_mut().for_each(offset),
+                    Stroke::Ellipse(a, b) => { offset(a); offset(b); }
                     Stroke::Rect(a,b) | Stroke::Arrow(a,b) | Stroke::Blur(a,b) => { offset(a); offset(b); }
+                    Stroke::Redact(a, b, _) => { offset(a); offset(b); }
                 }
             }
         }
@@ -69,10 +71,10 @@ fn feedback(color: u32, rgb: bool, copied: bool, setting: u32) -> Option<LPARAM>
 
 pub(crate) fn color_notice(data: LPARAM) -> String {
     if data < 0 {
-        return t!("Не удалось скопировать цвет", "Could not copy the color", zh: "复制色值失败，请重试", tw: "無法複製色碼，請重試", ja: "色をコピーできませんでした", pt: "Não foi possível copiar a cor", cs: "Barvu se nepodařilo zkopírovat", es: "No se pudo copiar el color", de: "Farbe konnte nicht kopiert werden", fr: "Impossible de copier la couleur", tr: "Renk kopyalanamadı", ko: "색상을 복사하지 못했습니다", uk: "Не вдалося скопіювати колір").into();
+        return t!("Не удалось скопировать цвет", "Could not copy the color", ar: "تعذّر نسخ اللون", zh: "复制色值失败，请重试", tw: "無法複製色碼，請重試", ja: "色をコピーできませんでした", pt: "Não foi possível copiar a cor", cs: "Barvu se nepodařilo zkopírovat", es: "No se pudo copiar el color", de: "Farbe konnte nicht kopiert werden", fr: "Impossible de copier la couleur", tr: "Renk kopyalanamadı", ko: "색상을 복사하지 못했습니다", uk: "Не вдалося скопіювати колір").into();
     }
     let color = value(data as u32, data & (1 << 24) != 0);
-    tf!("Цвет скопирован: {color}", "Copied color: {color}", zh: "已复制色值 {color}", tw: "已複製色碼 {color}", ja: "色をコピーしました: {color}", pt: "Cor copiada: {color}", cs: "Barva zkopírována: {color}", es: "Color copiado: {color}", de: "Farbe kopiert: {color}", fr: "Couleur copiée : {color}", tr: "Renk kopyalandı: {color}", ko: "색상 복사됨: {color}", uk: "Колір скопійовано: {color}")
+    tf!("Цвет скопирован: {color}", "Copied color: {color}", ar: "اللون المنسوخ: {color}", zh: "已复制色值 {color}", tw: "已複製色碼 {color}", ja: "色をコピーしました: {color}", pt: "Cor copiada: {color}", cs: "Barva zkopírována: {color}", es: "Color copiado: {color}", de: "Farbe kopiert: {color}", fr: "Couleur copiée : {color}", tr: "Renk kopyalandı: {color}", ko: "색상 복사됨: {color}", uk: "Колір скопійовано: {color}")
 }
 
 pub(super) unsafe fn copy_color(hw: HWND) -> bool {

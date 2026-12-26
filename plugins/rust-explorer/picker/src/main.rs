@@ -115,7 +115,6 @@ unsafe fn restore(h:HWND, token:HANDLE) {
 struct Restored(Vec<(HWND,Instant)>);
 
 impl Restored {
-    fn remember(&mut self,h:HWND) { self.remember_at(h,Instant::now()); }
     fn remember_at(&mut self,h:HWND,now:Instant) {
         self.0.retain(|(window,_)| *window!=h);
         self.0.push((h,now+RESTORE_EVENT_TIMEOUT));
@@ -140,17 +139,28 @@ fn recover(token:usize) {
     if !last.is_null() { unsafe { restore(last,token as HANDLE); } }
 }
 
-struct Hidden(HWND,HANDLE);
+struct Hidden<'a>(HWND,HANDLE,&'a mut Restored);
 
 thread_local! {
     static ACTIVE:std::cell::Cell<(HWND,u8)>=const { std::cell::Cell::new((null_mut(),0)) };
 }
 
-impl Drop for Hidden {
-    fn drop(&mut self) {
-        ACTIVE.set((null_mut(),0));
-        unsafe { restore(self.0,self.1); }
+impl<'a> Hidden<'a> {
+    fn new(h:HWND, token:HANDLE, restored:&'a mut Restored) -> Self {
+        ACTIVE.set((h,0));
+        Self(h,token,restored)
     }
+    fn restore_at(&mut self, now:Instant) {
+        if self.0.is_null() { return; }
+        let h=std::mem::replace(&mut self.0,null_mut());
+        ACTIVE.set((null_mut(),0));
+        self.2.remember_at(h,now);
+        unsafe { restore(h,self.1); }
+    }
+}
+
+impl Drop for Hidden<'_> {
+    fn drop(&mut self) { self.restore_at(Instant::now()); }
 }
 
 unsafe fn present(h:HWND, pipe:&mut ChildStdin, restored:&mut Restored) {
@@ -158,9 +168,7 @@ unsafe fn present(h:HWND, pipe:&mut ChildStdin, restored:&mut Restored) {
     let token=GetCurrentProcessId() as usize as HANDLE;
     if !GetPropW(h,MARK).is_null() || pipe.write_all(&(h as usize).to_ne_bytes()).is_err()
         || SetPropW(h,MARK,token)==0 { return; }
-    let _hidden=Hidden(h,token);
-    ACTIVE.set((h,0));
-    restored.remember(h);
+    let _hidden=Hidden::new(h,token,restored);
     // Host initialization can re-show the native window at the first idle cycle.
     // Bound retries and leave a busy application on its own UI.
     let start=std::time::Instant::now();
@@ -288,6 +296,46 @@ mod tests {
     }
 
     #[test]
+    fn hidden_restore_refreshes_suppression_after_long_browse() {
+        let (h,token)=(1usize as HWND,1usize as HANDLE);
+        let hidden_at=Instant::now();
+        let restored_at=hidden_at+RESTORE_EVENT_TIMEOUT+Duration::from_secs(5);
+        let mut restored=Restored::default();
+        restored.remember_at(h,hidden_at);
+        let mut hidden=Hidden::new(h,token,&mut restored);
+        assert_eq!(ACTIVE.get(),(h,0));
+        hidden.restore_at(restored_at);
+        drop(hidden);
+        assert_eq!(ACTIVE.get(),(null_mut(),0));
+        assert!(restored.consume_at(h,restored_at+Duration::from_millis(500)));
+        assert!(!restored.consume_at(h,restored_at+Duration::from_millis(501)));
+
+        let mut hidden=Hidden::new(h,token,&mut restored);
+        hidden.restore_at(restored_at);
+        drop(hidden);
+        assert!(!restored.consume_at(h,restored_at+RESTORE_EVENT_TIMEOUT));
+    }
+
+    #[test]
+    fn hidden_drop_records_restore_suppression_on_scope_exit() {
+        let (h,token)=(1usize as HWND,1usize as HANDLE);
+        let mut restored=Restored::default();
+        {
+            let _hidden=Hidden::new(h,token,&mut restored);
+            assert_eq!(ACTIVE.get(),(h,0));
+        }
+        let after=Instant::now();
+        assert_eq!(ACTIVE.get(),(null_mut(),0));
+        assert!(restored.consume_at(h,after+Duration::from_millis(500)));
+
+        {
+            let _hidden=Hidden::new(h,token,&mut restored);
+        }
+        let after=Instant::now();
+        assert!(!restored.consume_at(h,after+RESTORE_EVENT_TIMEOUT));
+    }
+
+    #[test]
     #[ignore="creates an isolated Windows desktop"]
     fn restore_only_the_marked_window() {
         use windows_sys::Win32::System::StationsAndDesktops::*;
@@ -304,7 +352,9 @@ mod tests {
             restore(h,GetCurrentProcess());
             assert_eq!(GetPropW(h,MARK),token);
             assert_eq!(IsWindowVisible(h),0);
-            drop(Hidden(h,token));
+            let mut restored=Restored::default();
+            drop(Hidden::new(h,token,&mut restored));
+            assert!(restored.consume(h));
             let mut m=MSG::default();
             while PeekMessageW(&mut m,null_mut(),0,0,PM_REMOVE)!=0 { DispatchMessageW(&m); }
             assert_ne!(IsWindowVisible(h),0);

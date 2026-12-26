@@ -31,6 +31,15 @@ mod tests {
             parse(&["--select=C:\\Program", "Files\\App\\app.exe"]),
             (PathBuf::from("C:\\Program Files\\App"), Some("app.exe".into()))
         );
+        assert_eq!(
+            parse(&["--select", "C:\\Program Files\\My App\\app.exe"]),
+            (PathBuf::from("C:\\Program Files\\My App"), Some("app.exe".into()))
+        );
+        assert_eq!(
+            parse(&["--select", "D:\\Projects\\WinRust\\"]),
+            (PathBuf::from("D:\\Projects"), Some("WinRust".into()))
+        );
+        assert_eq!(parse(&["--select", "C:\\"]), (PathBuf::from("C:\\"), None));
         assert_eq!(parse(&["D:\\Folder\\"]), (PathBuf::from("D:\\Folder"), None));
         assert_eq!(parse(&["C:\\"]), (PathBuf::from("C:\\"), None));
     }
@@ -189,12 +198,13 @@ mod tests {
         let mut w = zipx::Writer::new(fs::File::create(&z).unwrap());
         w.add_prepared(zipx::prepare("inner/f.txt".into(), &d.join("f.txt")).unwrap()).unwrap();
         w.add_prepared(zipx::prepare("top.txt".into(), &d.join("f.txt")).unwrap()).unwrap();
+        w.add_prepared(zipx::prepare("inner/a?.txt".into(), &d.join("f.txt")).unwrap()).unwrap(); // made on another system
         w.finish().unwrap();
         let names = |dir: &PathBuf| rows_of(dir).unwrap().into_iter().map(|r| format!("{}{}", r.name, if r.dir { "/" } else { "" })).collect::<Vec<_>>();
         assert_eq!(names(&z), ["inner/", "top.txt"]); // folders first
-        assert_eq!(names(&z.join("inner")), ["f.txt"]);
+        assert_eq!(names(&z.join("inner")), ["a?.txt", "f.txt"]);
         assert!(rows_of(&d.join("nothing.zip")).is_none());
-        let paths = [z.join("inner").join("f.txt"), z.join("top.txt")];
+        let paths = [z.join("inner").join("f.txt"), z.join("top.txt"), z.join("inner").join("a?.txt")];
         let real = real_paths(&paths).unwrap();
         assert!(real.iter().all(|p| p.is_file() && fs::read_to_string(p).unwrap() == "hello"), "{real:?}");
         assert_eq!(real_paths(&[d.join("f.txt")]).unwrap(), [d.join("f.txt")], "ordinary files stay as they are");
@@ -220,7 +230,18 @@ mod tests {
 
     use super::*;
 
-    fn r(name: &str, dir: bool, size: u64, time: u64) -> Row { Row { name: name.into(), dir, size, time, icon: -1, thumb: -2 , hdr: false, grp: -1 } }
+    fn r(name: &str, dir: bool, size: u64, time: u64) -> Row { Row { display_date: None, name: name.into(), dir, size, time, icon: -1, thumb: -2 , hdr: false, grp: -1 } }
+    #[test]
+    fn port_display_date_sort_reverts_to_disk_order() {
+        let mut rows = [r("one", true, 0, 10), r("two", true, 0, 20)];
+        rows[0].display_date = Some(30);
+        sort_rows(&mut rows, 1, true, None);
+        assert_eq!(names(&rows), ["two", "one"]);
+        assert_eq!(rows[1].time, 10);
+        rows[1].display_date = None;
+        sort_rows(&mut rows, 1, true, None);
+        assert_eq!(names(&rows), ["one", "two"]);
+    }
     fn names(v: &[Row]) -> Vec<&str> { v.iter().map(|r| r.name.as_str()).collect() }
 
     /// A folder name full of what cmd and PowerShell treat as code: both consoles must land in it and run nothing else.
@@ -253,13 +274,13 @@ mod tests {
         let nul = fs::File::open("NUL").unwrap();
         let old = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
         unsafe { SetStdHandle(STD_INPUT_HANDLE, nul.as_raw_handle() as _) };
-        let started = spawn_console(&sys.join("cmd.exe"), &env::temp_dir(), SW_HIDE);
+        let started = spawn_console(&sys.join("cmd.exe"), "", &env::temp_dir(), SW_HIDE);
         unsafe { SetStdHandle(STD_INPUT_HANDLE, old) };
         let p = started.unwrap();
         let waited = unsafe { WaitForSingleObject(p.as_raw_handle() as _, 2000) };
         unsafe { TerminateProcess(p.as_raw_handle() as _, 0) };
         assert_eq!(waited, WAIT_TIMEOUT, "cmd closed by itself");
-        assert!(spawn_console(&sys.join("no such console.exe"), &env::temp_dir(), SW_HIDE).is_err());
+        assert!(spawn_console(&sys.join("no such console.exe"), "", &env::temp_dir(), SW_HIDE).is_err());
     }
 
     #[test]
@@ -450,6 +471,25 @@ mod tests {
     }
 
     #[test]
+    fn history_goes_past_a_folder_that_is_gone() {
+        let mut h = Hist::default();
+        for p in ["a", "gone", "b", "gone", "c"] { h.visit(p.into()); }
+        assert_eq!(h.back(), Some("gone".into())); // c stays on screen
+        h.skip(Path::new("gone"), Path::new("c"));
+        assert_eq!(h.back(), Some("b".into()));
+        assert_eq!(h.forward(), Some("c".into()));
+        h.back();
+        h.back();
+        h.skip(Path::new("gone"), Path::new("b"));
+        h.visit("x".into());
+        assert_eq!(h.v, ["a", "b", "x"].map(PathBuf::from));
+        h.back();
+        assert_eq!(h.forward(), Some("x".into()));
+        h.skip(Path::new("x"), Path::new("b")); // the same the other way
+        assert_eq!((h.back(), h.forward()), (Some("a".into()), Some("b".into())));
+    }
+
+    #[test]
     fn type_and_size_read_like_explorers() {
         // the tests run in Russian (lang!() in a test build), like Explorer's own Type column
         assert_eq!(type_text("x", true), "Папка с файлами");
@@ -461,6 +501,8 @@ mod tests {
         assert_eq!(size_text(2048), "2 KB");
         assert_eq!(size_text(5 << 20), "5.0 MB");
         assert_eq!(size_text(3 << 30), "3.00 GB");
+        assert_eq!(size_text(1023 << 30), "1023.00 GB");
+        assert_eq!(size_text(7 << 38), "1.75 TB");
     }
 
     #[test]
@@ -468,6 +510,16 @@ mod tests {
         assert_eq!(date_text(0), "");
         let t = date_text(132_000_000_000_000_000); // some day in 2019, local time zone
         assert!(t.len() == 16 && t.starts_with("20"), "{t}");
+    }
+
+    #[test]
+    fn protected_files_have_a_switch_of_their_own() {
+        let (plain, hidden, system, protected) = (0x20, 0x2, 0x4, 0x6);
+        let left_out = |show_hidden, show_system| [plain, hidden, system, protected].map(|a| concealed(a, show_hidden, show_system));
+        assert_eq!(left_out(false, false), [false, true, false, true]);
+        assert_eq!(left_out(true, false), [false, false, false, true]);
+        assert_eq!(left_out(true, true), [false; 4]);
+        assert_eq!(left_out(false, true), [false, true, false, true]); // only together with the hidden ones
     }
 
     #[test]

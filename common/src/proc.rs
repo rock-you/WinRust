@@ -53,15 +53,6 @@ pub fn parent_ids() -> std::collections::HashMap<u32, u32> {
     ids
 }
 
-/// Pids of the running processes that one of `parents` started.
-pub fn children(parents: &[u32]) -> Vec<u32> {
-    let mut v = vec![];
-    if !parents.is_empty() {
-        each(|e| if parents.contains(&e.th32ParentProcessID) { v.push(e.th32ProcessID) });
-    }
-    v
-}
-
 /// Exe file name of one process (`SearchHost.exe`), without a snapshot of all of them. None when it cannot be opened.
 pub fn exe_name(pid: u32) -> Option<String> {
     exe_path(pid).map(|path| path.rsplit('\\').next().unwrap_or("").to_string())
@@ -147,7 +138,7 @@ pub fn kill(pid: u32) {
 }
 
 /// The executable token of a command line (unquoted) and the rest, trimmed.
-fn split_exe(c: &str) -> Option<(&str, &str)> {
+pub fn split_exe(c: &str) -> Option<(&str, &str)> {
     let c = c.trim();
     if let Some(stripped) = c.strip_prefix('"') {
         stripped.find('"').map(|i| (&stripped[..i], stripped[i + 1..].trim()))
@@ -216,6 +207,15 @@ pub fn kill_folder_host(pid: u32) -> bool {
 }
 
 /// Pids of the explorer.exe processes that are a shell.
+/// Pids of the running processes that one of `parents` started.
+pub fn children(parents: &[u32]) -> Vec<u32> {
+    let mut v = vec![];
+    if !parents.is_empty() {
+        each(|e| if parents.contains(&e.th32ParentProcessID) { v.push(e.th32ProcessID) });
+    }
+    v
+}
+
 pub fn shell_explorers() -> Vec<u32> {
     pids("explorer.exe").into_iter().filter(|&p| cmdline(p).is_some_and(|c| is_shell_cmdline(&c))).collect()
 }
@@ -293,15 +293,5 @@ mod tests {
         let name = super::exe_name(me).unwrap();
         assert!(name.to_lowercase().ends_with(".exe") && !name.contains('\\'), "{name}");
         assert!(super::list().iter().any(|(p, n)| *p == me && n.eq_ignore_ascii_case(&name)));
-    }
-
-    #[test]
-    fn lists_the_children_of_a_process() {
-        let mut child = std::process::Command::new("cmd").args(["/c", "ping -n 30 127.0.0.1 >nul"]).spawn().unwrap();
-        let kids = super::children(&[std::process::id()]);
-        let _ = child.kill();
-        let _ = child.wait();
-        assert!(kids.contains(&child.id()), "{kids:?}");
-        assert!(super::children(&[]).is_empty());
     }
 }

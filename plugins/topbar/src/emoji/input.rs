@@ -1,5 +1,50 @@
 use super::*;
-use windows_sys::Win32::UI::WindowsAndMessaging::{HTCAPTION, WM_NCLBUTTONDOWN};
+use super::keys::{KEY, OPEN_HW, on_forwarded_key};
+use std::sync::atomic::Ordering;
+use windows_sys::Win32::Graphics::Gdi::PtInRect;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetWindowRect, HTCAPTION, MA_NOACTIVATE, WM_MOUSEACTIVATE, WM_NCLBUTTONDOWN,
+};
+
+pub(super) const CLOSE_TIMER: usize = 1;
+pub(super) const CLOSE_POLL_MS: u32 = 30;
+
+thread_local! {
+    /// The scale of the monitor the picker opened on; the bar can be on one with another scale.
+    pub(super) static PICKER_SCALE: Cell<f32> = const { Cell::new(1.0) };
+    static DRAGGING: Cell<bool> = const { Cell::new(false) };
+    static MOUSE_DOWN: Cell<u8> = const { Cell::new(0) };
+}
+
+unsafe fn mouse_mask() -> u8 {
+    let mut mask = 0u8;
+    for (i, b) in [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].into_iter().enumerate() {
+        if GetAsyncKeyState(b as i32) < 0 {
+            mask |= 1 << i;
+        }
+    }
+    mask
+}
+
+/// Snapshot currently held mouse buttons so a pre-existing hold or inside click does not dismiss.
+pub(super) unsafe fn sync_mouse_state() {
+    MOUSE_DOWN.set(mouse_mask());
+}
+
+unsafe fn fresh_click() -> bool {
+    let now = mouse_mask();
+    let prev = MOUSE_DOWN.replace(now);
+    (now & !prev) != 0
+}
+
+/// Runs `f` with `sc` at the picker's scale.
+pub(super) fn at_scale<R>(f: impl FnOnce() -> R) -> R {
+    let bar = crate::SCALE.replace(PICKER_SCALE.get());
+    let out = f();
+    crate::SCALE.set(bar);
+    out
+}
 
 unsafe fn hit_at(pt: POINT) -> Option<Hit> {
     HITS.with_borrow(|v| {
@@ -10,11 +55,28 @@ unsafe fn hit_at(pt: POINT) -> Option<Hit> {
 pub(super) unsafe extern "system" fn wnd_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_PAINT => {
-            paint(hw);
+            at_scale(|| paint(hw));
             0
         }
-        WM_ACTIVATE if (wp & 0xFFFF) == 0 => {
-            close_picker();
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        WM_TIMER if wp == CLOSE_TIMER => {
+            let target = TARGET.get();
+            let fg = GetForegroundWindow();
+            if !fg.is_null() && fg != target && fg != hw && crate::layout_state::pid_of(fg) != std::process::id() {
+                close_picker();
+                return 0;
+            }
+            if fresh_click() && !DRAGGING.get() {
+                let mut pt: POINT = zeroed();
+                let mut rc: RECT = zeroed();
+                if GetCursorPos(&mut pt) != 0 && GetWindowRect(hw, &mut rc) != 0 && PtInRect(&rc, pt) == 0 {
+                    close_picker();
+                }
+            }
+            0
+        }
+        KEY => {
+            on_forwarded_key(hw, wp, lp);
             0
         }
         WM_MOUSEMOVE => {
@@ -27,12 +89,16 @@ pub(super) unsafe extern "system" fn wnd_proc(hw: HWND, msg: u32, wp: WPARAM, lp
             0
         }
         WM_LBUTTONDOWN => {
+            sync_mouse_state();
             let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
             match hit_at(pt) {
                 Some(Hit::Close) => close_picker(),
                 Some(Hit::Grip) => {
                     ReleaseCapture();
+                    DRAGGING.set(true);
                     SendMessageW(hw, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+                    DRAGGING.set(false);
+                    sync_mouse_state();
                 }
                 Some(Hit::Search) => {
                     if SEL_ALL.replace(false) {
@@ -70,11 +136,12 @@ pub(super) unsafe extern "system" fn wnd_proc(hw: HWND, msg: u32, wp: WPARAM, lp
             0
         }
         WM_MOUSEWHEEL => {
-            let up = (wp >> 16) as i16 > 0;
+            let steps = crate::bar_input::wheel_notches(i32::MIN + 1, wp); // a touchpad sends many small parts of a notch
+            let by = 3 * steps.unsigned_abs() as usize;
             let total_rows = current_items().len().div_ceil(COLS);
             let vis = VISIBLE_ROWS.get();
             let cur = SCROLL.get();
-            let next = if up { cur.saturating_sub(3) } else { (cur + 3).min(total_rows.saturating_sub(vis)) };
+            let next = if steps > 0 { cur.saturating_sub(by) } else { (cur + by).min(total_rows.saturating_sub(vis)) };
             if next != cur {
                 SCROLL.set(next);
                 InvalidateRect(hw, null(), 0);
@@ -86,7 +153,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hw: HWND, msg: u32, wp: WPARAM, lp
             DefWindowProcW(hw, msg, wp, lp)
         }
         winrust_common::touch::WM_GESTURE => {
-            if let Some(steps) = winrust_common::touch::vertical_pan_steps(hw, lp, crate::sc(28).max(1)) {
+            if let Some(steps) = winrust_common::touch::vertical_pan_steps(hw, lp, at_scale(|| crate::sc(28)).max(1)) {
                 if steps != 0 {
                     let total_rows = current_items().len().div_ceil(COLS);
                     let vis = VISIBLE_ROWS.get();
@@ -106,75 +173,10 @@ pub(super) unsafe extern "system" fn wnd_proc(hw: HWND, msg: u32, wp: WPARAM, lp
                 DefWindowProcW(hw, msg, wp, lp)
             }
         }
-        WM_KEYDOWN => {
-            let items = current_items();
-            let n = items.len();
-            match wp as u16 {
-                VK_ESCAPE => close_picker(),
-                VK_DELETE => {
-                    let had = SEL_ALL.replace(false) || QUERY.with_borrow(|q| !q.is_empty());
-                    if had {
-                        QUERY.with_borrow_mut(|q| q.clear());
-                        SEL.set(0);
-                        SCROLL.set(0);
-                        InvalidateRect(hw, null(), 0);
-                    }
-                }
-                VK_RETURN if n > 0 => {
-                    let idx = SEL.get().min(n - 1);
-                    pick_char(items[idx]);
-                }
-                VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN if n > 0 => {
-                    let (sel, scroll) = arrow(wp as u16, SEL.get(), SCROLL.get(), VISIBLE_ROWS.get(), n);
-                    SEL.set(sel);
-                    SCROLL.set(scroll);
-                    InvalidateRect(hw, null(), 0);
-                }
-                _ => {}
-            }
-            0
-        }
-        WM_CHAR => {
-            let c = wp as u32;
-            match c {
-                1 => {
-                    // Ctrl+A: select entire query
-                    if QUERY.with_borrow(|q| !q.is_empty()) {
-                        SEL_ALL.set(true);
-                        InvalidateRect(hw, null(), 0);
-                    }
-                }
-                127 => {
-                    // Ctrl+Backspace: clear query
-                    SEL_ALL.set(false);
-                    QUERY.with_borrow_mut(|q| q.clear());
-                    SEL.set(0);
-                    SCROLL.set(0);
-                    InvalidateRect(hw, null(), 0);
-                }
-                8 => {
-                    if SEL_ALL.replace(false) {
-                        QUERY.with_borrow_mut(|q| q.clear());
-                    } else {
-                        QUERY.with_borrow_mut(|q| { q.pop(); });
-                    }
-                    SEL.set(0);
-                    SCROLL.set(0);
-                    InvalidateRect(hw, null(), 0);
-                }
-                32.. if c != 127 => {
-                    if let Some(ch) = char::from_u32(c) {
-                        if SEL_ALL.replace(false) {
-                            QUERY.with_borrow_mut(|q| q.clear());
-                        }
-                        QUERY.with_borrow_mut(|q| q.push(ch));
-                        SEL.set(0);
-                        SCROLL.set(0);
-                        InvalidateRect(hw, null(), 0);
-                    }
-                }
-                _ => {}
-            }
+        WM_DESTROY => {
+            OPEN_HW.store(0, Ordering::SeqCst);
+            KillTimer(hw, CLOSE_TIMER);
+            HW.set(null_mut());
             0
         }
         _ => DefWindowProcW(hw, msg, wp, lp),

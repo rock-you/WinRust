@@ -10,7 +10,7 @@ mod engine;
 mod manifest;
 mod schedule;
 mod swap;
-use engine::{ReleaseConfig, ReleaseTransport, apply_targets, check_release, combine_outcomes, available_version, needs_update};
+use engine::{ReleaseConfig, ReleaseTransport, apply_targets, check_release, combine_outcomes, available_version, needs_update, place_own};
 use i18n::install::{ARP_KEY as ARP, autoupdate_enabled, home, self_exe, version_file};
 use manifest::{marker_outdated, sha256_hex, ver};
 
@@ -24,12 +24,14 @@ mod apply;
 mod locks;
 mod settings;
 mod release_targets;
+mod stage2;
 mod watch;
 
 use apply::*;
 use locks::*;
 use settings::*;
 use release_targets::*;
+use stage2::*;
 use watch::*;
 
 pub(crate) use apply::{autoupdate, autoupdate_apply};

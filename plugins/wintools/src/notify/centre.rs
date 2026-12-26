@@ -36,8 +36,8 @@ pub(super) fn paint_centre(h: HWND, dc: HDC, r: RECT) {
     draw::fill(dc, &r, p.bg);
     let title = Font::new("Segoe UI", 18, 600);
     let ui = Font::new("Segoe UI", 10, 400);
-    draw::text(dc, t!("Уведомления", "Notifications", tw: "通知", uk: "Сповіщення", es: "Notificaciones"), RECT { left: px(24), top: px(14), right: r.right - px(24), bottom: px(62) }, p.text, &title, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    draw::text(dc, t!("Не беспокоить", "Do not disturb", tw: "勿擾模式", uk: "Не турбувати", es: "No molestar"), RECT { left: px(24), right: pill.left - px(10), ..area }, p.text, &ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    draw::text(dc, t!("Уведомления", "Notifications", ar: "الإشعارات", tw: "通知", uk: "Сповіщення", es: "Notificaciones", fr: "Notifications", de: "Benachrichtigungen", tr: "Bildirimler"), RECT { left: px(24), top: px(14), right: r.right - px(24), bottom: px(62) }, p.text, &title, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    draw::text(dc, t!("Не беспокоить", "Do not disturb", ar: "عدم الإزعاج", tw: "勿擾模式", uk: "Не турбувати", es: "No molestar", fr: "Ne pas déranger", de: "Nicht stören", tr: "Rahatsız etmeyin"), RECT { left: px(24), right: pill.left - px(10), ..area }, p.text, &ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     let k = KNOB.get();
     let mix = anim::mix;
     let tall = pill.bottom - pill.top;
@@ -49,12 +49,12 @@ pub(super) fn paint_centre(h: HWND, dc: HDC, r: RECT) {
     if HOT.get() == 2 {
         draw::round(dc, &clear, px(12), p.hover, None);
     }
-    draw::text(dc, t!("Очистить всё", "Clear all", tw: "全部清除", uk: "Очистити все", es: "Borrar todo"), clear, p.text, &ui, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    draw::text(dc, t!("Очистить всё", "Clear all", ar: "مسح الكل", tw: "全部清除", uk: "Очистити все", es: "Borrar todo", fr: "Tout effacer", de: "Alle löschen", tr: "Tümünü temizle"), clear, p.text, &ui, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     if ENTRIES.with_borrow(Vec::is_empty) {
         let mid = (px(HEAD) + r.bottom) / 2;
         draw::glyph(dc, "\u{EA8F}", RECT { top: mid - px(90), bottom: mid - px(20), ..r }, mix(p.dim, p.bg, 0.3), 32);
-        draw::text(dc, t!("Уведомлений нет", "No notifications", tw: "沒有通知", uk: "Сповіщень немає", es: "Sin notificaciones"), RECT { top: mid - px(10), bottom: mid + px(18), ..r }, p.text, &Font::new("Segoe UI", 13, 600), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        let sub = t!("Здесь появятся уведомления WinRust", "WinRust notifications will appear here", tw: "WinRust 通知將會顯示在這裡", uk: "Тут з'являться сповіщення WinRust", es: "Las notificaciones de WinRust aparecerán aquí");
+        draw::text(dc, t!("Уведомлений нет", "No notifications", ar: "لا توجد إشعارات", tw: "沒有通知", uk: "Сповіщень немає", es: "Sin notificaciones", fr: "Aucune notification", de: "Keine Benachrichtigungen", tr: "Bildirim yok"), RECT { top: mid - px(10), bottom: mid + px(18), ..r }, p.text, &Font::new("Segoe UI", 13, 600), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        let sub = t!("Здесь появятся уведомления WinRust", "WinRust notifications will appear here", ar: "ستظهر إشعارات WinRust هنا", tw: "WinRust 通知將會顯示在這裡", uk: "Тут з'являться сповіщення WinRust", es: "Las notificaciones de WinRust aparecerán aquí", fr: "Les notifications de WinRust s’afficheront ici", de: "WinRust-Benachrichtigungen erscheinen hier", tr: "WinRust bildirimleri burada görünecek");
         draw::text(dc, sub, RECT { top: mid + px(20), bottom: mid + px(44), ..r }, p.dim, &ui, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 }
@@ -93,13 +93,21 @@ pub(super) fn draw_entry(d: &DRAWITEMSTRUCT) {
 pub(super) fn load(h: HWND) {
     let all = history().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     let today = now()[..10].to_string();
-    ENTRIES.set(entries(&all, &today, &yesterday()));
     let list = LIST.get() as HWND;
+    // the window came to the front and nothing is new: the list stays under the pointer as it is
+    thread_local!(static SHOWN: std::cell::RefCell<Option<(isize, String, String)>> = const { std::cell::RefCell::new(None) });
+    let shown = Some((list as isize, today.clone(), all.clone()));
+    if SHOWN.replace(shown.clone()) == shown {
+        return;
+    }
+    let top = send(list, LB_GETTOPINDEX, 0, 0);
+    ENTRIES.set(entries(&all, &today, &yesterday()));
     send(list, WM_SETREDRAW, 0, 0);
     send(list, LB_RESETCONTENT, 0, 0);
     for _ in 0..ENTRIES.with_borrow(Vec::len) {
         send(list, LB_ADDSTRING, 0, 0);
     }
+    send(list, LB_SETTOPINDEX, top as usize, 0);
     send(list, WM_SETREDRAW, 1, 0);
     unsafe {
         ShowWindow(list, if ENTRIES.with_borrow(Vec::is_empty) { SW_HIDE } else { SW_SHOW });
@@ -178,7 +186,7 @@ pub(super) unsafe extern "system" fn centre_proc(h: HWND, msg: u32, wp: WPARAM, 
         }
         WM_LBUTTONUP => match HOT.get() {
             1 => toggle_quiet(h),
-            2 if !ENTRIES.with_borrow(Vec::is_empty) && confirm(h, t!("Удалить все уведомления?", "Delete all notifications?", tw: "要刪除所有通知嗎？", uk: "Видалити всі сповіщення?", es: "¿Eliminar todas las notificaciones?")) => {
+            2 if !ENTRIES.with_borrow(Vec::is_empty) && confirm(h, t!("Удалить все уведомления?", "Delete all notifications?", ar: "حذف كل الإشعارات؟", tw: "要刪除所有通知嗎？", uk: "Видалити всі сповіщення?", es: "¿Eliminar todas las notificaciones?", fr: "Supprimer toutes les notifications ?", de: "Alle Benachrichtigungen löschen?", tr: "Tüm bildirimler silinsin mi?")) => {
                 if let Some(p) = history() {
                     let _ = std::fs::remove_file(p);
                 }

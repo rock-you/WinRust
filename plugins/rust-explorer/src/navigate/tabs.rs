@@ -22,6 +22,7 @@ pub(super) fn tab_scroll() -> Option<TabScroll> {
 }
 
 pub(super) fn save_tab_view() -> Option<TabScroll> {
+    if listing::loading() { return None; } // its rows are not there yet: what was saved before stays
     let scroll = tab_scroll();
     // A phone's display names are not stable item identities; search results can span folders.
     let paths = (!desk() && !ui::searching() && cur_dir().is_absolute() && !in_zip()).then(|| selected().2);
@@ -72,15 +73,6 @@ pub(super) fn restore_tab_view(i: usize) {
     if let (Some(list), Some(scroll)) = (active_list(), scroll) {
         restore_tab_scroll(list, scroll);
     }
-}
-
-fn load_tab(h: HWND, i: usize) -> bool {
-    wm::NETWORK_NAV.bump();
-    let dir = ST.with_borrow(|st| st.tabs[i].dir.clone());
-    load(h, dir.clone());
-    if cur_dir() != dir { return false; }
-    restore_tab_view(i);
-    true
 }
 
 /// Opens a new tab on the current folder.
@@ -135,19 +127,15 @@ pub(crate) fn parse_tab_move(s: &str) -> Option<(usize, PathBuf)> {
 
 /// Inserts `dir` as a tab at `at` and, when `activate` is set, opens it in that tab.
 pub(crate) fn tab_insert(h: HWND, at: usize, dir: PathBuf, activate: bool) {
-    if activate { save_tab_view(); }
     let (tab, at) = ST.with_borrow_mut(|st| {
         let at = at.min(st.tabs.len());
         let before = st.active;
         st.tabs.insert(at, Tab::new(dir));
-        st.active = if activate { at } else if at <= before { before + 1 } else { before };
+        st.active = if at <= before { before + 1 } else { before };
         (st.tab, at)
     });
-    if activate {
-        load_tab(h, at);
-    } else {
-        tab_text(tab, 0, "", true);
-    }
+    tab_text(tab, 0, "", true);
+    if activate { tab_select(h, at); }
 }
 
 /// Removes tab `i` after it was dropped on another explorer window: the listing shows the next tab, or the window
@@ -165,8 +153,7 @@ pub(crate) fn tab_give(h: HWND, i: usize) {
         (st.tab, i == active)
     });
     if was_active {
-        let a = ST.with_borrow(|st| st.active);
-        load_tab(h, a);
+        closed::show_active(h);
     } else {
         tab_text(tab, 0, "", false);
     }
@@ -186,7 +173,7 @@ pub(crate) fn tab_detach(h: HWND, i: usize) {
     let dir = ST.with_borrow(|st| (st.tabs.len() > 1).then(|| st.tabs.get(i).map(|t| t.dir.clone())).flatten());
     let Some(dir) = dir else { return };
     if let Err(e) = new_window(&dir) {
-        warn(h, &tf!("Не удалось открыть новое окно: {}", "Couldn't open a new window: {}", ja: "新しいウィンドウを開けませんでした: {}", pt: "Não foi possível abrir uma nova janela: {}", zh: "无法打开新窗口：{}", es: "No se pudo abrir una ventana nueva: {}", de: "Neues Fenster konnte nicht geöffnet werden: {}", fr: "Impossible d’ouvrir une nouvelle fenêtre : {}", tr: "Yeni pencere açılamadı: {}", tw: "無法開啟新視窗：{}", ko: "새 창을 열 수 없습니다: {}", uk: "Не вдалося відкрити нове вікно: {}", e));
+        warn(h, &tf!("Не удалось открыть новое окно: {}", "Couldn't open a new window: {}", ar: "تعذر فتح نافذة جديدة: {}", ja: "新しいウィンドウを開けませんでした: {}", pt: "Não foi possível abrir uma nova janela: {}", zh: "无法打开新窗口：{}", es: "No se pudo abrir una ventana nueva: {}", de: "Neues Fenster konnte nicht geöffnet werden: {}", fr: "Impossible d’ouvrir une nouvelle fenêtre : {}", tr: "Yeni pencere açılamadı: {}", tw: "無法開啟新視窗：{}", ko: "새 창을 열 수 없습니다: {}", uk: "Не вдалося відкрити нове вікно: {}", e));
         return;
     }
     let (tab, was_active) = ST.with_borrow_mut(|st| {
@@ -196,21 +183,23 @@ pub(crate) fn tab_detach(h: HWND, i: usize) {
         (st.tab, i == before)
     });
     if was_active {
-        let a = ST.with_borrow(|st| st.active);
-        load_tab(h, a);
+        closed::show_active(h);
     } else {
         tab_text(tab, 0, "", false);
     }
 }
 
 pub(crate) fn tab_select(h: HWND, i: usize) {
-    let before = ST.with_borrow(|st| st.active);
-    if before == i { return; }
+    if ST.with_borrow(|st| st.active) != i { listing::go_tab(h, i, || ()); }
+}
+
+/// Puts tab `i` in front; `show` lists its folder. False: it could not, and the tab that was in front stays there.
+pub(crate) fn tab_show(i: usize, show: impl FnOnce() -> bool) -> bool {
     save_tab_view();
-    ST.with_borrow_mut(|st| st.active = i);
-    if !load_tab(h, i) {
-        ST.with_borrow_mut(|st| st.active = before);
-    }
+    let before = ST.with_borrow_mut(|st| std::mem::replace(&mut st.active, i));
+    if show() { restore_tab_view(i); return true; }
+    ST.with_borrow_mut(|st| st.active = before);
+    false
 }
 
 pub(crate) fn tab_close(h: HWND) {
@@ -229,7 +218,7 @@ pub(crate) fn tab_close_at(h: HWND, i: usize) {
         (st.tab, Some(i == before))
     });
     match was_active {
-        Some(true) => { let a = ST.with_borrow(|st| st.active); load_tab(h, a); }
+        Some(true) => closed::show_active(h),
         Some(false) => tab_text(tab, 0, "", false),
         None => {}
     }
@@ -291,7 +280,7 @@ fn details_tab_restores_scroll_and_selection_by_path() {
             assert_eq!(put(list, LVM_GETTOPINDEX, 0, 0), row as isize);
         }
         let dir = PathBuf::from(r"C:\fixture");
-        let rows = |names: [&str; 3]| names.into_iter().map(|name| Row { name: name.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect();
+        let rows = |names: [&str; 3]| names.into_iter().map(|name| Row { display_date: None, name: name.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect();
         ST.with_borrow_mut(|st| {
             st.list = list; st.tabs.push(Tab::new(dir.clone())); st.dir = dir.clone(); st.rows = rows(["a", "b", "c"]);
         });

@@ -242,7 +242,7 @@ pub unsafe fn tick() {
     for (si, i, sc, f) in wjobs {
         spawn_once(&sc.clone(), 'w', i, move || {
             let text = match sc.call(&f, ()) {
-                Ok(v) => Script::rows(v).into_iter().next().map(|r| r.0).unwrap_or_default(),
+                Ok(v) => script::widget_line(v),
                 Err(_) => "⚠".into(), // the reason is in the mod's log
             };
             {
@@ -528,4 +528,5 @@ mod tests {
         assert!(!due("14:10", "2026-12-24 14:10:01"));
         assert!(due("14:10", "2026-12-25 14:10:00"), "the next day");
     }
+
 }

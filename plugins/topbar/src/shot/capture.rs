@@ -1,6 +1,7 @@
 use super::*;
 
 use super::upload::{send};
+use windows::Win32::UI::Shell::FOLDERID_Pictures;
 
 /// PrtSc: the whole desktop (all monitors), saved and copied as the settings say. The system's own capture overlay
 /// (ms-screenclip:) does not come up without explorer as the shell. Returns the saved file's path ("": clipboard only).
@@ -10,7 +11,7 @@ pub(crate) unsafe fn screenshot() -> Option<String> {
     let (x, y, w, h) = (GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79)); // virtual screen
     let bmp = copy_screen(x, y, w, h);
     windows_sys::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(prev);
-    save_bitmap(bmp?, &window_name(GetForegroundWindow()))
+    save_bitmap(bmp?, &window_name(GetForegroundWindow()), false)
 }
 
 /// Alt+PrtSc: only the window in front, without its shadow. The whole screen when there is no such window (the desktop).
@@ -33,7 +34,7 @@ pub(super) unsafe fn window_shot() -> Option<String> {
     r.bottom = r.bottom.min(GetSystemMetrics(77) + GetSystemMetrics(79));
     let bmp = copy_screen(r.left, r.top, r.right - r.left, r.bottom - r.top);
     windows_sys::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(prev);
-    save_bitmap(bmp?, &window_name(win))
+    save_bitmap(bmp?, &window_name(win), false)
 }
 
 unsafe fn copy_screen(x: i32, y: i32, w: i32, h: i32) -> Option<HBITMAP> {
@@ -74,25 +75,46 @@ pub(crate) fn cfg_file() -> PathBuf {
 }
 
 pub(crate) fn cfg() -> shotcfg::Cfg {
-    shotcfg::parse(&std::fs::read_to_string(cfg_file()).unwrap_or_default())
+    shotcfg::parse(&shotcfg::decode(&std::fs::read(cfg_file()).unwrap_or_default(), ansi))
+}
+
+/// Text in the system's ANSI code page.
+fn ansi(data: &[u8]) -> String {
+    use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
+    let mut wide = vec![0u16; data.len()]; // one unit per byte at most
+    let n = unsafe { MultiByteToWideChar(CP_ACP, 0, data.as_ptr(), data.len() as i32, wide.as_mut_ptr(), wide.len() as i32) };
+    String::from_utf16_lossy(&wide[..n.max(0) as usize])
+}
+
+/// The user's own folder `id`, wherever it was moved to; `name` in the profile when Windows does not say.
+pub(crate) fn user_folder(id: &windows::core::GUID, name: &str) -> PathBuf {
+    use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath}};
+    let moved = unsafe {
+        SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().and_then(|p| {
+            let path = p.to_string().ok();
+            CoTaskMemFree(Some(p.0 as *const _));
+            path
+        })
+    };
+    moved.map_or_else(|| PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(name), PathBuf::from)
 }
 
 /// The folder screenshots go to.
 pub(crate) fn folder(c: &shotcfg::Cfg) -> PathBuf {
-    if c.folder.is_empty() { PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(r"Pictures\Screenshots") } else { PathBuf::from(&c.folder) }
+    if c.folder.is_empty() { user_folder(&FOLDERID_Pictures, "Pictures").join("Screenshots") } else { PathBuf::from(&c.folder) }
 }
 
 /// Saves a screen bitmap to the folder, puts it on the clipboard (which then owns it) and uploads it, each as the
 /// settings say. Returns the file's path ("": none wanted) when anything worked, None also when a wanted file was not
-/// written: the bar is told that itself. `app`: what %window stands for.
-pub(crate) unsafe fn save_bitmap(bmp: HBITMAP, app: &str) -> Option<String> {
-    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+/// written: the bar is told that itself. `app`: what %window stands for. `file`: the user asked for one, whatever the settings say.
+pub(crate) unsafe fn save_bitmap(bmp: HBITMAP, app: &str, file: bool) -> Option<String> {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, SetClipboardData};
     let mut t: SYSTEMTIME = zeroed();
     GetLocalTime(&mut t);
     let c = cfg();
     let (ext, mime) = [("png", "image/png"), ("jpg", "image/jpeg"), ("webp", "image/webp")][opt(Opt::ShotFormat).min(2) as usize];
     let stem = shotcfg::file_name(&c.name, [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond], app);
-    let (disk, upload) = (opt(Opt::ShotNoFile) == 0, opt(Opt::ShotUpload) != 0);
+    let (disk, upload) = (file || opt(Opt::ShotNoFile) == 0, opt(Opt::ShotUpload) != 0);
     let mut saved = String::new();
     let mut sent = false;
     if disk || upload {
@@ -113,7 +135,7 @@ pub(crate) unsafe fn save_bitmap(bmp: HBITMAP, app: &str) -> Option<String> {
         }
     }
     let mut clip = false;
-    if (opt(Opt::ShotNoClip) == 0 || !disk) && OpenClipboard(BAR.load(Relaxed) as HWND) != 0 {
+    if (opt(Opt::ShotNoClip) == 0 || !disk) && crate::hist::open_clipboard(BAR.load(Relaxed) as HWND) {
         EmptyClipboard();
         clip = !SetClipboardData(2, bmp as _).is_null(); // CF_BITMAP: the clipboard owns the bitmap from here on
         CloseClipboard();
@@ -130,9 +152,9 @@ pub(crate) unsafe fn save_bitmap(bmp: HBITMAP, app: &str) -> Option<String> {
 
 /// Puts `bmp` directly on the clipboard (`CF_BITMAP`, which takes ownership on success; frees it on failure).
 pub(crate) unsafe fn copy_bitmap(bmp: HBITMAP) -> bool {
-    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, SetClipboardData};
     let mut ok = false;
-    if OpenClipboard(BAR.load(Relaxed) as HWND) != 0 {
+    if crate::hist::open_clipboard(BAR.load(Relaxed) as HWND) {
         EmptyClipboard();
         ok = !SetClipboardData(2, bmp as _).is_null();
         CloseClipboard();

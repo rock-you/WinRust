@@ -48,13 +48,13 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 
 impl Snap {
     fn read() -> Snap {
-        let up = net::adapters().into_iter().find(|a| a.up); // the connected ones come first
+        let up = net::adapters().into_iter().filter(|a| a.up).min_by_key(|a| a.internet != Some(true)); // the one that is online, not a virtual one
         let net = up.map(|a| Net {
             wifi: a.wifi,
             name: if a.wifi { wifi::list().into_iter().find(|n| n.connected).map(|n| n.ssid) } else { None }.unwrap_or_else(|| a.status()),
             good: a.internet != Some(false),
         });
-        let sys = std::env::var("SystemDrive").ok().and_then(|s| s.chars().next()).unwrap_or('C');
+        let sys = std::env::var("SystemDrive").ok().and_then(|s| s.chars().next()).filter(char::is_ascii_alphabetic).map(|c| c.to_ascii_uppercase()).unwrap_or('C');
         let drives = power::drives();
         let disk = drives.iter().find(|d| d.0 == sys).or(drives.first()).copied();
         Snap {

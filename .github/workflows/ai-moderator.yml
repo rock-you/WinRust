@@ -12,6 +12,10 @@ permissions: {}
 
 jobs:
   moderate:
+    if: >-
+      (github.event.comment.author_association || github.event.issue.author_association) != 'MEMBER'
+      && github.event.sender.type != 'Bot'
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     permissions:
       issues: write

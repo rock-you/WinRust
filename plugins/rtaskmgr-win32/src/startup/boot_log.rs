@@ -46,7 +46,24 @@ pub fn parse_boot_log(xml: &str) -> BootLog {
 /// Читается один раз за запуск программы: записи меняются только с новой загрузкой Windows.
 pub fn boot_log() -> &'static BootLog {
     static LOG: std::sync::OnceLock<BootLog> = std::sync::OnceLock::new();
-    LOG.get_or_init(|| parse_boot_log(&events_xml("Microsoft-Windows-Diagnostics-Performance/Operational", "*[System[(EventID=100 or EventID=101 or EventID=103)]]", 200)))
+    LOG.get_or_init(|| {
+        let mut log = parse_boot_log(&events_xml("Microsoft-Windows-Diagnostics-Performance/Operational", "*[System[(EventID=100 or EventID=101 or EventID=103)]]", 200));
+        for boot in &mut log.boots {
+            if let Some(t) = local_time(&boot.0) { boot.0 = t; }
+        }
+        log
+    })
+}
+
+/// "2026-07-22 20:22" of the event log, which is UTC, on this computer's clock.
+fn local_time(utc: &str) -> Option<String> {
+    use windows_sys::Win32::{Foundation::SYSTEMTIME, System::Time::SystemTimeToTzSpecificLocalTime};
+    let n: Vec<u16> = utc.split(['-', ' ', ':']).map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    let &[y, m, d, h, min] = n.as_slice() else { return None };
+    let from = SYSTEMTIME { wYear: y, wMonth: m, wDay: d, wHour: h, wMinute: min, ..Default::default() };
+    let mut to = SYSTEMTIME::default();
+    let ok = unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &from, &mut to) } != 0;
+    ok.then(|| format!("{:04}-{:02}-{:02} {:02}:{:02}", to.wYear, to.wMonth, to.wDay, to.wHour, to.wMinute))
 }
 
 /// The newest `max` events of a channel as XML, one `<Event>` after another (what `wevtutil qe /f:xml /rd:true` prints).

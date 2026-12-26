@@ -4,6 +4,33 @@ use super::WM_MOUSELEAVE;
 use windows_sys::Win32::{UI::Input::KeyboardAndMouse::{TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent}};
 use crate::wm::WM_UI;
 
+/// Hidden buttons use the same labels and command dispatch as visible ones. If there are no commands, More opens the folder menu directly.
+unsafe fn overflow(h: HWND, l: &Layout) -> i32 {
+    let (back, fwd, new) = ST.with_borrow(|s| (s.hist.pos > 0, s.hist.pos + 1 < s.hist.v.len(), can_create(&s.dir)));
+    let items = [
+        (BACK, l.back, "\u{E72B}", back), (FWD, l.fwd, "\u{E72A}", fwd),
+        (UP, l.up, "\u{E74A}", true), (RELOAD, l.reload, "\u{E72C}", true),
+        (NEW, l.new, "\u{E710}", new), (SEARCH, l.search, "\u{E721}", true),
+        (VIEW, l.view, "\u{E8FD}", true), (SIDE, l.side, "\u{E946}", true),
+    ];
+    let mut hidden = items.into_iter().filter(|(_, r, _, enabled)| *enabled && r.right <= r.left).peekable();
+    let commands = !ST.with_borrow(|s| this_pc(&s.dir)) && l.cmds.len() < CMD_GLYPHS.len();
+    if !commands && hidden.peek().is_none() { return MORE; }
+    let m = CreatePopupMenu();
+    for (key, _, glyph, _) in hidden {
+        menu::item(m, key as usize, glyph, tip_text(key), key == SIDE && crate::details::enabled());
+    }
+    if commands {
+        for (i, glyph) in CMD_GLYPHS.iter().enumerate().skip(l.cmds.len()) {
+            let key = CMD + i as i32;
+            menu::item(m, key as usize, glyph, tip_text(key), false);
+        }
+    }
+    menu::sep(m);
+    menu::item(m, MORE as usize, "\u{E712}", tip_text(MORE), false);
+    menu::track(h, m)
+}
+
 // ---------- chrome window ----------
 
 pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -41,10 +68,10 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
                     TABDRAG.set(Some(d));
                     if d.outside {
                         if !d.target.is_null() {
-                            let hint = t!("Отпустите, чтобы перенести в это окно", "Release to move to this window", ja: "離すとこのウィンドウに移動します", pt: "Solte para mover para esta janela", zh: "松开以移动到该窗口", es: "Suelta para mover a esta ventana", de: "Loslassen, um in dieses Fenster zu verschieben", fr: "Relâchez pour déplacer dans cette fenêtre", tr: "Bırakınca bu pencereye taşınır", tw: "放開即可移到此視窗", ko: "놓으면 이 창으로 이동합니다", uk: "Відпустіть, щоб перемістити в це вікно");
+                            let hint = t!("Отпустите, чтобы перенести в это окно", "Release to move to this window", ar: "أفلت للنقل إلى هذه النافذة", ja: "離すとこのウィンドウに移動します", pt: "Solte para mover para esta janela", zh: "松开以移动到该窗口", es: "Suelta para mover a esta ventana", de: "Loslassen, um in dieses Fenster zu verschieben", fr: "Relâchez pour déplacer dans cette fenêtre", tr: "Bırakınca bu pencereye taşınır", tw: "放開即可移到此視窗", ko: "놓으면 이 창으로 이동합니다", uk: "Відпустіть, щоб перемістити в це вікно");
                             show_drag_hint(h, x, y, hint);
                         } else if l.tabs.len() > 1 {
-                            let hint = t!("Отпустите, чтобы открыть в новом окне", "Release to open in a new window", ja: "離すと新しいウィンドウで開きます", pt: "Solte para abrir em uma nova janela", zh: "松开以在新窗口中打开", es: "Suelta para abrir en una ventana nueva", de: "Loslassen, um in einem neuen Fenster zu öffnen", fr: "Relâchez pour ouvrir dans une nouvelle fenêtre", tr: "Bırakınca yeni bir pencerede açılır", tw: "放開即可在新視窗中開啟", ko: "놓으면 새 창에서 열립니다", uk: "Відпустіть, щоб відкрити в новому вікні");
+                            let hint = t!("Отпустите, чтобы открыть в новом окне", "Release to open in a new window", ar: "أفلت للفتح في نافذة جديدة", ja: "離すと新しいウィンドウで開きます", pt: "Solte para abrir em uma nova janela", zh: "松开以在新窗口中打开", es: "Suelta para abrir en una ventana nueva", de: "Loslassen, um in einem neuen Fenster zu öffnen", fr: "Relâchez pour ouvrir dans une nouvelle fenêtre", tr: "Bırakınca yeni bir pencerede açılır", tw: "放開即可在新視窗中開啟", ko: "놓으면 새 창에서 열립니다", uk: "Відпустіть, щоб відкрити в новому вікні");
                             show_drag_hint(h, x, y, hint);
                         } else {
                             hide_tip(h);
@@ -62,7 +89,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             TrackMouseEvent(&mut tme);
             if HOT.replace(k) != k {
                 hide_tip(h);
-                if key_rect(&l, k).is_some() && !tip_text(k).is_empty() { SetTimer(h, TIP_TIMER, TIP_DELAY, None); }
+                if key_rect(&l, k).is_some() && !tip_of(k).is_empty() { SetTimer(h, TIP_TIMER, TIP_DELAY, None); }
                 InvalidateRect(h, ptr::null(), 0);
             }
         }
@@ -77,6 +104,10 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             let k = hit(&l, x, y);
             if k == NONE {
                 if let Some(i) = crumb_at(x, y) {
+                    if m == WM_MBUTTONDOWN { // as on a folder in the list
+                        if let Some(p) = crumb_path(i) { crate::tab_open(p); }
+                        return 0;
+                    }
                     PRESS.set((CRUMB + i as i32, now()));
                     PostMessageW(GetParent(h), WM_UI, 21, i as isize); // a path part: go there
                 } else if inside(&l.pill, x, y) {
@@ -100,6 +131,8 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
                 TABDRAG.set(Some(TabDrag { from, x0: x, y0: y, x, moved: false, slot: from, outside: false, target: ptr::null_mut() }));
                 SetCapture(h);
             }
+            let k = if k == MORE { overflow(GetParent(h), &l) } else { k };
+            if k == 0 { return 0; } // dismissed the overflow menu
             let (act, idx) = match k {
                 k if (CMD..CMD_END).contains(&k) => (k as usize - CMD as usize + 10, 0), NEW => (24, 0), BACK => (4, 0), FWD => (5, 0), UP => (6, 0), RELOAD => (7, 0), SEARCH => (9, 0), VIEW => (8, 0), MORE => (23, 0), SCOPE => (25, 0), SIDE => (26, 0), PLUS => (3, 0),
                 k if k >= CLOSE => (2, (k - CLOSE) as isize),

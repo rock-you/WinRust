@@ -413,6 +413,16 @@ pub(super) fn count_text(n: usize, ru: (&str, &str, &str), en: &str, ja: &str, p
         winrust_common::Lang::Ja => format!("{n} {ja}"),
         winrust_common::Lang::Pt => format!("{n} {pt}"),
         winrust_common::Lang::Zh => format!("{n} {zh}"),
+        winrust_common::Lang::Ar => format!("{n} {}", match (en, n == 1) {
+            ("file", true) => "ملف",
+            ("file", false) => "ملفات",
+            ("item", true) => "عنصر",
+            ("item", false) => "عناصر",
+            ("registry entry", true) => "إدخال تسجيل",
+            ("registry entry", false) => "إدخالات تسجيل",
+            (_, true) => "نتيجة",
+            _ => "نتائج",
+        }),
         winrust_common::Lang::En | winrust_common::Lang::Cs => format!("{n} {en}{}", if n == 1 { "" } else { "s" }),
     }
 }

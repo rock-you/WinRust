@@ -1,127 +1,48 @@
-//! rust-explorer: icon group headers, loading folder rows, and row-diff tests.
+//! rust-explorer: loading folder rows, and row-diff tests.
 
 use super::rows::{changed_at, maybe_auto_calc_folder_sizes, rows_of};
 use super::select::list_view;
-use super::{folder_path, group_by, group_titles, insert_headers};
+use super::{fill_icon_groups, folder_path, group_by, group_titles, insert_headers, pictures, sync_group_state};
 use crate::*;
 #[cfg(test)]
 use super::rows::{folder_names_for, rows_changed_from, rows_differ};
 
-/// The group list folds its groups itself: read the folded ones back into `State.collapsed` before it is cleared or left.
-pub(crate) fn sync_group_state() {
-    let (list, on) = ST.with_borrow(|st| (st.glist, st.grouped_icons));
-    if !on || list.is_null() { return; }
-    unsafe {
-        for (b, title) in ST.with_borrow(|st| st.groups.clone()).into_iter().enumerate() {
-            let mut g: LVGROUP = std::mem::zeroed();
-            g.cbSize = size_of::<LVGROUP>() as u32;
-            g.mask = LVGF_STATE;
-            g.stateMask = LVGS_COLLAPSED;
-            g.iGroupId = b as i32 + 1;
-            if SendMessageW(list, LVM_GETGROUPINFO, b + 1, &mut g as *mut _ as isize) >= 0 {
-                let folded = g.state & LVGS_COLLAPSED != 0;
-                ST.with_borrow_mut(|st| if folded { st.collapsed.insert(title); } else { st.collapsed.remove(&title); });
-            }
-        }
-    }
+/// Reads `dir` here and now and shows it.
+pub(crate) fn load(h: HWND, dir: PathBuf) { load_with(h, folder_path::normalize(dir), None); }
+
+/// `load` with the rows a worker read, in the order `sort`.
+pub(super) fn load_read(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTime>, sort: (usize, bool), rows: Vec<Row>) {
+    load_with(h, dir, Some((seen, sort, rows)));
 }
 
-/// What the grouped icon list was filled with: the list, the picture size, the headings, and each item's label and group.
-type Filled = (isize, i32, Vec<String>, Vec<(String, i32)>);
-thread_local! { static FILLED: RefCell<Option<Filled>> = const { RefCell::new(None) }; }
-
-/// An item of the grouped icon list was changed in place: the next load fills it again.
-pub(crate) fn icon_groups_changed() { FILLED.set(None); }
-
-/// Fills the grouped icon list (a real, non-virtual list view, so the system draws the groups and folds them on a
-/// click): one group per heading present, items in the details order inside each group.
-/// Pictures are asked for as items are painted (LVN_GETDISPINFO), so a big folder does not load them all.
-/// `keep` = the same folder is being reloaded: stay where the user scrolled to.
-/// Filling takes the list view about half a second per thousand items, so a folder opened again with the same items (other
-/// folders use the other list) keeps them, and their places.
-pub(crate) unsafe fn fill_icon_groups(list: HWND, keep: bool) {
-    let (specs, present, titles, collapsed) = ST.with_borrow(|st| {
-        let mut present = vec![false; st.groups.len().max(1)];
-        let specs: Vec<(String, i32)> = st.rows.iter().filter(|r| !r.hdr).map(|r| {
-            let b = (r.grp.max(0) as usize).min(present.len() - 1);
-            present[b] = true;
-            (shown_name(&r.name, false), b as i32 + 1)
-        }).collect();
-        (specs, present, st.groups.clone(), st.collapsed.clone())
+/// Another view of the folder or the search results on screen: the rows are laid out anew, the disk is not read.
+pub(crate) fn relist(h: HWND) {
+    if ui::searching() { return relist_hits(h); }
+    let dir = cur_dir();
+    if desk() || this_pc(&dir) || dir.as_os_str().is_empty() { return load(h, dir); }
+    let mut rows: Vec<Row> = ST.with_borrow_mut(|st| {
+        let State { rows, hidden, .. } = st;
+        rows.drain(..).chain(hidden.iter_mut().flat_map(std::mem::take)).filter(|r| !r.hdr).collect()
     });
-    let mut was = POINT { x: 0, y: 0 };
-    if keep { put(list, LVM_GETORIGIN, 0, &mut was as *mut _ as isize); }
-    let fill = Some((list as isize, thumb(), titles, specs));
-    let (.., titles, specs) = fill.as_ref().unwrap();
-    if FILLED.with_borrow(|f| *f != fill) { unsafe { insert_icon_groups(list, specs, titles, &present) }; }
-    unsafe {
-        let mut none: LVITEMW = std::mem::zeroed();
-        none.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
-        put(list, LVM_SETITEMSTATE, usize::MAX, &none as *const _ as isize);
-        for (b, title) in titles.iter().enumerate() {
-            if !present[b] { continue; }
-            let mut g: LVGROUP = std::mem::zeroed();
-            g.cbSize = size_of::<LVGROUP>() as u32;
-            g.mask = LVGF_STATE;
-            g.iGroupId = b as i32 + 1;
-            g.stateMask = LVGS_COLLAPSED;
-            g.state = if collapsed.contains(title) { LVGS_COLLAPSIBLE | LVGS_COLLAPSED } else { LVGS_COLLAPSIBLE };
-            put(list, LVM_SETGROUPINFO, b + 1, &g as *const _ as isize);
-        }
-    }
-    FILLED.set(fill);
-    let mut now = POINT { x: 0, y: 0 };
-    put(list, LVM_GETORIGIN, 0, &mut now as *mut _ as isize);
-    put(list, LVM_SCROLL, 0, (was.y - now.y) as isize);
+    for r in &mut rows { (r.thumb, r.icon) = (-2, r.icon.max(-1)); } // what was asked for comes under the old numbers
+    sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed), group_by(&dir)); // the folded ones too
+    load_rows(h, dir, SEEN_CHANGE.get(), rows, false);
 }
 
-unsafe fn insert_icon_groups(list: HWND, specs: &[(String, i32)], titles: &[String], present: &[bool]) {
-    unsafe {
-        // else the list measures every name again for each of the steps below: seconds in a big folder
-        put(list, WM_SETREDRAW, 0, 0);
-        put(list, LVM_DELETEALLITEMS, 0, 0);
-        put(list, LVM_ENABLEGROUPVIEW, 1, 0);
-        put(list, LVM_REMOVEALLGROUPS, 0, 0);
-        for (b, title) in titles.iter().enumerate() {
-            if !present[b] { continue; }
-            let mut hdr = w(title);
-            let mut g: LVGROUP = std::mem::zeroed();
-            g.cbSize = size_of::<LVGROUP>() as u32;
-            g.mask = LVGF_HEADER | LVGF_GROUPID | LVGF_STATE;
-            g.pszHeader = hdr.as_mut_ptr();
-            g.cchHeader = title.encode_utf16().count() as i32;
-            g.iGroupId = b as i32 + 1;
-            g.stateMask = LVGS_COLLAPSIBLE | LVGS_COLLAPSED;
-            g.state = LVGS_COLLAPSIBLE; // laid out unfolded first, so fit_group_metrics can measure the heading band
-            put(list, LVM_INSERTGROUP, usize::MAX, &g as *const _ as isize);
-        }
-        for (i, (label, gid)) in specs.iter().enumerate() {
-            let mut text = w(label);
-            let mut it: LVITEMW = std::mem::zeroed();
-            it.mask = LVIF_TEXT | LVIF_GROUPID | LVIF_IMAGE;
-            it.iItem = i as i32;
-            it.pszText = text.as_mut_ptr();
-            it.iGroupId = *gid;
-            it.iImage = -1; // I_IMAGECALLBACK
-            put(list, LVM_INSERTITEMW, 0, &it as *const _ as isize);
-        }
-        put(list, WM_SETREDRAW, 1, 0);
-        ui::fit_group_metrics(list); // every heading row (folded or not) is one ROW_H tall
-    }
-}
+type Ready = (Option<std::time::SystemTime>, (usize, bool), Vec<Row>);
 
-pub(crate) fn load(h: HWND, dir: PathBuf) {
-    let dir = folder_path::normalize(dir);
+fn load_with(h: HWND, dir: PathBuf, ready: Option<Ready>) {
     let moved = ST.with_borrow(|st| st.dir != dir);
-    if moved { wm::NETWORK_NAV.bump(); }
-    let seen = changed_at(&dir); // taken before reading, so a change in between is not missed
+    if moved || ui::searching() { wm::NETWORK_NAV.bump(); } // hits still on their way must not take the folder's place
+    let seen = ready.as_ref().map_or_else(|| changed_at(&dir), |r| r.0); // taken before reading, so a change in between is not missed
     let sort = (SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
     let set_sort = |(col, asc)| { SORT_COL.store(col, Relaxed); SORT_ASC.store(asc, Relaxed); };
     let view_before = (view_size(), ST.with_borrow(|st| st.thumbs));
     if !desk() {
         let (folder_sort, folder_view) = folders::for_dir(&dir); // each folder has its own sort and view
         set_sort(folder_sort);
-        if !ui::searching() && !ui::recent() && !this_pc(&dir) && !in_zip() {
+        // a view picked in an archive is not remembered: it stays until the window goes elsewhere
+        if moved || !in_zip() {
             apply_folder_view(folder_view.1, folder_view.0);
         }
         if moved { remember_scroll(); }
@@ -129,17 +50,36 @@ pub(crate) fn load(h: HWND, dir: PathBuf) {
         ui::set_search(None); // a folder again: the pill shows its path, and rows group again
         ui::place_edit(ST.with_borrow(|st| st.tab));
     }
-    let Some(rows) = rows_of(&dir) else {
+    let rows = match ready {
+        Some((_, sort, mut rows)) => {
+            let now = (SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
+            if now != sort { sort_rows(&mut rows, now.0, now.1, group_by(&dir)); } // a header was clicked meanwhile
+            Some(rows)
+        }
+        None => rows_of(&dir),
+    };
+    let Some(rows) = rows else {
         set_sort(sort);
         apply_folder_view(view_before.0, view_before.1);
         return
     };
     if moved && !desk() { folders::visited(&dir); }
-    load_rows(h, dir, seen, rows);
+    load_rows(h, dir, seen, rows, false);
 }
 
 /// Shows `rows` of another folder, sorted by `sort`: the second half of `load`, for rows read on a worker.
 pub(super) fn show_folder(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTime>, rows: Vec<Row>, sort: (usize, bool)) {
+    folders::visited(&dir);
+    show(h, dir, seen, rows, sort, false);
+}
+
+/// An empty list in place of `dir`, whose rows are still being read; the disk is not asked for anything.
+pub(super) fn show_loading(h: HWND, dir: PathBuf) {
+    let sort = folders::for_dir(&dir).0;
+    show(h, dir, None, vec![], sort, true);
+}
+
+fn show(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTime>, rows: Vec<Row>, sort: (usize, bool), quiet: bool) {
     SORT_COL.store(sort.0, Relaxed);
     SORT_ASC.store(sort.1, Relaxed);
     remember_scroll();
@@ -147,12 +87,12 @@ pub(super) fn show_folder(h: HWND, dir: PathBuf, seen: Option<std::time::SystemT
     ui::set_search(None);
     ui::place_edit(ST.with_borrow(|st| st.tab));
     let (thumbs, size) = folders::for_dir(&dir).1; // each folder has its own view
-    if !this_pc(&dir) { apply_folder_view(size, thumbs); }
-    folders::visited(&dir);
-    load_rows(h, dir, seen, rows);
+    apply_folder_view(size, thumbs);
+    load_rows(h, dir, seen, rows, quiet);
 }
 
-pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTime>, mut rows: Vec<Row>) {
+pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTime>, mut rows: Vec<Row>, network_refresh: bool) {
+    super::reader::loaded();
     let from = cur_dir(); // going up from it selects the folder we were in (#879)
     sync_group_state(); // the icon list's own folds are about to be rebuilt or hidden
     let (same, thumbs, prev_collapsed, old_active) = ST.with_borrow(|st| (st.dir == dir, st.thumbs, st.collapsed.clone(), st.list));
@@ -167,7 +107,11 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
     if !desk() { unsafe { SetWindowTextW(h, w(&address_text(&dir)).as_ptr()) }; }
     // before the rows change: anything below may repaint the list, and a picture asked for then under the old
     // listing's number was dropped on arrival while its row stayed "asked", blank until Refresh
-    reset_thumbs();
+    if same && thumbs && !desk() && old_active == ST.with_borrow(|st| if grouped_icons { st.glist } else { st.main_list }) {
+        pictures::keep(&mut rows);
+    } else {
+        reset_thumbs();
+    }
     if !same { cancel_dir_sizes(); }
     let (list, main_list, glist, tab, edit, active, n) = ST.with_borrow_mut(|st| {
         if let Some(t) = st.tabs.get_mut(st.active) { t.set_dir(dir.clone()); }
@@ -188,7 +132,7 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
         }
     }
     unsafe { SetWindowTextW(edit, w(&address_text(&dir)).as_ptr()) };
-    shellwin::navigated(&dir);
+    if !network_refresh { shellwin::navigated(h as isize, &dir); } // shell parsing can contact the server
     if !desk() { list_view(list, this_pc(&dir)); unsafe { ui::measure_columns(main_list, same) }; ui::place_edit(tab); }
     tab_text(tab, active, &label(&dir), false);
     ui::nav_dirty(); // the pane highlights where we are
@@ -201,6 +145,7 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
         let mut none: LVITEMW = unsafe { std::mem::zeroed() };
         none.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
         put(list, LVM_SETITEMSTATE, usize::MAX, &none as *const _ as isize); // rows moved: selection would hit others
+        put(list, LVM_SETSELECTIONMARK, 0, -1);
         put(list, LVM_SETITEMCOUNT, n, 2); // LVSICF_NOSCROLL
     } else {
         put(list, LVM_DELETEALLITEMS, 0, 0);
@@ -211,8 +156,9 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
         select_row(&child);
     }
     if !desk() {
-        maybe_auto_calc_folder_sizes(h, &dir);
+        if !network_refresh { maybe_auto_calc_folder_sizes(h, &dir); }
         details::refresh(); // a new folder or a new selection: the details pane follows
+        unsafe { ui::status_dirty(h) }; // and so does the item count
     }
 }
 
@@ -234,7 +180,7 @@ fn came_from_names_the_child_we_left() {
 #[cfg(test)]
 #[test]
 fn identical_desktop_rows_do_not_need_a_reload() {
-    let row = |name: &str, time: u64| Row { name: name.into(), dir: false, size: 10, time, icon: -1, thumb: -2, hdr: false, grp: 0 };
+    let row = |name: &str, time: u64| Row { display_date: None, name: name.into(), dir: false, size: 10, time, icon: -1, thumb: -2, hdr: false, grp: 0 };
     let old = [row("one.txt", 5), row("two.txt", 6)];
     let same = [row("one.txt", 5), row("two.txt", 6)];
     let shown: Vec<&Row> = old.iter().collect();
@@ -248,7 +194,7 @@ fn identical_desktop_rows_do_not_need_a_reload() {
 #[test]
 fn rows_changed_from_skips_unchanged_and_catches_dir_mismatch_or_size_change() {
     let dir = PathBuf::from(r"C:\__rx_test_dir__");
-    let row = |name: &str, size: u64, time: u64| Row { name: name.into(), dir: false, size, time, icon: -1, thumb: -2, hdr: false, grp: 0 };
+    let row = |name: &str, size: u64, time: u64| Row { display_date: None, name: name.into(), dir: false, size, time, icon: -1, thumb: -2, hdr: false, grp: 0 };
     let old = ST.with_borrow_mut(|st| {
         (std::mem::replace(&mut st.dir, dir.clone()), std::mem::replace(&mut st.rows, vec![row("a.txt", 10, 5)]))
     });
@@ -262,8 +208,8 @@ fn rows_changed_from_skips_unchanged_and_catches_dir_mismatch_or_size_change() {
 #[test]
 fn rows_changed_from_includes_folded_group_rows() {
     let dir = PathBuf::from(r"C:\__rx_folded_dir__");
-    let file = |name: &str, grp: i32| Row { name: name.into(), dir: false, size: 10, time: 5, icon: -1, thumb: -2, hdr: false, grp };
-    let hdr = |grp: i32| Row { name: String::new(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: true, grp };
+    let file = |name: &str, grp: i32| Row { display_date: None, name: name.into(), dir: false, size: 10, time: 5, icon: -1, thumb: -2, hdr: false, grp };
+    let hdr = |grp: i32| Row { display_date: None, name: String::new(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: true, grp };
     let hidden = vec![vec![], vec![file("folded.txt", 1)]];
     let old = ST.with_borrow_mut(|st| (
         std::mem::replace(&mut st.dir, dir.clone()),
@@ -280,9 +226,9 @@ fn rows_changed_from_includes_folded_group_rows() {
 fn folder_names_for_selects_only_matching_folders() {
     let dir = Path::new(r"C:\work");
     let rows = vec![
-        Row { name: "src".into(), dir: true, size: SIZE_UNKNOWN, time: 0, icon: -1, thumb: -2, hdr: false, grp: 0 },
-        Row { name: "readme.md".into(), dir: false, size: 42, time: 0, icon: -1, thumb: -2, hdr: false, grp: 0 },
-        Row { name: "target".into(), dir: true, size: 100, time: 0, icon: -1, thumb: -2, hdr: false, grp: 0 },
+        Row { display_date: None, name: "src".into(), dir: true, size: SIZE_UNKNOWN, time: 0, icon: -1, thumb: -2, hdr: false, grp: 0 },
+        Row { display_date: None, name: "readme.md".into(), dir: false, size: 42, time: 0, icon: -1, thumb: -2, hdr: false, grp: 0 },
+        Row { display_date: None, name: "target".into(), dir: true, size: 100, time: 0, icon: -1, thumb: -2, hdr: false, grp: 0 },
     ];
     let picked = vec![PathBuf::from(r"C:\work\src"), PathBuf::from(r"C:\work\readme.md")];
     assert_eq!(folder_names_for(dir, &rows, &picked), vec![("src".to_string(), 0)]);

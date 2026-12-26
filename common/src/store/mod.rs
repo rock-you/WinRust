@@ -242,6 +242,19 @@ permissions = ["network"]
     }
 
     #[test]
+    fn manifest_line_endings_match_ci() {
+        let text = SAMPLE.trim();
+        assert!(Manifest::parse(text).unwrap().validate().is_ok());
+        assert!(Manifest::parse(&text.replace('\n', "\r\n")).unwrap().validate().is_ok());
+        for invalid in [text.replace('\n', "\r"), text.replacen('\n', "\r", 1)] {
+            assert!(Manifest::parse(&invalid).and_then(|m| m.validate()).is_err());
+        }
+        let value = Manifest::parse(&text.replace("small cat", "small\rcat")).unwrap();
+        assert!(value.validate().is_ok());
+        assert!(value.description.contains("small\rcat"));
+    }
+
+    #[test]
     fn validate_manifest() {
         let m = Manifest::parse(SAMPLE).unwrap();
         assert!(m.validate().is_ok());

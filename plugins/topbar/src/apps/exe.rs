@@ -1,5 +1,5 @@
 use super::*;
-use super::winfilter::{hidden_app_score, too_small, visible_listable, WinFacts};
+use super::winfilter::{hidden_app_score, is_tray_main_window, too_small, visible_listable, WinFacts};
 
 pub(crate) unsafe fn exe_of(h: HWND) -> String {
     let mut pid = 0u32;
@@ -98,13 +98,13 @@ pub(crate) unsafe fn app_has_tray_icon(exe: &str, pid: u32) -> bool {
     TAPPS.with_borrow(|t| t.iter().any(|x| !x.hwnd.is_null() && (x.pid == pid || x.key.eq_ignore_ascii_case(name))))
 }
 
-/// A hidden top-level main window of `exe` that can stand for the app. `collect` only lists visible windows, so a
-/// pinned app hidden by ShowWindow looks "not running"; a click would launch a second instance, which a
-/// single-instance app forwards to the hidden one and exits, and nothing appears (#1193). Message sinks, tray helper
-/// windows, overlays and tiny placeholders are skipped and the best real app frame wins; tray apps are launched by the
-/// caller instead (see `hidden_pin_action`).
-pub(crate) unsafe fn hidden_window_of(exe: &str) -> Option<HWND> {
-    struct Find { exe: String, best: Option<(u64, HWND)> }
+/// A hidden top-level main window of `exe` that can stand for the app, plus whether it is that app's tray main
+/// window (#1948). `collect` only lists visible windows, so a pinned app hidden by ShowWindow looks "not running";
+/// a click would launch a second instance, which a single-instance app forwards to the hidden one and exits, and
+/// nothing appears (#1193). Message sinks, tray helper windows, overlays and tiny placeholders are skipped and the
+/// best real app frame wins; the caller decides launch vs. show (see `hidden_pin_action`).
+pub(crate) unsafe fn hidden_window_of(exe: &str) -> Option<(HWND, bool)> {
+    struct Find { exe: String, best: Option<(u64, HWND, bool)> }
     unsafe extern "system" fn find(h: HWND, lp: LPARAM) -> i32 {
         let f = &mut *(lp as *mut Find);
         if IsWindowVisible(h) != 0 || exe_of(h) != f.exe {
@@ -139,14 +139,15 @@ pub(crate) unsafe fn hidden_window_of(exe: &str) -> Option<HWND> {
             hung: IsHungAppWindow(h) != 0,
         };
         let Some(score) = hidden_app_score(&facts) else { return 1; };
-        if f.best.is_none_or(|(best, _)| score > best) {
-            f.best = Some((score, h));
+        let tray_main = is_tray_main_window(&facts);
+        if f.best.is_none_or(|(best, _, _)| score > best) {
+            f.best = Some((score, h, tray_main));
         }
         1
     }
     let mut f = Find { exe: exe.to_string(), best: None };
     EnumWindows(Some(find), &mut f as *mut _ as LPARAM);
-    f.best.map(|(_, h)| h)
+    f.best.map(|(_, h, tray_main)| (h, tray_main))
 }
 
 /// "%windir%\explorer.exe" -> "C:\Windows\explorer.exe" (unknown variables stay as they are).

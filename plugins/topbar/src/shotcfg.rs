@@ -44,6 +44,25 @@ pub(crate) fn parse(text: &str) -> Cfg {
     c
 }
 
+/// The settings file's text when its bytes say for certain what it is: UTF-16 with a byte order mark, or UTF-8.
+/// Only this may be written back: a guessed text can differ from what the user typed.
+pub(crate) fn exact(bytes: &[u8]) -> Option<String> {
+    let units = |b: &[u8], unit: fn([u8; 2]) -> u16| {
+        let text = String::from_utf16(&b.chunks_exact(2).map(|c| unit([c[0], c[1]])).collect::<Vec<_>>()).ok();
+        text.filter(|_| b.chunks_exact(2).remainder().is_empty())
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => units(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => units(rest, u16::from_be_bytes),
+        _ => String::from_utf8(bytes.to_vec()).ok(),
+    }
+}
+
+/// The settings file's text for reading: `exact`, or else the system's ANSI code page, which `ansi` decodes.
+pub(crate) fn decode(bytes: &[u8], ansi: impl FnOnce(&[u8]) -> String) -> String {
+    exact(bytes).unwrap_or_else(|| ansi(bytes))
+}
+
 /// The text with `key = value` in place of the key's line (or added at the end).
 pub(crate) fn with_line(text: &str, key: &str, value: &str) -> String {
     let new = format!("{key} = {value}");
@@ -260,6 +279,30 @@ mod tests {
         assert_eq!(c.headers, [("X".into(), "a=b".into())]);
         assert_eq!(parse(&with_line(text, "name", "n")).name, "n");
         assert_eq!(parse(&with_line(text, "folder", r"D:\s")).folder, r"D:\s");
+    }
+
+    #[test]
+    fn settings_saved_as_utf16_or_ansi_are_read() {
+        let text = "folder = D:\\Снимки\nurl = https://x.test\n";
+        let utf16 = |unit: fn(u16) -> [u8; 2]| "\u{feff}".encode_utf16().chain(text.encode_utf16()).flat_map(unit).collect::<Vec<u8>>();
+        let latin1 = |b: &[u8]| b.iter().map(|&b| b as char).collect::<String>(); // stands for the ANSI code page
+        for bytes in [text.into(), format!("\u{feff}{text}").into_bytes(), utf16(u16::to_le_bytes), utf16(u16::to_be_bytes)] {
+            assert_eq!(parse(&decode(&bytes, latin1)), parse(text), "{:?}", &bytes[..4]);
+        }
+        let c = parse(&decode(b"folder = D:\\Espa\xf1a\nurl = https://x.test\n", latin1));
+        assert_eq!((c.folder.as_str(), c.url.as_str()), ("D:\\España", "https://x.test"));
+    }
+
+    #[test]
+    fn settings_not_read_exactly_are_not_written_back() {
+        let ansi = b"name = Caf\xe9\nurl = https://x.test\n";
+        assert_eq!(parse(&decode(ansi, |b| String::from_utf8_lossy(b).into())).url, "https://x.test"); // read all the same
+        assert_eq!(exact(ansi), None);
+        assert_eq!(exact("name = Снимок\n# é\n".as_bytes()).as_deref(), Some("name = Снимок\n# é\n"));
+        assert_eq!(exact(&["name = Снимок\n# ".as_bytes(), b"\xe9\n"].concat()), None); // UTF-8 but for one byte
+        assert_eq!(exact(b"\xff\xfea\0=\0b\0").as_deref(), Some("a=b"));
+        assert_eq!(exact(b"\xff\xfea\0=\0\x00\xd8"), None); // half a surrogate pair
+        assert_eq!(exact(b"\xff\xfea\0=\0b"), None); // half a character
     }
 
     #[test]

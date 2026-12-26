@@ -3,6 +3,7 @@
 use super::*;
 use super::window::PinState;
 use crate::clip::draw::draw_stroke;
+use windows_sys::Win32::System::SystemServices::MK_SHIFT;
 
 const TOOLS: [Tool; 4] = [Tool::Pen, Tool::Rect, Tool::Arrow, Tool::Blur];
 
@@ -49,7 +50,7 @@ impl PinState {
         let prev = SelectObject(dst, edit.preview);
         BitBlt(dst, 0, 0, self.src_w, self.src_h, src, 0, 0, SRCCOPY);
         for mark in edit.marks.iter().chain(&edit.pending) {
-            draw_stroke(dst, src, mark, 0, 0, 1.0);
+            draw_stroke(dst, src, mark, 0, 0, 1.0, Default::default());
         }
         SelectObject(dst, prev);
         SelectObject(src, orig);
@@ -75,11 +76,12 @@ unsafe fn menu(h: HWND, tool: Tool, undo: bool) -> usize {
         AppendMenuW(m, if *t == tool { MF_CHECKED } else { MF_STRING }, i + 1, label.as_ptr());
     }
     AppendMenuW(m, MF_SEPARATOR, 0, null());
-    AppendMenuW(m, if undo { MF_STRING } else { MF_GRAYED }, 5, wide(t!("Отменить\tCtrl+Z", "Undo\tCtrl+Z", zh: "撤销\tCtrl+Z", tw: "復原\tCtrl+Z", ja: "元に戻す\tCtrl+Z", pt: "Desfazer\tCtrl+Z", cs: "Zpět\tCtrl+Z", es: "Deshacer\tCtrl+Z", de: "Rückgängig\tCtrl+Z", fr: "Annuler\tCtrl+Z", tr: "Geri al\tCtrl+Z", ko: "실행 취소\tCtrl+Z", uk: "Скасувати\tCtrl+Z")).as_ptr());
-    AppendMenuW(m, MF_STRING, 6, wide(t!("Применить пометки\tEnter", "Apply annotations\tEnter", zh: "应用标注\tEnter", tw: "套用標註\tEnter", ja: "注釈を適用\tEnter", pt: "Aplicar anotações\tEnter", cs: "Použít poznámky\tEnter", es: "Aplicar anotaciones\tEnter", de: "Markierungen übernehmen\tEnter", fr: "Appliquer les annotations\tEnter", tr: "Açıklamaları uygula\tEnter", ko: "주석 적용\tEnter", uk: "Застосувати позначки\tEnter")).as_ptr());
-    AppendMenuW(m, MF_STRING, 7, wide(t!("Отменить правки\tEsc", "Discard edits\tEsc", zh: "放弃标注\tEsc", tw: "捨棄標註\tEsc", ja: "変更を破棄\tEsc", pt: "Descartar alterações\tEsc", cs: "Zahodit změny\tEsc", es: "Descartar cambios\tEsc", de: "Änderungen verwerfen\tEsc", fr: "Ignorer les modifications\tEsc", tr: "Değişiklikleri at\tEsc", ko: "편집 취소\tEsc", uk: "Відкинути зміни\tEsc")).as_ptr());
+    AppendMenuW(m, if undo { MF_STRING } else { MF_GRAYED }, 5, wide(t!("Отменить\tCtrl+Z", "Undo\tCtrl+Z", zh: "撤销\tCtrl+Z", tw: "復原\tCtrl+Z", ja: "元に戻す\tCtrl+Z", pt: "Desfazer\tCtrl+Z", cs: "Zpět\tCtrl+Z", es: "Deshacer\tCtrl+Z", de: "Rückgängig\tStrg+Z", fr: "Annuler\tCtrl+Z", tr: "Geri al\tCtrl+Z", ko: "실행 취소\tCtrl+Z", uk: "Скасувати\tCtrl+Z", ar: "تراجع\tCtrl+Z")).as_ptr());
+    AppendMenuW(m, MF_STRING, 6, wide(t!("Применить пометки\tEnter", "Apply annotations\tEnter", zh: "应用标注\tEnter", tw: "套用標註\tEnter", ja: "注釈を適用\tEnter", pt: "Aplicar anotações\tEnter", cs: "Použít poznámky\tEnter", es: "Aplicar anotaciones\tEnter", de: "Markierungen übernehmen\tEnter", fr: "Appliquer les annotations\tEnter", tr: "Açıklamaları uygula\tEnter", ko: "주석 적용\tEnter", uk: "Застосувати позначки\tEnter", ar: "تطبيق التعليقات التوضيحية\tEnter")).as_ptr());
+    AppendMenuW(m, MF_STRING, 7, wide(t!("Отменить правки\tEsc", "Discard edits\tEsc", zh: "放弃标注\tEsc", tw: "捨棄標註\tEsc", ja: "変更を破棄\tEsc", pt: "Descartar alterações\tEsc", cs: "Zahodit změny\tEsc", es: "Descartar cambios\tEsc", de: "Änderungen verwerfen\tEsc", fr: "Ignorer les modifications\tEsc", tr: "Değişiklikleri at\tEsc", ko: "편집 취소\tEsc", uk: "Відкинути зміни\tEsc", ar: "تجاهل التعديلات\tEsc")).as_ptr());
     let mut p = POINT::default();
     GetCursorPos(&mut p);
+    crate::i18n::style::menus();
     let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, null());
     DestroyMenu(m);
     id as usize
@@ -114,7 +116,7 @@ pub(super) unsafe fn input(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<
             if down {
                 edit.pending = Some(Stroke::begin(edit.tool, p));
             } else if let Some(stroke) = &mut edit.pending {
-                stroke.extend(p);
+                if wp as u32 & MK_SHIFT != 0 { stroke.extend_even(p) } else { stroke.extend(p) }
             }
             if msg == WM_LBUTTONUP {
                 if let Some(mark) = edit.pending.take() { edit.marks.push(mark); }

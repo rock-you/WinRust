@@ -103,6 +103,7 @@ pub(super) unsafe fn paint(h: HWND) {
             TextKind::Caption => {
                 if let Some(line) = b.lines.first() {
                     let text: String = b.chars.iter().collect();
+                    SelectObject(dc, layout.fonts[b.kind as usize]);
                     ui::text(dc, &text, RECT { left: b.x, top: line.y, right: layout.right, bottom: line.y + line_h(TextKind::Caption) }, pal().dim, DT_LEFT);
                 }
             }
@@ -142,9 +143,9 @@ pub(super) unsafe fn paint(h: HWND) {
     }
     RestoreDC(dc, save);
     // a slim indicator on the right when the name and fields are taller than the pane
-    if max_scroll > 0 {
+    if max_scroll > 0 && view_h > 0 {
         let track_h = view_h;
-        let thumb_h = ((track_h as f32 * view_h as f32 / layout.total_h.max(1) as f32).round() as i32).clamp(sc(24), track_h);
+        let thumb_h = ((track_h as f32 * view_h as f32 / layout.total_h.max(1) as f32).round() as i32).clamp(sc(24).min(track_h), track_h);
         let thumb_y = layout.clip_top + (((track_h - thumb_h) as f32 * layout.scroll as f32 / max_scroll as f32).round() as i32);
         let r = RECT { left: cr.right - sc(7), top: thumb_y, right: cr.right - sc(3), bottom: thumb_y + thumb_h };
         ui::fill(dc, r, ui::mix(pal().line, pal().text, 0.3), sc(2));

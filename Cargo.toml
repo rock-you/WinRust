@@ -26,6 +26,10 @@ name = "install-task"
 path = "src/task.rs"
 
 [[test]]
+name = "cli-list"
+path = "src/cli/list.rs"
+
+[[test]]
 name = "install-preview"
 path = "src/cli/preview.rs"
 
@@ -46,6 +50,10 @@ name = "update-schedule"
 path = "src/update/schedule.rs"
 
 [[test]]
+name = "update-stage2"
+path = "src/update/stage2.rs"
+
+[[test]]
 name = "install-put"
 path = "src/install/put.rs"
 
@@ -62,7 +70,7 @@ winrust-common = { path = "common" }
 ed25519-dalek = "3.0.0" # signed update manifests (src/update)
 sha2 = "0.10.8"
 windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_Networking_NetworkListManager", "Win32_System_Com", "Win32_System_Ole", "Win32_System_TaskScheduler", "Win32_System_Variant", "Win32_System_WinRT"] } # src/task.rs + src/update + src/notify_ui: scheduled tasks, connectivity check, native Windows toast without PowerShell
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Graphics_GdiPlus", "Win32_Security", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Services", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Graphics_GdiPlus", "Win32_Security", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Services", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 embed-resource = "3"
@@ -82,6 +90,8 @@ members = [
     "plugins/rs-wallpaper",
     "plugins/wiztree",
     "plugins/photoview",
+    "plugins/view-bar-spotify",
+    "plugins/rusty-lyrics",
     "plugins/debloat",
     "plugins/purge",
     "plugins/rust-settings",
@@ -146,6 +156,9 @@ unnecessary_sort_by = "allow"
 
 [lints]
 workspace = true
+
+[profile.release.package.rust-explorer]
+opt-level = 3 # its own ZIP engine: packing 6 % and unpacking 11 % faster, the exe grows by 0.9 MB
 
 [profile.release.package.topbar]
 opt-level = 3 # the macOS style writes its glass and its fills into pixels itself: speed over size

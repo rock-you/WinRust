@@ -134,39 +134,42 @@ pub(super) fn fit_thumbnail(area: RECT, src: SIZE) -> Option<RECT> {
 }
 
 /// DWM may draw a live or retained frame over a card. A successful registration alone does not mean a frame exists.
-pub(crate) unsafe fn register(host: HWND, wins: &[HWND], rects: &[RECT]) -> Vec<Option<Thumbnail>> {
-    register_cards(host, wins, rects, &[])
+unsafe fn register_card(host: HWND, w: HWND, r: &RECT) -> Option<Thumbnail> {
+    let mut affinity = WDA_NONE;
+    if GetWindowDisplayAffinity(w, &mut affinity) != 0 && affinity != WDA_NONE { return None; }
+    let mut id = 0isize;
+    if DwmRegisterThumbnail(host, w, &mut id) != 0 { return None; }
+    let mut src = SIZE { cx: 0, cy: 0 };
+    let destination = (DwmQueryThumbnailSourceSize(id, &mut src) >= 0).then(|| fit_thumbnail(preview_area_with(r, false), src)).flatten();
+    let Some(destination) = destination else {
+        DwmUnregisterThumbnail(id);
+        return None;
+    };
+    let p = DWM_THUMBNAIL_PROPERTIES {
+        dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
+        rcDestination: destination,
+        rcSource: zeroed(),
+        opacity: 255,
+        fVisible: 1,
+        fSourceClientAreaOnly: 0,
+    };
+    if DwmUpdateThumbnailProperties(id, &p) < 0 {
+        DwmUnregisterThumbnail(id);
+        return None;
+    }
+    Some(Thumbnail { id, destination })
 }
 
-unsafe fn register_cards(host: HWND, wins: &[HWND], rects: &[RECT], media: &[bool]) -> Vec<Option<Thumbnail>> {
-    let icons = wins.iter().map(|&w| load_card_icon(host, w)).collect();
-    CARD_ICONS.with_borrow_mut(|all| { all.insert(host as usize, icons); });
-    wins.iter().zip(rects).enumerate().map(|(k, (&w, r))| {
-        let mut affinity = WDA_NONE;
-        if GetWindowDisplayAffinity(w, &mut affinity) != 0 && affinity != WDA_NONE { return None; }
-        let mut id = 0isize;
-        if DwmRegisterThumbnail(host, w, &mut id) != 0 { return None; }
-        let mut src = SIZE { cx: 0, cy: 0 };
-        let destination = (DwmQueryThumbnailSourceSize(id, &mut src) >= 0).then(|| fit_thumbnail(preview_area_with(r, media.get(k).copied().unwrap_or(false)), src)).flatten();
-        let Some(destination) = destination else {
-            DwmUnregisterThumbnail(id);
-            return None;
-        };
-        let p = DWM_THUMBNAIL_PROPERTIES {
-            dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
-            rcDestination: destination,
-            rcSource: zeroed(),
-            opacity: 255,
-            fVisible: 1,
-            fSourceClientAreaOnly: 0,
-        };
-        if DwmUpdateThumbnailProperties(id, &p) < 0 {
-            DwmUnregisterThumbnail(id);
-            None
-        } else {
-            Some(Thumbnail { id, destination })
-        }
-    }).collect()
+/// The next card of `host`: its icon and preview, for a popup that fills one card at a time. None when the popup is no
+/// longer `current` once the icon is there: asking a window for it lets other messages in.
+pub(crate) unsafe fn next_card(host: HWND, w: HWND, r: &RECT, current: impl Fn() -> bool) -> Option<Option<Thumbnail>> {
+    let icon = load_card_icon(host, w);
+    if !current() {
+        if !icon.own.is_null() { DestroyIcon(icon.own); }
+        return None;
+    }
+    CARD_ICONS.with_borrow_mut(|all| all.entry(host as usize).or_default().push(icon));
+    Some(register_card(host, w, r))
 }
 
 pub(crate) unsafe fn unregister(host: HWND, ids: &mut Vec<Option<Thumbnail>>) {

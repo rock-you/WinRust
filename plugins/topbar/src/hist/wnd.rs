@@ -41,6 +41,13 @@ unsafe fn on_key(hw: HWND, vk: u16) {
                 InvalidateRect(hw, null(), 0);
             }
         }
+        VK_HOME | VK_END | VK_PRIOR | VK_NEXT if len > 0 => {
+            let Some(sel) = PANEL.with_borrow(|p| p.as_ref().map(|st| st.sel)) else { return };
+            let to = HIST.with_borrow(|v| jump(&card_spans(v), content_and_panel_h(v).1 - HEAD_H, sel, vk));
+            PANEL.with_borrow_mut(|p| if let Some(st) = p.as_mut() { st.sel = to });
+            ensure_visible(to);
+            InvalidateRect(hw, null(), 0);
+        }
         VK_RETURN if len > 0 => {
             if let Some(s) = PANEL.with_borrow(|p| p.as_ref().map(|st| st.sel)) {
                 paste_index(s);
@@ -69,8 +76,13 @@ pub(super) unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LP
         WM_TIMER if wp == CLOSE_TIMER => {
             // A no-activate panel never gets WA_INACTIVE, so light-dismiss by polling for a click
             // outside our rect. Skip while dragging: the pointer legitimately leaves the rect then.
-            let dragging = PANEL.with_borrow(|p| p.as_ref().is_some_and(|s| s.dragging));
-            if !dragging && GetAsyncKeyState(VK_LBUTTON as i32) < 0 {
+            let (dragging, target) = PANEL.with_borrow(|p| p.as_ref().map_or((false, null_mut()), |s| (s.dragging, s.target)));
+            let fg = GetForegroundWindow();
+            if !fg.is_null() && fg != target && !target.is_null() && crate::layout_state::pid_of(target) != std::process::id() {
+                close_panel(); // Alt+Tab, or a window that opened: the keys and the paste belong to it now
+                return 0;
+            }
+            if clicked() && !dragging {
                 let mut pt: POINT = zeroed();
                 let mut rc: RECT = zeroed();
                 if GetCursorPos(&mut pt) != 0 && GetWindowRect(hw, &mut rc) != 0 && PtInRect(&rc, pt) == 0 {

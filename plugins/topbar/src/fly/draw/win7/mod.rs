@@ -57,7 +57,7 @@ const TOOL_PAD: i32 = 6;
 mod layout;
 mod paint;
 
-pub(crate) use layout::{rows_avail, max_scroll, left_row, row_clip, keyboard_rect, tools_size, tool_rect, link_rect, link_count, shutdown_main_rect, shutdown_arrow_rect, confirm_rects, power_menu_rect, power_menu_row, power_menu_rows};
+pub(crate) use layout::{list_end, rows_avail, max_scroll, left_row, row_clip, keyboard_rect, tools_size, tool_rect, link_rect, link_count, shutdown_main_rect, shutdown_arrow_rect, confirm_rects, power_menu_rect, power_menu_row, power_menu_rows};
 pub(crate) use paint::{paint_start_win7, paint_tools};
 #[cfg(test)]
 use layout::{rows_bottom, search_rect, shutdown_rect};

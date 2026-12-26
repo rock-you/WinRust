@@ -264,16 +264,25 @@ impl Px {
         Self { x0: a[0], y0: a[1], x1: a[2], y1: a[3] }
     }
     fn union(&self, o: &Px) -> Px {
+        if self.empty() {
+            return *o;
+        }
+        if o.empty() {
+            return *self;
+        }
         Px { x0: self.x0.min(o.x0), y0: self.y0.min(o.y0), x1: self.x1.max(o.x1), y1: self.y1.max(o.y1) }
     }
     fn intersect(&self, o: &Px) -> Px {
+        if self.empty() || o.empty() {
+            return Px::NONE;
+        }
         Px { x0: self.x0.max(o.x0), y0: self.y0.max(o.y0), x1: self.x1.min(o.x1), y1: self.y1.min(o.y1) }
     }
     fn grow(&self, v: f32) -> Px {
         Px { x0: self.x0 - v, y0: self.y0 - v, x1: self.x1 + v, y1: self.y1 + v }
     }
     fn empty(&self) -> bool {
-        self.x1 <= self.x0 || self.y1 <= self.y0
+        !(self.x1 > self.x0 && self.y1 > self.y0)
     }
     fn intersects(&self, o: &Px) -> bool {
         !self.intersect(o).empty()
@@ -455,9 +464,14 @@ struct Found {
 impl Damage {
     /// Tiles under `r`: first and last column and row, the last ones excluded.
     fn span(&self, r: &Px) -> (usize, usize, usize, usize) {
+        if r.empty() {
+            return (0, 0, 0, 0);
+        }
         let f = |v: f32, n: usize| ((v / DAMAGE_TILE).max(0.0) as usize).min(n);
         let c = |v: f32, n: usize| ((v / DAMAGE_TILE).ceil().max(0.0) as usize).min(n);
-        (f(r.x0, self.w), f(r.y0, self.h), c(r.x1, self.w), c(r.y1, self.h))
+        let (x0, y0) = (f(r.x0, self.w), f(r.y0, self.h));
+        let (x1, y1) = (c(r.x1, self.w).max(x0), c(r.y1, self.h).max(y0));
+        (x0, y0, x1, y1)
     }
 
     fn mark(&mut self, r: &Px, item: u64) {
@@ -652,9 +666,14 @@ impl Grid {
         self.cells.resize(self.w * self.h, [0; 2]);
     }
     fn span(&self, r: &Px) -> (usize, usize, usize, usize) {
+        if r.empty() {
+            return (0, 0, 0, 0);
+        }
         let f = |v: f32, n: usize| ((v / TILE).max(0.0) as usize).min(n);
         let c = |v: f32, n: usize| ((v / TILE).ceil().max(0.0) as usize).min(n);
-        (f(r.x0, self.w), f(r.y0, self.h), c(r.x1, self.w), c(r.y1, self.h))
+        let (x0, y0) = (f(r.x0, self.w), f(r.y0, self.h));
+        let (x1, y1) = (c(r.x1, self.w).max(x0), c(r.y1, self.h).max(y0));
+        (x0, y0, x1, y1)
     }
     fn query(&self, r: &Px) -> (u8, u8) {
         let (x0, y0, x1, y1) = self.span(r);
@@ -1200,7 +1219,7 @@ impl Renderer {
 
     /// Upload an RGBA8 image (not premultiplied).
     pub fn add_image(&mut self, w: u32, h: u32, rgba: &[u8]) -> ImageId {
-        assert_eq!(rgba.len(), (w * h * 4) as usize, "image data does not match its size");
+        assert_eq!(Some(rgba.len()), rgba_byte_len(w, h), "image data does not match its size");
         let levels = 32 - w.max(h).max(1).leading_zeros();
         let t = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("image"),
@@ -1567,21 +1586,17 @@ impl Renderer {
         let mut out = std::mem::take(&mut self.stats_out);
         out.clear();
         for r in &mut self.readbacks {
-            match r.state.load(Ordering::Acquire) {
-                2 => {
-                    if let Ok(view) = r.buffer.slice(..).get_mapped_range() {
-                        let v: &[[f32; 2]] = bytemuck::cast_slice(&view);
-                        out.extend(r.keys.iter().zip(v).map(|(k, s)| (*k, s[0], s[1])));
-                    }
-                    r.buffer.unmap();
-                    r.state.store(0, Ordering::Release);
+            if take_map_state(&r.state) {
+                if let Ok(view) = r.buffer.slice(..).get_mapped_range() {
+                    let v: &[[f32; 2]] = bytemuck::cast_slice(&view);
+                    out.extend(r.keys.iter().zip(v).map(|(k, s)| (*k, s[0], s[1])));
                 }
-                3 => r.state.store(0, Ordering::Release),
-                _ => {}
+                r.buffer.unmap();
+                r.state.store(0, Ordering::Release);
             }
         }
         if let Some(t) = &self.timing
-            && t.state.load(Ordering::Acquire) == 2
+            && take_map_state(&t.state)
         {
             if let Ok(view) = t.read.slice(..).get_mapped_range() {
                 let v: &[u64] = bytemuck::cast_slice(&view);
@@ -2096,16 +2111,34 @@ impl Renderer {
     }
 }
 
+/// Byte length of a `w` x `h` RGBA8 image, using checked `usize` arithmetic.
+fn rgba_byte_len(w: u32, h: u32) -> Option<usize> {
+    (w as usize).checked_mul(h as usize)?.checked_mul(4)
+}
+
+/// Checks an async buffer map state (`0` free, `1` pending, `2` ready, `3` failed).
+/// Returns `true` when ready (`2`), and resets a failed (`3`) state back to `0`.
+fn take_map_state(state: &AtomicU8) -> bool {
+    match state.load(Ordering::Acquire) {
+        2 => true,
+        3 => {
+            state.store(0, Ordering::Release);
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Box filtered half size image.
 fn halve(src: &[u8], w: u32, h: u32) -> (u32, u32, Vec<u8>) {
     let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-    let mut out = Vec::with_capacity((nw * nh * 4) as usize);
+    let mut out = Vec::with_capacity((nw as usize) * (nh as usize) * 4);
     for y in 0..nh {
         for x in 0..nw {
             let (x0, y0) = ((x * 2).min(w - 1), (y * 2).min(h - 1));
             let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
             for c in 0..4 {
-                let at = |x: u32, y: u32| src[((y * w + x) * 4 + c) as usize] as u32;
+                let at = |x: u32, y: u32| src[(y as usize * w as usize + x as usize) * 4 + c as usize] as u32;
                 out.push(((at(x0, y0) + at(x1, y0) + at(x0, y1) + at(x1, y1) + 2) / 4) as u8);
             }
         }
@@ -2364,5 +2397,66 @@ mod tests {
         let p = plan(&d);
         assert_eq!(p.passes.len(), 3);
         assert!(matches!(p.passes[2].items[..], [Item::Glass(1)]));
+    }
+
+    #[test]
+    fn nan_rects_are_empty_and_do_not_panic_in_damage_or_grid() {
+        let nan_rects = [
+            Px { x0: f32::NAN, y0: 0.0, x1: 100.0, y1: 100.0 },
+            Px { x0: 100.0, y0: 0.0, x1: f32::NAN, y1: 100.0 },
+            Px { x0: 0.0, y0: f32::NAN, x1: 100.0, y1: 100.0 },
+            Px { x0: 0.0, y0: 100.0, x1: 100.0, y1: f32::NAN },
+            Px { x0: f32::NAN, y0: f32::NAN, x1: f32::NAN, y1: f32::NAN },
+        ];
+        let mut grid = Grid::default();
+        grid.reset(SCREEN);
+        let mut damage = Damage::default();
+        let d = DrawData { ppp: 1.0, ..Default::default() };
+        damage.find(&d, &Renderer::plan(&d, SCREEN, &mut Grid::default()), SCREEN);
+        for r in nan_rects {
+            assert!(r.empty());
+            assert!(r.intersect(&SCREEN).empty());
+            assert_eq!(grid.span(&r), (0, 0, 0, 0));
+            assert_eq!(grid.query(&r), (0, 0));
+            grid.mark(&r, 1);
+            grid.shade(&r, 1);
+            assert_eq!(damage.span(&r), (0, 0, 0, 0));
+            damage.mark(&r, 42);
+            let _ = damage.read(&r);
+        }
+        // Planning and damage tracking with NaN shapes must not panic.
+        let mut bad = DrawData { ppp: 1.0, ..Default::default() };
+        shape_at(&mut bad, f32::NAN, 10.0);
+        let p = Renderer::plan(&bad, SCREEN, &mut grid);
+        let _ = damage.find(&bad, &p, SCREEN);
+    }
+
+    #[test]
+    fn rgba_byte_len_uses_checked_usize_math() {
+        assert_eq!(rgba_byte_len(0, 0), Some(0));
+        assert_eq!(rgba_byte_len(10, 20), Some(800));
+        // Overflows u32 (65536 * 32768 * 4 == 2^33) without wrapping to 0.
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(rgba_byte_len(65_536, 32_768), Some(8_589_934_592));
+        assert_eq!(rgba_byte_len(u32::MAX, u32::MAX), None);
+    }
+
+    #[test]
+    fn failed_timing_map_resets_to_free() {
+        let state = AtomicU8::new(0);
+        assert!(!take_map_state(&state));
+        assert_eq!(state.load(Ordering::Acquire), 0);
+
+        state.store(1, Ordering::Release);
+        assert!(!take_map_state(&state));
+        assert_eq!(state.load(Ordering::Acquire), 1);
+
+        state.store(2, Ordering::Release);
+        assert!(take_map_state(&state));
+        assert_eq!(state.load(Ordering::Acquire), 2);
+
+        state.store(3, Ordering::Release);
+        assert!(!take_map_state(&state));
+        assert_eq!(state.load(Ordering::Acquire), 0);
     }
 }

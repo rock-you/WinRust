@@ -18,6 +18,26 @@ pub struct DiskInfo {
     pub formatted: u64,
 }
 
+/// Whether Windows has a page file on one of the volumes `letters` ("D: E:"): it can be on any of them, or nowhere.
+pub fn has_page_file(letters: &str) -> bool {
+    page_file_on(&winrust_common::reg::get_multi(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management", "ExistingPageFiles"), letters)
+}
+
+/// `files` as Windows lists them: `\??\D:\pagefile.sys`.
+fn page_file_on(files: &[String], letters: &str) -> bool {
+    files.iter().any(|f| letters.split_whitespace().any(|l| f.trim_start_matches(r"\??\").get(..l.len()).is_some_and(|d| d.eq_ignore_ascii_case(l))))
+}
+
+#[cfg(test)]
+#[test]
+fn page_file_is_found_on_its_own_disk() {
+    let files = [r"\??\D:\pagefile.sys".to_string()];
+    assert!(page_file_on(&files, "d: E:"));
+    assert!(!page_file_on(&files, "C:"));
+    assert!(!page_file_on(&files, ""));
+    assert!(!page_file_on(&[], "C:"));
+}
+
 fn open_device(path: &str) -> Option<winapi::um::winnt::HANDLE> {
     let h = unsafe { CreateFileW(wide(path).as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null_mut(), OPEN_EXISTING, 0, null_mut()) };
     (h != INVALID_HANDLE_VALUE).then_some(h)

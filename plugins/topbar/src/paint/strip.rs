@@ -6,13 +6,27 @@ use super::surface::{bg_layer, composite_pixel};
 thread_local! {
     // Both horizontal layouts reserve Argus after the widgets.
     static SLOT: Cell<(i32, i32, i32)> = const { Cell::new((0, 0, 0)) }; // left, right, inset
+    // Key of the style, palette, opacity and geometry rendered in the last full frame.
+    static FRAME_KEY: Cell<u64> = const { Cell::new(0) };
+}
+
+fn frame_key(cr: RECT, alpha: u8) -> u64 {
+    let p = pal();
+    let s = style();
+    super::surface::key_of((cr.right, cr.bottom, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, s.light(), format!("{s:?}"), [p.bg, p.text, p.line, p.accent, p.hover], SCALE.get().to_bits(), crate::opt(Opt::FlatBar) != 0, alpha))
+}
+
+pub(super) unsafe fn note_frame(cr: RECT, alpha: u8) {
+    FRAME_KEY.set(frame_key(cr, alpha));
 }
 
 // Leave the tray's attention dot in the leading gap before the first pill or CPU meter.
 fn strip_left(x: i32) -> i32 { x + sc(2) }
 
 pub(crate) unsafe fn draw_widgets(dc: HDC, l: &Layout, top: i32, bot: i32) {
-    SLOT.set((l.wid.0, l.wid.1 - argus::width(), top));
+    if !second::lent() { // another monitor's dock has them elsewhere
+        SLOT.set((l.wid.0, l.wid.1 - argus::width(), top));
+    }
     widgets::paint(dc, l.wid.0, top, bot);
 }
 
@@ -32,10 +46,14 @@ pub(super) unsafe fn repaint(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, cr: 
     let (w, h) = (cr.right, cr.bottom);
     let (x, end, inset) = SLOT.get();
     let (left, right) = super::scope::paint_span((w, h), [d.left, d.top, d.right, d.bottom], (strip_left(x), end));
-    if (left, right) == (0, w) { return false; }
+    if (left, right) == (0, w) || crate::dim::amount(hwnd) > 0 { return false; } // only the full repaint darkens a dimmed bar
 
-    let strip = RECT { left, right, ..cr };
     let glass = style().glass();
+    if !super::scope::strip_matches(FRAME_KEY.get(), frame_key(cr, alpha)) {
+        if alpha == 255 && !glass { InvalidateRect(hwnd, null(), 0); }
+        return false; // theme, palette, opacity or layout changed since the last full frame
+    }
+    let strip = RECT { left, right, ..cr };
     let draw = || {
         let _frame = glass.then(|| liquid::frame(dc, bits, w, h));
         let _pm = winrust_common::dwrite::premultiplied_scope(!glass && alpha < 255);

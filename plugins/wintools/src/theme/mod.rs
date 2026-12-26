@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*},
+    System::Threading::GetCurrentThreadId,
     UI::Shell::{DefSubclassProc, SetWindowSubclass},
 };
 use winrust_common::style::{self, Style, pal};
@@ -52,6 +53,11 @@ fn brush() -> HBRUSH {
 }
 
 /// The darker band behind notepad's tabs; the title bar takes it too.
+/// Whether a tab this wide has its closing cross: a narrow one would be little else, so there only the current one has it.
+pub fn tab_cross(width: i32, active: bool) -> bool {
+    active || width >= px(70)
+}
+
 pub fn strip() -> u32 {
     let p = pal();
     crate::anim::mix(p.bg, 0, if style::style().light() { 0.06 } else { 0.3 })
@@ -148,7 +154,13 @@ unsafe extern "system" fn style_child(h: HWND, _: LPARAM) -> i32 {
         (_, false) => "DarkMode_Explorer",
         _ => "Explorer",
     };
+    // a box of several lines has a scroll bar, which stays white in DarkMode_CFD
+    let many = class == "edit" && unsafe { GetWindowLongW(h, GWL_STYLE) } & ES_MULTILINE != 0;
+    let theme = if many && theme == "DarkMode_CFD" { "DarkMode_Explorer" } else { theme };
     unsafe { SetWindowTheme(h, w(theme).as_ptr(), null()) };
+    if many || class == "listbox" {
+        unsafe { SetWindowSubclass(h, Some(edge_proc), 2, 0) };
+    }
     match class.as_str() {
         "richedit50w" => colour(h),
         "syslistview32" => {
@@ -203,7 +215,16 @@ fn apply(main: HWND) {
     }
 }
 
+/// Takes the look saved for the tools. Notifications belong to the bar and keep its look.
+pub fn load() {
+    let tool = crate::TOOLS.get(ICON.load(std::sync::atomic::Ordering::Relaxed).wrapping_sub(1));
+    if tool != Some(&"notify") {
+        style::set_own_style(style::tools_style());
+    }
+}
+
 fn restyle(main: HWND) {
+    load();
     style::reload();
     let old = FONT.get();
     if old != 0 {
@@ -218,14 +239,22 @@ fn restyle(main: HWND) {
     crate::gui::apply_icon(main);
 }
 
+unsafe extern "system" fn post_restyle(h: HWND, _: LPARAM) -> i32 {
+    unsafe { PostMessageW(h, style::msg(), 0, 0) };
+    1
+}
 
 mod paint;
-use paint::{draw_button, draw_menu, header_proc, measure_menu};
+use paint::{draw_button, draw_menu, edge_proc, header_proc, measure_menu};
 
 unsafe extern "system" fn window_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
     if msg == style::msg() {
         restyle(h);
         return 0;
+    }
+    // Windows' light or dark mode changed: only the first window asked sees it, so that one tells the rest, itself too
+    if (msg == WM_THEMECHANGED || (msg == WM_SETTINGCHANGE && wp == 0)) && style::refresh_windows_look() {
+        unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(post_restyle), 0) };
     }
     unsafe {
         match msg {

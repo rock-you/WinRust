@@ -64,15 +64,22 @@ pub(crate) fn backup_and_set<'a>(
     new: u32,
     read: impl Fn(Dword<'a>) -> Result<Option<u32>, String>,
     write: impl Fn(Dword<'a>, u32) -> Result<(), String>,
+    remove: impl Fn(Dword<'a>) -> Result<(), String>,
 ) -> Result<bool, String> {
     let Some(old) = read(setting)? else { return Ok(false) };
     if old == new {
         return Ok(false);
     }
-    if read(backup)?.is_none() {
+    let created_backup = read(backup)?.is_none();
+    if created_backup {
         write(backup, old)?;
     }
-    write(setting, new)?;
+    if let Err(err) = write(setting, new) {
+        if created_backup {
+            let _ = remove(backup);
+        }
+        return Err(err);
+    }
     Ok(true)
 }
 
@@ -89,6 +96,20 @@ pub(crate) fn restore<'a>(
     Ok(true)
 }
 
+/// Runs `restore` and, once it has put a value back, removes the saved values: the next call restores nothing, so what the
+/// user changes afterwards stays. After an error they are kept for a retry. `saved` starts with the value `restore` looks for.
+pub(crate) fn restore_once<'a>(
+    saved: [Dword<'a>; 2],
+    restore: impl FnOnce() -> Result<bool, String>,
+    remove: impl Fn(Dword<'a>) -> Result<(), String>,
+) -> Result<bool, String> {
+    if !restore()? {
+        return Ok(false);
+    }
+    saved.into_iter().try_for_each(remove)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,6 +117,7 @@ mod tests {
 
     const START: Dword<'static> = ("Services\\Example", "Start");
     const BACKUP: Dword<'static> = ("Installer", "Example");
+    const STATE: Dword<'static> = ("Installer", "ExampleState");
 
     #[derive(Default)]
     struct Registry {
@@ -116,12 +138,27 @@ mod tests {
             Ok(())
         }
 
+        fn remove(&self, key: Dword<'static>) -> Result<(), String> {
+            self.values.borrow_mut().remove(&key);
+            Ok(())
+        }
+
         fn apply(&self, new: u32) -> Result<bool, String> {
-            backup_and_set(START, BACKUP, new, |key| Ok(self.get(key)), |key, value| self.write(key, value))
+            backup_and_set(START, BACKUP, new, |key| Ok(self.get(key)), |key, value| self.write(key, value), |key| self.remove(key))
         }
 
         fn undo(&self) -> Result<bool, String> {
             restore(START, BACKUP, |key| Ok(self.get(key)), |key, value| self.write(key, value))
+        }
+
+        fn give_back(&self, remove_error: Option<Dword<'static>>) -> Result<bool, String> {
+            restore_once([BACKUP, STATE], || self.undo(), |key| {
+                if remove_error == Some(key) {
+                    return Err("access denied".into());
+                }
+                self.values.borrow_mut().remove(&key);
+                Ok(())
+            })
         }
     }
 
@@ -241,10 +278,70 @@ mod tests {
         assert_eq!(reg.get(BACKUP), Some(3));
     }
 
+    /// An older version saved Start = 3 and a running service, then disabled it.
+    fn trimmed() -> Registry {
+        let reg = Registry::default();
+        reg.write(START, 3).unwrap();
+        reg.apply(4).unwrap();
+        reg.write(STATE, 4).unwrap();
+        reg
+    }
+
+    #[test]
+    fn a_setting_is_given_back_once_and_later_changes_stay() {
+        let reg = trimmed();
+        assert!(reg.give_back(None).unwrap());
+        assert_eq!(reg.get(START), Some(3));
+        reg.write(START, 4).unwrap(); // the user disables the service
+        assert!(!reg.give_back(None).unwrap());
+        assert_eq!(reg.get(START), Some(4));
+        assert_eq!((reg.get(BACKUP), reg.get(STATE)), (None, None));
+    }
+
+    #[test]
+    fn a_failed_give_back_keeps_the_backup_and_is_tried_again() {
+        let mut reg = trimmed();
+        reg.write_error = Some(START);
+        assert!(reg.give_back(None).is_err());
+        assert_eq!((reg.get(BACKUP), reg.get(STATE)), (Some(3), Some(4)));
+        reg.write_error = None;
+        assert!(reg.give_back(Some(BACKUP)).is_err());
+        assert_eq!((reg.get(BACKUP), reg.get(STATE)), (Some(3), Some(4)));
+        assert!(reg.give_back(None).unwrap());
+    }
+
+    #[test]
+    fn a_saved_state_left_behind_restores_nothing() {
+        let reg = trimmed();
+        assert!(reg.give_back(Some(STATE)).is_err());
+        reg.write(START, 4).unwrap();
+        assert!(!reg.give_back(None).unwrap());
+        assert_eq!(reg.get(START), Some(4));
+    }
+
+    #[test]
+    fn a_failed_setting_write_removes_a_newly_created_backup() {
+        let reg = Registry { write_error: Some(START), ..Registry::default() };
+        reg.values.borrow_mut().insert(START, 2);
+        assert!(reg.apply(3).is_err());
+        assert_eq!(reg.get(START), Some(2));
+        assert_eq!(reg.get(BACKUP), None);
+    }
+
+    #[test]
+    fn a_failed_setting_write_preserves_a_preexisting_backup() {
+        let reg = Registry { write_error: Some(START), ..Registry::default() };
+        reg.values.borrow_mut().insert(START, 3);
+        reg.values.borrow_mut().insert(BACKUP, 2);
+        assert!(reg.apply(4).is_err());
+        assert_eq!(reg.get(START), Some(3));
+        assert_eq!(reg.get(BACKUP), Some(2));
+    }
+
     #[test]
     fn a_read_error_is_not_treated_as_a_missing_value() {
         let reg = Registry::default();
-        let result = backup_and_set(START, BACKUP, 4, |_| Err("access denied".into()), |key, value| reg.write(key, value));
+        let result = backup_and_set(START, BACKUP, 4, |_| Err("access denied".into()), |key, value| reg.write(key, value), |key| reg.remove(key));
         assert!(result.is_err());
         assert!(reg.values.borrow().is_empty());
     }

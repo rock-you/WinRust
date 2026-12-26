@@ -1,4 +1,4 @@
-use super::codec::{MAX, decode};
+use super::codec::{MAX, decode, mostly_lf};
 use super::session_store::{Payload, SaveTab, base_file, clear_session_in, enabled_in, load_session_in, save_session_in, set_enabled_in, tab_file};
 use super::state::*;
 use super::tabs::{new_tab, switch};
@@ -62,6 +62,10 @@ pub(super) fn claim_session_owner() -> Option<SessionLock> {
     Some(SessionLock(h))
 }
 
+#[cfg(test)]
+use super::close_tests::session_dir;
+
+#[cfg(not(test))]
 fn session_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("WinRust").join("notepad-session"))
 }
@@ -180,6 +184,7 @@ fn push_restored_tab(text: &str, is_mod: bool, path: Option<PathBuf>, enc: super
     new_tab();
     let e = edit();
     set_text(e, text);
+    invalidate_place();
     send(e, EM_EMPTYUNDOBUFFER, 0, 0);
     send(e, EM_SETMODIFY, is_mod as usize, 0);
     DOCS.with_borrow_mut(|all| {
@@ -202,6 +207,9 @@ pub(super) fn restore_session() -> bool {
     })() else {
         return false;
     };
+    if saved.busy {
+        OWNS_SESSION.set(false); // this window leaves the files as they are; closing it asks about unsaved text
+    }
     struct RestoreGuard;
     impl Drop for RestoreGuard {
         fn drop(&mut self) {
@@ -224,7 +232,7 @@ pub(super) fn restore_session() -> bool {
             if meta.len() > MAX { continue; }
             let Ok(bytes) = fs::read(&p) else { continue };
             let Some((s, enc)) = decode(&bytes) else { continue };
-            let lf = s.contains('\n') && !s.contains("\r\n");
+            let lf = mostly_lf(&s);
             push_restored_tab(&s, false, Some(p), enc, lf, Some(bytes), 0, 0);
         } else {
             push_restored_tab(t.text.as_deref().unwrap_or_default(), true, t.path, t.enc, t.lf, t.disk, t.text_id, t.base_id);

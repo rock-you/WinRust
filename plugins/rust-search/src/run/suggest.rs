@@ -1,6 +1,6 @@
 use super::*;
 
-fn same_name(a: &str, b: &str) -> bool {
+pub(super) fn same_name(a: &str, b: &str) -> bool {
     if a.is_ascii() && b.is_ascii() { a.eq_ignore_ascii_case(b) } else { a.to_lowercase() == b.to_lowercase() }
 }
 
@@ -42,8 +42,8 @@ pub(super) fn alias_target(data: &[u16]) -> Option<String> {
     Some(format!("{}{}", winrust_common::apps::ROW_PREFIX, String::from_utf16(id).ok()?))
 }
 
-/// Program names from PATH, App Paths and the installed apps shown in Start.
-/// Sorted, no duplicates, without ".exe".
+/// Program names from PATH and App Paths (without ".exe"), and installed app names from Start.
+/// Sorted, no duplicates.
 pub fn programs() -> Vec<String> {
     let mut v: Vec<String> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())

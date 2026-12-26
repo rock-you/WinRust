@@ -4,7 +4,7 @@
 use super::*;
 
 pub(super) const NAV_TOP: i32 = 138;
-pub(super) const NAV_H: i32 = 34;
+pub(super) const NAV_H: i32 = 32;
 const FOOT: i32 = 62; // the user's strip at the bottom
 /// Top and bottom of the search pill.
 pub(super) const SEARCH: (i32, i32) = (92, 122);
@@ -19,12 +19,16 @@ pub(super) enum Nav {
     User,
 }
 
-/// The lines for `query`: every page when it is empty, else what the search finds.
-pub(super) fn entries(pages: &[Page], query: &str) -> Vec<find::Hit> {
+/// The lines for `query`: every visible page when it is empty, else what the search finds.
+pub(super) fn entries_with(pages: &[Page], query: &str, visible: impl Fn(usize) -> bool) -> Vec<find::Hit> {
     if query.trim().is_empty() {
-        return (0..pages.len()).map(|page| find::Hit { page, section: String::new(), name: String::new() }).collect();
+        return (0..pages.len()).filter(|&i| visible(i)).map(|page| find::Hit { page, section: String::new(), name: String::new() }).collect();
     }
-    find::hits(pages, query)
+    find::hits_with(pages, query, visible)
+}
+
+pub(super) fn entries(pages: &[Page], query: &str) -> Vec<find::Hit> {
+    entries_with(pages, query, page_visible)
 }
 
 /// The text of a line; rows with the same name are told apart by their section.
@@ -205,11 +209,11 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
         });
         ink.icon(17.0, "\u{E713}", RECT { left: lg.left + p(10), top: lg.top + p(12), right: lg.left + p(42), bottom: lg.top + p(44) }, rgb(255, 255, 255), DT_CENTER);
         let tx = lg.left + p(52);
-        ink.bold(14.0, t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定", ko: "설정", uk: "Параметри"), RECT { left: tx, top: lg.top + p(9), right: lg.right - p(8), bottom: lg.top + p(29) }, t.fg, DT_LEFT);
-        ink.body(12.0, t!("Обзор системы", "System overview", ja: "システムの概要", pt: "Visão geral do sistema", zh: "系统概览", cs: "Přehled systému", es: "Resumen del sistema", de: "Systemübersicht", fr: "Vue d’ensemble", tr: "Sisteme genel bakış", tw: "系統概觀", ko: "시스템 개요", uk: "Огляд системи"), RECT { left: tx, top: lg.top + p(28), right: lg.right - p(8), bottom: lg.top + p(47) }, t.dim, DT_LEFT);
+        ink.bold(14.0, t!("Параметры", "Settings", ar: "الإعدادات", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定", ko: "설정", uk: "Параметри"), RECT { left: tx, top: lg.top + p(9), right: lg.right - p(8), bottom: lg.top + p(29) }, t.fg, DT_LEFT);
+        ink.body(12.0, t!("Обзор системы", "System overview", ar: "نظرة عامة على النظام", ja: "システムの概要", pt: "Visão geral do sistema", zh: "系统概览", cs: "Přehled systému", es: "Resumen del sistema", de: "Systemübersicht", fr: "Vue d’ensemble", tr: "Sisteme genel bakış", tw: "系統概觀", ko: "시스템 개요", uk: "Огляд системи"), RECT { left: tx, top: lg.top + p(28), right: lg.right - p(8), bottom: lg.top + p(47) }, t.dim, DT_LEFT);
         ink.icon(14.0, "\u{E721}", RECT { right: sp.left + p(32), ..sp }, t.dim, DT_CENTER);
         if !searching {
-            ink.body(13.5, t!("Поиск настроек", "Search settings", ja: "設定を検索", pt: "Buscar configurações", zh: "搜索设置", cs: "Hledat v nastavení", es: "Buscar ajustes", de: "Einstellungen suchen", fr: "Rechercher", tr: "Ayarlarda ara", tw: "搜尋設定", ko: "설정 검색", uk: "Пошук налаштувань"), RECT { left: sp.left + p(34), right: sp.right - p(54), ..sp }, t.dim, DT_LEFT);
+            ink.body(13.5, t!("Поиск настроек", "Search settings", ar: "البحث في الإعدادات", ja: "設定を検索", pt: "Buscar configurações", zh: "搜索设置", cs: "Hledat v nastavení", es: "Buscar ajustes", de: "Einstellungen suchen", fr: "Rechercher", tr: "Ayarlarda ara", tw: "搜尋設定", ko: "설정 검색", uk: "Пошук налаштувань"), RECT { left: sp.left + p(34), right: sp.right - p(54), ..sp }, t.dim, DT_LEFT);
             ink.body(12.0, "Ctrl+K", RECT { right: sp.right - p(12), ..sp }, t.dim, DT_RIGHT);
         }
         let user = user_name();
@@ -252,11 +256,11 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
                 overview::Badge::Good(s) => ink.body(12.0, s, r, good(t), DT_CENTER),
                 overview::Badge::Plain(s) => ink.body(12.0, s, r, mix(t.dim, t.fg, 0.5), DT_CENTER),
                 overview::Badge::Ok => ink.icon(14.0, "\u{E73E}", r, good(t), DT_CENTER),
-                overview::Badge::Warn => ink.icon(14.0, "\u{E7BA}", r, winrust_common::style::WARN, DT_CENTER),
+                overview::Badge::Warn => ink.icon(14.0, "\u{E7BA}", r, warn(t), DT_CENTER),
             }
         }
         if list.is_empty() {
-            ink.body(13.5, t!("Ничего не найдено", "Nothing found", ja: "見つかりませんでした", pt: "Nada encontrado", zh: "未找到结果", cs: "Nic nenalezeno", es: "Sin resultados", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Sonuç yok", tw: "找不到結果", ko: "결과 없음", uk: "Нічого не знайдено"), RECT { left: p(24), top: p(NAV_TOP), right: p(SIDE - 16), bottom: p(NAV_TOP + NAV_H) }, t.dim, DT_LEFT);
+            ink.body(13.5, t!("Ничего не найдено", "Nothing found", ar: "لم يتم العثور على شيء", ja: "見つかりませんでした", pt: "Nada encontrado", zh: "未找到结果", cs: "Nic nenalezeno", es: "Sin resultados", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Sonuç yok", tw: "找不到結果", ko: "결과 없음", uk: "Нічого не знайдено"), RECT { left: p(24), top: p(NAV_TOP), right: p(SIDE - 16), bottom: p(NAV_TOP + NAV_H) }, t.dim, DT_LEFT);
         }
         ink.clip = whole;
         RestoreDC(mem, saved);
@@ -266,6 +270,11 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
 /// The green of "all is well" as text: darker on a light background.
 pub(super) fn good(t: &Theme) -> u32 {
     if t.light { rgb(20, 128, 54) } else { mix(winrust_common::style::GOOD, rgb(255, 255, 255), 0.25) }
+}
+
+/// The yellow of "look at this", on a light background the amber that shows there.
+pub(super) fn warn(t: &Theme) -> u32 {
+    if t.light { rgb(176, 104, 0) } else { winrust_common::style::WARN }
 }
 
 #[cfg(test)]
@@ -284,11 +293,12 @@ mod tests {
     #[test]
     fn an_empty_search_lists_every_page_and_equal_names_show_their_section() {
         let mut p = pages();
-        assert_eq!(entries(&p, "  ").len(), p.len());
+        assert_eq!(entries_with(&p, "  ", |_| true).len(), p.len());
+        assert_eq!(entries_with(&p, "  ", |i| page_visible_with(i, false)).len(), p.len() - 1);
         p[1].rows = ["Вывод", "Ввод"].iter().flat_map(|h| [Row::Header((*h).into()), Row::Info("Громкость".into(), String::new())]).collect();
-        let list = entries(&p, "громк");
+        let list = entries_with(&p, "громк", |i| i != TOPBAR_PAGE);
         assert_eq!(list.iter().map(|e| line_text(e, &list, &p)).collect::<Vec<_>>(), ["Громкость · Вывод", "Громкость · Ввод"]);
-        let one = entries(&p, "цвет");
+        let one = entries_with(&p, "цвет", |_| true);
         assert_eq!(line_text(&one[0], &one, &p), "Цвет");
     }
 
@@ -303,7 +313,7 @@ mod tests {
         for dpi in [96, 120, 144, 192] {
             let p = |v: i32| v * dpi / 96;
             let a = App { pages: pages(), dpi, ..App::default() };
-            let (ch, n) = (p(720), a.pages.len());
+            let (ch, n) = (p(720), entries(&a.pages, &a.nav_query).len());
             let hit = |y: i32| at(&a, p(SIDE / 2), y, ch);
             assert_eq!((hit(p(40)), hit(p(100)), hit(ch - p(30))), (Some(Nav::Logo), Some(Nav::Search), Some(Nav::User)));
             for i in 0..n as i32 {

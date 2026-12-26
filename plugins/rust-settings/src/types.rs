@@ -33,11 +33,15 @@ pub(crate) enum Row {
     /// An optional Windows update (id, title, picked): its switch picks it for "Install selected".
     Optional(String, String, bool),
     /// One row of the style gallery; like `Arrange`, every row draws its part of a two-row line of cards.
-    Styles(u8),
+    Styles(u8), Walls(Vec<live::Video>, u8), // Walls: a line of wallpaper thumbnails, in two rows like Styles
     /// The colour circles, over two rows.
     Swatches(u8),
     /// One of the four slots of the wallpaper's picture, drawn like `Arrange`.
     Preview(u8),
+    /// Wraps a row with a muted second-line description inside `ROW_H`.
+    Hint(Box<Row>, String),
+    /// Topbar live preview (`kind`: 0 clock, 1 island, 2 bar, 3 buttons) or 4-card position picker.
+    BarPreview(u8, u8), BarPosition(u8), PowerOrder, BarMenuItem(u8, bool, bool),
 }
 
 /// What a slider sets.
@@ -104,38 +108,36 @@ pub(crate) enum Op {
     Nop, // a live value that does nothing when clicked
     OutDev, // playback device
     InDev,  // recording device
+    AppOut(u32), // the playback device of one app (its process)
     Night,  // night-light strength
     NightSchedule, // the times Night Light turns on and off
     Proxy,  // asks for the proxy address
     Pac,    // asks for the proxy script address
+    DnsAdapter, DnsPreset, DnsCustom, // adapter DNS configuration on the Network page
     Bt,     // Bluetooth radio
     Air,    // airplane mode
     Hot,    // mobile hotspot on/off
     HotName, // asks for the hotspot's network name
     HotPass, // asks for the hotspot's password
     UiLang, // the language of every WinRust program
-    Look(u8), // a setting of the WinRust bar, see look.rs
+    Look(u8), Aurora, // WinRust look settings (look.rs) and the Aurora backdrop toggle (glass/back.rs)
+    BarOpt(u8), // a %APPDATA% choice of topbar, see topbar_opts
+    BarFlag(u8), // a %APPDATA% toggle of topbar, see topbar_opts
     WinRustAutoUpdate, // turns WinRust's scheduled auto-update on/off
     WinRustNotifyOnly, // switch between silent auto-install and notify-before-install
-    LiveScreen, // which display the video rows below act on
+    PictureScreen, LiveScreen, // which display "Choose a picture…" and the video rows act on
     LiveVolume,
     LiveSpeed,
     LiveFit,
     LivePause,
     DeskColor, // a solid color as the desktop background
-    FwDomain,
-    FwPrivate,
-    FwPublic,
-    SmartScreen,
-    Pua,
-    EdgeSmartScreen,
-    EdgePua,
-    Cfa,
-    MemoryIntegrity,
+    WallpaperLink, // the picture behind the link on the clipboard
+    FwDomain, FwPrivate, FwPublic, SmartScreen, Pua,
+    EdgeSmartScreen, EdgePua, Cfa, MemoryIntegrity,
 }
 
 /// The languages the drop-down offers, in the order it shows them.
-pub(crate) const LANGS: [winrust_common::Lang; 13] = [winrust_common::Lang::En, winrust_common::Lang::Ru, winrust_common::Lang::Ja, winrust_common::Lang::Pt, winrust_common::Lang::Zh, winrust_common::Lang::Cs, winrust_common::Lang::Es, winrust_common::Lang::De, winrust_common::Lang::Fr, winrust_common::Lang::Tr, winrust_common::Lang::ZhTw, winrust_common::Lang::Ko, winrust_common::Lang::Uk];
+pub(crate) const LANGS: [winrust_common::Lang; 14] = [winrust_common::Lang::En, winrust_common::Lang::Ru, winrust_common::Lang::Ja, winrust_common::Lang::Pt, winrust_common::Lang::Zh, winrust_common::Lang::Cs, winrust_common::Lang::Es, winrust_common::Lang::De, winrust_common::Lang::Fr, winrust_common::Lang::Tr, winrust_common::Lang::ZhTw, winrust_common::Lang::Ko, winrust_common::Lang::Uk, winrust_common::Lang::Ar];
 
 #[derive(Clone)]
 pub(crate) enum Cmd {
@@ -161,18 +163,22 @@ pub(crate) enum Cmd {
     Install,
     InstallPicked,
     PickUpdate(String),
-    Wallpaper,
+    Wallpaper, LockWallpaper, LockFromDesktop,
+    /// Opens a site with free wallpapers in the browser.
+    WallpaperSite(&'static str),
     OpenShortcuts(Option<&'static str>),
     /// A live wallpaper (a video of the user's own, or one of Wallpaper Engine's): a click plays it.
     Video(live::Video),
     LiveOff,
     /// Wallpaper Engine's own window.
-    Engine,
+    Engine, MoreWalls, // MoreWalls: every wallpaper, or only the first ones again
     /// Asks for a video of the user's own and plays it.
     AddVideo,
-    /// Removes a video file owned by WinRust after a second click.
+    /// Removes one of the user's own videos after a second click on its trash button.
     RemoveVideo(String),
     ResetColors,
+    OpenPage(usize),
+    BarAction(u8),
     UiFont,
     ResetUiFont,
     /// Opens Windows Settings > Default apps on the page of this registered app; `true`: it is already the default.
@@ -192,8 +198,6 @@ pub(crate) enum Cmd {
     /// Removes a Defender path exclusion after a second click.
     RemoveExclusion(String),
 }
-
-
 pub(crate) struct Page {
     pub(crate) title: String,
     pub(crate) rows: Vec<Row>,
@@ -233,9 +237,10 @@ pub(crate) enum Prompt {
     HotPass,
     /// The Night Light schedule: "HH:MM-HH:MM", empty turns it off.
     NightSchedule,
+    /// Custom DNS servers for the selected adapter (prefill text).
+    Dns(String),
 }
-
-/// The colours of the shared WinRust style (the topbar settings window picks it), derived once per paint, see `theme`.
+/// The colours of the shared WinRust style, derived once per paint.
 #[derive(Clone, Copy)]
 pub(crate) struct Theme {
     pub(crate) bg: u32,
@@ -286,4 +291,6 @@ pub(crate) enum Act {
     Wifi(wifi::Net),
     Adapter(String),
     SecCard(usize),
+    TopbarCard(usize),
+    BarPos(i32), PowerPill(i32), BarMenuChip(u8, bool, i32),
 }

@@ -28,7 +28,7 @@ pub(crate) struct App {
     pub dpi: i32,
     pub fonts: [isize; 6], // 0 body, 1 title, 2 icons, 3 small, 4 bold small, 5 mono/keycap
     pub fonts_dpi: i32,
-    pub mono: bool,
+    pub face: &'static str, // of `fonts`
     pub table: Table,
     pub installed: [bool; TOOLS.len()],
     pub nav: Option<Tool>, // None = All installed (or all when show_all)
@@ -39,6 +39,7 @@ pub(crate) struct App {
     pub search_caret_on: bool,
     pub scroll: i32,
     pub hover: Option<Hit>,
+    pub row: Option<Action>, // picked with the keyboard
     pub recording: Option<Action>,
     pub rec_mods: u32,
     pub rec_win: bool,
@@ -52,7 +53,7 @@ impl Default for App {
             dpi: 96,
             fonts: [0; 6],
             fonts_dpi: 0,
-            mono: false,
+            face: "",
             table: sc::defaults(),
             installed: [false; TOOLS.len()],
             nav: None,
@@ -63,6 +64,7 @@ impl Default for App {
             search_caret_on: false,
             scroll: 0,
             hover: None,
+            row: None,
             recording: None,
             rec_mods: 0,
             rec_win: false,
@@ -93,12 +95,25 @@ pub(crate) fn sidebar_tools(inst: &[bool; TOOLS.len()], show_all: bool) -> Vec<T
     TOOLS.iter().copied().filter(|&t| show_all || inst[tool_idx(t)]).collect()
 }
 
-pub(crate) fn accepts_search_char(a: &App) -> bool {
-    a.search_focused && a.recording.is_none()
+/// While a shortcut is recorded, no key types anything.
+pub(crate) fn should_translate_key(a: &App) -> bool {
+    a.recording.is_none()
 }
 
-pub(crate) fn should_translate_key(a: &App, is_sys: bool) -> bool {
-    if is_sys { a.recording.is_none() } else { accepts_search_char(a) }
+/// A character typed in the window goes to the search: Backspace, Ctrl+Backspace (a word) or text. The first letter starts
+/// a search. true: the search changed.
+pub(crate) fn type_char(a: &mut App, c: char) -> bool {
+    if a.recording.is_some() || (!a.search_focused && (c.is_control() || c.is_whitespace())) {
+        return false;
+    }
+    match c {
+        '\x08' => _ = a.query.pop(),
+        '\x7F' => a.query.truncate(a.query.trim_end().rfind(' ').map_or(0, |i| i + 1)),
+        c if c.is_control() => return false,
+        c => if a.query.chars().count() < 48 { a.query.push(c); },
+    }
+    a.scroll = 0;
+    true
 }
 
 pub(crate) fn step_search_anim(current: f32, focused: bool, step: f32) -> (f32, bool) {
@@ -197,6 +212,11 @@ pub(crate) fn show_all_rect(ch_log: i32) -> [i32; 4] {
     [14, ch_log - 42, SIDE_W - 14, ch_log - 12]
 }
 
+/// The page after or before `now` of the `n` in the sidebar, round from the last to the first.
+pub(crate) fn next_page(now: usize, n: usize, back: bool) -> usize {
+    (now + if back { n - 1 } else { 1 }) % n
+}
+
 pub(crate) fn nav_rect(idx: usize) -> [i32; 4] {
     let y = 62 + idx as i32 * 40;
     [10, y, SIDE_W - 10, y + 34]
@@ -228,12 +248,8 @@ pub(crate) fn row_reset_rect(right_x: i32, top: i32, bot: i32) -> [i32; 4] {
 
 pub(crate) fn hit_test(a: &App, cw_log: i32, ch_log: i32, lx: i32, ly: i32) -> Option<Hit> {
     let inside = |r: [i32; 4]| lx >= r[0] && lx <= r[2] && ly >= r[1] && ly <= r[3];
-    if inside(search_rect()) {
-        return Some(Hit::Search);
-    }
-    if inside(show_all_rect(ch_log)) {
-        return Some(Hit::ShowAll);
-    }
+    if inside(search_rect()) { return Some(Hit::Search); }
+    if inside(show_all_rect(ch_log)) { return Some(Hit::ShowAll); }
     let tools = sidebar_tools(&a.installed, a.show_all);
     for idx in 0..=tools.len() {
         if inside(nav_rect(idx)) {
@@ -373,6 +389,13 @@ mod tests {
     }
 
     #[test]
+    fn pages_go_round_both_ways() {
+        assert_eq!([0, 1, 2].map(|i| next_page(i, 3, false)), [1, 2, 0]);
+        assert_eq!([0, 1, 2].map(|i| next_page(i, 3, true)), [2, 0, 1]);
+        assert_eq!((next_page(0, 1, false), next_page(0, 1, true)), (0, 0)); // no tool installed
+    }
+
+    #[test]
     fn contrast_picks_light_or_dark_text_by_luminance() {
         // Dark blue (COLORREF: R=0, G=60, B=180) -> white text
         assert_eq!(contrast_on(0x00B4_3C00), 0x00FFFFFF);
@@ -390,19 +413,21 @@ mod tests {
     }
 
     #[test]
-    fn search_char_requires_focus_and_not_recording() {
+    fn typing_goes_to_the_search_but_not_while_recording() {
         let mut a = App::default();
-        assert!(!accepts_search_char(&a));
-        assert!(!should_translate_key(&a, false));
-        assert!(should_translate_key(&a, true));
+        assert!(should_translate_key(&a));
+        assert!(!type_char(&mut a, ' ') && !type_char(&mut a, '\x08') && !type_char(&mut a, '\x16'), "nothing to start a search with");
+        assert!(type_char(&mut a, 'c'), "the first letter starts it");
         a.search_focused = true;
-        assert!(accepts_search_char(&a));
-        assert!(should_translate_key(&a, false));
-        assert!(should_translate_key(&a, true));
+        "lose  tab ".chars().for_each(|c| assert!(type_char(&mut a, c)));
+        assert!(!type_char(&mut a, '\r'));
+        assert!(type_char(&mut a, '\x7F') && a.query == "close  ", "{:?}", a.query);
+        assert!(type_char(&mut a, '\x08') && a.query == "close ");
+        assert!(type_char(&mut a, '\x7F') && a.query.is_empty());
+        (0..60).for_each(|_| _ = type_char(&mut a, 'あ'));
+        assert_eq!(a.query.chars().count(), 48, "characters, not bytes");
         a.recording = Some(Action::DiskUp);
-        assert!(!accepts_search_char(&a));
-        assert!(!should_translate_key(&a, false));
-        assert!(!should_translate_key(&a, true));
+        assert!(!should_translate_key(&a) && !type_char(&mut a, 'x'));
     }
 
     #[test]

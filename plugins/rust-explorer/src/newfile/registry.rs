@@ -52,6 +52,8 @@ pub(super) fn parse_action(vals: &[(String, u32, Vec<u8>)]) -> Option<Action> {
     if let Some((_, _, bytes)) = vals.iter().find(|(n, ty, _)| n.eq_ignore_ascii_case("Data") && *ty == 3) {
         return Some(Action::Data(bytes.clone()));
     }
+    // text is allowed as well: Windows 10 registers "Rich Text Document" (.rtf) this way
+    if let Some(text) = str_value(vals, "Data") { return Some(Action::Data(text.into_bytes())); }
     if has("NullFile") { return Some(Action::Empty); }
     None
 }
@@ -93,7 +95,7 @@ fn type_label(ext: &str, progid: Option<&str>) -> Option<String> {
 }
 
 fn fallback_label(ext: &str) -> String {
-    tf!("Файл {}", "{} file", ja: "{} ファイル", pt: "Arquivo {}", zh: "{} 文件", es: "Archivo {}", de: "{}-Datei", fr: "{} fichier", tr: "{} dosyası", tw: "{} 檔案", uk: "Файл {}", ext.trim_start_matches('.').to_uppercase())
+    tf!("Файл {}", "{} file", ar: "ملف {}", ja: "{} ファイル", pt: "Arquivo {}", zh: "{} 文件", es: "Archivo {}", de: "{}-Datei", fr: "{} fichier", tr: "{} dosyası", tw: "{} 檔案", uk: "Файл {}", ext.trim_start_matches('.').to_uppercase())
 }
 
 /// `@dll,-id` resource strings (and `%VARS%`) as the text Windows shows; plain strings pass through.

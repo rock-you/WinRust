@@ -21,6 +21,7 @@ thread_local! {
 pub(crate) fn stale() {
     VALUES.with_borrow_mut(HashMap::clear);
     security::stale();
+    audio::forget();
 }
 
 pub(super) fn value(i: usize, read: impl FnOnce() -> Value) -> Value {
@@ -32,7 +33,7 @@ pub(super) fn value(i: usize, read: impl FnOnce() -> Value) -> Value {
     v
 }
 
-pub(super) fn value_text(i: usize, read: fn() -> String) -> Rc<str> {
+pub(super) fn value_text(i: usize, read: impl FnOnce() -> String) -> Rc<str> {
     match value(i, || Value::Text(read().into())) {
         Value::Text(s) => s,
         _ => "".into(),

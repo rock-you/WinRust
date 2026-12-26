@@ -64,6 +64,22 @@ impl<'a> Slider<'a> {
     }
 }
 
+/// Normalizes an inclusive float range so `lo <= hi` and neither bound is `NaN`.
+fn normalize_f32_range(range: &RangeInclusive<f32>) -> (f32, f32) {
+    let (a, b) = (*range.start(), *range.end());
+    match (a.is_nan(), b.is_nan()) {
+        (true, true) => (0.0, 0.0),
+        (true, false) => (b, b),
+        (false, true) => (a, a),
+        (false, false) => (a.min(b), a.max(b)),
+    }
+}
+
+/// Keeps only finite positive step sizes.
+fn valid_step(step: Option<f32>) -> Option<f32> {
+    step.filter(|s| s.is_finite() && *s > 0.0)
+}
+
 impl Widget for Slider<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let k = self.scale;
@@ -74,14 +90,19 @@ impl Widget for Slider<'_> {
         let h = (rest.y + 8.0 * k).max(ui.ctx.theme.control_height.min(32.0));
         let mut r = ui.allocate_response(vec2(w, h), Sense::Drag);
         ui.ctx.focusable(r.id);
-        let (lo, hi) = (*self.range.start(), *self.range.end());
+        let (lo, hi) = normalize_f32_range(&self.range);
+        let step = valid_step(self.step);
         let span = (hi - lo).max(1e-6);
         let mut d = load_thumb(ui.ctx, r.id);
         // The thumb travels inside the track. All x values are relative to it.
         let ox = r.rect.min.x;
         let x0 = rest.x * 0.5;
         let x1 = r.rect.width() - rest.x * 0.5;
-        let to_x = |v: f32| x0 + (x1 - x0) * ((v - lo) / span).clamp(0.0, 1.0);
+        let to_x = |v: f32| {
+            let t = (v - lo) / span;
+            let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
+            x0 + (x1 - x0) * t
+        };
 
         // Grabbing the thumb keeps the offset to the pointer.
         #[derive(Clone, Copy, Default)]
@@ -98,27 +119,30 @@ impl Widget for Slider<'_> {
             }
             let x = p.x - ox - grab.0;
             over = rubber_band(x - x.clamp(x0, x1), 10.0 * k);
-            let mut v = lo + span * ((x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
-            if let Some(s) = self.step {
+            let mut v = (lo + span * ((x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0)).clamp(lo, hi);
+            if let Some(s) = step {
                 v = (lo + ((v - lo) / s).round() * s).clamp(lo, hi);
             }
             *self.value = v;
         }
         ui.ctx.set(r.id, grab);
         if r.focused {
-            let s = self.step.unwrap_or(span / 40.0);
+            let s = step.unwrap_or(span / 40.0);
             if ui.ctx.input.take_key(Key::Right) || ui.ctx.input.take_key(Key::Up) {
-                *self.value = (*self.value + s).min(hi);
+                *self.value = (*self.value + s).clamp(lo, hi);
             }
             if ui.ctx.input.take_key(Key::Left) || ui.ctx.input.take_key(Key::Down) {
-                *self.value = (*self.value - s).max(lo);
+                *self.value = (*self.value - s).clamp(lo, hi);
             }
         }
         if let Some(v) = ui.ctx.take_access_number(r.id) {
-            *self.value = (v as f32).clamp(lo, hi);
+            let v = v as f32;
+            if !v.is_nan() {
+                *self.value = v.clamp(lo, hi);
+            }
         }
         if let Some(n) = ui.access(r.id, Role::Slider, r.rect) {
-            n.numeric(*self.value as f64, lo as f64, hi as f64, self.step.map(|s| s as f64));
+            n.numeric(*self.value as f64, lo as f64, hi as f64, step.map(|s| s as f64));
         }
         r.changed = before != *self.value;
         if r.hovered || r.held {
@@ -128,7 +152,7 @@ impl Widget for Slider<'_> {
         let target = to_x(*self.value) + over;
         // Tight under the finger, loose while catching up after a press elsewhere.
         let gap = (d.pos.value - target).abs() / lifted.x;
-        let follow = if r.held && self.step.is_none() {
+        let follow = if r.held && step.is_none() {
             Tuning::new(0.085 + 0.16 * smoothstep(0.4, 1.6, gap), 0.92)
         } else {
             Tuning::new(0.30, 0.82)
@@ -144,7 +168,6 @@ impl Widget for Slider<'_> {
         let track = Rect::from_center_size(r.rect.center(), vec2(w, track_h));
         let thumb = thumb_rect(ui.ctx, vec2(px, cy), &f);
         let glass = thumb_glass(ui.ctx, thumb, &f, knob, k);
-        let step = self.step;
         let mut p = ui.painter();
         p.fill(track, Corner::Circular(track_h), track_c);
         let fill = Rect { min: track.min, max: vec2(px.max(track.min.x + track_h), track.max.y) };
@@ -215,7 +238,7 @@ impl Widget for DragValue<'_> {
         if r.hovered || r.held {
             ui.ctx.cursor = Cursor::ResizeHorizontal;
         }
-        let (lo, hi) = (*self.range.start(), *self.range.end());
+        let (lo, hi) = normalize_f32_range(&self.range);
         let before = *self.value;
         if r.held {
             *self.value = (*self.value + r.delta.x * self.speed).clamp(lo, hi);
@@ -225,7 +248,10 @@ impl Widget for DragValue<'_> {
             *self.value = (*self.value + d as f32 * self.speed).clamp(lo, hi);
         }
         if let Some(v) = ui.ctx.take_access_number(r.id) {
-            *self.value = (v as f32).clamp(lo, hi);
+            let v = v as f32;
+            if !v.is_nan() {
+                *self.value = v.clamp(lo, hi);
+            }
         }
         if let Some(n) = ui.access(r.id, Role::SpinButton, r.rect) {
             n.numeric(*self.value as f64, lo as f64, hi as f64, Some(self.speed as f64)).value(text.clone());
@@ -265,20 +291,21 @@ impl Widget for Stepper<'_> {
         let rr = Rect { min: vec2(mid, rect.min.y), max: rect.max };
         let a = ui.interact(id.with(0), l, Sense::Click);
         let b = ui.interact(id.with(1), rr, Sense::Click);
+        let (lo, hi) = (*self.range.start(), *self.range.end());
+        let (lo, hi) = (lo.min(hi), lo.max(hi));
         let before = *self.value;
         if a.clicked || ui.ctx.access_requested(id, &Action::Decrement) {
-            *self.value -= 1;
+            *self.value = self.value.saturating_sub(1);
         }
         if b.clicked || ui.ctx.access_requested(id, &Action::Increment) {
-            *self.value += 1;
+            *self.value = self.value.saturating_add(1);
         }
         if let Some(v) = ui.ctx.take_access_number(id) {
             *self.value = v.round() as i32;
         }
-        *self.value = (*self.value).clamp(*self.range.start(), *self.range.end());
-        let (lo, hi) = (*self.range.start() as f64, *self.range.end() as f64);
+        *self.value = (*self.value).clamp(lo, hi);
         if let Some(n) = ui.access(id, Role::SpinButton, rect) {
-            n.numeric(*self.value as f64, lo, hi, Some(1.0));
+            n.numeric(*self.value as f64, lo as f64, hi as f64, Some(1.0));
         }
         if let Some(n) = ui.access(a.id, Role::Button, l) {
             n.label("Decrease");
@@ -295,7 +322,7 @@ impl Widget for Stepper<'_> {
                 bar = bar.union(g.rect);
             }
         }
-        let can = (*self.value > *self.range.start(), *self.value < *self.range.end());
+        let can = (*self.value > lo, *self.value < hi);
         let mut color = ui.surface.text_color();
         if ui.surface.is_glass() {
             let c = ui.surface.fill_color();
@@ -331,5 +358,53 @@ impl Ui<'_> {
     /// Adds a slider for `value` within `range`.
     pub fn slider(&mut self, value: &mut f32, range: RangeInclusive<f32>) -> Response {
         self.add(Slider::new(value, range))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::Context;
+    use crate::geometry::rect;
+    use crate::input::Event;
+    use crate::widgets::panel::region;
+
+    #[test]
+    fn slider_ignores_zero_step_and_handles_inverted_or_nan_ranges() {
+        let mut ctx = Context::new();
+        let mut value = 5.0;
+        let events = [Event::PointerMoved(vec2(100.0, 16.0)), Event::PointerDown];
+        ctx.begin_frame(vec2(400.0, 200.0), 1.0, 0.0, &events);
+        region(&mut ctx, "page", rect(0.0, 0.0, 400.0, 200.0), |ui| {
+            ui.add(Slider::new(&mut value, 10.0..=0.0).step(0.0).width(200.0));
+        });
+        ctx.end_frame();
+        assert!(value.is_finite() && (0.0..=10.0).contains(&value), "value={value}");
+
+        let mut nan_val = 2.0;
+        ctx.begin_frame(vec2(400.0, 200.0), 1.0, 0.1, &events);
+        region(&mut ctx, "page", rect(0.0, 0.0, 400.0, 200.0), |ui| {
+            ui.add(Slider::new(&mut nan_val, f32::NAN..=4.0).step(-1.0).width(200.0));
+            ui.add(Slider::new(&mut nan_val, f32::NAN..=f32::NAN).step(f32::NAN).width(200.0));
+        });
+        ctx.end_frame();
+        assert!(nan_val.is_finite());
+    }
+
+    #[test]
+    #[allow(clippy::reversed_empty_ranges)]
+    fn drag_value_and_stepper_handle_inverted_ranges() {
+        let mut ctx = Context::new();
+        let mut dv = 5.0;
+        let mut st = 5;
+        let events = [Event::PointerMoved(vec2(30.0, 15.0)), Event::PointerDown];
+        ctx.begin_frame(vec2(400.0, 200.0), 1.0, 0.0, &events);
+        region(&mut ctx, "page", rect(0.0, 0.0, 400.0, 200.0), |ui| {
+            ui.add(DragValue::new(&mut dv).range(10.0..=0.0));
+            ui.add(Stepper::new(&mut st, 10..=0));
+        });
+        ctx.end_frame();
+        assert!((0.0..=10.0).contains(&dv));
+        assert!((0..=10).contains(&st));
     }
 }

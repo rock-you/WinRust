@@ -6,6 +6,7 @@ const HISTORY_MAX: usize = 50;
 
 /// Splits a typed line into (file, arguments) the way the Windows Run box does: a quoted first part is the file;
 /// an existing path, a URL or a `shell:` / `ms-settings:` address is taken whole (paths may contain spaces);
+/// a drive path goes up to the last space before which something exists (`C:\Program Files\x.exe -y`);
 /// otherwise the first word is the program and the rest its arguments.
 pub fn split_cmd(line: &str, exists: impl Fn(&str) -> bool) -> (String, String) {
     let line = line.trim();
@@ -16,8 +17,11 @@ pub fn split_cmd(line: &str, exists: impl Fn(&str) -> bool) -> (String, String) 
     if has_scheme(line) || exists(line) {
         return (line.to_string(), String::new());
     }
-    let (file, args) = line.split_once(' ').unwrap_or((line, ""));
-    (file.to_string(), args.trim().to_string())
+    let there = |file: &str| exists(file) || exists(&format!("{file}.exe"));
+    let drive = line.as_bytes().get(1) == Some(&b':');
+    let path = line.rmatch_indices(' ').map(|(i, _)| line.split_at(i)).find(|(file, _)| drive && there(file));
+    let (file, args) = path.or_else(|| line.split_once(' ')).unwrap_or((line, ""));
+    (file.trim_end().to_string(), args.trim().to_string())
 }
 
 fn has_scheme(line: &str) -> bool {
@@ -229,6 +233,10 @@ mod tests {
         assert_eq!(split_cmd("shell:startup", none), ("shell:startup".into(), "".into()));
         // a drive letter is not a scheme: C:\x y is a program and an argument unless the whole path exists
         assert_eq!(split_cmd(r"C:\tools\x.exe y", none), (r"C:\tools\x.exe".into(), "y".into()));
+        // a program path with spaces and an argument, also without .exe and next to a folder named like its start
+        let disk = |p: &str| [r"C:\My", r"C:\My App\x.exe"].contains(&p);
+        assert_eq!(split_cmd(r"C:\My App\x.exe -a b", disk), (r"C:\My App\x.exe".into(), "-a b".into()));
+        assert_eq!(split_cmd(r"C:\My App\x https://example.com", disk), (r"C:\My App\x".into(), "https://example.com".into()));
         assert_eq!(split_cmd(r"C:\Program Files", |p| p == r"C:\Program Files"), (r"C:\Program Files".into(), "".into()));
     }
 
@@ -250,8 +258,10 @@ mod tests {
     #[test]
     fn programs_come_from_path_without_exe() {
         let p = programs();
+        let apps = winrust_common::apps::catalog();
         assert!(p.iter().any(|n| n.eq_ignore_ascii_case("cmd")), "System32 is on PATH");
-        assert!(p.iter().all(|n| !n.to_lowercase().ends_with(".exe")));
+        // Start Menu shortcuts may legitimately end in ".exe" (e.g. "Example.exe.lnk").
+        assert!(p.iter().all(|n| !n.to_lowercase().ends_with(".exe") || apps.iter().any(|a| same_name(&a.name, n))));
         assert!(p.windows(2).all(|w| w[0].to_lowercase() < w[1].to_lowercase()), "sorted, no duplicates");
     }
 

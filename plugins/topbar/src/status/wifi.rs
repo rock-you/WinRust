@@ -1,6 +1,7 @@
 use super::*;
 
 static HAS_WLAN: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1); // -1 unread, 0 no Wi-Fi interface, 1 at least one
+static WLAN_RADIO: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1); // -1 unread/none, 0 all off, 1 at least one on
 
 static WLAN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0); // WLAN client handle, opened once (opening it talks to wlansvc every time)
 static READING: AtomicBool = AtomicBool::new(false);
@@ -12,6 +13,34 @@ pub(crate) fn wlan_present() -> Option<bool> {
         1 => Some(true),
         _ => None,
     }
+}
+
+pub(crate) fn wlan_radio_on() -> Option<bool> {
+    match WLAN_RADIO.load(Relaxed) {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+pub(crate) fn set_wlan_radio(on: Option<bool>) {
+    WLAN_RADIO.store(match on { Some(true) => 1, Some(false) => 0, None => -1 }, Relaxed);
+}
+
+/// True when at least one PHY on the interface has both its software and hardware radios on.
+pub(crate) fn phy_radio_on(st: &WLAN_RADIO_STATE) -> bool {
+    let phys = &st.PhyRadioState[..(st.dwNumberOfPhys as usize).min(st.PhyRadioState.len())];
+    phys.iter().any(|x| x.dot11SoftwareRadioState == dot11_radio_state_on && x.dot11HardwareRadioState == dot11_radio_state_on)
+}
+
+pub(crate) unsafe fn wlan_iface_radio_on(h: HANDLE, g: &windows_sys::core::GUID) -> Option<bool> {
+    let (mut size, mut data) = (0u32, null_mut());
+    if WlanQueryInterface(h, g, wlan_intf_opcode_radio_state, null(), &mut size, &mut data, null_mut()) != 0 || data.is_null() {
+        return None;
+    }
+    let on = (size as usize >= size_of::<WLAN_RADIO_STATE>()).then(|| phy_radio_on(&*(data as *const WLAN_RADIO_STATE)));
+    WlanFreeMemory(data);
+    on
 }
 
 // ---- the bar's own internet probe ----
@@ -137,6 +166,7 @@ unsafe fn ask_network() -> (i32, bool, bool) {
         if !winrust_common::wlan_api() || WlanOpenHandle(2, null(), &mut ver, &mut h) != 0 {
             h = null_mut();
             HAS_WLAN.store(0, Relaxed);
+            set_wlan_radio(None);
         }
         WLAN.store(h as usize, Relaxed);
     }
@@ -148,8 +178,12 @@ unsafe fn ask_network() -> (i32, bool, bool) {
         } else {
             let l = &*list;
             HAS_WLAN.store(if l.dwNumberOfItems > 0 { 1 } else { 0 }, Relaxed);
+            let mut radio: Option<bool> = None;
             for i in 0..l.dwNumberOfItems as usize {
                 let ifc = &*l.InterfaceInfo.as_ptr().add(i);
+                if let Some(on) = wlan_iface_radio_on(h, &ifc.InterfaceGuid) {
+                    radio = Some(radio.unwrap_or(false) || on);
+                }
                 let (mut size, mut data) = (0u32, null_mut());
                 if ifc.isState != wlan_interface_state_connected {
                     continue;
@@ -162,6 +196,7 @@ unsafe fn ask_network() -> (i32, bool, bool) {
                     q = q.max(100);
                 }
             }
+            set_wlan_radio(radio);
             WlanFreeMemory(list as *const _);
         }
     }
@@ -198,5 +233,35 @@ fn wired_in_use() -> bool {
     if unsafe { GetBestInterface(0, &mut idx) } != 0 { return false; }
     let mut row = MIB_IF_ROW2 { InterfaceIndex: idx, ..Default::default() };
     unsafe { GetIfEntry2(&mut row) == 0 && wired_route(row.Type == IF_TYPE_IEEE80211, row.InterfaceAndOperStatusFlags._bitfield & 1 != 0) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(n: u32, phys: &[(DOT11_RADIO_STATE, DOT11_RADIO_STATE)]) -> WLAN_RADIO_STATE {
+        let mut st: WLAN_RADIO_STATE = unsafe { zeroed() };
+        st.dwNumberOfPhys = n;
+        for (i, &(soft, hard)) in phys.iter().enumerate() {
+            st.PhyRadioState[i] = WLAN_PHY_RADIO_STATE {
+                dwPhyIndex: i as u32,
+                dot11SoftwareRadioState: soft,
+                dot11HardwareRadioState: hard,
+            };
+        }
+        st
+    }
+
+    #[test]
+    fn phy_radio_on_requires_both_software_and_hardware_on_and_clamps_count() {
+        assert!(!phy_radio_on(&state(0, &[])));
+        assert!(phy_radio_on(&state(1, &[(dot11_radio_state_on, dot11_radio_state_on)])));
+        assert!(!phy_radio_on(&state(1, &[(dot11_radio_state_off, dot11_radio_state_on)])));
+        assert!(!phy_radio_on(&state(1, &[(dot11_radio_state_on, dot11_radio_state_off)])));
+        assert!(!phy_radio_on(&state(1, &[(dot11_radio_state_off, dot11_radio_state_off)])));
+        assert!(phy_radio_on(&state(2, &[(dot11_radio_state_off, dot11_radio_state_on), (dot11_radio_state_on, dot11_radio_state_on)])));
+        assert!(phy_radio_on(&state(99, &[(dot11_radio_state_on, dot11_radio_state_on)])));
+        assert!(!phy_radio_on(&state(u32::MAX, &[])));
+    }
 }
 

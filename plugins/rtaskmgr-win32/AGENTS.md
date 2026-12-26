@@ -32,7 +32,7 @@ Upstream (v0.8.9) split the task manager into `app/`, `boost/`, `data/`, `draw/`
 `hw.rs`, `sys.rs`), so those files are references only: nothing declares them. Where upstream's split has a file of the same name as a fork's flat file, the merge kept the fork's file and dropped the twin `mod.rs` / `main.rs`: Rust reports E0761 for two candidates, so resolve such a conflict with the fork's file and remove the twin again. Upstream's `gpu/npu.rs` went too:
 the fork has its own NPU list (`gpu.rs`: `npus()`).
 
-Not reached from the crate root (`python -X utf8 scripts\unwired-modules.py plugins\rtaskmgr-win32 --md` prints this line): the 2 files at the top of `src/` (`events.rs`, `restart.rs`); `app/` (`clicks`, `keyboard`, `layout`, `lifecycle`, `menus`, `mouse`, `row_actions`); `boost/` (`profiles`, `shell`); `data/` (`assess`, `gather`, `hints`, `refresh`, `slow`, `warm`); `draw/` (`graph`, `overlays`, `perf_items`, `perf_layout`, `perf_npu`, `perf_view`, `table`); `hw/` (`disk`, `gpu`, `mem`); `model/` (`build`, `rows`); `perf/` (`gpu`, `sysinfo`); `startup/` (`boot_log`, `sources`); `sys/` (`diag`, `launch`, `process`); `ui/` (`canvas`).
+Not reached from the crate root (24 reached): the 3 files at the top of `src/` (`events.rs`, `restart.rs`, `tray_icon.rs`); `app/` (`clicks`, `columns`, `keyboard`, `layout`, `lifecycle`, `looks`, `menus`, `mouse`, `navigate`, `row_actions`, `search_edit`); `boost/` (`profiles`, `shell`); `data/` (`assess`, `cpu`, `gather`, `hints`, `refresh`, `slow`, `warm`); `draw/` (`graph`, `overlays`, `perf_cpu`, `perf_items`, `perf_layout`, `perf_names`, `perf_npu`, `perf_view`, `table`); `hw/` (`cpu`, `disk`, `gpu`, `mem`); `model/` (`build`, `order`, `rows`, `search`); `perf/` (`disk`, `gpu`, `sysinfo`); `startup/` (`apps`, `boot_log`, `sources`); `sys/` (`desktops`, `diag`, `launch`, `process`, `usage`); `ui/` (`canvas`, `contrast`, `run`).
 
 Upstream changes not ported: NPU adapters on the Performance page (#2171), "Restart" for Windows Explorer (#2086, `restart.rs`),
 startup entries written with `%ProgramFiles%` (#2039) and every action of a startup task shown, the scheduled tasks and services of the
@@ -42,3 +42,8 @@ process details and assessments while their inputs are unchanged (#1870 to #1873
 (#1806, #1807), the Game profile changes of the review pass, the Windows 98 / 7 looks, #1488 and #1486.
 Ported in the v0.8.9 merge: a tray flag left behind no longer hides every later launch (`main.rs`), the settings' column widths and rules are
 validated and clamped (`store.rs`), GPU adapters are freed again after they were read (`gpu.rs`: the leaked `FreeLibrary`, `devices(class)`).
+
+Upstream changes of the fourth merge not ported: a tick asking Windows about all processes once (#2982), a tick repainting
+only the parts that look different (#2983), packaged shell processes guarded when blocked (#3055/#3080), the `app/` split's
+evolution (`columns`, `cpu`, `looks`, `navigate`, `search_edit`, `tray_icon.rs`…), and the typeahead `layout_char` (removed
+again: the fork's characters arrive over WM_CHAR).

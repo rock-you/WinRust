@@ -25,6 +25,7 @@ WinRust has no telemetry, analytics or accounts. It connects to the network only
 | Windows reports that there is no internet, while the WinRust bar runs | TCP connection to `1.1.1.1` or `8.8.8.8`, port 443, no data sent | to check the network icon against reality |
 | You open the mod store or install a mod | GitHub (`raw.githubusercontent.com`) | the mod list and mod files |
 | You use the app store | GitHub for the app list and block list; the download address given in the app's manifest | to show and install community apps |
+| You switch on Rusty lyrics and Spotify plays a song | [LRCLIB](https://lrclib.net) (`lrclib.net`) | the song's artist, title and length, to get its lyrics. Off until you switch it on |
 | A mod that you installed asks for data | only the hosts named in the mod's `net:` permission | whatever the mod does |
 | You set an upload address for screenshots | that address only | to upload your screenshot. Nothing is sent without it |
 | You turn on the weekly `winget upgrade` | the sources configured in winget | to update your apps |

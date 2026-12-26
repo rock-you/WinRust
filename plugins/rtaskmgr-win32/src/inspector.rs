@@ -534,7 +534,8 @@ mod tests {
         let mut deep = inspect_process_with_exe(std::process::id(), 0, exe.as_deref());
         assert_ne!(deep.security.integrity, "—");
         assert!(deep.security.elevated.is_some());
-        assert_eq!(deep.security.arch, "x64");
+        let want_arch = if cfg!(target_arch = "x86_64") { "x64" } else { "ARM64" };
+        assert_eq!(deep.security.arch, want_arch);
         assert!(deep.security.session_id.is_some());
         assert!(deep.security.sha256.as_ref().is_some_and(|s| s.len() == 64));
         assert!(deep.env.iter().any(|(k, _)| k.eq_ignore_ascii_case("PATH") || k.eq_ignore_ascii_case("SystemRoot")));

@@ -168,7 +168,7 @@ pub fn auto_loop(playing: fn() -> Option<HashSet<u32>>) {
         }
         SetTimer(null_mut(), 0, TICK.as_millis() as u32, None);
         let mut m: MSG = std::mem::zeroed();
-        while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+        while crate::msg::next(&mut m) {
             if m.message == WM_TIMER {
                 tick(playing);
             }

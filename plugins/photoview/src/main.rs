@@ -263,7 +263,8 @@ fn selftest() -> i32 {
 }
 
 fn main() {
-    if std::env::args().any(|a| a == "--selftest") {
+    winrust_common::crash::install("photoview");
+    if winrust_common::launch::args().any(|a| a == "--selftest") {
         std::process::exit(selftest());
     }
     unsafe {

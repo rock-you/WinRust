@@ -255,6 +255,10 @@ fn fixed_drives() -> Vec<char> {
 }
 
 fn rescan(hwnd: HWND, drive: char) {
+    use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
+    static SCANNING: AtomicBool = AtomicBool::new(false);
+    static PENDING: Mutex<Option<(isize, char)>> = Mutex::new(None);
+    PENDING.lock().unwrap_or_else(|e| e.into_inner()).replace((hwnd as isize, drive));
     let drives = fixed_drives();
     let n = APP.with_borrow_mut(|a| {
         (a.tree, a.drives, a.drive) = (None, drives, drive);
@@ -265,10 +269,24 @@ fn rescan(hwnd: HWND, drive: char) {
         a.scan
     });
     unsafe { InvalidateRect(hwnd, null(), 0) };
-    let h = hwnd as isize;
+    if SCANNING.swap(true, Ordering::AcqRel) {
+        return; // worker loop will pick up the latest pending drive without launching concurrent MFT scans
+    }
     std::thread::spawn(move || {
-        let r: Result<Tree, String> = scan(drive).map(build);
-        unsafe { PostMessageW(h as HWND, WM_DONE, n, Box::into_raw(Box::new(r)) as isize) };
+        loop {
+            let Some((h, d)) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+                SCANNING.store(false, Ordering::Release);
+                if PENDING.lock().unwrap_or_else(|e| e.into_inner()).is_some() && !SCANNING.swap(true, Ordering::AcqRel) {
+                    continue;
+                }
+                break;
+            };
+            let r: Result<Tree, String> = scan(d).map(build);
+            let ptr = Box::into_raw(Box::new(r));
+            if unsafe { PostMessageW(h as HWND, WM_DONE, n, ptr as isize) } == 0 {
+                unsafe { drop(Box::from_raw(ptr)) };
+            }
+        }
     });
 }
 

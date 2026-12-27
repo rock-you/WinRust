@@ -110,6 +110,7 @@ fn scan_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Option<(Option<char
 }
 
 fn main() {
+    winrust_common::launch::trust_env(); // elevated --clean --apply must not wipe directories from HKCU-poisoned TEMP/profile vars
     winrust_common::crash::install("rs-du");
     winrust_common::utf8_console();
     let a: Vec<String> = winrust_common::launch::args().skip(1).collect();

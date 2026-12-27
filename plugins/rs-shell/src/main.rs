@@ -29,7 +29,7 @@ fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 
 fn reg(args: &[&str]) -> Option<String> {
-    let o = Command::new("reg").args(args).creation_flags(NO_WINDOW).output().ok()?;
+    let o = Command::new(winrust_common::sys_exe("reg")).args(args).creation_flags(NO_WINDOW).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
@@ -178,12 +178,14 @@ unsafe fn keep_inside(h: HWND) {
 fn watch_stray_windows() {
     use windows_sys::Win32::UI::Accessibility::SetWinEventHook;
     unsafe extern "system" fn on_show(_hook: *mut std::ffi::c_void, _event: u32, h: HWND, id_object: i32, id_child: i32, _thread: u32, _time: u32) {
-        if id_object == OBJID_WINDOW && id_child == CHILDID_SELF as i32 { unsafe { keep_inside(h) }; }
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if id_object == OBJID_WINDOW && id_child == CHILDID_SELF as i32 { unsafe { keep_inside(h) }; }
+        }));
     }
     thread::spawn(|| unsafe {
         SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, ptr::null_mut(), Some(on_show), 0, 0, WINEVENT_OUTOFCONTEXT);
         let mut m: MSG = std::mem::zeroed();
-        while GetMessageW(&mut m, ptr::null_mut(), 0, 0) > 0 { TranslateMessage(&m); DispatchMessageW(&m); }
+        while winrust_common::msg::next(&mut m) { TranslateMessage(&m); DispatchMessageW(&m); }
     });
 }
 
@@ -288,7 +290,7 @@ fn hotkey_loop() {
         SetTimer(win, 1, 30_000, None);
         sync(win);
         let mut m: MSG = std::mem::zeroed();
-        while GetMessageW(&mut m, ptr::null_mut(), 0, 0) > 0 {
+        while winrust_common::msg::next(&mut m) {
             match (m.message == WM_HOTKEY).then_some(m.wParam) {
                 Some(1) => winrust_common::desktop::toggle_shortcut(), // primary-only when the user opted in
                 Some(2) => { let fm = dir().join("rust-explorer.exe"); let _ = quiet(if fm.exists() { fm } else { "explorer.exe".into() }).spawn(); }
@@ -751,8 +753,9 @@ fn selftest() -> i32 {
 }
 
 fn main() {
+    winrust_common::launch::trust_env();
     winrust_common::crash::install("rs-shell");
-    let a: Vec<String> = std::env::args().skip(1).collect();
+    let a: Vec<String> = winrust_common::launch::args().skip(1).collect();
     let code = match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [] => { if !bootstrap() { run_shell(); } 0 }
         ["--overlay"] => { overlay(); 0 }

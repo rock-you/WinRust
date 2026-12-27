@@ -1231,13 +1231,22 @@ pub fn open_file_properties(path: &str) -> bool {
 
 pub fn write_minidump_verified(pid: u32, birth: Option<u64>, dest: &std::path::Path) -> Result<(), String> {
     use std::os::windows::io::AsRawHandle;
-    use winapi::um::libloaderapi::{GetProcAddress, LoadLibraryW};
+    use winapi::um::libloaderapi::GetProcAddress;
     use winapi::um::winnt::{PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
 
-    let dll = unsafe { LoadLibraryW(wide("dbghelp.dll").as_ptr()) };
+    let dll = winrust_common::sys_dll("dbghelp.dll") as winapi::shared::minwindef::HMODULE;
     if dll.is_null() {
         return Err("dbghelp.dll unavailable".into());
     }
+    struct FreeGuard(winapi::shared::minwindef::HMODULE);
+    impl Drop for FreeGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { winapi::um::libloaderapi::FreeLibrary(self.0) };
+            }
+        }
+    }
+    let _guard = FreeGuard(dll);
     let sym = unsafe { GetProcAddress(dll, c"MiniDumpWriteDump".as_ptr()) };
     if sym.is_null() {
         return Err("MiniDumpWriteDump unavailable".into());

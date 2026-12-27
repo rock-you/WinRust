@@ -10,7 +10,7 @@ mod watchdog;
 
 fn main() {
     winrust_common::crash::install("reshell");
-    let a: Vec<String> = std::env::args().skip(1).collect();
+    let a: Vec<String> = winrust_common::launch::args().skip(1).collect();
     let code = match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["saver", m @ ("on" | "off")] => saver::run(*m == "on"),
         ["hotkeys"] | [] => {

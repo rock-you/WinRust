@@ -59,12 +59,14 @@ fn spawn_pipe_server() {
         let wn = wide(&pipe_name());
         // other local users could read the pipe's answers (recognized screen text): DACL = SYSTEM + admins + us
         let sa = winrust_common::pipesec::for_current_user();
+        let mut first = true;
         loop {
             unsafe {
+                let flags = PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
                 let p = CreateNamedPipeW(
                     wn.as_ptr(),
                     PIPE_ACCESS_DUPLEX,
-                    PIPE_TYPE_BYTE | PIPE_WAIT,
+                    flags,
                     1,
                     4096,
                     4096,
@@ -74,14 +76,18 @@ fn spawn_pipe_server() {
                 if p == INVALID_HANDLE_VALUE || p.is_null() {
                     break;
                 }
+                first = false;
                 if ConnectNamedPipe(p, null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED {
-                    let mut f = std::fs::File::from_raw_handle(p);
-                    let mut buf = String::new();
-                    let _ = f.read_to_string(&mut buf);
+                    let f = std::fs::File::from_raw_handle(p);
+                    let mut raw = Vec::new();
+                    let _ = f.take(4096).read_to_end(&mut raw);
+                    let buf = String::from_utf8_lossy(&raw).into_owned();
                     let tid = MAIN_TID.load(Relaxed);
                     if tid != 0 && !buf.trim().is_empty() {
                         let boxed = Box::into_raw(Box::new(buf));
-                        PostThreadMessageW(tid, WM_CMD_LINE, 0, boxed as isize);
+                        if PostThreadMessageW(tid, WM_CMD_LINE, 0, boxed as isize) == 0 {
+                            drop(Box::from_raw(boxed));
+                        }
                     }
                 } else {
                     CloseHandle(p);
@@ -114,7 +120,7 @@ unsafe fn dispatch_command(cmd_line: &str) {
 
 fn main() {
     winrust_common::crash::install("rust-capture");
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = winrust_common::launch::args().skip(1).collect();
     // recording runs standalone: no overlay, no pipe, exit when done — an open pin window does not matter
     match args.first().map(String::as_str) {
         Some("--record") => std::process::exit(record::cli(&args)),
@@ -142,7 +148,7 @@ fn main() {
         GdiplusStartup(&mut gtok, &gin, null_mut());
 
         MAIN_TID.store(GetCurrentThreadId(), Relaxed);
-        *pin::ON_ZERO_PINS.lock().unwrap() = Some(Box::new(|| {
+        *pin::ON_ZERO_PINS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(|| {
             if !capture::CAPTURE_OPEN.load(Relaxed) {
                 let tid = MAIN_TID.load(Relaxed);
                 if tid != 0 {
@@ -155,7 +161,7 @@ fn main() {
         dispatch_command(&payload);
 
         let mut m: MSG = std::mem::zeroed();
-        while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+        while winrust_common::msg::next(&mut m) {
             if m.message == WM_CMD_LINE && m.lParam != 0 {
                 let s = Box::from_raw(m.lParam as *mut String);
                 dispatch_command(&s);

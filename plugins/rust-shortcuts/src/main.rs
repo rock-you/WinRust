@@ -57,7 +57,8 @@ fn focus_existing(arg: &str) -> bool {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    winrust_common::crash::install("rust-shortcuts");
+    let args: Vec<String> = winrust_common::launch::args().skip(1).collect();
     if args.iter().any(|a| a == "--list") && args.iter().any(|a| a == "--json") {
         winrust_common::utf8_console();
         sc::reload();

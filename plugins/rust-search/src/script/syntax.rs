@@ -29,12 +29,15 @@ fn semicolons(src: &str) -> String {
     let mut out = String::with_capacity(src.len() + 32);
     let mut open = vec![]; // the brackets around this place, the innermost last
     let (mut i, mut last, mut end_of_last) = (0, ' ', 0); // the last character outside blanks and comments, its end in `out`
+    // Memoized next non-blank/comment token index so consecutive blank lines stay O(n) instead of O(n^2).
+    let mut cached_next: Option<usize> = None;
     while i < c.len() {
         if let Some(end) = skip_literal(&c, i) {
             out.extend(&c[i..end]);
             if c[i] != '/' {
                 last = '"';
                 end_of_last = out.len();
+                cached_next = None;
             }
             i = end;
             continue;
@@ -46,15 +49,21 @@ fn semicolons(src: &str) -> String {
             _ => {}
         }
         if ch == '\n' && matches!(open.last(), None | Some('{')) && (last.is_alphanumeric() || matches!(last, '_' | ')' | ']' | '"')) {
-            // the next thing that is not blank or a comment
-            let mut k = i + 1;
-            loop {
-                k = skip_ws(&c, k);
-                match skip_literal(&c, k) {
-                    Some(e) if c[k] == '/' => k = e,
-                    _ => break,
+            let k = match cached_next {
+                Some(k) if k > i => k,
+                _ => {
+                    let mut k = i + 1;
+                    loop {
+                        k = skip_ws(&c, k);
+                        match skip_literal(&c, k) {
+                            Some(e) if c[k] == '/' => k = e,
+                            _ => break,
+                        }
+                    }
+                    cached_next = Some(k);
+                    k
                 }
-            }
+            };
             let rest: String = c[k..c.len().min(k + 5)].iter().collect();
             let in_word = |x: char| x.is_alphanumeric() || x == '_';
             let goes_on = k >= c.len()
@@ -71,6 +80,7 @@ fn semicolons(src: &str) -> String {
         if !ch.is_whitespace() {
             last = ch;
             end_of_last = out.len();
+            cached_next = None;
         }
         i += 1;
     }

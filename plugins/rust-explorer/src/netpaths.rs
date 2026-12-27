@@ -5,6 +5,18 @@
 //! server, a share root or a share is pure and tested.
 use super::*;
 
+/// True for UNC (`\\server\...`) and mapped network drives (`DRIVE_REMOTE`) so UI code avoids blocking `is_dir()` calls.
+pub fn is_remote_path(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    if s.starts_with(r"\\") { return true; }
+    let b = s.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        let root: Vec<u16> = format!("{}:\\", b[0] as char).encode_utf16().chain([0]).collect();
+        return unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) } == 4 /* DRIVE_REMOTE */;
+    }
+    false
+}
+
 /// Server of a bare `\\server` (or `\\server\`) UNC path: no share part. Such a path lists the server's shares.
 pub fn unc_server(p: &Path) -> Option<String> {
     let s = p.to_string_lossy();

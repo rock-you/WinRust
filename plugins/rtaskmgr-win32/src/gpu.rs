@@ -2,7 +2,7 @@
 //! версия DirectX через D3D12 и физическое расположение через SetupAPI.
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
-use winapi::um::libloaderapi::{FreeLibrary, GetProcAddress, LoadLibraryExW, LoadLibraryW};
+use winapi::um::libloaderapi::{FreeLibrary, GetProcAddress, LoadLibraryExW};
 
 #[allow(dead_code)]
 pub mod filter;
@@ -182,13 +182,25 @@ pub fn npus() -> Vec<NpuAdapter> {
     const PROP_SHARED_MEM: u32 = 9;
     const PROP_IS_HARDWARE: u32 = 11;
 
+    use winapi::um::libloaderapi::{FreeLibrary, GetProcAddress, LoadLibraryExW};
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
+    struct LibGuard(winapi::shared::minwindef::HMODULE);
+    impl Drop for LibGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { FreeLibrary(self.0) };
+            }
+        }
+    }
+
     let mut out = Vec::new();
     unsafe {
-        let lib = LoadLibraryW(wide("dxcore.dll").as_ptr());
-        if lib.is_null() {
+        let dx = wide("dxcore.dll");
+        let _lib = LibGuard(LoadLibraryExW(dx.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32));
+        if _lib.0.is_null() {
             return out;
         }
-        let sym = GetProcAddress(lib, c"DXCoreCreateAdapterFactory".as_ptr());
+        let sym = GetProcAddress(_lib.0, c"DXCoreCreateAdapterFactory".as_ptr());
         if sym.is_null() {
             return out;
         }
@@ -487,18 +499,22 @@ pub fn gpu_engine_running() -> Option<Vec<GpuEngines>> {
             return None;
         }
         let mut out: Vec<GpuEngines> = Vec::new();
+        let mut by_pid: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
         for (pid, hc) in counters {
             let mut v: PDH_FMT_COUNTERVALUE = std::mem::zeroed();
             if PdhGetFormattedCounterValue(hc, PDH_FMT_LARGE, null_mut(), &mut v) != 0 || v.CStatus != 0 {
                 continue;
             }
             let running = v.Anonymous.largeValue as u64;
-            match out.iter_mut().find(|g| g.pid == pid) {
-                Some(g) => {
-                    g.engines += 1;
-                    g.running_100ns += running;
+            match by_pid.get(&pid).copied() {
+                Some(idx) => {
+                    out[idx].engines += 1;
+                    out[idx].running_100ns += running;
                 }
-                None => out.push(GpuEngines { pid, engines: 1, running_100ns: running }),
+                None => {
+                    by_pid.insert(pid, out.len());
+                    out.push(GpuEngines { pid, engines: 1, running_100ns: running });
+                }
             }
         }
         PdhCloseQuery(q);

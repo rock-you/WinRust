@@ -24,9 +24,16 @@ pub fn all_local(paths: &[PathBuf]) -> bool {
 /// Overlapping selections collapse into the outer one (`A` and `A\sub` delete as one `A`); the remaining
 /// roots walk bottom-up.
 pub fn build(paths: &[PathBuf]) -> Vec<Unit> {
-    let mut roots: Vec<&PathBuf> = paths.iter().filter(|p| !paths.iter().any(|o| *p != o && p.starts_with(o))).collect();
-    roots.sort_by(|a, b| a.as_path().cmp(b.as_path()));
-    roots.dedup();
+    let mut sorted: Vec<&PathBuf> = paths.iter().collect();
+    sorted.sort_by(|a, b| a.as_path().cmp(b.as_path()));
+    sorted.dedup();
+    let mut roots: Vec<&PathBuf> = Vec::with_capacity(sorted.len());
+    for p in sorted {
+        if roots.last().is_some_and(|o| p.starts_with(o)) {
+            continue;
+        }
+        roots.push(p);
+    }
     roots.into_iter().map(|r| {
         let mut order = vec![];
         bottom_up(r, &mut order);

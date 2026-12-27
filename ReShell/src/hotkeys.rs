@@ -195,7 +195,7 @@ pub fn run() -> i32 {
     // Windows silently drops a slow low-level hook: set it again now and then
     unsafe { SetTimer(std::ptr::null_mut(), 0, 30_000, None) };
     let mut m: MSG = unsafe { std::mem::zeroed() };
-    while unsafe { GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) } > 0 {
+    while winrust_common::msg::next(&mut m) {
         if m.message == WM_TIMER {
             // shortcut: a release lost to a hook timeout would leave Win "held"; cleared here when no key is down at all
             if (0..4).all(|i| unsafe { GetAsyncKeyState([VK_LWIN, VK_RWIN, VK_LCONTROL, VK_RCONTROL][i] as i32) } >= 0) { MODS.store(0, Relaxed); }

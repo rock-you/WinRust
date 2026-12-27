@@ -42,9 +42,11 @@ impl Jar {
         let mut parts = header.split(';');
         let Some((name, value)) = parts.next().and_then(|nv| nv.split_once('=')) else { return };
         let name = name.trim();
-        if name.is_empty() { return; }
+        if name.is_empty() || name.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\t' | 0)) { return; }
+        let value = value.trim();
+        if value.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\t' | 0)) { return; }
         let default_path = match rpath.rfind('/') { Some(0) | None => "/".to_string(), Some(i) => rpath[..i].to_string() };
-        let mut c = Cookie { name: name.into(), value: value.trim().into(), domain: host.to_ascii_lowercase(), host_only: true, path: default_path, secure: false, http_only: false, expires: None };
+        let mut c = Cookie { name: name.into(), value: value.into(), domain: host.to_ascii_lowercase(), host_only: true, path: default_path, secure: false, http_only: false, expires: None };
         let mut delete = false;
         for attr in parts {
             let (k, v) = attr.split_once('=').map_or((attr.trim(), ""), |(k, v)| (k.trim(), v.trim()));
@@ -53,25 +55,26 @@ impl Jar {
                     let d = v.trim_start_matches('.').to_ascii_lowercase();
                     if !d.is_empty() && (host == d || host.ends_with(&format!(".{d}"))) && d.contains('.') { c.domain = d; c.host_only = false; } else { return; }
                 }
-                "path" => if v.starts_with('/') { c.path = v.into() },
+                "path" => if v.starts_with('/') && !v.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\t' | 0)) { c.path = v.into() },
                 "secure" => c.secure = true,
                 "httponly" => c.http_only = true,
-                "max-age" => if let Ok(n) = v.parse::<i64>() { if n <= 0 { delete = true } else { c.expires = Some(now() + n as u64) } },
+                "max-age" => if let Ok(n) = v.parse::<i64>() { if n <= 0 { delete = true } else { c.expires = Some(now().saturating_add(n as u64)) } },
                 _ => {}
             }
         }
         if from_js && c.http_only { return; }
         self.cookies.retain(|o| !(o.name == c.name && o.domain == c.domain && o.path == c.path));
-        if !delete { self.cookies.push(c); }
+        if !delete && self.cookies.len() < 4096 { self.cookies.push(c); }
     }
 
     /// Value of the `Cookie` request header for `url` ("" when nothing matches).
     pub fn header(&mut self, url: &str, with_http_only: bool) -> String {
         let Some((scheme, host, path)) = split_url(url) else { return String::new() };
+        let host = host.to_ascii_lowercase();
         let t = now();
         self.cookies.retain(|c| c.expires.is_none_or(|e| e > t));
         let mut hit: Vec<&Cookie> = self.cookies.iter()
-            .filter(|c| domain_match(host, c) && path_match(path, &c.path) && (!c.secure || scheme == "https") && (with_http_only || !c.http_only)).collect();
+            .filter(|c| domain_match(&host, c) && path_match(path, &c.path) && (!c.secure || scheme == "https") && (with_http_only || !c.http_only)).collect();
         hit.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
         hit.iter().map(|c| format!("{}={}", c.name, c.value)).collect::<Vec<_>>().join("; ")
     }

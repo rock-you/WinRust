@@ -119,9 +119,9 @@ pub fn fetch(url: &str) -> Option<String> {
     let curl = PathBuf::from(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
     let nano = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     let body = std::env::temp_dir().join(format!("winrust-fetch-{}-{nano}", std::process::id()));
-    // -g: no {a,b} / [1-9] globbing; --max-redirs 0: no redirect at all reaches a host a mod did not declare
+    // -q MUST come first so curl never reads a user-planted _curlrc; -g: no globbing; --max-redirs 0: no redirect widening
     let o = std::process::Command::new(curl)
-        .args(["-fsSLg", "--max-redirs", "0", "--max-time", "15", "--max-filesize", "16777216", "--proto", "=https", "--proto-redir", "=https",
+        .args(["-q", "-fsSLg", "--max-redirs", "0", "--max-time", "15", "--max-filesize", "16777216", "--proto", "=https", "--proto-redir", "=https",
             "-o", body.to_string_lossy().as_ref(), "-w", "%{url_effective}", "--", url])
         .creation_flags(0x0800_0000).output().ok()?;
     let text = std::fs::read_to_string(&body).ok();
@@ -142,7 +142,7 @@ fn same_host(a: &str, b: &str) -> bool {
 pub fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
     use std::os::windows::process::CommandExt;
     let curl = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
-    let o = std::process::Command::new(curl).args(["-fsSLg", "--max-redirs", "5", "--max-time", "120", "--proto", "=https", url]).creation_flags(0x0800_0000).output().ok()?;
+    let o = std::process::Command::new(curl).args(["-q", "-fsSLg", "--max-redirs", "5", "--max-time", "120", "--proto", "=https", url]).creation_flags(0x0800_0000).output().ok()?;
     o.status.success().then_some(o.stdout)
 }
 

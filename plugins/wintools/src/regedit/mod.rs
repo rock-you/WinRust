@@ -128,10 +128,25 @@ pub(super) fn find(h: HWND, ask: bool) {
     set_text(PATH.get() as HWND, t!("Поиск… (Esc — остановить)", "Searching… (Esc stops)", ar: "جارٍ البحث… (Esc للإيقاف)", tw: "搜尋中… (按 Esc 停止)", uk: "Пошук… (Esc — зупинити)", es: "Buscando… (Esc detiene)", fr: "Recherche… (Échap pour arrêter)", de: "Suche läuft… (Esc bricht ab)", tr: "Aranıyor… (Esc durdurur)", pl: "Wyszukiwanie… (Esc zatrzymuje)"));
     let window = h as isize;
     std::thread::spawn(move || {
-        let values = |p: &str| reg::values(&readable(p)).into_iter().map(|(n, ty, d)| (n, show(ty, &d))).collect();
+        let values = |p: &str| {
+            reg::values(&readable(p))
+                .into_iter()
+                .map(|(n, ty, d)| {
+                    // Cap binary/unknown blobs before hex-formatting so 16 MB REG_BINARY values don't allocate ~100 MB per key.
+                    let shown = if matches!(ty, 3 | 0 /* REG_BINARY | REG_NONE */) && d.len() > 65536 {
+                        show(ty, &d[..65536])
+                    } else {
+                        show(ty, &d)
+                    };
+                    (n, shown)
+                })
+                .collect()
+        };
         let hit = search.step(|p| reg::subkeys(&readable(p)), values, &STOP);
         let done = Box::into_raw(Box::new((search, hit)));
-        unsafe { PostMessageW(window as HWND, FOUND, 0, done as isize) };
+        if unsafe { PostMessageW(window as HWND, FOUND, 0, done as isize) } == 0 {
+            unsafe { drop(Box::from_raw(done)) };
+        }
     });
 }
 

@@ -76,8 +76,8 @@ impl StaleCheck {
             expected_cache
                 .entry(name.to_string())
                 .or_insert_with(|| {
-                    if let Some(bytes) = disk_dir.as_ref().and_then(|d| fs::read(d.join(name)).ok()) {
-                        return Some(sha256_hex(&bytes));
+                    if let Some(sha) = disk_dir.as_ref().and_then(|d| engine::sha256_file(&d.join(name)).ok()) {
+                        return Some(sha);
                     }
                     embedded_hashes().get(name).cloned()
                 })
@@ -86,7 +86,7 @@ impl StaleCheck {
         let mut installed = |path: &Path| {
             installed_cache
                 .entry(path.to_path_buf())
-                .or_insert_with(|| fs::read(path).ok().map(|b| sha256_hex(&b)))
+                .or_insert_with(|| engine::sha256_file(path).ok())
                 .clone()
         };
         engine::plugin_stale(&plugin_files(plugin), &mut expected, &mut installed)
@@ -100,7 +100,7 @@ pub(super) struct CurlTransport;
 impl ReleaseTransport for CurlTransport {
     fn fetch(&self, url: &str, dst: &Path) -> Result<(), String> {
         let o = Command::new(i18n::launch::system_program("curl.exe"))
-            .args(["-sSL", "--retry", "2", "--max-time", "600", "-w", "%{http_code}", "-o", &dst.to_string_lossy(), url])
+            .args(["-q", "-sSL", "--retry", "2", "--max-time", "600", "-w", "%{http_code}", "-o", &dst.to_string_lossy(), url])
             .creation_flags(0x0800_0000)
             .output()
             .map_err(|e| i18n::install::friendly_update_error(&e.to_string()))?;

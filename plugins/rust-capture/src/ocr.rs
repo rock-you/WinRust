@@ -245,7 +245,7 @@ pub unsafe fn show_ocr_result_window(title: &str, text: &str) {
     SendMessageW(btn, WM_SETFONT, font as usize, 1);
 
     let mut m: MSG = std::mem::zeroed();
-    while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+    while winrust_common::msg::next(&mut m) {
         TranslateMessage(&m);
         DispatchMessageW(&m);
         if IsWindow(hw) == 0 {

@@ -228,7 +228,7 @@ pub fn check_latest_unelevated(installed_ver: &str) -> Result<Option<String>, St
     }
     let url = format!("{RELEASE_BASE}/latest/download/manifest.txt");
     let out = std::process::Command::new(crate::launch::system_program("curl.exe"))
-        .args(["-sSL", "--retry", "1", "--max-time", "15", "-w", "\n__HTTP__%{http_code}", &url])
+        .args(["-q", "-sSL", "--retry", "1", "--max-time", "15", "-w", "\n__HTTP__%{http_code}", &url])
         .creation_flags(0x0800_0000)
         .output()
         .map_err(|e| friendly_update_error(&e.to_string()))?;

@@ -116,14 +116,25 @@ fn extract_ooxml_text(path: &Path, ext: &str) -> Option<String> {
 }
 
 fn extract_pdf_text(path: &Path, max_bytes: usize) -> Option<String> {
+    const MAX_TOTAL_INFLATE: u64 = 8 << 20;
+    const MAX_OUT_BYTES: usize = 2 << 20;
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > max_bytes as u64 {
+        return None;
+    }
     let raw = fs::read(path).ok()?;
     if raw.len() > max_bytes {
         return None;
     }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut total_inflated = 0u64;
     let mut out = String::new();
-    // Extract literal PDF text strings `(...)` and inflate FlateDecode streams if small
+    // Extract literal PDF text strings `(...)` and inflate FlateDecode streams within a strict byte & time budget.
     let mut i = 0;
     while i < raw.len() {
+        if out.len() >= MAX_OUT_BYTES || std::time::Instant::now() >= deadline {
+            break;
+        }
         if raw[i] == b'(' {
             i += 1;
             let mut s = Vec::new();
@@ -155,13 +166,15 @@ fn extract_pdf_text(path: &Path, max_bytes: usize) -> Option<String> {
             let start = if raw[i..].starts_with(b"stream\r\n") { i + 8 } else { i + 7 };
             if let Some(end_rel) = memmem::find(&raw[start..], b"endstream") {
                 let chunk = &raw[start..start + end_rel];
-                if chunk.len() > 2 && chunk[0] == 0x78 {
+                if chunk.len() > 2 && chunk[0] == 0x78 && total_inflated < MAX_TOTAL_INFLATE {
                     let mut dec = Vec::new();
                     let mut written = 0u64;
+                    let budget = MAX_TOTAL_INFLATE - total_inflated;
                     if zipx::inflate(&chunk[2..], &mut dec, &mut |n| {
                         written += n;
-                        written <= (2 << 20)
+                        written <= (2 << 20).min(budget)
                     }).is_ok() {
+                        total_inflated += written;
                         let dec_s = String::from_utf8_lossy(&dec);
                         for line in dec_s.lines() {
                             if line.contains('(') && line.contains(')') {

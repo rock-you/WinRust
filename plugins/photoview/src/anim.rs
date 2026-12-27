@@ -136,6 +136,9 @@ pub(crate) fn play(hwnd: isize, g: u32, path: &Path, bg: [u8; 3]) {
         while current() && (Instant::now() < due || SENT.load(Relaxed) || unsafe { IsIconic(hwnd as HWND) } != 0) {
             std::thread::sleep(due.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(5), Duration::from_millis(50)));
         }
+        if !current() {
+            return;
+        }
         SENT.store(true, Relaxed);
         due = Instant::now() + stay;
         let ptr = Box::into_raw(Box::new((g, img, raw)));

@@ -203,7 +203,7 @@ pub fn drag_icon(h: HWND, list: HWND) {
     unsafe {
         SetCapture(h as _);
         let mut m: MSG = std::mem::zeroed();
-        while std::ptr::eq(GetCapture(), h) && GetMessageW(&mut m, 0 as _, 0, 0) > 0 {
+        while std::ptr::eq(GetCapture(), h) && winrust_common::msg::next(&mut m) {
             if m.message == WM_LBUTTONUP { break; }
             if m.message == WM_MOUSEMOVE && sys_idx >= 0 {
                 let mut pt: POINT = std::mem::zeroed();

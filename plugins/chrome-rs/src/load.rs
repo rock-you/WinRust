@@ -224,11 +224,19 @@ fn local(url: &str, limit: u64, page: Option<&str>) -> Option<Result<Resp, Strin
         if page.is_some_and(|p| !p.is_empty()) { return Some(Err("blocked: file: from a remote page".into())); } // file pages have an empty host
         let path = String::from_utf8_lossy(&percent_decode(rest.split(['?', '#']).next().unwrap_or(rest))).into_owned();
         let path = if path.len() > 2 && path.as_bytes()[0] == b'/' && path.as_bytes()[2] == b':' { path[1..].to_string() } else { path };
-        return Some(std::fs::metadata(&path).map_err(|e| format!("{path}: {e}")).and_then(|m| if m.len() > limit { Err(format!("{path}: file too large")) } else { std::fs::read(&path).map_err(|e| e.to_string()) })
-            .and_then(|bytes| resp(mime_of_ext(&path), bytes)));
+        use std::io::Read;
+        return Some(std::fs::File::open(&path).map_err(|e| format!("{path}: {e}")).and_then(|f| {
+            let mut bytes = Vec::new();
+            f.take(limit.saturating_add(1)).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            if bytes.len() as u64 > limit { return Err(format!("{path}: file too large")); }
+            resp(mime_of_ext(&path), bytes)
+        }));
     }
     if let Some(rest) = url.strip_prefix("data:") {
         let (meta, payload) = rest.split_once(',')?;
+        if (payload.len() as u64) > limit.saturating_mul(2).max(1 << 20) {
+            return Some(Err("data: URL too large".into()));
+        }
         let b64 = meta.ends_with(";base64");
         let mime = meta.split(';').next().filter(|m| !m.is_empty()).unwrap_or("text/plain");
         let bytes = if b64 { base64_decode(&percent_decode(payload).iter().map(|&c| c as char).collect::<String>()) } else { percent_decode(payload) };
@@ -236,7 +244,8 @@ fn local(url: &str, limit: u64, page: Option<&str>) -> Option<Result<Resp, Strin
     }
     if url.starts_with("about:") { return Some(resp("text/html", store::about_html(url).unwrap_or_else(|| "<title>about:blank</title>".into()).into_bytes())); }
     if let Some(inner) = url.strip_prefix("view-source:") {
-        return Some(request(&agent(20), inner, None, limit, None).map(|r| {
+        // Preserve `page` so a remote page cannot bypass the `file://` block via `view-source:file:///...`.
+        return Some(request(&agent(20), inner, None, limit, page).map(|r| {
             let body = format!("<title>view-source:{}</title><pre>{}</pre>", escape_html(inner), escape_html(&decode_text(&r)));
             Resp { url: url.to_string(), status: r.status, mime: "text/html".into(), charset: None, bytes: body.into_bytes(), acao: None }
         }));

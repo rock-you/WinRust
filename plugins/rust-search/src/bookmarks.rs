@@ -48,16 +48,7 @@ pub fn scan_png_chunks(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(tail[..end_rel + PNG_END.len()].to_vec())
 }
 
-fn load_profile_favicon_sample(profile_dir: &Path) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let path = profile_dir.join("Favicons");
-    let f = fs::File::open(path).ok()?;
-    let mut buf = Vec::with_capacity(64 * 1024);
-    f.take(512 * 1024).read_to_end(&mut buf).ok()?;
-    scan_png_chunks(&buf)
-}
-
-static CACHE: Mutex<Option<(Instant, Vec<Bookmark>)>> = Mutex::new(None);
+static CACHE: Mutex<Option<(Instant, std::sync::Arc<Vec<Bookmark>>)>> = Mutex::new(None);
 
 fn browser_roots() -> Vec<(&'static str, PathBuf)> {
     let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
@@ -128,14 +119,7 @@ fn load_all_from_disk() -> Vec<Bookmark> {
                 let bm_file = p.join("Bookmarks");
                 if bm_file.is_file() {
                     if let Ok(raw) = fs::read_to_string(&bm_file) {
-                        let sample_icon = load_profile_favicon_sample(&p);
-                        let mut parsed = parse_bookmarks_json(&raw, browser);
-                        if let Some(ref icon) = sample_icon {
-                            for bm in &mut parsed {
-                                bm.favicon_png = Some(icon.clone());
-                            }
-                        }
-                        all.extend(parsed);
+                        all.extend(parse_bookmarks_json(&raw, browser));
                     }
                 }
             }
@@ -144,29 +128,30 @@ fn load_all_from_disk() -> Vec<Bookmark> {
     all
 }
 
-pub fn all() -> Vec<Bookmark> {
-    let mut g = CACHE.lock().unwrap();
+pub fn all() -> std::sync::Arc<Vec<Bookmark>> {
+    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let stale = g.as_ref().is_none_or(|(t, _)| t.elapsed().as_secs() > 30);
     if stale {
-        *g = Some((Instant::now(), load_all_from_disk()));
+        *g = Some((Instant::now(), std::sync::Arc::new(load_all_from_disk())));
     }
-    g.as_ref().map(|(_, v)| v.clone()).unwrap_or_default()
+    g.as_ref().map(|(_, v)| std::sync::Arc::clone(v)).unwrap_or_default()
 }
 
 pub fn search(query: &str, limit: usize) -> Vec<Bookmark> {
     let q = query.trim();
     let list = all();
     if q.is_empty() {
-        return list.into_iter().take(limit).collect();
+        return list.iter().take(limit).cloned().collect();
     }
-    list.into_iter()
+    let ql = q.to_ascii_lowercase();
+    list.iter()
         .filter(|b| {
-            let ql = q.to_ascii_lowercase();
             pinyin::matches_pinyin(&b.title, q)
                 || b.url.to_ascii_lowercase().contains(&ql)
                 || b.domain.contains(&ql)
         })
         .take(limit)
+        .cloned()
         .collect()
 }
 

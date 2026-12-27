@@ -408,7 +408,7 @@ pub unsafe fn thumb_image(path: &PathBuf) -> Option<isize> {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let m = std::fs::metadata(path).ok();
         let (len, mt) = (m.as_ref().map_or(0, |m| m.len()), m.as_ref().map_or(0, |m| m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64)));
-        if let Some((w, h, bgra)) = super::thumbs_cache::load(path, len, mt) {
+        if let Some((w, h, bgra)) = super::thumbs_cache::load(path, len, mt, super::thumb_px()) {
             return bgra_bitmap(&bgra, w, h).map(|b| b as isize);
         }
         let Ok(f) = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide(path).as_ptr()), None) else { return None };
@@ -968,10 +968,11 @@ impl IDropTarget_Impl for DropT_Impl {
             self.notify_drop(&o, pt, DROPEFFECT_NONE);
             return Ok(());
         }
-        let eff = if copy { DROPEFFECT_COPY } else { DROPEFFECT_MOVE };
+        let want = if copy { DROPEFFECT_COPY } else { DROPEFFECT_MOVE };
+        let out = fileop(self.main as *mut c_void, if copy { Op::Copy } else { Op::Move }, &paths, &to);
+        let eff = if out == Outcome::Done { want } else { DROPEFFECT_NONE };
         unsafe { *e = eff };
         self.notify_drop(&o, pt, eff);
-        let _ = fileop(self.main as *mut c_void, if copy { Op::Copy } else { Op::Move }, &paths, &to);
         unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::WM_APP, WPARAM(0), LPARAM(0)); }
         Ok(())
     }
@@ -1003,7 +1004,7 @@ impl TabDrop {
     }
 
     fn over(&self, k: MODIFIERKEYS_FLAGS, pt: &POINTL) -> DROPEFFECT {
-        let Some((i, _)) = self.target(pt) else {
+        let Some((i, dir)) = self.target(pt) else {
             OVER.set(None);
             return DROPEFFECT_NONE;
         };
@@ -1018,7 +1019,7 @@ impl TabDrop {
             }
             _ => OVER.set(Some((i, std::time::Instant::now()))),
         }
-        if copies(k, self.first.borrow().as_ref(), &self.target(pt).map(|t| t.1).unwrap_or_default()) { DROPEFFECT_COPY } else { DROPEFFECT_MOVE }
+        if copies(k, self.first.borrow().as_ref(), &dir) { DROPEFFECT_COPY } else { DROPEFFECT_MOVE }
     }
 }
 
@@ -1039,8 +1040,8 @@ impl IDropTarget_Impl for TabDrop_Impl {
         let copy = copies(k, paths.first(), &to);
         let paths: Vec<PathBuf> = to_do(paths, &to, copy).into_iter().filter(|p| !to.starts_with(p)).collect();
         if paths.is_empty() { return Ok(()); }
-        unsafe { *e = if copy { DROPEFFECT_COPY } else { DROPEFFECT_MOVE } };
-        let _ = fileop(self.main as *mut c_void, if copy { Op::Copy } else { Op::Move }, &paths, &to);
+        let out = fileop(self.main as *mut c_void, if copy { Op::Copy } else { Op::Move }, &paths, &to);
+        unsafe { *e = if out == Outcome::Done { if copy { DROPEFFECT_COPY } else { DROPEFFECT_MOVE } } else { DROPEFFECT_NONE } };
         unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), WM_APP, WPARAM(0), LPARAM(0)); }
         Ok(())
     }

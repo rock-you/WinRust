@@ -2637,11 +2637,12 @@ fn start_page(arg: Option<&str>) -> Option<usize> {
 }
 
 fn main() {
+    winrust_common::launch::trust_env();
     winrust_common::crash::install("rust-settings");
-    if std::env::args().any(|a| a == "--productivity") {
+    let args: Vec<String> = winrust_common::launch::args().collect();
+    if args.iter().any(|a| a == "--productivity") {
         return productivity_ui::run();
     }
-    let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--sec") {
         std::process::exit(security::run_cli(&args[2..])); // elevated helper for system security writes
     }
@@ -2656,14 +2657,8 @@ fn main() {
     }
     // headless backup center: .wrbak export/import (passphrase AES-GCM) and the redacted diagnostics zip;
     // the exit code and the produced file are the report, a GUI process has no console
-    {
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        match args.first().map(String::as_str) {
-            Some("--backup-export") | Some("--backup-import") | Some("--diagnostics") => {
-                std::process::exit(backup::cli(&args));
-            }
-            _ => {}
-        }
+    if matches!(args.get(1).map(String::as_str), Some("--backup-export" | "--backup-import" | "--diagnostics")) {
+        std::process::exit(backup::cli(&args[1..]));
     }
     audio::init();
     unsafe {
@@ -2672,7 +2667,7 @@ fn main() {
         windows_sys::Win32::Graphics::GdiPlus::GdiplusStartup(&mut token, &input, null_mut()); // for the smooth rounded shapes
         SetProcessDPIAware();
         let dpi = GetDpiForSystem() as i32;
-        let start = start_page(std::env::args().nth(1).as_deref());
+        let start = start_page(args.get(1).map(String::as_str));
         let (pg, lay) = (pages(), display::layout()); // read before the borrow: COM calls inside can run the window procedure
         APP.with_borrow_mut(|a| (a.pages, a.page, a.dpi, a.layout) = (pg, start.unwrap_or(0), dpi, lay));
         refresh_fonts();
@@ -2691,7 +2686,7 @@ fn main() {
         }
         SetTimer(hwnd, 2, 4000, None);
         let mut m: MSG = std::mem::zeroed();
-        while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+        while winrust_common::msg::next(&mut m) {
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }

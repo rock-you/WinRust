@@ -611,21 +611,52 @@ fn query_page(idx: &Index, drive: char, terms: &[String], rules: &[Exclude], off
     if start != 0 { hits.select_nth_unstable(start); }
     let block = &mut hits[start..];
     if block.len() > CAND { block.select_nth_unstable(CAND - 1); }
-    // Ties: OS component stores (WinSxS, WindowsApps) last, then shorter paths first.
-    let mut paths: Vec<(u8, u8, u8, usize, String)> = block.iter().take(CAND).copied()
-        .map(|(_, rank, _, f)| {
+    // Ties: OS component stores (WinSxS, WindowsApps) last; for launchable executables prefer trusted
+    // install directories over arbitrary short world-writable paths (e.g. C:\a\git.exe or C:\Users\Public\...).
+    let mut paths: Vec<(u8, u8, u8, u8, usize, String)> = block.iter().take(CAND).copied()
+        .map(|(not_launchable, rank, _, f)| {
             let p = full_path(idx, drive, f);
             let l = p.to_lowercase();
             let tier = path_tier(&l);
+            let untrusted_exe = (not_launchable == 0 && !is_trusted_exe_path(&l)) as u8;
             let junk = JUNK.iter().any(|j| l.contains(j)) as u8;
-            (tier, rank, junk, p.len(), p)
+            (tier, rank, junk, untrusted_exe, p.len(), p)
         })
         .collect();
     paths.sort_unstable();
-    (paths.into_iter().skip(offset - start).take(SHOW).map(|t| t.4).collect(), total)
+    (paths.into_iter().skip(offset - start).take(SHOW).map(|t| t.5).collect(), total)
 }
 
 const JUNK: [&str; 2] = ["\\winsxs\\", "\\windowsapps\\"];
+
+/// Trusted roots for launchable executables; prevents a planted short path in a world-writable folder
+/// (`C:\a\git.exe`, `C:\Users\Public\...`) from outranking an installed binary in Program Files / System32.
+fn is_trusted_exe_path(lower: &str) -> bool {
+    let trimmed = lower.trim_start_matches(r"\\?\");
+    if trimmed.starts_with(r"c:\program files\")
+        || trimmed.starts_with(r"c:\program files (x86)\")
+        || trimmed.starts_with(r"c:\windows\")
+    {
+        return true;
+    }
+    if let Ok(pf) = std::env::var("ProgramFiles") {
+        let prefix = format!("{}\\", pf.to_ascii_lowercase());
+        if trimmed.starts_with(&prefix) {
+            return true;
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let l = local.to_ascii_lowercase();
+        if trimmed.starts_with(&format!("{l}\\programs\\"))
+            || trimmed.starts_with(&format!("{l}\\plugin-launcher\\bin\\"))
+            || trimmed.starts_with(&format!("{l}\\microsoft\\windowsapps\\"))
+        {
+            return true;
+        }
+    }
+    // Paths directly under drive root (`c:\foo.exe`) or under `\users\public\` / `\temp\` are untrusted.
+    false
+}
 
 fn render(idx: &Index, drive: char, terms: &[String], rules: &[Exclude]) -> String {
     // A colon cannot occur in a Windows file name. Keep the existing line protocol and exclusions.
@@ -916,7 +947,7 @@ fn answer(pipe: HANDLE, drive: char, idx: &Mutex<Shared>) -> ! {
                 } else if let Some(cq_raw) = req_trim.strip_prefix("CONTENT ") {
                     // content search does not care where the index came from: the paths are real files
                     // on this volume either way
-                    handle_content_query(drive, idx, cq_raw)
+                    handle_content_query(drive, idx, cq_raw, &[])
                 } else {
                     // the typed text, then the client's exclusions, one per line (common/src/search.rs, request)
                     let (q, rest) = req_trim.split_once('\n').unwrap_or((req_trim, ""));
@@ -1014,15 +1045,15 @@ fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
                     let _ = watch.within(watch::REPLY_TIME, || f.write_all(out.as_bytes()).and_then(|_| f.sync_all()));
                 } else if let Some(cq_raw) = q.strip_prefix("CONTENT ") {
                     wake_if_needed(drive, &idx);
-                    let out = handle_content_query(drive, &idx, cq_raw);
+                    let out = handle_content_query(drive, &idx, cq_raw, &rules);
                     let _ = watch.within(watch::REPLY_TIME, || f.write_all(out.as_bytes()).and_then(|_| f.sync_all()));
                 } else if let Some(l) = list {
                     // the content search's file list (common/src/content.rs): names only, the client reads them
-                    let out = list_files(&idx.lock().unwrap().idx, drive, l, &rules);
+                    let out = list_files(&idx.lock().unwrap_or_else(|e| e.into_inner()).idx, drive, l, &rules);
                     let _ = watch.within(watch::REPLY_TIME, || f.write_all(out.as_bytes()).and_then(|_| f.sync_all()));
                 } else if !terms.is_empty() {
                     wake_if_needed(drive, &idx);
-                    let out = render(&idx.lock().unwrap().idx, drive, &terms, &rules);
+                    let out = render(&idx.lock().unwrap_or_else(|e| e.into_inner()).idx, drive, &terms, &rules);
                     let _ = watch.within(watch::REPLY_TIME, || f.write_all(out.as_bytes()).and_then(|_| f.sync_all()));
                 }
             }
@@ -1037,10 +1068,10 @@ fn memory_governor(drive: char, sh: Arc<Mutex<Shared>>) {
         let cfg = winrust_common::config::load().search;
         let idle = now_secs().saturating_sub(LAST_QUERY_SECS.load(Relaxed));
         if cfg.memory_tier == "sleep" && idle >= cfg.idle_sleep_sec {
-            let need_sleep = { !sh.lock().unwrap().sleeping };
+            let need_sleep = { !sh.lock().unwrap_or_else(|e| e.into_inner()).sleeping };
             if need_sleep {
                 save(drive, &sh);
-                let mut g = sh.lock().unwrap();
+                let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
                 g.idx = Index::new();
                 g.idx.ents.shrink_to_fit();
                 g.idx.arena.shrink_to_fit();
@@ -1069,7 +1100,7 @@ fn memory_governor(drive: char, sh: Arc<Mutex<Shared>>) {
 }
 
 fn wake_if_needed(drive: char, sh: &Mutex<Shared>) {
-    let is_sleeping = sh.lock().unwrap().sleeping;
+    let is_sleeping = sh.lock().unwrap_or_else(|e| e.into_inner()).sleeping;
     if !is_sleeping {
         return;
     }
@@ -1081,7 +1112,7 @@ fn wake_if_needed(drive: char, sh: &Mutex<Shared>) {
             };
             unsafe { CloseHandle(h) };
             if let Ok((idx, usn, dirty)) = loaded {
-                let mut g = sh.lock().unwrap();
+                let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
                 g.idx = idx;
                 g.jid = j.UsnJournalID;
                 g.usn = usn;
@@ -1094,16 +1125,21 @@ fn wake_if_needed(drive: char, sh: &Mutex<Shared>) {
     }
 }
 
-fn handle_content_query(drive: char, sh: &Mutex<Shared>, raw: &str) -> String {
+fn handle_content_query(drive: char, sh: &Mutex<Shared>, raw: &str, rules: &[Exclude]) -> String {
     let Some(cq) = content::parse_query(&format!("content:{raw}")) else {
         return String::new();
     };
-    let max_mb = winrust_common::config::load().search.content_max_file_mb.max(1);
+    let cfg = winrust_common::config::load().search;
+    let max_mb = cfg.content_max_file_mb.max(1);
+    let deny_globs = cfg.mcp_deny_globs;
     let mut paths: Vec<PathBuf> = {
-        let g = sh.lock().unwrap();
+        let g = sh.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::new();
         for (i, e) in g.idx.ents.iter().enumerate() {
             if e.len == 0 {
+                continue;
+            }
+            if !rules.is_empty() && excluded(&g.idx, drive, i as u32, rules) {
                 continue;
             }
             let name = g.idx.name(e);
@@ -1129,8 +1165,15 @@ fn handle_content_query(drive: char, sh: &Mutex<Shared>, raw: &str) -> String {
         }
         out
     };
-    paths.truncate(1500);
+    // SYSTEM service must never return sensitive files (credentials, .ssh, user deny globs, or symlinks to them)
+    // on behalf of a pipe client, and must respect search exclusions.
+    paths.retain(|p| !mcp::is_path_denied_deep(&p.to_string_lossy(), &deny_globs));
     let cancel = Arc::new(AtomicBool::new(false));
+    let deadline_cancel = cancel.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(2));
+        deadline_cancel.store(true, Relaxed);
+    });
     let hits = content::search_paths(&paths, &cq.needle, max_mb * 1024 * 1024, 40, &cancel);
     hits.into_iter()
         .map(|h| format!("CONTENT_HIT\t{}\t{}\t{}\n", h.path, h.line_no, h.snippet.replace('\t', " ")))
@@ -1505,7 +1548,7 @@ mod tests {
         let idx = walk_index('W').unwrap();
         assert!(idx.len() >= 3, "the test volume holds at least the readme, a folder and the report");
         let sh = Mutex::new(Shared { idx, jid: 0, usn: 0, dirty: false, sleeping: false });
-        let out = handle_content_query('W', &sh, "walkme");
+        let out = handle_content_query('W', &sh, "walkme", &[]);
         assert!(out.contains("readme"), "the readme with 'walkme' inside is a content hit: {out}");
     }
 

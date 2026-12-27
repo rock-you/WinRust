@@ -266,16 +266,30 @@ fn list_fonts() -> (isize, isize) {
     FONTS.get()
 }
 
+thread_local! {
+    static DAY_LABELS: std::cell::RefCell<(u64, String, String)> = const { std::cell::RefCell::new((0, String::new(), String::new())) };
+}
+
 /// "Today, 09:48" / "Yesterday, 21:50" for recent files, the plain date otherwise.
 pub(crate) fn friendly_date(ft: u64) -> String {
     let s = date_text(ft);
-    let mut now: windows_sys::Win32::Foundation::FILETIME = unsafe { std::mem::zeroed() };
-    unsafe { windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime(&mut now) };
-    let now = (now.dwHighDateTime as u64) << 32 | now.dwLowDateTime as u64;
-    let (today, yest) = (date_text(now), date_text(now.saturating_sub(864_000_000_000))); // 24 h in 100 ns ticks
+    if s.len() < 16 {
+        return s;
+    }
+    let (today, yest) = DAY_LABELS.with_borrow_mut(|c| {
+        let mut now: windows_sys::Win32::Foundation::FILETIME = unsafe { std::mem::zeroed() };
+        unsafe { windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime(&mut now) };
+        let now = (now.dwHighDateTime as u64) << 32 | now.dwLowDateTime as u64;
+        if now.saturating_sub(c.0) >= 10_000_000 || c.0 == 0 {
+            c.0 = now;
+            c.1 = date_text(now).chars().take(10).collect();
+            c.2 = date_text(now.saturating_sub(864_000_000_000)).chars().take(10).collect();
+        }
+        (c.1.clone(), c.2.clone())
+    });
     match s.get(..10) {
-        Some(d) if s.len() >= 16 && today.get(..10) == Some(d) => tf!("Сегодня, {}", "Today, {}", ja: "今日 {}", pt: "Hoje, {}", zh: "今天 {}", es: "Hoy, {}", de: "Heute, {}", fr: "Aujourd’hui, {}", tr: "Bugün, {}", tw: "今天 {}", &s[11..]),
-        Some(d) if s.len() >= 16 && yest.get(..10) == Some(d) => tf!("Вчера, {}", "Yesterday, {}", ja: "昨日 {}", pt: "Ontem, {}", zh: "昨天 {}", es: "Ayer, {}", de: "Gestern, {}", fr: "Hier, {}", tr: "Dün, {}", tw: "昨天 {}", &s[11..]),
+        Some(d) if d == today => tf!("Сегодня, {}", "Today, {}", ja: "今日 {}", pt: "Hoje, {}", zh: "今天 {}", es: "Hoy, {}", de: "Heute, {}", fr: "Aujourd’hui, {}", tr: "Bugün, {}", tw: "今天 {}", &s[11..]),
+        Some(d) if d == yest => tf!("Вчера, {}", "Yesterday, {}", ja: "昨日 {}", pt: "Ontem, {}", zh: "昨天 {}", es: "Ayer, {}", de: "Gestern, {}", fr: "Hier, {}", tr: "Dün, {}", tw: "昨天 {}", &s[11..]),
         _ => s,
     }
 }

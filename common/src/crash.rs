@@ -59,9 +59,8 @@ pub fn install(app: &'static str) {
     use windows_sys::Win32::System::Diagnostics::Debug::SetUnhandledExceptionFilter;
     // dbghelp must already be in the process before the filter runs: MiniDumpWriteDump loads it on demand, and a
     // crash under the loader lock (inside DllMain) would deadlock there instead of dumping.
-    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
-    let dbghelp: Vec<u16> = "dbghelp.dll\0".encode_utf16().collect();
-    unsafe { LoadLibraryW(dbghelp.as_ptr()) };
+    // Load strictly from System32 so an elevated process never loads a planted dbghelp.dll from app dir/cwd/PATH.
+    let _ = crate::sys_dll("dbghelp.dll");
     unsafe { SetUnhandledExceptionFilter(Some(filter)) };
 }
 
@@ -220,6 +219,10 @@ fn append_log(dir: &[u16], name: &[u8], line: &[u8]) {
 /// backtrace.log. force_capture walks the stack without touching the panicking machinery; this path may allocate
 /// (a logic panic means the heap is fine) where the SEH filter may not.
 fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| log_panic_inner(info)));
+}
+
+fn log_panic_inner(info: &std::panic::PanicHookInfo<'_>) {
     let (dir, dir_len) = (DIR_PTR.load(Relaxed), DIR_LEN.load(Relaxed));
     if dir == 0 || dir_len == 0 {
         return;
@@ -230,7 +233,11 @@ fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
         Some(s) => (*s).to_string(),
         None => info.payload().downcast_ref::<String>().cloned().unwrap_or_else(|| "panic".into()),
     };
-    msg.truncate(200);
+    let mut cut = 200.min(msg.len());
+    while cut > 0 && !msg.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    msg.truncate(cut);
     let loc = info.location().map_or("?".into(), |l| format!("{}:{}", l.file(), l.line()));
     let mut line = format!(
         "panic {} pid={} tid={} at {} msg={}",

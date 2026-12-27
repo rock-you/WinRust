@@ -194,7 +194,7 @@ pub(super) fn engine(host: Arc<dyn Host>, ctx: Ctx, perms: Perms, reg: Option<Ar
     let reg2 = reg.clone();
     let add = move |f: &dyn Fn(&mut Reg)| {
         if let Some(r) = &reg2 {
-            f(&mut r.lock().unwrap());
+            f(&mut r.lock().unwrap_or_else(|e| e.into_inner()));
         }
     };
     let add = Arc::new(add);

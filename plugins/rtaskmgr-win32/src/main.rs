@@ -178,22 +178,19 @@ fn bring_running_forward(hidden: bool) -> bool {
 fn main() {
     winrust_common::launch::trust_env(); // upstream #3081: HKCU env vars must not hijack an elevated process
     winrust_common::crash::install("rtaskmgr-win32");
-    if std::env::args().any(|a| a == "--diag-selftest") {
+    let args: Vec<String> = winrust_common::launch::args().skip(1).collect();
+    if args.iter().any(|a| a == "--diag-selftest") {
         std::process::exit(diag_selftest());
     }
-    {
-        let a: Vec<String> = std::env::args().skip(1).collect();
-        if a.iter().any(|x| x == "--snapshot") && a.iter().any(|x| x == "--json") {
-            let top_n = a.iter().position(|x| x == "--top").and_then(|i| a.get(i + 1)?.parse::<usize>().ok()).unwrap_or(20).clamp(1, 200);
-            std::process::exit(snapshot_json(top_n));
+    if args.iter().any(|x| x == "--snapshot") && args.iter().any(|x| x == "--json") {
+        let top_n = args.iter().position(|x| x == "--top").and_then(|i| args.get(i + 1)?.parse::<usize>().ok()).unwrap_or(20).clamp(1, 200);
+        std::process::exit(snapshot_json(top_n));
+    }
+    if let Some(i) = args.iter().position(|a| a == "--net-selftest") {
+        if let Some(out) = args.get(i + 1) {
+            return net_selftest(out);
         }
     }
-    if let Some(i) = std::env::args().position(|a| a == "--net-selftest") {
-        if let Some(out) = std::env::args().nth(i + 1) {
-            return net_selftest(&out);
-        }
-    }
-    let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--unlock") {
         let targets: Vec<std::path::PathBuf> = args[1..].iter().map(std::path::PathBuf::from).collect();
         unlock::run(targets);
@@ -616,6 +613,10 @@ fn enable_file_drop(hwnd: winapi::shared::windef::HWND) {
     const MSGFLT_ALLOW: u32 = 1;
     const WM_COPYGLOBALDATA: u32 = 0x0049;
     const WM_COPYDATA: u32 = 0x004A;
+    // Never let a medium-integrity process feed attacker-chosen paths into an elevated rtaskmgr window.
+    if sys::is_admin() {
+        return;
+    }
     unsafe {
         winapi::um::shellapi::DragAcceptFiles(hwnd, 1);
         for msg in [WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA] {

@@ -44,9 +44,12 @@ pub fn parse(b: &[u8]) -> Option<(u32, u32)> {
 }
 
 fn webp(b: &[u8]) -> Option<(u32, u32)> {
-    match &b[12..16] {
+    match b.get(12..16)? {
         b"VP8X" => {
             // extended: the canvas size as three little-endian bytes (value - 1) at 24 and 27
+            if b.len() < 30 {
+                return None;
+            }
             let at = |i: usize| 1 + b[i] as u32 + ((b[i + 1] as u32) << 8) + ((b[i + 2] as u32) << 16);
             Some((at(24), at(27)))
         }
@@ -222,5 +225,6 @@ mod tests {
         assert_eq!(parse(&[0xFF, 0xD8, 0xFF, 0x00]), None); // a broken JPEG walk
         assert_eq!(parse(b"RIFF\x00\x00\x00\x00WEBPJUNK\x00\x00\x00\x00"), None); // an unknown WebP chunk
         assert_eq!(parse(b"RIFF\x00\x00\x00\x00WEBPVP8L\x04\x00\x00\x00\x00\x00\x00\x00\x00"), None); // VP8L without the signature
+        assert_eq!(parse(b"RIFF\x12\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00\x00"), None); // truncated VP8X (29 bytes < 30)
     }
 }

@@ -337,11 +337,21 @@ unsafe fn refresh(hw: HWND) {
 }
 
 unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { proc_body(hw, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(hw, msg, wp, lp) })
+}
+
+unsafe fn proc_body(hw: HWND, msg: u32, wp: usize, lp: isize) -> LRESULT {
     let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
     let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
     match msg {
         WM_PAINT => { paint(hw); 0 },
         WM_ERASEBKGND => 1,
+        WM_KEYDOWN if wp == 0x1B /* VK_ESCAPE */ => {
+            let done = SNAP.with_borrow(|s| s.as_ref().is_some_and(|s| s.done));
+            if done { DestroyWindow(hw); } else { jobs::cancel(); }
+            0
+        }
         WM_TIMER | WM_JOB_ENDED => { refresh(hw); 0 },
         WM_MOUSEMOVE => {
             let mut rc: RECT = zeroed();

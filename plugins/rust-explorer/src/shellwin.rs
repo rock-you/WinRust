@@ -25,7 +25,7 @@ static DIR: Mutex<String> = Mutex::new(String::new());
 fn nope<T>() -> Result<T> { Err(E_NOTIMPL.into()) }
 fn url(dir: &str) -> String { format!("file:///{}", cur(dir).replace('\\', "/")) }
 /// The folder an entry stands for: its own, or (empty) the one the live window shows now.
-fn cur(dir: &str) -> String { if dir.is_empty() { DIR.lock().unwrap().clone() } else { dir.to_string() } }
+fn cur(dir: &str) -> String { if dir.is_empty() { DIR.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { dir.to_string() } }
 fn wide(s: &std::ffi::OsStr) -> Vec<u16> { s.encode_wide().chain([0]).collect() }
 
 pub(crate) fn norm_dir_key(s: &str) -> String {
@@ -75,7 +75,7 @@ fn add(hwnd: isize, dir: &Path, resident: bool, desktop_pidl: bool) -> Result<()
 
 /// Registers the window (call once, after the folder is shown, on the UI thread).
 pub fn register(hwnd: isize) {
-    let dir = DIR.lock().unwrap().clone();
+    let dir = DIR.lock().unwrap_or_else(|e| e.into_inner()).clone();
     // Keep the canonical ID for other shell callers, and the desktop-parsed ID for Chromium.
     for desktop_pidl in [false, true] {
         let _ = add(hwnd, Path::new(&dir), false, desktop_pidl);
@@ -97,7 +97,7 @@ pub fn register_resident(dirs: &[PathBuf]) {
 
 /// The window now shows `dir`: the shell matches later requests against it.
 pub fn navigated(dir: &Path) {
-    *DIR.lock().unwrap() = dir.to_string_lossy().into_owned();
+    *DIR.lock().unwrap_or_else(|e| e.into_inner()) = dir.to_string_lossy().into_owned();
     REG.with_borrow(|rs| {
         for r in rs.iter().filter(|r| r.live) {
             if let Some(location) = pidl_variant(dir, r.desktop_pidl) {

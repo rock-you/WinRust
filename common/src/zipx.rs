@@ -669,6 +669,9 @@ pub fn inflate<R: Read, W: Write>(r: R, w: &mut W, progress: &mut dyn FnMut(u64)
                     return Err(bad("stored block length"));
                 }
                 b.bytes(len, &mut out)?;
+                if out.len() >= FLUSH_AT {
+                    flush(&mut out, w, false)?;
+                }
             }
             t @ (1 | 2) => {
                 let dynamic;
@@ -1091,7 +1094,7 @@ fn central_directory<F: Read + Seek>(f: &mut F) -> io::Result<Vec<Entry>> {
             (count, size, start) = (u64_at(&z, 32), u64_at(&z, 40), u64_at(&z, 48));
         }
     }
-    if size > 1 << 30 {
+    if size > 1 << 30 || start > end || size > end.saturating_sub(start) {
         return Err(bad("central directory is too big"));
     }
     let cd = read_at(f, start, size as usize)?;
@@ -1247,7 +1250,7 @@ fn extract_where(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<Strin
     let mut f = fs::File::open(archive).map_err(|e| e.to_string())?;
     let entries = central_directory(&mut f).map_err(|e| e.to_string())?;
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    total(entries.iter().map(|e| e.usize).sum());
+    total(entries.iter().fold(0u64, |a, e| a.saturating_add(e.usize)));
     let mut dirs = vec![];
     for e in entries {
         let Some(rel) = pick(&e.name) else { continue };
@@ -1272,6 +1275,11 @@ fn extract_where(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<Strin
         }
         let mut w = BufWriter::with_capacity(1 << 20, fs::File::create(&path).map_err(ctx)?);
         let src = io::BufReader::with_capacity(1 << 16, (&mut f).take(e.csize));
+        let mut written = 0u64;
+        let mut capped_step = |n: u64| -> bool {
+            written = written.saturating_add(n);
+            written <= e.usize && step(n)
+        };
         let (crc, size) = match e.method {
             0 => {
                 let mut src = src;
@@ -1280,6 +1288,9 @@ fn extract_where(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<Strin
                     let k = src.read(&mut buf).map_err(ctx)?;
                     if k == 0 {
                         break;
+                    }
+                    if n.saturating_add(k as u64) > e.usize {
+                        return Err(format!("{}: expanded size exceeds declared size", e.name));
                     }
                     crc = crc32(crc, &buf[..k]);
                     n += k as u64;
@@ -1290,9 +1301,12 @@ fn extract_where(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<Strin
                 }
                 (crc, n)
             }
-            8 => inflate(src, &mut w, &mut step).map_err(ctx)?,
+            8 => inflate(src, &mut w, &mut capped_step).map_err(ctx)?,
             m => return Err(format!("{}: compression method {m} is not supported", e.name)),
         };
+        if size > e.usize {
+            return Err(format!("{}: expanded size exceeds declared size", e.name));
+        }
         let file = w.into_inner().map_err(|x| ctx(x.into_error()))?;
         if let Some(t) = from_dos(e.time) {
             let _ = file.set_modified(t);
@@ -1904,5 +1918,28 @@ mod tests {
         let after: Vec<String> = list_all_entries(&z).unwrap().into_iter().map(|e| e.name).collect();
         assert_eq!(before, after); // every refusal leaves the archive exactly as it was
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn stored_deflate_streams_without_buffering_whole_file_and_fake_eocd_is_rejected() {
+        // 200 stored deflate blocks (~1.3 MB) must flush incrementally instead of waiting until end-of-stream.
+        // Raw DEFLATE (what zip entries hold): no zlib wrapper bytes.
+        let mut z = Vec::new();
+        let blk = [0x42u8; 32768];
+        for i in 0..40u16 {
+            z.push(if i == 39 { 1 } else { 0 });
+            let len = blk.len() as u16;
+            z.extend_from_slice(&len.to_le_bytes());
+            z.extend_from_slice(&(!len).to_le_bytes());
+            z.extend_from_slice(&blk);
+        }
+        let mut out = Vec::new();
+        let mut cur = 0u64;
+        let (_, total) = inflate(&z[..], &mut out, &mut |n| { cur = cur.saturating_add(n); true }).unwrap();
+        assert_eq!(total, 40 * 32768);
+        assert_eq!(cur, 40 * 32768);
+        assert_eq!(out.len(), 40 * 32768);
+        let mut f = io::Cursor::new([0x50u8, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0]);
+        assert!(central_directory(&mut f).is_err());
     }
 }

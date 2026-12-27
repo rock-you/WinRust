@@ -85,7 +85,7 @@ fn shown_files(done: u64, total: u64) -> u64 {
 
 /// The status line text while a job runs.
 pub fn status_text() -> Option<String> {
-    let p = JOB.lock().unwrap().clone()?;
+    let p = JOB.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
     let (b, tb, f, tf) = (p.bytes.load(Relaxed), p.total_bytes.load(Relaxed), p.files.load(Relaxed), p.total_files.load(Relaxed));
     let secs = p.active_secs().max(0.1);
     let mut s = p.what.clone();
@@ -155,19 +155,19 @@ fn snapshot_of(p: &Progress, live: bool) -> Snapshot {
 
 /// A snapshot of the running job for the progress dialog; None while nothing runs.
 pub fn progress() -> Option<Snapshot> {
-    let j = JOB.lock().unwrap();
+    let j = JOB.lock().unwrap_or_else(|e| e.into_inner());
     j.as_ref().map(|p| snapshot_of(p, true))
 }
 
 /// The final snapshot of the job that just ended (taken before JOB was cleared), so a very short job still shows
 /// its real counts and completion instead of the last polled state.
 pub fn finished() -> Option<Snapshot> {
-    FINISHED.lock().unwrap().clone()
+    FINISHED.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// Asks the running job to stop (copy/move, delete, pack, unpack). Half-made files or archives are cleaned up.
 pub fn cancel() {
-    if let Some(p) = JOB.lock().unwrap().as_ref() {
+    if let Some(p) = JOB.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         p.cancel.store(true, Relaxed);
     }
 }
@@ -183,12 +183,12 @@ pub fn last_failed() -> bool {
 
 /// Whether the running job is paused.
 pub fn paused() -> bool {
-    JOB.lock().unwrap().as_ref().is_some_and(|p| p.is_paused())
+    JOB.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|p| p.is_paused())
 }
 
 /// Pauses or resumes the running job.
 pub fn set_paused(on: bool) {
-    let j = JOB.lock().unwrap();
+    let j = JOB.lock().unwrap_or_else(|e| e.into_inner());
     let Some(p) = j.as_ref() else { return };
     let was = p.pause.swap(on, Relaxed);
     let elapsed = p.started.elapsed().as_millis() as u64;
@@ -230,8 +230,8 @@ fn spawn(h: isize, what: String, f: impl FnOnce(&Progress) -> Result<JobProduct,
     let p = Progress::new(what);
     LAST_CANCELLED.store(false, Relaxed);
     LAST_FAILED.store(false, Relaxed);
-    *FINISHED.lock().unwrap() = None; // a new job: the previous final snapshot is no longer relevant
-    *JOB.lock().unwrap() = Some(p.clone());
+    *FINISHED.lock().unwrap_or_else(|e| e.into_inner()) = None; // a new job: the previous final snapshot is no longer relevant
+    *JOB.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.clone());
     unsafe { super::progress::show(&p.what); } // the progress dialog reads JOB on its own timer
     let ticker = std::thread::spawn({
         let p = p.clone();
@@ -250,8 +250,8 @@ fn spawn(h: isize, what: String, f: impl FnOnce(&Progress) -> Result<JobProduct,
         let last = snapshot_of(&p, false);
         LAST_CANCELLED.store(p.cancelled(), Relaxed);
         LAST_FAILED.store(r.is_err(), Relaxed);
-        *FINISHED.lock().unwrap() = Some(last);
-        *JOB.lock().unwrap() = None;
+        *FINISHED.lock().unwrap_or_else(|e| e.into_inner()) = Some(last);
+        *JOB.lock().unwrap_or_else(|e| e.into_inner()) = None;
         RUNNING.store(false, Relaxed);
         unsafe { super::progress::job_ended(); } // wake the dialog now: it shows the result and closes without a wait for its timer
         let _ = ticker.join();
@@ -357,19 +357,21 @@ fn path_inside(path: &Path, base: &Path) -> bool {
 
 /// Whether `to` is `src` or lies under it, comparing both lexical spellings and canonical targets (junctions, mapped
 /// drives, UNC aliases, `\\?\` prefixes).
-fn same_or_inside(to: &Path, src: &Path) -> bool {
+fn same_or_inside_canon(to: &Path, to_c: Option<&Path>, src: &Path) -> bool {
     if path_inside(to, src) {
         return true;
     }
-    fs::canonicalize(to)
-        .ok()
-        .zip(fs::canonicalize(src).ok())
-        .is_some_and(|(to_c, src_c)| path_inside(&to_c, &src_c))
+    let Some(to_c) = to_c else { return false };
+    fs::canonicalize(src).ok().is_some_and(|src_c| path_inside(to_c, &src_c))
 }
 
 /// Plain paths on a drive (not shell items like a phone or a library), and the destination not inside a source.
 pub fn can_fast_copy(from: &[PathBuf], to: &Path) -> bool {
-    to.is_dir() && to.has_root() && !from.is_empty() && from.iter().all(|p| p.has_root() && fs::symlink_metadata(p).is_ok() && !same_or_inside(to, p))
+    if !to.is_dir() || !to.has_root() || from.is_empty() {
+        return false;
+    }
+    let to_c = fs::canonicalize(to).ok();
+    from.iter().all(|p| p.has_root() && fs::symlink_metadata(p).is_ok() && !same_or_inside_canon(to, to_c.as_deref(), p))
 }
 
 /// `p` is the very item sitting at `dst` (same folder, maybe spelled differently: clipboard and address bar can differ).

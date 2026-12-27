@@ -419,9 +419,12 @@ impl Data {
                 });
             }
         } else {
+            let check_d0 = self.every(5);
             for g in self.gpus.iter_mut() {
                 g.temp = None;
-                g.low_power = g.adapter.hybrid_discrete && !gpu::adapter_in_d0(&g.adapter.name);
+                if g.adapter.hybrid_discrete && check_d0 {
+                    g.low_power = !gpu::adapter_in_d0(&g.adapter.name);
+                }
             }
         }
         if self.visible && self.every(5) {
@@ -477,7 +480,8 @@ impl Data {
             self.gpu_engines.clear();
         }
         let titles = if self.visible && self.every(2) { Some(sys::window_titles()) } else { None };
-        let ht = sys::process_handles_and_threads();
+        let ht = if self.visible { sys::process_handles_and_threads() } else { HashMap::new() };
+        let old_ht: HashMap<u32, (u32, u32)> = if self.visible { HashMap::new() } else { self.procs.iter().map(|p| (p.pid, (p.handles, p.threads))).collect() };
 
         // ---- подозрительность и список процессов (один проход без дублирования аллокаций) ----
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
@@ -520,7 +524,7 @@ impl Data {
                 Some(t) => t.get(&pid).cloned(),
                 None => old_titles.get(&pid).cloned(),
             };
-            let (handles, threads) = ht.get(&pid).copied().unwrap_or((0, 0));
+            let (handles, threads) = if self.visible { ht.get(&pid).copied().unwrap_or((0, 0)) } else { old_ht.get(&pid).copied().unwrap_or((0, 0)) };
             procs.push(Proc {
                 pid,
                 ppid: p.parent().map_or(0, |x| x.as_u32()),

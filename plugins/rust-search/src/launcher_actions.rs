@@ -283,42 +283,64 @@ pub(super) fn post(h: isize, p: Purge) {
     unsafe { PostMessageW(h as HWND, WM_PURGE, 0, Box::into_raw(Box::new(p)) as isize) };
 }
 
-/// (files, bytes) under `p`; links are counted, never followed.
+/// (files, bytes) under `p`; links are counted, never followed. Iterative to avoid stack overflow on deep paths.
 pub(super) fn measure(p: &std::path::Path) -> (u64, u64) {
     use std::os::windows::fs::MetadataExt;
-    let Ok(m) = fs::symlink_metadata(p) else { return (0, 0) };
-    if m.file_attributes() & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != FILE_ATTRIBUTE_DIRECTORY {
-        return (1, m.len());
+    let mut stack = vec![p.to_path_buf()];
+    let (mut files, mut bytes) = (0u64, 0u64);
+    while let Some(cur) = stack.pop() {
+        let Ok(m) = fs::symlink_metadata(&cur) else { continue };
+        if m.file_attributes() & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != FILE_ATTRIBUTE_DIRECTORY {
+            files = files.saturating_add(1);
+            bytes = bytes.saturating_add(m.len());
+            continue;
+        }
+        if let Ok(rd) = fs::read_dir(&cur) {
+            for e in rd.flatten() {
+                stack.push(e.path());
+            }
+        }
     }
-    fs::read_dir(p).map_or((0, 0), |rd| rd.flatten().map(|e| measure(&e.path())).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)))
+    (files, bytes)
 }
 
 /// Deletes `p` bottom-up, carrying on past failures. Read-only files are unlocked first; junctions and
-/// symlinks are removed as links (what they point to is never touched). Returns what could not be removed.
+/// symlinks are removed as links (what they point to is never touched). Iterative to avoid stack overflow.
 pub(super) fn wipe(p: &std::path::Path, failed: &mut Vec<String>) {
     use std::os::windows::fs::MetadataExt;
-    let Ok(m) = fs::symlink_metadata(p) else { return }; // already gone
-    let attrs = m.file_attributes();
-    let (dir, link) = (attrs & FILE_ATTRIBUTE_DIRECTORY != 0, attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0);
-    let before = failed.len();
-    if dir && !link {
-        if let Ok(rd) = fs::read_dir(p) {
-            for e in rd.flatten() {
-                wipe(&e.path(), failed);
+    let mut stack: Vec<(std::path::PathBuf, bool)> = vec![(p.to_path_buf(), false)];
+    while let Some((cur, visited)) = stack.pop() {
+        let Ok(m) = fs::symlink_metadata(&cur) else { continue }; // already gone
+        let attrs = m.file_attributes();
+        let (dir, link) = (attrs & FILE_ATTRIBUTE_DIRECTORY != 0, attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0);
+        if dir && !link && !visited {
+            stack.push((cur.clone(), true));
+            if let Ok(rd) = fs::read_dir(&cur) {
+                for e in rd.flatten() {
+                    stack.push((e.path(), false));
+                }
+            }
+            continue;
+        }
+        if !link && m.permissions().readonly() {
+            let mut perm = m.permissions();
+            #[allow(clippy::permissions_set_readonly_false)] // Windows only: no Unix mode bits to widen
+            perm.set_readonly(false);
+            let _ = fs::set_permissions(&cur, perm);
+        }
+        let res = if dir && !link {
+            fs::remove_dir(&cur)
+        } else if dir {
+            fs::remove_dir(&cur)
+        } else {
+            fs::remove_file(&cur)
+        };
+        if let Err(e) = res {
+            // Only report leaves (or non-empty dirs if children were already gone) so errors are not duplicated.
+            if !visited || failed.is_empty() {
+                failed.push(format!("{}  ({})", cur.display(), e.kind()));
             }
         }
-        if failed.len() > before {
-            return; // a child stayed, so the folder cannot go either; the child is already reported
-        }
-    }
-    if !link && m.permissions().readonly() {
-        let mut perm = m.permissions();
-        #[allow(clippy::permissions_set_readonly_false)] // Windows only: no Unix mode bits to widen
-        perm.set_readonly(false);
-        let _ = fs::set_permissions(p, perm);
-    }
-    if let Err(e) = if dir { fs::remove_dir(p) } else { fs::remove_file(p) } {
-        failed.push(format!("{}  ({})", p.display(), e.kind()));
     }
 }
 

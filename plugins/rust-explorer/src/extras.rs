@@ -486,7 +486,7 @@ pub unsafe fn show_batch_rename(parent: HWND, paths: &[PathBuf]) -> usize {
 
     let mut msg: MSG = std::mem::zeroed();
     while !RENDLG.with_borrow(|s| s.as_ref().is_none_or(|d| d.done)) {
-        if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
+        if !winrust_common::msg::next(&mut msg) {
             break;
         }
         if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE as usize {
@@ -594,7 +594,7 @@ pub unsafe fn show_erase_confirm(parent: HWND, items: usize) -> bool {
         SetFocus(hw);
         let mut msg: MSG = std::mem::zeroed();
         while EHDLG.with_borrow(|s| s.is_none()) {
-            if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
+            if !winrust_common::msg::next(&mut msg) {
                 break;
             }
             if IsDialogMessageW(hw, &msg) == 0 {
@@ -627,13 +627,23 @@ pub fn unique_copy_path(src: &Path) -> Option<PathBuf> {
     None
 }
 
+#[cfg(windows)]
+fn is_reparse_dir(p: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    fs::symlink_metadata(p).ok().is_some_and(|m| m.is_dir() && m.file_attributes() & 0x400 != 0)
+}
+
 fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if is_reparse_dir(src) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("refusing to follow reparse point: {}", src.display())));
+    }
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let from = entry.path();
         let to = dst.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
+        let ft = entry.file_type()?;
+        if ft.is_dir() && !is_reparse_dir(&from) {
             copy_dir_recursive(&from, &to)?;
         } else {
             fs::copy(&from, &to)?;
@@ -649,7 +659,11 @@ pub fn duplicate_items(paths: &[PathBuf]) -> Result<usize, String> {
         let Some(dst) = unique_copy_path(src) else {
             return Err(format!("could not pick copy name for {}", src.display()));
         };
-        if src.is_dir() {
+        if is_reparse_dir(src) {
+            return Err(format!("refusing to follow reparse point: {}", src.display()));
+        }
+        let is_real_dir = fs::symlink_metadata(src).ok().is_some_and(|m| m.is_dir());
+        if is_real_dir {
             copy_dir_recursive(src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
         } else {
             fs::copy(src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;

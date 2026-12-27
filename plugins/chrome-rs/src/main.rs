@@ -1273,7 +1273,7 @@ impl ApplicationHandler<Msg> for App {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     if matches!(args.first().map(String::as_str), Some("--snap" | "--corpus" | "--bench" | "--pdf" | "--save")) {
         // the same stack size as the page loader threads of the browser, so the corpus hits the same limits
         let a = args.clone();

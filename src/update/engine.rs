@@ -1,9 +1,42 @@
 //! Release update orchestration separated from curl.exe and system paths behind `ReleaseTransport`.
 use std::{
     fs,
-    io::ErrorKind,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
+use sha2::{Digest, Sha256};
+
+pub(super) fn sha256_file(path: &Path) -> std::io::Result<String> {
+    let mut f = fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub(super) fn same_files(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else { return false };
+    if ma.len() != mb.len() {
+        return false;
+    }
+    let (Ok(mut fa), Ok(mut fb)) = (fs::File::open(a), fs::File::open(b)) else { return false };
+    let (mut ba, mut bb) = ([0u8; 64 * 1024], [0u8; 64 * 1024]);
+    loop {
+        let Ok(na) = fa.read(&mut ba) else { return false };
+        if na == 0 {
+            return true;
+        }
+        if fb.read_exact(&mut bb[..na]).is_err() || ba[..na] != bb[..na] {
+            return false;
+        }
+    }
+}
 use winrust_common::tf;
 
 use super::{manifest, swap};
@@ -29,8 +62,8 @@ pub(crate) struct ReleaseConfig<'a> {
 /// Companion checks assume `resolve_targets` places each companion in the same directory as its host exe.
 /// Non-NotFound read errors are surfaced so a locked file is retried rather than silently skipped.
 pub(crate) fn needs_update(name: &str, t: &Path, sha: &str) -> Result<bool, String> {
-    match fs::read(t) {
-        Ok(b) => Ok(sha256_hex(&b) != sha),
+    match sha256_file(t) {
+        Ok(got) => Ok(got != sha),
         // a companion that a newer release added to an installed plugin (lives in the same folder as its host exe)
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(match name {
             "oxid-settings.exe" | "rusty-lyrics.exe" => t.parent().is_some_and(|d| d.join("topbar.exe").is_file()),
@@ -86,7 +119,7 @@ pub(crate) fn apply_targets(tmp: &Path, targets: &[PathBuf], place_missing: &imp
 /// Puts this installer's exe at `dst`, the installed copy the update watcher may be running from. The same exe is left
 /// alone: this runs after every plugin, and each swap of a running copy leaves an `.old` file.
 pub(crate) fn place_own(me: &Path, dst: &Path, place_missing: &impl Fn(&Path, &Path) -> Result<(), String>) -> Result<(), String> {
-    if fs::read(me).ok().zip(fs::read(dst).ok()).is_some_and(|(me, dst)| me == dst) {
+    if same_files(me, dst) {
         return Ok(());
     }
     apply_targets(me, &[dst.to_path_buf()], place_missing)

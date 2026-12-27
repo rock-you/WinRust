@@ -309,10 +309,18 @@ pub fn search_rows(q: &str, all: &Scripts) -> Vec<String> {
 /// Text expansions: the last typed characters, matched against the mods' triggers. Only the user's own keystrokes count
 /// (injected ones, ours included, are skipped); Ctrl / Alt shortcuts, Enter, Tab, arrows and clicks start over.
 unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { kb_hook_body(n, w, l) }))
+        .unwrap_or_else(|_| unsafe { CallNextHookEx(null_mut(), n, w, l) })
+}
+
+unsafe fn kb_hook_body(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     let k = &*(l as *const KBDLLHOOKSTRUCT);
     if n >= 0 && (w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize) && k.flags & LLKHF_INJECTED == 0 {
+        if EXPAND.lock().is_ok_and(|e| e.is_empty()) {
+            return CallNextHookEx(null_mut(), n, w, l);
+        }
         let down = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
-        let mut typed = TYPED.lock().unwrap();
+        let mut typed = TYPED.lock().unwrap_or_else(|e| e.into_inner());
         match k.vkCode as u16 {
             VK_BACK => _ = typed.pop(),
             VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_CAPITAL => {}
@@ -343,7 +351,7 @@ unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         } else {
                             typed.clone()
                         };
-                        let hit = EXPAND.lock().unwrap().iter().position(|(t, act)| match act {
+                        let hit = EXPAND.lock().unwrap_or_else(|e| e.into_inner()).iter().position(|(t, act)| match act {
                             ExpandAction::Decl(rule) if !rule.immediate => {
                                 // Trigger followed by whitespace/punctuation delimiter
                                 norm_typed.chars().last().is_some_and(|c| c.is_whitespace() || matches!(c, ',' | '.' | ';' | '!' | '?'))

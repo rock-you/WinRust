@@ -78,7 +78,7 @@ use windows_sys::Win32::{
     },
     NetworkManagement::WiFi::*,
     System::{
-        LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW},
+        LibraryLoader::{GetModuleHandleW, GetProcAddress},
         Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
         SystemInformation::{GetLocalTime, GetTickCount64},
         Threading::{OpenProcess, QueryFullProcessImageNameW, TerminateProcess},
@@ -5313,22 +5313,23 @@ fn main() {
     winrust_common::launch::trust_env(); // upstream #3081: HKCU env vars must not hijack an elevated process
     winrust_common::crash::install("topbar");
     unsafe {
-        if let Some(ws_name) = std::env::args().skip_while(|a| a != "--restore-workspace").nth(1) {
+        let args: Vec<String> = winrust_common::launch::args().collect();
+        if let Some(ws_name) = args.iter().skip_while(|a| *a != "--restore-workspace").nth(1) {
             SetProcessDPIAware();
-            let _ = workspaces::restore_workspace(&ws_name, true);
+            let _ = workspaces::restore_workspace(ws_name, true);
             return;
         }
-        if let Some(ws_name) = std::env::args().skip_while(|a| a != "--capture-workspace").nth(1) {
+        if let Some(ws_name) = args.iter().skip_while(|a| *a != "--capture-workspace").nth(1) {
             SetProcessDPIAware();
-            let _ = workspaces::capture_current(&ws_name);
+            let _ = workspaces::capture_current(ws_name);
             return;
         }
-        if let Some(ws_name) = std::env::args().skip_while(|a| a != "--shortcut-workspace").nth(1) {
+        if let Some(ws_name) = args.iter().skip_while(|a| *a != "--shortcut-workspace").nth(1) {
             SetProcessDPIAware();
-            let _ = workspaces::create_desktop_shortcut(&ws_name);
+            let _ = workspaces::create_desktop_shortcut(ws_name);
             return;
         }
-        if std::env::args().any(|a| a == "--restore") {
+        if args.iter().any(|a| a == "--restore") {
             show_taskbar(saved_taskbar_state().unwrap_or(ABS_ALWAYSONTOP as usize));
             forget_taskbar_state();
             set_work_area(RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) }); // a killed bar's reserved strip
@@ -5336,11 +5337,11 @@ fn main() {
             announce(); // a killed bar took its tray icons with it; apps re-register with explorer
             return;
         }
-        if let Some(file) = std::env::args().skip_while(|a| a != "--edit").nth(1) {
-            edit(std::path::Path::new(&file)); // a picture in the editor a screenshot's notice opens
+        if let Some(file) = args.iter().skip_while(|a| *a != "--edit").nth(1) {
+            edit(std::path::Path::new(file)); // a picture in the editor a screenshot's notice opens
             return;
         }
-        if std::env::args().any(|a| a == "--shot") {
+        if args.iter().any(|a| a == "--shot") {
             SetProcessDPIAware();
             let dc = GetDC(null_mut());
             SCALE.set(GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0);
@@ -5353,7 +5354,7 @@ fn main() {
         }
         // `topbar --preview quick|wifi|menu|settings`: one flyout (or the settings window) on its own (no bar, no hooks), to look
         // at a style change; the process is closed by hand
-        if let Some(p) = std::env::args().skip_while(|a| a != "--preview").nth(1) {
+        if let Some(p) = args.iter().skip_while(|a| *a != "--preview").nth(1).cloned() {
             SetProcessDPIAware();
             let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, zeroed());
             inp.GdiplusVersion = 1;
@@ -5399,7 +5400,7 @@ fn main() {
             {
             }
             let mut msg: MSG = zeroed();
-            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            while winrust_common::msg::next(&mut msg) {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -5495,7 +5496,7 @@ fn main() {
         refresh();
         announce(); // apps already running re-add their icons to us
         SetTimer(hwnd, 1, 1000, None); // status poll; windows come from win_event
-        SetTimer(hwnd, LANG_TIMER, 80, None); // Shift can change IME mode without changing the layout or focus
+        SetTimer(hwnd, LANG_TIMER, 300, None); // Shift can change IME mode without changing the layout or focus
         BAR.store(hwnd as isize, Relaxed);
         touchpad::listen(hwnd); // three-finger swipe down: Explorer's own does nothing while its taskbar is hidden
         hist::init(hwnd);
@@ -5511,6 +5512,7 @@ fn main() {
         for (a, b) in [(0x0016, 0x0017), (0x8000, 0x8003), (0x800C, 0x800C), (0x8017, 0x8018)] {
             windows_sys::Win32::UI::Accessibility::SetWinEventHook(a, b, null_mut(), Some(win_event), 0, 0, 2);
         }
+        run::sync_hotkeys(&winrust_common::config::load());
         thread::spawn(|| {
             // every key waits for this thread: a game using all cores must not delay it (#308)
             KB_TID.store(windows_sys::Win32::System::Threading::GetCurrentThreadId(), Relaxed);
@@ -5527,9 +5529,11 @@ fn main() {
             // GetMessageW on this thread, so swapping here never delivers a key twice.
             SetTimer(null_mut(), 0, 30_000, None);
             let mut m: MSG = zeroed();
-            while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+            while winrust_common::msg::next(&mut m) {
                 if m.message == WM_SYNC_WHEEL {
-                    let want = winrust_common::config::load().window_kit.workspaces_enabled;
+                    let cfg = winrust_common::config::load();
+                    run::sync_hotkeys(&cfg);
+                    let want = cfg.window_kit.workspaces_enabled;
                     if want && wheel_hook.is_null() {
                         wheel_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(wheel_mouse_hook), GetModuleHandleW(null()), 0);
                     } else if !want && !wheel_hook.is_null() {
@@ -5557,7 +5561,7 @@ fn main() {
             }
         });
         let mut m: MSG = zeroed();
-        while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+        while winrust_common::msg::next(&mut m) {
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }

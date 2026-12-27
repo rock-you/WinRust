@@ -131,6 +131,14 @@ pub fn program_files() -> PathBuf {
     }).clone()
 }
 
+/// Loads a system DLL strictly from System32 (`LOAD_LIBRARY_SEARCH_SYSTEM32`) so elevated processes never search
+/// the current working directory or user `PATH`.
+pub fn sys_dll(name: &str) -> windows_sys::Win32::Foundation::HMODULE {
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) }
+}
+
 /// wlanapi.dll exists. Windows Server without the Wireless LAN Service feature has none; topbar and rust-settings load it
 /// only on first use (/DELAYLOAD in their build.rs) so they start there anyway (#390). Ask this before any Wlan* call:
 /// a delay-loaded call into a missing DLL ends the process.

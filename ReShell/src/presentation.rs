@@ -540,7 +540,7 @@ fn run_spotlight_window() {
         SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW));
 
         let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+        while winrust_common::msg::next(&mut msg) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -692,7 +692,7 @@ fn run_keycast_window() {
         PostMessageW(hwnd, WM_KEYCAST_UPDATE, 0, 0);
 
         let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+        while winrust_common::msg::next(&mut msg) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

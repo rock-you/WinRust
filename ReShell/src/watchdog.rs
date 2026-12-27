@@ -147,7 +147,7 @@ fn recover(topbar: &Path, end: End, restart: bool) -> String {
     if !restart {
         return format!("{done}, bar left closed");
     }
-    let start = match Command::new("schtasks").args(["/run", "/tn", "topbar"]).creation_flags(NO_WINDOW).status() {
+    let start = match Command::new(winrust_common::sys_exe("schtasks")).args(["/run", "/tn", "topbar"]).creation_flags(NO_WINDOW).status() {
         Ok(s) if s.success() => "bar started by its task".to_string(),
         task => {
             let exe = Command::new(topbar).creation_flags(NO_WINDOW).spawn(); // detached: the bar outlives this call

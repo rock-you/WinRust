@@ -4,7 +4,7 @@ use winapi::um::{
     fileapi::{CreateFileW, GetDiskFreeSpaceExW, OPEN_EXISTING},
     handleapi::{CloseHandle, INVALID_HANDLE_VALUE},
     ioapiset::DeviceIoControl,
-    libloaderapi::{GetProcAddress, LoadLibraryW},
+    libloaderapi::GetProcAddress,
     winnt::{FILE_SHARE_READ, FILE_SHARE_WRITE},
 };
 
@@ -271,12 +271,22 @@ pub fn controller_driver_for_disk(number: u32) -> String {
     use winapi::shared::guiddef::GUID;
     use winapi::um::setupapi::*;
     const GUID_DEVINTERFACE_DISK: GUID = GUID { Data1: 0x53f56307, Data2: 0xb6bf, Data3: 0x11d0, Data4: [0x94, 0xf2, 0x00, 0xa0, 0xc9, 0x1e, 0xfb, 0x8b] };
+    use winapi::um::libloaderapi::{FreeLibrary, GetProcAddress};
     const CM_DRP_SERVICE: u32 = 5;
 
-    let cfg = unsafe { LoadLibraryW(wide("cfgmgr32.dll").as_ptr()) };
+    let cfg = winrust_common::sys_dll("cfgmgr32.dll") as winapi::shared::minwindef::HMODULE;
     if cfg.is_null() {
         return String::new();
     }
+    struct FreeGuard(winapi::shared::minwindef::HMODULE);
+    impl Drop for FreeGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { FreeLibrary(self.0) };
+            }
+        }
+    }
+    let _guard = FreeGuard(cfg);
     let get_parent = unsafe { GetProcAddress(cfg, c"CM_Get_Parent".as_ptr()) };
     let get_prop = unsafe { GetProcAddress(cfg, c"CM_Get_DevNode_Registry_PropertyW".as_ptr()) };
     if get_parent.is_null() || get_prop.is_null() {
@@ -630,26 +640,28 @@ struct NvmlMemory {
 
 impl Nvml {
     pub fn new() -> Option<Nvml> {
+        use winapi::um::libloaderapi::{FreeLibrary, LoadLibraryExW};
         unsafe {
-            let mut lib = LoadLibraryW(wide("nvml.dll").as_ptr());
-            if lib.is_null() {
-                lib = LoadLibraryW(wide(r"C:\Program Files\NVIDIA Corporation\NVSMI\nvml.dll").as_ptr());
-            }
+            // Never bare LoadLibraryW("nvml.dll"): elevated rtaskmgr must not search cwd or PATH for nvml.dll.
+            let lib = LoadLibraryExW(wide(r"C:\Program Files\NVIDIA Corporation\NVSMI\nvml.dll").as_ptr(), null_mut(), 0);
             if lib.is_null() {
                 return None;
             }
             let sym = |n: &str| GetProcAddress(lib, format!("{n}\0").as_ptr() as *const i8);
             let (init, by_index, temp) = (sym("nvmlInit_v2"), sym("nvmlDeviceGetHandleByIndex_v2"), sym("nvmlDeviceGetTemperature"));
             if init.is_null() || by_index.is_null() || temp.is_null() {
+                FreeLibrary(lib);
                 return None;
             }
             let init: unsafe extern "C" fn() -> i32 = std::mem::transmute(init);
             let by_index: unsafe extern "C" fn(u32, *mut usize) -> i32 = std::mem::transmute(by_index);
             if init() != 0 {
+                FreeLibrary(lib);
                 return None;
             }
             let mut device = 0usize;
             if by_index(0, &mut device) != 0 {
+                FreeLibrary(lib);
                 return None;
             }
             Some(Nvml { device, get_temp: std::mem::transmute::<winapi::shared::minwindef::FARPROC, unsafe extern "C" fn(usize, u32, *mut u32) -> i32>(temp) })

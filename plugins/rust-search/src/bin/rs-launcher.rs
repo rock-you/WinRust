@@ -695,7 +695,13 @@ unsafe fn mod_got(h: HWND, file: &str, checked: bool, text: Option<String>) {
         } else {
             tf!("Просит разрешения:\n• {}", "Asks for:\n• {}", ja: "必要な権限:\n• {}", pt: "Pede permissão para:\n• {}", zh: "需要的权限：\n• {}", es: "Pide:\n• {}", de: "Verlangt:\n• {}", fr: "Demande les autorisations suivantes :\n• {}", tr: "İstenen izinler:\n · {}", tw: "要求權限：\n• {}", perms.join("\n• "))
         };
-        tf!("{}\nАвтор: {}\n{}\n\n{can}\n\nСкрипт-мод работает в песочнице WinRust: не запускает программы и не трогает ваши файлы.", "{}\nAuthor: {}\n{}\n\n{can}\n\nScript mods run in the WinRust sandbox: they cannot start programs or touch your files.", ja: "{}\n作者: {}\n{}\n\n{can}\n\nスクリプト MOD は WinRust のサンドボックスで動作し、プログラムの起動やファイルへのアクセスはできません。", pt: "{}\nAutor: {}\n{}\n\n{can}\n\nMods de script rodam na sandbox da WinRust: não iniciam programas nem mexem nos seus arquivos.", zh: "{}\n作者：{}\n{}\n\n{can}\n\n脚本模组在 WinRust 沙盒中运行：不能启动程序，也碰不到你的文件。", es: "{}\nAutor: {}\n{}\n\n{can}\n\nLos mods de script se ejecutan en el entorno aislado de WinRust: no pueden abrir programas ni tocar tus archivos.", de: "{}\nAutor: {}\n{}\n\n{can}\n\nSkript-Mods laufen in der WinRust-Sandbox: Sie können keine Programme starten und Ihre Dateien nicht anfassen.", fr: "{}\nAuteur : {}\n{}\n\n{can}\n\nLes mods scriptés s’exécutent dans l’environnement isolé de WinRust : ils ne peuvent ni lancer de programmes ni accéder à vos fichiers.", tr: "{}\nYazar: {}\n{}\n\n{can}\n\nBetik modları WinRust sandbox'ında çalışır: program başlatamaz veya dosyalarına dokunamaz.", tw: "{}\n作者：{}\n{}\n\n{can}\n\n指令碼模組在 WinRust 沙箱中執行：無法啟動程式，也無法存取您的檔案。", head("name"), head("author"), head("description"))
+        let kb_warn = perms.iter().any(|p| p.contains("клавиатура") || p.contains("keyboard") || p.contains("キーボード") || p.contains("键盘") || p.contains("鍵盤"));
+        let sandbox_note = if kb_warn {
+            t!("Внимание: разрешение «клавиатура» позволяет моду вводить любые сочетания (включая Win+R) и запускать программы от вашего имени.", "Warning: the keyboard permission lets this mod send any keystrokes (including Win+R) and launch programs as you.", ja: "警告: キーボード権限により、この MOD は任意のキー入力（Win+R など）を送信してプログラムを起動できます。", pt: "Aviso: a permissão de teclado permite que este mod envie teclas (incluindo Win+R) e inicie programas como você.", zh: "警告：键盘权限允许此模组发送任意按键（包括 Win+R）并以你的身份启动程序。", es: "Advertencia: el permiso de teclado permite enviar pulsaciones (incluido Win+R) y abrir programas.", de: "Warnung: Die Tastatur-Berechtigung erlaubt Tastatureingaben (auch Win+R) und das Starten von Programmen.", fr: "Attention : l’autorisation clavier permet d’envoyer des frappes (dont Win+R) et de lancer des programmes.", tr: "Uyarı: klavye izni bu modun Win+R dahil tuşlar gönderip program başlatmasına izin verir.", tw: "警告：鍵盤權限允許此模組傳送任意按鍵（含 Win+R）並啟動程式。")
+        } else {
+            t!("Скрипт-мод работает в песочнице WinRust: не запускает программы и не трогает ваши файлы.", "Script mods run in the WinRust sandbox: they cannot start programs or touch your files.", ja: "スクリプト MOD は WinRust のサンドボックスで動作し、プログラムの起動やファイルへのアクセスはできません。", pt: "Mods de script rodam na sandbox da WinRust: não iniciam programas nem mexem nos seus arquivos.", zh: "脚本模组在 WinRust 沙盒中运行：不能启动程序，也碰不到你的文件。", es: "Los mods de script se ejecutan en el entorno aislado de WinRust: no pueden abrir programas ni tocar tus archivos.", de: "Skript-Mods laufen in der WinRust-Sandbox: Sie können keine Programme starten und Ihre Dateien nicht anfassen.", fr: "Les mods scriptés s’exécutent dans l’environnement isolé de WinRust : ils ne peuvent ni lancer de programmes ni accéder à vos fichiers.", tr: "Betik modları WinRust sandbox'ında çalışır: program başlatamaz veya dosyalarına dokunamaz.", tw: "指令碼模組在 WinRust 沙箱中執行：無法啟動程式，也無法存取您的檔案。")
+        };
+        tf!("{}\nАвтор: {}\n{}\n\n{can}\n\n{sandbox_note}", "{}\nAuthor: {}\n{}\n\n{can}\n\n{sandbox_note}", ja: "{}\n作者: {}\n{}\n\n{can}\n\n{sandbox_note}", pt: "{}\nAutor: {}\n{}\n\n{can}\n\n{sandbox_note}", zh: "{}\n作者：{}\n{}\n\n{can}\n\n{sandbox_note}", es: "{}\nAutor: {}\n{}\n\n{can}\n\n{sandbox_note}", de: "{}\nAutor: {}\n{}\n\n{can}\n\n{sandbox_note}", fr: "{}\nAuteur : {}\n{}\n\n{can}\n\n{sandbox_note}", tr: "{}\nYazar: {}\n{}\n\n{can}\n\n{sandbox_note}", tw: "{}\n作者：{}\n{}\n\n{can}\n\n{sandbox_note}", head("name"), head("author"), head("description"))
     } else {
         let what: Vec<String> = mods::parse(&text).iter().map(|m| match m {
             Mod::Hotkey { cmd, .. } => format!("{}  {cmd}", t!("клавиши:", "hotkey:", ja: "ホットキー:", pt: "atalho:", zh: "快捷键：", es: "atajo:", de: "Hotkey:", fr: "raccourci clavier :", tr: "kısayol:", tw: "快速鍵：")),
@@ -814,7 +820,8 @@ unsafe fn get_clip() -> String {
     if !g.is_null() {
         let p = GlobalLock(g as _) as *const u16;
         if !p.is_null() {
-            let n = (0..).take_while(|&i| *p.add(i) != 0).count();
+            let max_u16 = GlobalSize(g as _) / 2;
+            let n = (0..max_u16).take_while(|&i| *p.add(i) != 0).count();
             s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
             GlobalUnlock(g as _);
         }
@@ -1497,10 +1504,11 @@ fn main() {
     if winrust_common::extract::serve_filter() {
         return;
     }
-    if std::env::args().nth(1).as_deref() == Some("--check") {
-        std::process::exit(mods_rt::check_cli(&std::env::args().nth(2).unwrap_or_default()));
+    let args: Vec<String> = winrust_common::launch::args().collect();
+    if args.get(1).map(String::as_str) == Some("--check") {
+        std::process::exit(mods_rt::check_cli(args.get(2).map(String::as_str).unwrap_or_default()));
     }
-    if std::env::args().nth(1).as_deref() == Some("--autostart") {
+    if args.get(1).map(String::as_str) == Some("--autostart") {
         let exe = std::env::current_exe().unwrap();
         let ok = std::process::Command::new(winrust_common::sys_exe("reg"))
             .args(winrust_common::reg::user_args(&["add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "rs-launcher", "/t", "REG_SZ", "/d", &format!("\"{}\"", exe.display()), "/f"]))

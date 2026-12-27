@@ -425,6 +425,9 @@ thread_local! {
 static SORT_COL: AtomicUsize = AtomicUsize::new(0); // 0 name, 1 size, 2 modified
 static SORT_ASC: AtomicBool = AtomicBool::new(true);
 static SPLIT_DRAG: AtomicBool = AtomicBool::new(false); // the divider is being dragged
+static PANE_ERA: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+static UI_TID: AtomicU32 = AtomicU32::new(0);
+fn set_pane_era(pane: usize, era: u32) { if let Some(s) = PANE_ERA.get(pane) { s.store(era, Relaxed); } }
 
 /// The client x of a mouse message.
 fn x_of(lp: LPARAM) -> i32 { (lp & 0xFFFF) as u16 as i32 }
@@ -1431,7 +1434,7 @@ unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
 /// Command line -> (folder to open, file to select there). Understands `/select,"C:\a\b.txt"` (what browsers and other
 /// apps pass for "show in folder"), a plain folder, or a plain file path (its folder, file selected).
 fn start_target() -> (PathBuf, Option<String>) {
-    parse_start_target(env::args().skip(1))
+    parse_start_target(winrust_common::launch::args().skip(1))
 }
 
 fn parse_start_target(args: impl Iterator<Item = String>) -> (PathBuf, Option<String>) {
@@ -1648,9 +1651,14 @@ fn start_icons(main: isize) -> std::sync::mpsc::Sender<(usize, u32, u32, PathBuf
     tx
 }
 
-/// The listing generation of one pane, readable from the workers.
+/// The listing generation of one pane, readable from both UI and worker threads.
 fn era_of(pane: usize) -> u32 {
-    ST.with_borrow(|s| s.panes.get(pane).map(|p| p.era).unwrap_or(0))
+    let tid = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    let ui = UI_TID.load(Relaxed);
+    if ui == 0 || (tid != 0 && tid == ui) {
+        return ST.with_borrow(|s| s.panes.get(pane).map(|p| p.era).unwrap_or(0));
+    }
+    PANE_ERA.get(pane).map_or(0, |a| a.load(Relaxed))
 }
 
 /// The row's image-list index, resolving on first use. Cheap rows (folders, extension-based files) resolve inline as
@@ -1699,21 +1707,21 @@ fn write_active_tabs() {
         return;
     }
     static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-    let (active, tabs) = ST.with_borrow(|st| {
-        let act = if st.p().dir.is_dir() { st.p().dir.to_string_lossy().into_owned() } else { Default::default() };
-        let mut seen = Vec::new();
-        for t in &st.p().tabs {
-            if t.dir.is_dir() {
-                let s = t.dir.to_string_lossy().into_owned();
-                if !seen.contains(&s) {
-                    seen.push(s);
-                }
-            }
+    let (act_raw, tab_raws): (PathBuf, Vec<PathBuf>) = ST.with_borrow(|st| (
+        st.p().dir.clone(),
+        st.p().tabs.iter().map(|t| t.dir.clone()).collect(),
+    ));
+    let keep = |p: &Path| !p.as_os_str().is_empty() && (netpaths::is_remote_path(p) || p.is_dir());
+    let active = if keep(&act_raw) { act_raw.to_string_lossy().into_owned() } else { Default::default() };
+    let mut seen: Vec<String> = Vec::new();
+    for t in &tab_raws {
+        if keep(t) {
+            let s = t.to_string_lossy().into_owned();
+            if !seen.contains(&s) { seen.push(s); }
         }
-        (act, seen)
-    });
-    let payload = format_active_tabs_json(&active, &tabs);
-    let mut prev = LAST.lock().unwrap();
+    }
+    let payload = format_active_tabs_json(&active, &seen);
+    let mut prev = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if *prev == payload {
         return;
     }
@@ -1759,7 +1767,7 @@ fn address_text(path: &Path) -> String {
 }
 
 fn window_target() -> (PathBuf, Option<String>) {
-    if namespace_target().as_deref().is_some_and(is_this_pc_address) { (THIS_PC.into(), None) } else { start_target() }
+    if namespace_target_from(&winrust_common::launch::args().collect::<Vec<_>>()).as_deref().is_some_and(is_this_pc_address) { (THIS_PC.into(), None) } else { start_target() }
 }
 
 fn up_target(path: &Path) -> Option<PathBuf> {
@@ -1974,6 +1982,7 @@ fn dir_ready(h: HWND, r: DirResult) {
         p.filter.clear();
         p.changed_at = seen;
         p.set_rows(rows);
+        set_pane_era(pane, p.era);
         if record { p.hist.visit(dir.clone()); }
         (p.list, p.al(), tab, edit, p.active, p.rows.len())
     });
@@ -2241,6 +2250,7 @@ fn dual_on(h: HWND) {
         p.himl = himl2;
         p.tabs = vec![Tab::new(dir)];
         st.panes.push(p);
+        set_pane_era(1, st.panes[1].era);
     });
     load_pane(h, 1, cur_dir());
     unsafe { ui::relayout(h); ui::chrome_dirty() };
@@ -2254,6 +2264,7 @@ fn dual_off(h: HWND) {
         st.focus = 0;
         let l = st.panes[1].list;
         st.panes.truncate(1);
+        set_pane_era(1, 0);
         l
     });
     unsafe {
@@ -2396,7 +2407,7 @@ fn search_done(h: HWND, r: SearchResult) {
     };
     ui::set_search(Some(r.q));
     unsafe { SetWindowTextW(h, w(&title).as_ptr()) };
-    let list = ST.with_borrow_mut(|st| { st.pm().set_rows(r.rows); st.p().list });
+    let list = ST.with_borrow_mut(|st| { let f = st.focus; st.pm().set_rows(r.rows); set_pane_era(f, st.p().era); st.p().list });
     list_view(list, false);
     reset_thumbs(ST.with_borrow(|st| st.focus));
     put(list, LVM_DELETEALLITEMS, 0, 0);
@@ -2711,14 +2722,41 @@ fn tab_close_at(h: HWND, i: usize) {
 /// Reopens the most recently closed tab (`Ctrl+Shift+T`), with the selection and scroll it had when closed.
 fn tab_reopen(h: HWND) {
     let target = ST.with_borrow_mut(|st| {
+        let mut chosen = None;
         while let Some(t) = st.pm().closed_tabs.pop() {
-            if t.dir.is_dir() || zipx::split_zip(&t.dir).is_some() {
+            if netpaths::is_remote_path(&t.dir) || zipx::split_zip(&t.dir).is_some() {
                 st.pm().tabs.push(t.clone());
                 st.pm().active = st.pm().tabs.len() - 1;
-                return Some((st.tab, t));
+                chosen = Some((st.tab, t));
+                break;
             }
         }
-        None
+        chosen
+    });
+    let target = target.or_else(|| {
+        // Check local closed tabs outside the ST borrow so disk I/O never holds RefCell.
+        let mut skipped = Vec::new();
+        let picked = loop {
+            let next = ST.with_borrow_mut(|st| st.pm().closed_tabs.pop())?;
+            if next.dir.is_dir() || zipx::split_zip(&next.dir).is_some() {
+                break next;
+            }
+            skipped.push(next);
+        };
+        ST.with_borrow_mut(|st| {
+            if !skipped.is_empty() {
+                skipped.reverse();
+                skipped.extend(std::mem::take(&mut st.pm().closed_tabs));
+                st.pm().closed_tabs = skipped;
+            }
+            if picked.dir.is_dir() || zipx::split_zip(&picked.dir).is_some() {
+                st.pm().tabs.push(picked.clone());
+                st.pm().active = st.pm().tabs.len() - 1;
+                Some((st.tab, picked))
+            } else {
+                None
+            }
+        })
     });
     if let Some((tab, t)) = target {
         tab_text(tab, 0, "", true);
@@ -2767,6 +2805,7 @@ fn set_thumb_size(size: i32) {
         ST.with_borrow_mut(|st| {
             let p = &mut st.panes[pane];
             p.era += 1;
+            set_pane_era(pane, p.era);
             for r in &mut p.rows { if !r.hdr { r.thumb = -2; } }
         });
         thumb_reset(pane); // the pending pictures of the old size are not wanted
@@ -2828,6 +2867,7 @@ fn apply_local_filter(h: HWND, query: &str) {
     }
     let parsed = filters::Query::parse(q);
     let (list, n) = ST.with_borrow_mut(|st| {
+        let f = st.focus;
         let p = st.pm();
         let base = p.all_rows.get_or_insert_with(|| p.rows.clone()).clone();
         let today = today_ticks();
@@ -2837,6 +2877,7 @@ fn apply_local_filter(h: HWND, query: &str) {
             .collect();
         p.filter = q.to_string();
         p.set_rows(filtered);
+        set_pane_era(f, p.era);
         (p.list, p.rows.len())
     });
     put(list, LVM_DELETEALLITEMS, 0, 0);
@@ -2846,9 +2887,11 @@ fn apply_local_filter(h: HWND, query: &str) {
 
 fn clear_local_filter(h: HWND) {
     let restored = ST.with_borrow_mut(|st| {
+        let f = st.focus;
         let base = st.pm().all_rows.take()?;
         st.pm().filter.clear();
         st.pm().set_rows(base);
+        set_pane_era(f, st.p().era);
         Some((st.p().list, st.edit, st.p().dir.clone(), st.p().rows.len()))
     });
     if let Some((list, edit, dir, n)) = restored {
@@ -3770,31 +3813,33 @@ unsafe fn dispatch(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
 }
 
 /// Named shell locations arrive as `::{GUID}` or `shell:...`, not file-system paths.
-fn namespace_target() -> Option<String> {
-    env::args().skip(1).find_map(|a| {
+fn namespace_target_from(args: &[String]) -> Option<String> {
+    args.iter().skip(1).find_map(|a| {
         let t = a.trim_matches('"').rsplit(',').next().unwrap_or("").to_string(); // `/e,::{...}`
         let l = t.to_lowercase();
         (l.starts_with("::{") || l.starts_with("shell:")).then_some(t)
     })
 }
 
-/// `--bin`, or the Recycle Bin's own address (`::{645FF040-...}`, `shell:RecycleBinFolder`) from Start, search or a shortcut.
-fn bin_wanted() -> bool {
-    env::args().any(|a| a == "--bin") || namespace_target().is_some_and(|t| { let l = t.to_lowercase(); l.contains("645ff040-5081-101b-9f08-00aa002f954e") || l.ends_with("recyclebinfolder") })
-}
-
 fn main() {
     winrust_common::crash::install("rust-explorer");
+    UI_TID.store(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }, Relaxed);
+    let args: Vec<String> = winrust_common::launch::args().collect();
     // dev-only: prove the instrumentation end to end — panic after install, then read %LOCALAPPDATA%\WinRust\crash\
     // (crash.log gains raw frame addresses, backtrace.log names file:line through the pdb beside the exe). Exits 101.
-    if env::args().nth(1).as_deref() == Some("--panic-test") {
+    if args.get(1).map(String::as_str) == Some("--panic-test") {
         panic!("--panic-test: deliberate panic so the hook's backtrace.log can be checked for file:line names");
     }
-    if env::args().nth(1).as_deref() == Some("--settings") {
-        return winrust_common::settings::open_and_wait(&env::args().nth(2).unwrap_or_default());
+    if args.get(1).map(String::as_str) == Some("--settings") {
+        if let Some(uri) = args.get(2).filter(|u| !u.trim().is_empty()) {
+            winrust_common::settings::open_and_wait(uri);
+        }
+        return;
     }
-    let bin = bin_wanted();
-    if let Some(t) = namespace_target().filter(|t| !bin && !is_this_pc_address(t)) {
+    let ns = namespace_target_from(&args);
+    let bin = args.iter().any(|a| a == "--bin")
+        || ns.as_deref().is_some_and(|t| { let l = t.to_lowercase(); l.contains("645ff040-5081-101b-9f08-00aa002f954e") || l.ends_with("recyclebinfolder") });
+    if let Some(t) = ns.filter(|t| !bin && !is_this_pc_address(t)) {
         // control.exe opens its own window; explorer.exe given a namespace address opens it directly (no folder verb involved)
         // Only the "open" verb of folders is ours: control.exe and explorer.exe <address> both come back here through it
         // (an endless control.exe <-> rust-explorer loop, flickering cursor). The "explore" verb still has Explorer's own
@@ -3813,8 +3858,8 @@ fn main() {
         }
         return;
     }
-    let new_window = env::args().skip(1).any(|arg| arg == "--new-window");
-    if !bin && !new_window && env::args().nth(1).as_deref() != Some("--desktop") && single_marker().exists() && give_to_open_window() { return; }
+    let new_window = args.iter().skip(1).any(|arg| arg == "--new-window");
+    if !bin && !new_window && args.get(1).map(String::as_str) != Some("--desktop") && single_marker().exists() && give_to_open_window() { return; }
     sh::init();
     if !bin { pins::import_explorer_once(&pins::known_folders()); }
     unsafe {
@@ -3826,7 +3871,7 @@ fn main() {
         if bin { sh::init(); return recycle::run(); } // OLE: for dragging out
         let inst = GetModuleHandleW(ptr::null());
         let cls = w("RustExplorer");
-        let desktop = env::args().nth(1).as_deref() == Some("--desktop");
+        let desktop = args.get(1).map(String::as_str) == Some("--desktop");
         if desktop {
             // a Progman window of ours up before Explorer's kept a sign-in Explorer from becoming the shell (no Settings, no Win+I)
             winrust_common::settings::wait_for_explorer(std::time::Duration::from_secs(45));
@@ -3876,7 +3921,7 @@ fn main() {
             win
         };
         let mut msg = std::mem::zeroed();
-        while GetMessageW(&mut msg, 0 as _, 0, 0) > 0 {
+        while winrust_common::msg::next(&mut msg) {
             // Before translating or dispatching to the focused child: the list, address/search
             // edit and navigation all share this shortcut, but owned dialogs have their own root.
             if msg.message == WM_KEYDOWN && msg.wParam == b'W' as usize

@@ -69,12 +69,67 @@ fn queue_release_win(vk: u16) -> bool {
     queue(Synth::ReleaseWin(vk))
 }
 
+/// Pre-parsed snapshot of configurable hotkeys read inside `WH_KEYBOARD_LL` without allocating or touching disk per keystroke.
+#[derive(Clone, Copy)]
+struct CompiledHotkeys {
+    workspaces_enabled: bool,
+    snap_zones_enabled: bool,
+    same_app_alt_tilde: bool,
+    same_app_switch: Option<(u32, u32)>,
+    clipboard_enabled: bool,
+    tile_windows: Option<(u32, u32)>,
+    clipboard_open: Option<(u32, u32)>,
+    open_terminal: Option<(u32, u32)>,
+    capture_enabled: bool,
+    capture_region: Option<(u32, u32)>,
+    capture_repeat: Option<(u32, u32)>,
+    pin_clipboard: Option<(u32, u32)>,
+    capture_record: Option<(u32, u32)>,
+    takeover_win_shift_s: bool,
+    takeover_win_v: bool,
+}
+
+impl CompiledHotkeys {
+    fn from_config(cfg: &winrust_common::config::Config) -> Self {
+        Self {
+            workspaces_enabled: cfg.window_kit.workspaces_enabled,
+            snap_zones_enabled: cfg.window_kit.snap_zones_enabled,
+            same_app_alt_tilde: cfg.window_kit.same_app_alt_tilde,
+            same_app_switch: winrust_common::config::parse_hotkey(&cfg.hotkeys.same_app_switch),
+            clipboard_enabled: cfg.clipboard.enabled,
+            tile_windows: winrust_common::config::parse_hotkey(&cfg.hotkeys.tile_windows),
+            clipboard_open: winrust_common::config::parse_hotkey(&cfg.hotkeys.clipboard_open),
+            open_terminal: winrust_common::config::parse_hotkey(&cfg.hotkeys.open_terminal),
+            capture_enabled: cfg.capture.enabled,
+            capture_region: winrust_common::config::parse_hotkey(&cfg.hotkeys.capture_region),
+            capture_repeat: winrust_common::config::parse_hotkey(&cfg.hotkeys.capture_repeat),
+            pin_clipboard: winrust_common::config::parse_hotkey(&cfg.hotkeys.pin_clipboard),
+            capture_record: winrust_common::config::parse_hotkey(&cfg.hotkeys.capture_record),
+            takeover_win_shift_s: cfg.hotkeys.takeover_win_shift_s_in_express,
+            takeover_win_v: cfg.hotkeys.takeover_win_v_in_express,
+        }
+    }
+}
+
+static HOTKEYS: std::sync::Mutex<Option<CompiledHotkeys>> = std::sync::Mutex::new(None);
+
+pub(crate) fn sync_hotkeys(cfg: &winrust_common::config::Config) {
+    *HOTKEYS.lock().unwrap_or_else(|e| e.into_inner()) = Some(CompiledHotkeys::from_config(cfg));
+}
+
+fn cached_hotkeys() -> CompiledHotkeys {
+    let mut g = HOTKEYS.lock().unwrap_or_else(|e| e.into_inner());
+    *g.get_or_insert_with(|| CompiledHotkeys::from_config(&winrust_common::config::load()))
+}
+
 /// The Windows "Run" box. `rundll32 shell32.dll,#61` cannot do it: ordinal 61 is RunFileDlg(hwnd, icon, dir, title,
 /// prompt, flags) and rundll32 passes other arguments. Its own thread: the box runs a modal loop until closed.
 pub(crate) fn run_dialog() {
     std::thread::spawn(|| unsafe {
-        let sh = LoadLibraryW(wide("shell32.dll").as_ptr());
-        if let Some(f) = GetProcAddress(sh, 61 as *const u8) {
+        let sh = winrust_common::sys_dll("shell32.dll");
+        if !sh.is_null()
+            && let Some(f) = GetProcAddress(sh, 61 as *const u8)
+        {
             type RunFileDlg = unsafe extern "system" fn(HWND, HICON, *const u16, *const u16, *const u16, u32);
             std::mem::transmute::<_, RunFileDlg>(f)(null_mut(), null_mut(), null(), null(), null(), 0);
         }
@@ -96,6 +151,11 @@ pub(crate) unsafe fn run_box() {
 }
 
 pub(crate) unsafe extern "system" fn wheel_mouse_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { wheel_mouse_hook_body(n, w, l) }))
+        .unwrap_or_else(|_| unsafe { CallNextHookEx(null_mut(), n, w, l) })
+}
+
+unsafe fn wheel_mouse_hook_body(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if n >= 0 && w == WM_MOUSEWHEEL as usize {
         let held = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
         if held(VK_CONTROL) && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_MENU) && !held(VK_SHIFT) {
@@ -112,6 +172,11 @@ pub(crate) unsafe extern "system" fn wheel_mouse_hook(n: i32, w: WPARAM, l: LPAR
 
 /// Win key on its own opens our Start. Runs on its own thread so a busy bar can never stall the system keyboard.
 pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { kb_hook_body(n, w, l) }))
+        .unwrap_or_else(|_| unsafe { CallNextHookEx(null_mut(), n, w, l) })
+}
+
+unsafe fn kb_hook_body(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if n >= 0 {
         let k = &*(l as *const KBDLLHOOKSTRUCT);
         let down0 = w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize;
@@ -159,22 +224,18 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
         }
         if k.flags & LLKHF_INJECTED == 0 {
             let held = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
-            let cfg = winrust_common::config::load();
-            let match_hk = |spec: &str| -> bool {
-                let Some((mods, vk)) = winrust_common::config::parse_hotkey(spec) else { return false };
-                if k.vkCode != vk { return false; }
-                let ctrl = held(VK_CONTROL);
-                let alt = held(VK_MENU);
-                let shift = held(VK_SHIFT);
-                let win = held(VK_LWIN) || held(VK_RWIN);
-                ctrl == (mods & MOD_CONTROL != 0)
-                    && alt == (mods & MOD_ALT != 0)
-                    && shift == (mods & MOD_SHIFT != 0)
-                    && win == (mods & MOD_WIN != 0)
+            let hk = cached_hotkeys();
+            let ctrl = held(VK_CONTROL);
+            let alt = held(VK_MENU);
+            let shift = held(VK_SHIFT);
+            let win = held(VK_LWIN) || held(VK_RWIN);
+            let cur_mods = (ctrl as u32 * MOD_CONTROL) | (alt as u32 * MOD_ALT) | (shift as u32 * MOD_SHIFT) | (win as u32 * MOD_WIN);
+            let match_parsed = |spec: Option<(u32, u32)>| -> bool {
+                spec.is_some_and(|(mods, vk)| k.vkCode == vk && cur_mods == mods)
             };
 
             // Configurable tile windows hotkey (default Ctrl+Alt+T)
-            if match_hk(&cfg.hotkeys.tile_windows) {
+            if match_parsed(hk.tile_windows) {
                 if !down0 {
                     if TILE_KEY_DOWN.swap(false, Relaxed) { return 1; }
                 } else if !TILE_KEY_DOWN.swap(true, Relaxed) {
@@ -183,7 +244,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 }
             }
             // Always-on-Top hotkey (Ctrl+Win+T)
-            if cfg.window_kit.workspaces_enabled && k.vkCode == b'T' as u32 && (held(VK_LWIN) || held(VK_RWIN)) && held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
+            if hk.workspaces_enabled && k.vkCode == b'T' as u32 && win && ctrl && !alt && !shift {
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
                     queue_mask();
@@ -192,12 +253,12 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 return 1;
             }
             // Win+Alt+0..9: SnapZones cycle / snap to zone N
-            if cfg.window_kit.snap_zones_enabled
+            if hk.snap_zones_enabled
                 && (0x30..=0x39).contains(&k.vkCode)
-                && (held(VK_LWIN) || held(VK_RWIN))
-                && held(VK_MENU)
-                && !held(VK_CONTROL)
-                && !held(VK_SHIFT)
+                && win
+                && alt
+                && !ctrl
+                && !shift
             {
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
@@ -207,63 +268,63 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 return 1;
             }
             // Configurable Alt+` same-app switcher (allows Shift to reverse)
-            if cfg.window_kit.same_app_alt_tilde {
-                if let Some((mods, vk)) = winrust_common::config::parse_hotkey(&cfg.hotkeys.same_app_switch) {
+            if hk.same_app_alt_tilde {
+                if let Some((mods, vk)) = hk.same_app_switch {
                     if k.vkCode == vk
-                        && held(VK_CONTROL) == (mods & MOD_CONTROL != 0)
-                        && held(VK_MENU) == (mods & MOD_ALT != 0)
-                        && (held(VK_LWIN) || held(VK_RWIN)) == (mods & MOD_WIN != 0)
+                        && ctrl == (mods & MOD_CONTROL != 0)
+                        && alt == (mods & MOD_ALT != 0)
+                        && win == (mods & MOD_WIN != 0)
                     {
                         if down0 {
                             SWITCHING.store(true, Relaxed);
-                            PostMessageW(BAR.load(Relaxed) as HWND, ALT_SAME, held(VK_SHIFT) as usize, 0);
+                            PostMessageW(BAR.load(Relaxed) as HWND, ALT_SAME, shift as usize, 0);
                         }
                         return 1;
                     }
                 }
             }
             // Configurable universal clipboard shortcut (default Alt+V)
-            if cfg.clipboard.enabled && match_hk(&cfg.hotkeys.clipboard_open) {
+            if hk.clipboard_enabled && match_parsed(hk.clipboard_open) {
                 if down0 {
                     PostMessageW(BAR.load(Relaxed) as HWND, WIN_V, 0, 0);
                 }
                 return 1;
             }
             // Configurable terminal shortcut (default Win+T, #1034)
-            if match_hk(&cfg.hotkeys.open_terminal) {
+            if match_parsed(hk.open_terminal) {
                 if down0 {
                     std::thread::spawn(|| unsafe { crate::open_terminal(); });
                 }
                 return 1;
             }
             // Configurable capture / repeat / F3 pin shortcuts
-            if cfg.capture.enabled {
-                if match_hk(&cfg.hotkeys.capture_region) {
+            if hk.capture_enabled {
+                if match_parsed(hk.capture_region) {
                     if down0 { PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 0, 0); }
                     return 1;
                 }
-                if match_hk(&cfg.hotkeys.capture_repeat) {
+                if match_parsed(hk.capture_repeat) {
                     if down0 { PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 4, 0); }
                     return 1;
                 }
-                if match_hk(&cfg.hotkeys.pin_clipboard) {
+                if match_parsed(hk.pin_clipboard) {
                     if down0 { PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 5, 0); }
                     return 1;
                 }
-                if match_hk(&cfg.hotkeys.capture_record) {
+                if match_parsed(hk.capture_record) {
                     if down0 { PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 6, 0); }
                     return 1;
                 }
             }
             let snip_key = !EXPLORER_UP.load(Relaxed) && k.vkCode == VK_SNAPSHOT as u32;
-            let alt_snip = snip_key && held(VK_MENU) && !held(VK_LWIN) && !held(VK_RWIN);
-            let win_shift_s = (!EXPLORER_UP.load(Relaxed) || cfg.hotkeys.takeover_win_shift_s_in_express)
+            let alt_snip = snip_key && alt && !win;
+            let win_shift_s = (!EXPLORER_UP.load(Relaxed) || hk.takeover_win_shift_s)
                 && k.vkCode == b'S' as u32
                 && down0
-                && (held(VK_LWIN) || held(VK_RWIN))
-                && held(VK_SHIFT)
-                && !held(VK_CONTROL)
-                && !held(VK_MENU);
+                && win
+                && shift
+                && !ctrl
+                && !alt;
             if snip_key || win_shift_s {
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
@@ -329,7 +390,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 return 1;
             }
             // Win+V: clipboard history is Explorer's; without it or when takeover enabled, ours (#171)
-            if (!EXPLORER_UP.load(Relaxed) || cfg.hotkeys.takeover_win_v_in_express) && cfg.clipboard.enabled && k.vkCode == b'V' as u32 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
+            if (!EXPLORER_UP.load(Relaxed) || hk.takeover_win_v) && hk.clipboard_enabled && k.vkCode == b'V' as u32 && win && !ctrl && !alt && !shift {
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
                     queue_mask(); // a key between Win down and up: no Start menu on release

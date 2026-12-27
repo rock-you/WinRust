@@ -33,6 +33,7 @@ fn reset() {
     // SAFETY: called before the program starts any thread
     unsafe {
         bad.iter().for_each(|k| std::env::remove_var(k));
+        std::env::remove_var("WINRUST_SID"); // prevent an inherited unelevated SID from steering elevated HKCU/task writes
         for (k, v) in [
             ("SystemDrive", win.get(..2).unwrap_or("C:")), ("SystemRoot", &win), ("windir", &win), ("ComSpec", &format!(r"{sys}\cmd.exe")),
             ("ProgramFiles", &pf), ("ProgramW6432", &pf), ("CommonProgramFiles", &common), ("CommonProgramW6432", &common),

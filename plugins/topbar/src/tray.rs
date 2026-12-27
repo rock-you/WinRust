@@ -45,15 +45,39 @@ pub(crate) unsafe fn announce() {
 }
 
 pub(crate) fn hide_onedrive() -> bool {
-    // topbar.cfg sits next to the exe (the launcher writes it); no file or no line = OneDrive hidden
-    std::env::current_exe().ok().and_then(|e| std::fs::read_to_string(e.with_file_name("topbar.cfg")).ok()).is_none_or(|c| !c.contains("hide_onedrive=0"))
+    // topbar.cfg sits next to the exe (the launcher writes it); cached by mtime so WM_COPYDATA never reads disk per icon.
+    static CACHE: Mutex<(Option<std::time::SystemTime>, bool)> = Mutex::new((None, true));
+    let path = std::env::current_exe().ok().map(|e| e.with_file_name("topbar.cfg"));
+    let mtime = path.as_ref().and_then(|p| std::fs::metadata(p).ok()?.modified().ok());
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if c.0 != mtime {
+        c.0 = mtime;
+        c.1 = path.and_then(|p| std::fs::read_to_string(p).ok()).is_none_or(|s| !s.contains("hide_onedrive=0"));
+    }
+    c.1
 }
 
 /// Tray icons the user chose to hide, from topbar-hide-tray-icons.txt (in %APPDATA%, like the other settings): one icon
 /// per line, either the owner's exe name ("steam.exe") or the icon's GUID as 32 hex digits; "#" starts a comment.
 /// Most apps register with a zero GUID, so those are matched by exe name only.
 pub(crate) fn hidden_by_user(guid: &[u8; 16], exe: &str) -> bool {
-    std::fs::read_to_string(appdata_file("topbar-hide-tray-icons.txt")).is_ok_and(|c| hidden_line(&c, guid, exe))
+    static CACHE: Mutex<(Option<std::time::SystemTime>, String)> = Mutex::new((None, String::new()));
+    let path = appdata_file("topbar-hide-tray-icons.txt");
+    let mtime = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+    let c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let content = if c.0 != mtime {
+        drop(c);
+        let text = mtime.and_then(|_| std::fs::read_to_string(&path).ok()).unwrap_or_default();
+        let mut w = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if w.0 != mtime {
+            w.0 = mtime;
+            w.1 = text;
+        }
+        return hidden_line(&w.1, guid, exe);
+    } else {
+        c
+    };
+    hidden_line(&content.1, guid, exe)
 }
 
 fn hidden_line(content: &str, guid: &[u8; 16], exe: &str) -> bool {
@@ -138,6 +162,9 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
                     Some(i) => i,
                     None if op == 1 => return false, // modify of an icon we never saw: fail so the app adds it
                     None => {
+                        if t.len() >= 512 || (!h.is_null() && IsWindow(h) == 0) {
+                            return false; // reject bogus handles or GDI/USER exhaustion floods via WM_COPYDATA
+                        }
                         let exe = exe_of(h);
                         let n = exe.rsplit('\\').next().unwrap_or("");
                         if (n == "explorer.exe" && own_icon(&guid)) || n == "topbar.exe" || (n == "onedrive.exe" && hide_onedrive()) {
@@ -334,7 +361,8 @@ unsafe fn tray_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     }
     if msg == WM_COPYDATA {
         let c = &*(lp as *const Cds);
-        if c.dw == 1 && c.cb as usize >= TRAY_DATA && !c.p.is_null() {
+        const MAX_CDS: usize = 4096;
+        if c.dw == 1 && (TRAY_DATA..=MAX_CDS).contains(&(c.cb as usize)) && !c.p.is_null() {
             let (ok, changed) = tray_msg(std::slice::from_raw_parts(c.p, c.cb as usize));
             second::invalidate(); // the icons kept on the other monitors' bars
             if changed {
@@ -348,7 +376,7 @@ unsafe fn tray_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             return ok as LRESULT;
         }
-        if c.dw == 3 && c.cb >= 40 && !c.p.is_null() {
+        if c.dw == 3 && (40..=MAX_CDS).contains(&(c.cb as usize)) && !c.p.is_null() {
             if let Some(r) = icon_rect(std::slice::from_raw_parts(c.p, c.cb as usize)) {
                 return r;
             }

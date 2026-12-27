@@ -12,7 +12,20 @@ pub(crate) fn top_rect(layout: &TopBarLayout, act: TopAction) -> Option<Rect> {
 }
 
 pub(crate) fn sel_tool_rect(layout: &SelBarLayout, tool: Tool) -> Option<Rect> {
-    layout.items.iter().find(|(a, _)| *a == SelAction::Tool(tool)).map(|(_, r)| *r)
+    let target = ToolGroup::of(tool).map_or(SelAction::Tool(tool), SelAction::Group);
+    layout.items.iter().find(|(a, _)| *a == target).map(|(_, r)| *r)
+}
+
+/// Icon slot of a tool button for the bottom accent indicator (excludes the dropdown chevron on grouped buttons).
+pub(crate) fn sel_tool_indicator_rect(layout: &SelBarLayout, tool: Tool, scale: f32) -> Option<Rect> {
+    let r = sel_tool_rect(layout, tool)?;
+    if ToolGroup::of(tool).is_some() {
+        let pad_l = (2.0 * scale.max(1.0)).round() as i32;
+        let chev_w = (14.0 * scale.max(1.0)).round() as i32;
+        Some(Rect { left: r.left + pad_l, right: (r.right - chev_w).max(r.left + pad_l), ..r })
+    } else {
+        Some(r)
+    }
 }
 
 /// Hit-tests the 4 corners and 4 edges of `sel` within `radius` pixels.

@@ -21,6 +21,44 @@ mod nav_tests {
         assert_eq!(clamp_nav_w(480, 761, 1.0), 441); // leaves 320 DIP for the file list
         assert_eq!(clamp_nav_w(400, 1522, 2.0), 400); // 1522px at 200% DPI = 761 DIP
     }
+
+    #[test]
+    fn pins_and_favorites_have_separate_drag_ranges_and_gaps() {
+        use super::{FAVORITES, FAVORITE_GLYPH, NAVSCROLL, NavItem, PIN_COUNT, drag_gap, drag_range, set_dpi};
+        use super::nav_pins::NAV;
+        let _spacing = crate::compact::TESTING.lock().unwrap_or_else(|e| e.into_inner());
+        set_dpi(96);
+        NAVSCROLL.set(0);
+        let item = |path: &str, glyph: &'static str| NavItem { title: path.into(), path: path.into(), glyph, cap: None, sec: None };
+        NAV.with_borrow_mut(|n| *n = vec![
+            item("", ""), // 0: Quick access heading
+            item(r"C:\Users\me", "\u{E80F}"), // 1: Home
+            item(r"C:\Desktop", "\u{E7F4}"), // 2: pin 0
+            item(r"C:\Downloads", "\u{E896}"), // 3: pin 1
+            item(FAVORITES, "\u{E70D}"), // 4: Favorites toggle
+            item(r"C:\Work", FAVORITE_GLYPH), // 5: fav 0
+            item(r"C:\Docs", FAVORITE_GLYPH), // 6: fav 1
+            item(r"C:\Art", FAVORITE_GLYPH), // 7: fav 2
+        ]);
+        PIN_COUNT.set(2);
+        assert_eq!(drag_range(0), None);
+        assert_eq!(drag_range(1), None);
+        assert_eq!(drag_range(2), Some(2..4));
+        assert_eq!(drag_range(3), Some(2..4));
+        assert_eq!(drag_range(4), None);
+        assert_eq!(drag_range(5), Some(5..8));
+        assert_eq!(drag_range(7), Some(5..8));
+        // Gap 0 above first favorite, 1 between first and second, 3 below last
+        let y_fav0 = 8 + 32 + 34 * 4; // top padding + heading + Home + 2 pins + Favorites row
+        assert_eq!(drag_gap(y_fav0, 5..8), 0);
+        assert_eq!(drag_gap(y_fav0 + 17, 5..8), 1);
+        assert_eq!(drag_gap(y_fav0 + 34 * 3, 5..8), 3);
+        // Single favorite is not draggable
+        NAV.with_borrow_mut(|n| n.truncate(6));
+        assert_eq!(drag_range(5), None);
+        NAV.with_borrow_mut(|n| n.clear());
+        PIN_COUNT.set(0);
+    }
 }
 
 #[cfg(test)]
@@ -372,6 +410,8 @@ mod tip_tests {
         assert_eq!(tip_text(VIEW), "Просмотр");
         assert_eq!(tip_text(SIDE), "Панель сведений");
         assert_eq!(tip_text(MORE), "Меню папки");
+        assert_eq!(tip_text(TABS_PREV), "Предыдущие вкладки");
+        assert_eq!(tip_text(TABS_NEXT), "Следующие вкладки");
         assert_eq!(tip_text(PLUS), "Новая вкладка");
         assert_eq!(tip_text(CMD), "Вырезать");
         assert_eq!(tip_text(CMD + 1), "Копировать");
@@ -579,5 +619,162 @@ mod friendly_date_tests {
         let old = 126_000_000_000_000_000; // a 2000s FILETIME
         assert_eq!(friendly_date(old), date_text(old));
         assert_eq!(friendly_date(0), "");
+    }
+}
+
+#[cfg(test)]
+mod tab_overflow_tests {
+    use super::*;
+
+    fn set_tabs(n: usize, active: usize) {
+        ST.with_borrow_mut(|st| {
+            st.tabs = (0..n).map(|i| crate::Tab::new(PathBuf::from(format!(r"C:\tab-{i}")))).collect();
+            st.active = active.min(n.saturating_sub(1));
+        });
+    }
+
+    #[test]
+    fn tab_bar_preserves_normal_geometry_when_tabs_fit() {
+        for dpi in [96, 120, 144, 192] {
+            set_dpi(dpi);
+            reset_tab_scroll();
+            for (width_dip, n) in [(790, 1), (790, 5), (790, 15), (1200, 1), (1200, 10), (150, 1), (150, 2)] {
+                let cw = sc(width_dip);
+                set_tabs(n, 0);
+                let l = layout(cw, n);
+                let tw = ((cw - sc(12) * 2 - sc(36)) / n as i32 - sc(4)).clamp(sc(44), sc(220));
+                assert_eq!((l.tab_first, l.tab_visible), (0, n), "dpi={dpi} w={width_dip} n={n}");
+                assert_eq!((l.tabs_prev.right, l.tabs_next.right), (0, 0));
+                assert!(!l.can_prev() && !l.can_next());
+                for i in 0..n {
+                    let left = sc(12) + i as i32 * (tw + sc(4));
+                    assert_eq!((l.tabs[i].left, l.tabs[i].right), (left, left + tw));
+                }
+                let px = l.tabs[n - 1].right + sc(4);
+                assert_eq!((l.plus.left, l.plus.right), (px, px + sc(26)));
+                assert!(l.plus.right <= cw - sc(12));
+            }
+        }
+        set_tabs(0, 0);
+        reset_tab_scroll();
+        set_dpi(96);
+    }
+
+    #[test]
+    fn tab_overflow_keeps_plus_reachable_and_disjoint_across_widths_counts_and_dpi() {
+        for dpi in [96, 120, 144, 168, 192] {
+            set_dpi(dpi);
+            for width_dip in [0, 40, 80, 120, 150, 220, 300, 400, 520, 760, 790, 900, 1200] {
+                let cw = sc(width_dip);
+                for n in [0, 1, 2, 3, 15, 16, 17, 30, 120] {
+                    let actives: &[usize] = if n == 0 { &[0] } else if n == 1 { &[0] } else { &[0, n / 2, n - 1] };
+                    for &active in actives {
+                        reset_tab_scroll();
+                        set_tabs(n, active);
+                        let l = layout(cw, n);
+                        assert_eq!((l.tabs.len(), l.close.len()), (n, n));
+                        if cw == 0 {
+                            assert_eq!(l.plus.right, 0);
+                            continue;
+                        }
+                        assert!(l.plus.left >= 0 && l.plus.right > l.plus.left && l.plus.right <= cw, "dpi={dpi} cw={cw} n={n}");
+                        assert_eq!(hit(&l, (l.plus.left + l.plus.right) / 2, (l.plus.top + l.plus.bottom) / 2), PLUS);
+                        let mut parts: Vec<RECT> = Vec::new();
+                        if l.tabs_prev.right > l.tabs_prev.left {
+                            assert_eq!(hit(&l, (l.tabs_prev.left + l.tabs_prev.right) / 2, (l.tabs_prev.top + l.tabs_prev.bottom) / 2), TABS_PREV);
+                            assert_eq!(key_rect(&l, TABS_PREV).map(|r| (r.left, r.right)), Some((l.tabs_prev.left, l.tabs_prev.right)));
+                            parts.push(l.tabs_prev);
+                        } else {
+                            assert!(key_rect(&l, TABS_PREV).is_none());
+                        }
+                        let mut shown = 0usize;
+                        for (i, (&t, &c)) in l.tabs.iter().zip(&l.close).enumerate() {
+                            if t.right <= t.left {
+                                assert_eq!(c.right, 0, "hidden tab {i} has close rect");
+                                assert!(key_rect(&l, TAB + i as i32).is_none());
+                                continue;
+                            }
+                            shown += 1;
+                            parts.push(t);
+                            if c.right > c.left {
+                                assert!(c.left >= t.left && c.right <= t.right && c.top >= t.top && c.bottom <= t.bottom, "close out of tab: dpi={dpi} cw={cw} n={n} i={i}");
+                                if n > 1 {
+                                    assert_eq!(hit(&l, (c.left + c.right) / 2, (c.top + c.bottom) / 2), CLOSE + i as i32);
+                                }
+                            }
+                            assert_eq!(hit(&l, t.left + 1, (t.top + t.bottom) / 2), TAB + i as i32);
+                        }
+                        assert_eq!(shown, l.tab_visible);
+                        if l.tabs_next.right > l.tabs_next.left {
+                            assert_eq!(hit(&l, (l.tabs_next.left + l.tabs_next.right) / 2, (l.tabs_next.top + l.tabs_next.bottom) / 2), TABS_NEXT);
+                            assert_eq!(key_rect(&l, TABS_NEXT).map(|r| (r.left, r.right)), Some((l.tabs_next.left, l.tabs_next.right)));
+                            parts.push(l.tabs_next);
+                        } else {
+                            assert!(key_rect(&l, TABS_NEXT).is_none());
+                        }
+                        parts.push(l.plus);
+                        // All visible tab-row items stay within [0, cw] and are strictly pairwise disjoint left-to-right.
+                        let mut prev_right = 0;
+                        for r in parts {
+                            assert!(r.left >= prev_right && r.right > r.left && r.right <= cw, "overlap or clip: dpi={dpi} cw={cw} n={n} prev_right={prev_right} r=({}, {})", r.left, r.right);
+                            prev_right = r.right;
+                        }
+                        if n > 0 && l.tab_visible > 0 {
+                            assert!(l.tabs[active].right > l.tabs[active].left, "active {active} hidden at dpi={dpi} cw={cw} n={n}");
+                        }
+                    }
+                }
+            }
+        }
+        set_tabs(0, 0);
+        reset_tab_scroll();
+        set_dpi(96);
+    }
+
+    #[test]
+    fn narrow_active_tab_keeps_caption_space_before_the_close_button() {
+        for dpi in [96, 120, 144, 168, 192] {
+            set_dpi(dpi);
+            reset_tab_scroll();
+            set_tabs(17, 16);
+            let l = layout(sc(790), 17);
+            let (t, c) = (l.tabs[16], l.close[16]);
+            let (caption, dot) = tab_caption(t, c, true);
+            assert!(!dot);
+            assert!(caption.left >= t.left && caption.right < c.left);
+            assert!(caption.right - caption.left >= sc(14), "dpi={dpi}");
+        }
+        set_tabs(0, 0);
+        reset_tab_scroll();
+        set_dpi(96);
+    }
+
+    #[test]
+    fn scrolled_tabs_preserve_real_ids_for_hit_close_tooltips_and_drops() {
+        set_dpi(96);
+        reset_tab_scroll();
+        set_tabs(120, 115);
+        let l = layout(790, 120);
+        assert!(l.can_prev() && l.can_next());
+        let t = l.tabs[115];
+        let c = l.close[115];
+        assert!(t.right > t.left && c.right > c.left);
+        assert_eq!(hit(&l, t.left + 2, (t.top + t.bottom) / 2), TAB + 115);
+        assert_eq!(hit(&l, (c.left + c.right) / 2, (c.top + c.bottom) / 2), CLOSE + 115);
+        assert_eq!(tip_of(TAB + 115), r"C:\tab-115");
+        assert_eq!(key_rect(&l, TAB + 115).map(|r| (r.left, r.right)), Some((t.left, t.right)));
+        assert!(key_rect(&l, TAB).is_none(), "off-screen tab 0 has no tooltip anchor");
+        // Drop hit-test matches `tab_at` lookup and yields real tab index 115.
+        assert_eq!(l.tabs.iter().position(|r| inside(r, (t.left + t.right) / 2, (t.top + t.bottom) / 2)), Some(115));
+        // Scrolling left with '<' keeps real indices and moves tab 115 further right.
+        let before_first = l.tab_first;
+        assert!(scroll_tabs(-1, 790, 120, 115));
+        let l2 = layout(790, 120);
+        assert_eq!(l2.tab_first, before_first - 1);
+        let first_vis = l2.tab_first;
+        assert_eq!(hit(&l2, l2.tabs[first_vis].left + 2, (t.top + t.bottom) / 2), TAB + first_vis as i32);
+        assert_eq!(tip_of(TAB + first_vis as i32), format!(r"C:\tab-{first_vis}"));
+        set_tabs(0, 0);
+        reset_tab_scroll();
     }
 }

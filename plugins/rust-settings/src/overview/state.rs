@@ -111,6 +111,10 @@ pub(crate) fn set_volume(v: f32) {
 
 /// Reads the selected display again: on opening the view and after a change of its mode.
 pub(crate) fn read_display() {
+    if mini::reuse_display() {
+        DISP.with_borrow_mut(|d| d.night = ext::night_kelvin() > 0);
+        return;
+    }
     let cur = display::current();
     let rates = cur.map_or(vec![], |c| display::rates_at(&display::modes(), c));
     let segs = segments(&rates, cur.map_or(0, |c| c.hz));

@@ -8,7 +8,6 @@ use windows_sys::Win32::{
     NetworkManagement::WiFi::wlan_notification_acm_connection_complete,
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
-
 thread_local! {
     static PAUSED_POLL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -17,19 +16,20 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
     unsafe {
         match msg {
             WM_DISPLAYCHANGE | WM_DEVICECHANGE | WM_SETTINGCHANGE => frame::forget_rate(),
-            WM_SIZE if wp as u32 == SIZE_MINIMIZED => {
+            WM_SIZE if !mini::active() && wp as u32 == SIZE_MINIMIZED => {
                 // There may be no final paint to stop the animation thread.
                 // Leave the display rollback countdown and operation timeouts alone.
                 frame::set_animating(hwnd, 60, false);
                 KillTimer(hwnd, 2);
                 PAUSED_POLL.set(true);
             }
-            WM_SIZE if PAUSED_POLL.replace(false) => {
+            WM_SIZE if !mini::active() && PAUSED_POLL.replace(false) => {
                 // Refresh once after restore. The handler restores its 4 s interval.
                 SetTimer(hwnd, 2, 50, None);
             }
             _ => {}
         }
+        if let Some(r) = mini::message(hwnd, msg, wp, lp) { return r; }
         if let Some(r) = chrome::message(hwnd, msg, wp, lp) {
             return r;
         }
@@ -50,6 +50,10 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             glass::reload_aurora();
             frame(hwnd);
             winrust_common::icons::apply(hwnd, 1);
+            if look::colors::sync() {
+                clamp_scroll(hwnd, 0);
+                fx::FX.with_borrow_mut(|f| f.jump());
+            }
             sync_ui_font_row(hwnd);
             return 0;
         }
@@ -68,6 +72,10 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 0
             }
             WM_ERASEBKGND => 1,
+            winrust_common::fg::WM_FORCE => {
+                winrust_common::fg::take_foreground(hwnd);
+                0
+            }
             overview::WM_SNAP => {
                 overview::take(APP.with_borrow(|a| a.drag.is_some()));
                 InvalidateRect(hwnd, null(), 0);
@@ -144,7 +152,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                             if new {
                                 wifi::forget(&prof); // a wrong password is not kept: the next click asks again
                             }
-                            tf!("Не удалось подключиться к «{}»: {}", "Could not connect to \"{}\": {}", ar: "تعذّر الاتصال بـ\"{}\": {}", ja: "「{}」に接続できませんでした: {}", pt: "Não foi possível conectar a \"{}\": {}", zh: "无法连接到“{}”：{}", es: "No se pudo conectar a «{}»: {}", de: "Verbindung mit „{}“ nicht möglich: {}", fr: "Impossible de se connecter à « {} » : {}", tr: "\"{}\" ağına bağlanılamadı: {}", tw: "無法連線至「{}」：{}", uk: "Не вдалося підключитися до «{}»: {}", ssid, wifi::reason_text(reason))
+                            tf!("Не удалось подключиться к «{}»: {}", "Could not connect to \"{}\": {}", ar: "تعذّر الاتصال بـ\"{}\": {}", ja: "「{}」に接続できませんでした: {}", pt: "Não foi possível conectar a \"{}\": {}", zh: "无法连接到“{}”：{}", es: "No se pudo conectar a «{}»: {}", de: "Verbindung mit „{}“ nicht möglich: {}", fr: "Impossible de se connecter à « {} » : {}", tr: "\"{}\" ağına bağlanılamadı: {}", tw: "無法連線至「{}」：{}", uk: "Не вдалося підключитися до «{}»: {}", pl: "Nie udało się połączyć z „{}”: {}", ssid, wifi::reason_text(reason))
                         });
                         APP.with_borrow_mut(|a| a.msg = m);
                     }
@@ -206,7 +214,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             WM_TIMER if wp == 3 => {
                 KillTimer(hwnd, 3);
                 if let Some((ssid, ..)) = APP.with_borrow_mut(|a| a.connecting.take()) {
-                    APP.with_borrow_mut(|a| a.msg = Some(tf!("«{}» не ответила за 30 с", "\"{}\" did not answer in 30 s", ar: "لم يستجب \"{}\" خلال 30 ثانية", ja: "「{}」が 30 秒以内に応答しませんでした", pt: "\"{}\" não respondeu em 30 s", zh: "“{}”在 30 s 内未响应", es: "«{}» no respondió en 30 s", de: "„{}“ hat nicht innerhalb von 30 s geantwortet", fr: "« {} » n’a pas répondu en 30 s", tr: "\"{}\" 30 saniyede yanıt vermedi", tw: "「{}」在 30 秒內未回應", uk: "«{}» не відповіла за 30 с", ssid)));
+                    APP.with_borrow_mut(|a| a.msg = Some(tf!("«{}» не ответила за 30 с", "\"{}\" did not answer in 30 s", ar: "لم يستجب \"{}\" خلال 30 ثانية", ja: "「{}」が 30 秒以内に応答しませんでした", pt: "\"{}\" não respondeu em 30 s", zh: "“{}”在 30 s 内未响应", es: "«{}» no respondió en 30 s", de: "„{}“ hat nicht innerhalb von 30 s geantwortet", fr: "« {} » n’a pas répondu en 30 s", tr: "\"{}\" 30 saniyede yanıt vermedi", tw: "「{}」在 30 秒內未回應", uk: "«{}» не відповіла за 30 с", pl: "„{}” nie odpowiada od 30 s", ssid)));
                     InvalidateRect(hwnd, null(), 0);
                 }
                 0
@@ -227,7 +235,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             winrust_common::touch::WM_GESTURE => on_gesture(hwnd, wp, lp),
             WM_TIMER if wp == 2 => on_refresh_timer(hwnd),
-            WM_TIMER => {
+            WM_TIMER if wp == 1 => {
                 // the countdown of an unconfirmed display change: at 0 it goes back by itself
                 if APP.with_borrow_mut(|a| (a.pending > 0).then(|| a.pending -= 1).is_some_and(|_| a.pending == 0)) {
                     finish_confirm(hwnd, false);
@@ -265,6 +273,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             WM_CHAR => { pick_keys::letter(hwnd, wp); 0 }
             WM_DESTROY => {
+                winrust_common::window_memory::save(hwnd, "settings");
                 frame::shutdown();
                 KillTimer(hwnd, 4);
                 draw::clear_caches();

@@ -54,14 +54,14 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                         // made below outside the borrow (#722), padded for ghiml in the grouped icon view.
                         if no_thumbs || r.thumb < 0 {
                             let target = if *grouped_icons { Some((*ghiml, true)) } else { Some((*himl, false)) };
-                            return Some((r.icon, (r.icon < 0).then(|| (dir.clone(), r.name.clone(), r.dir)), i, target));
+                            return Some((r.icon, r.dir, (r.icon < 0).then(|| (dir.clone(), r.name.clone(), r.dir)), i, target));
                         }
                     } else if it.mask & LVIF_IMAGE != 0 {
-                        return Some((r.icon, (r.icon < 0).then(|| (dir.clone(), r.name.clone(), r.dir)), i, None));
+                        return Some((r.icon, r.dir, (r.icon < 0).then(|| (dir.clone(), r.name.clone(), r.dir)), i, None));
                     }
                     None
                 });
-                if let Some((cached, fetch, i, thumb_list)) = need_icon {
+                if let Some((cached, is_dir, fetch, i, thumb_list)) = need_icon {
                     let sys = match fetch {
                         Some((dir, name, is_dir)) if !desk() => icon_soon(h, &dir, i, &name, is_dir),
                         Some((dir, name, is_dir)) => {
@@ -72,8 +72,7 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                         None => cached,
                     };
                     it.iImage = match thumb_list {
-                        Some((himl, false)) => thumb_icon(himl, sys).unwrap_or(I_IMAGENONE),
-                        Some((ghiml, true)) => thumb_icon_grouped(ghiml, sys).unwrap_or(I_IMAGENONE),
+                        Some((himl, grouped)) => thumbicons::thumb_icon(h, himl, grouped, sys, is_dir).unwrap_or(I_IMAGENONE),
                         None if desk() => desktop_icon(sys),
                         None => sys,
                     };
@@ -107,7 +106,7 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                         let b = ST.with_borrow(|st| usize::try_from(a.iItem).ok().and_then(|i| st.rows.get(i)).filter(|r| r.hdr).map(|r| r.grp as usize));
                         if let Some(b) = b { toggle_collapse(h, b); return 1; }
                     }
-                } else if (nm.code == NM_CLICK) == single_click() {
+                } else if (nm.code == NM_CLICK) == single_click() && !(nm.code == NM_CLICK && ui::in_grouped_margin_press()) {
                     // a double click on empty space (a single one in single-click mode) goes up one folder, like QTTabBar (#139)
                     PostMessageW(h, WM_NAV, 4, 0);
                 }
@@ -161,7 +160,7 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                 if showing_drives() { return 1; }
                 let idx = usize::try_from((*(lp as *const NMLVDISPINFOW)).item.iItem).ok();
                 let row = idx.and_then(|i| ST.with_borrow(|st| st.rows.get(i).map(|r| (r.hdr, r.dir, r.name.clone()))));
-                if row.as_ref().is_some_and(|(hdr, _, name)| *hdr || name == BIN) { return 1; } // a heading or the Recycle Bin cannot be renamed
+                if row.as_ref().is_some_and(|(hdr, _, name)| *hdr || is_special_row(name)) { return 1; } // a heading, a namespace row or the home folder cannot be renamed
                 let orig = row.as_ref().map(|r| r.2.clone());
                 EDITING.set(orig.clone().map(|name| (cur_dir(), name)));
                 let e = SendMessageW(list, LVM_GETEDITCONTROL, 0, 0) as HWND;
@@ -235,9 +234,9 @@ unsafe fn list_menu(h: HWND, i: isize, at: POINT) {
     if showing_drives() {
         if let Some(drive) = drive_at(i) {
             let menu = CreatePopupMenu();
-            menu::item(menu, 1, "\u{E838}", t!("Открыть", "Open", ar: "فتح", ja: "開く", pt: "Abrir", zh: "打开", es: "Abrir", de: "Öffnen", fr: "Ouvrir", tr: "Aç", tw: "開啟", ko: "열기", uk: "Відкрити"), false);
+            menu::item(menu, 1, "\u{E838}", t!("Открыть", "Open", ar: "فتح", ja: "開く", pt: "Abrir", zh: "打开", es: "Abrir", de: "Öffnen", fr: "Ouvrir", tr: "Aç", tw: "開啟", ko: "열기", uk: "Відкрити", pl: "Otwórz"), false);
             menu::item(menu, 3, "\u{E8A7}", open_tab_label(), false);
-            menu::item(menu, 2, "\u{E946}", t!("Свойства", "Properties", ar: "خصائص", ja: "プロパティ", pt: "Propriedades", zh: "属性", es: "Propiedades", de: "Eigenschaften", fr: "Propriétés", tr: "Özellikler", tw: "內容", uk: "Властивості"), false);
+            menu::item(menu, 2, "\u{E946}", t!("Свойства", "Properties", ar: "خصائص", ja: "プロパティ", pt: "Propriedades", zh: "属性", es: "Propiedades", de: "Eigenschaften", fr: "Propriétés", tr: "Özellikler", tw: "內容", uk: "Властивості", pl: "Właściwości"), false);
             match menu::track(h, menu) { 1 => go(h, drive), 3 => tab_open(drive), 2 => properties(&drive), _ => {} }
         } else { bg_menu(h, Some(at)); }
         return;

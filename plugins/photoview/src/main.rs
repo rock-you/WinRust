@@ -1,9 +1,9 @@
 #![windows_subsystem = "windows"]
 // photoview [picture]   Fast picture viewer (WIC decoder, GDI window). The other pictures of the folder are one key away.
 // Left/Right, Space, Backspace, PgUp/PgDn: previous / next    Home/End: first / last    wheel: zoom    pub(crate) drag: pan
-// + / -: zoom    F11: full screen, Esc leaves it
-// double click, F: fit <-> 100%    1: 100%    R / Shift+R: turn right / left    Del: to the Recycle Bin    Esc: close
-// Moving the mouse shows buttons for previous, rotate and next. A right click opens a menu; Ctrl+C copies the picture.
+// + / -: zoom    F11: full screen    F5: slide show    Esc leaves both
+// double click, F: fit <-> 100%    1: 100%    R / Shift+R: turn right / left    Ctrl+P: print    Del: to the Recycle Bin    Esc: close
+// Moving the mouse shows buttons for previous, rotate, print and next. A right click opens a menu; Ctrl+C copies the picture.
 // Files use Rust Explorer's natural filename key. Only the shown picture is decoded (no neighbour preloading).
 // Shown smaller than it is, the picture is scaled by WIC's high-quality filter, once per picture and size.
 // An animated GIF plays, over and over.
@@ -15,7 +15,9 @@ mod decode;
 mod frame;
 mod full;
 mod menu;
+mod print;
 mod render;
+mod slides;
 mod wndproc;
 use std::{
     cell::RefCell,
@@ -31,7 +33,7 @@ use windows_sys::Win32::{
 };
 
 pub const EXTS: [&str; 11] = winrust_common::assoc::PV_EXTS;
-pub(crate) const WM_IMG: u32 = WM_APP + 1; // lparam = Box<(u32, Result<Img, String>)>
+pub(crate) const WM_IMG: u32 = WM_APP + 1; // lparam = Box<(u32, Result<(Img, bool), String>)>
 pub(crate) const WM_SCALED: u32 = WM_APP + 2; // lparam = Box<(u32, cache::ScaleKey, Vec<u8>)>
 pub(crate) const TIMER_HQ: usize = 1;
 pub(crate) const HQ_DELAY_MS: u32 = 80;
@@ -48,6 +50,8 @@ pub(crate) struct App {
     pub(crate) files: Vec<PathBuf>,
     pub(crate) idx: usize,
     pub(crate) img: Option<Arc<decode::Img>>,
+    pub(crate) anim_pbgra: Option<Arc<decode::Img>>, // unrotated premultiplied frame of a translucent animation, for printing
+    pub(crate) has_alpha: bool, // current picture had translucent pixels composited over BG
     pub(crate) note: String,
     pub(crate) turns: u8, // quarter turns to the right since it was opened, for the next frames of an animation
     pub(crate) zoom: Option<f64>, // None = fit
@@ -87,7 +91,7 @@ pub(crate) fn open(hwnd: HWND, path: &Path) {
     APP.with_borrow_mut(|a| {
         (a.files, a.idx) = (files, idx);
         if a.files.is_empty() {
-            a.img = None; // a folder without pictures: not the one shown before
+            (a.img, a.anim_pbgra, a.has_alpha) = (None, None, false); // a folder without pictures: not the one shown before
         }
     });
     load(hwnd);
@@ -125,7 +129,7 @@ pub(crate) fn start_decode(hwnd: HWND) {
     let h = hwnd as isize;
     std::thread::spawn(move || {
         decode::com_init();
-        let r = decode::decode(&path.to_string_lossy(), BG).map_err(|e| e.message());
+        let r = decode::decode_with_alpha(&path.to_string_lossy(), BG).map_err(|e| e.message());
         unsafe { PostMessageW(h as HWND, WM_IMG, 0, Box::into_raw(Box::new((g, r))) as isize) };
         anim::play(h, g, &path, BG);
     });
@@ -199,9 +203,9 @@ pub(crate) fn title(hwnd: HWND) {
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let size = img.as_ref().map_or(String::new(), |i| format!("  {}x{}", i.w, i.h));
                 let zoom = view(a, rc.right as f64, rc.bottom as f64).map_or(String::new(), |(z, _, _)| format!("  {} %", (z * 100.0).round()));
-                format!("{name}  ({}/{}){size}{zoom}  - {}", a.idx + 1, a.files.len(), winrust_common::t!("Просмотр фото", "Photo viewer", ar: "عارض الصور", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器", es: "Visor de fotos", de: "Fotoanzeige", fr: "Visionneuse de photos", tr: "Fotoğraf görüntüleyici", tw: "相片檢視器", uk: "Перегляд фото"))
+                format!("{name}  ({}/{}){size}{zoom}  - {}", a.idx + 1, a.files.len(), winrust_common::t!("Просмотр фото", "Photo viewer", ar: "عارض الصور", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器", es: "Visor de fotos", de: "Fotoanzeige", fr: "Visionneuse de photos", tr: "Fotoğraf görüntüleyici", tw: "相片檢視器", uk: "Перегляд фото", pl: "Przeglądarka zdjęć"))
             }
-            _ => winrust_common::t!("Просмотр фото", "Photo viewer", ar: "عارض الصور", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器", es: "Visor de fotos", de: "Fotoanzeige", fr: "Visionneuse de photos", tr: "Fotoğraf görüntüleyici", tw: "相片檢視器", uk: "Перегляд фото").into(),
+            _ => winrust_common::t!("Просмотр фото", "Photo viewer", ar: "عارض الصور", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器", es: "Visor de fotos", de: "Fotoanzeige", fr: "Visionneuse de photos", tr: "Fotoğraf görüntüleyici", tw: "相片檢視器", uk: "Перегляд фото", pl: "Przeglądarka zdjęć").into(),
         };
         if t == a.last_title {
             None
@@ -263,17 +267,17 @@ fn main() {
         std::process::exit(selftest());
     }
     unsafe {
-        decode::com_init();
+        decode::com_init_sta();
         SetProcessDPIAware();
         let (inst, class) = (GetModuleHandleW(null()), wide("WinRustPhoto"));
         let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(wndproc::proc), cbClsExtra: 0, cbWndExtra: 0, hInstance: inst, hIcon: null_mut(), hCursor: LoadCursorW(null_mut(), IDC_ARROW), hbrBackground: null_mut(), lpszMenuName: null(), lpszClassName: class.as_ptr() };
         RegisterClassW(&wc);
         let p = winrust_common::place::centered(1280, 800);
-        let hwnd = CreateWindowExW(0, class.as_ptr(), wide(winrust_common::t!("Просмотр фото", "Photo viewer", ar: "عارض الصور", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器", es: "Visor de fotos", de: "Fotoanzeige", fr: "Visionneuse de photos", tr: "Fotoğraf görüntüleyici", tw: "相片檢視器", uk: "Перегляд фото")).as_ptr(), WS_OVERLAPPEDWINDOW, p.x, p.y, p.w, p.h, null_mut(), null_mut(), inst, null());
+        let hwnd = CreateWindowExW(0, class.as_ptr(), wide(winrust_common::t!("Просмотр фото", "Photo viewer", ar: "عارض الصور", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器", es: "Visor de fotos", de: "Fotoanzeige", fr: "Visionneuse de photos", tr: "Fotoğraf görüntüleyici", tw: "相片檢視器", uk: "Перегляд фото", pl: "Przeglądarka zdjęć")).as_ptr(), WS_OVERLAPPEDWINDOW, p.x, p.y, p.w, p.h, null_mut(), null_mut(), inst, null());
         if hwnd.is_null() { return; }
         winrust_common::icons::apply(hwnd, 1);
         frame::apply(hwnd);
-        ShowWindow(hwnd, SW_SHOW);
+        ShowWindow(hwnd, winrust_common::window_memory::restore(hwnd, "photoview"));
         if let Some(p) = std::env::args_os().nth(1) {
             open(hwnd, Path::new(&p));
         }
@@ -371,6 +375,20 @@ mod tests {
     #[test]
     fn headless_selftest_decodes_png_and_caches() {
         assert_eq!(crate::selftest(), 0);
+    }
+
+    #[test]
+    fn print_shortcut_defaults_to_ctrl_p_and_is_configurable() {
+        let mut t = defaults();
+        assert_eq!(photo_key_action(&t, b'P' as u32, winrust_common::shortcuts::MOD_CONTROL), Some(KeyAction::Print));
+        assert_eq!(photo_key_action(&t, b'P' as u32, 0), None);
+
+        t[Action::PhotoPrint as usize] = Shortcut::new(winrust_common::shortcuts::MOD_ALT, b'P' as u32);
+        assert_eq!(photo_key_action(&t, b'P' as u32, winrust_common::shortcuts::MOD_CONTROL), None);
+        assert_eq!(photo_key_action(&t, b'P' as u32, winrust_common::shortcuts::MOD_ALT), Some(KeyAction::Print));
+
+        t[Action::PhotoPrint as usize] = winrust_common::shortcuts::NONE;
+        assert_eq!(photo_key_action(&t, b'P' as u32, winrust_common::shortcuts::MOD_ALT), None);
     }
 
     #[test]

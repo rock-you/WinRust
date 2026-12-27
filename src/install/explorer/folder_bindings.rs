@@ -67,11 +67,9 @@ fn clear_folder_binding(sid: &str, verb: &str) -> Result<(), String> {
         return Ok(());
     }
     let key = i18n::reg::for_user(verb, sid);
-    if !i18n::reg::delete_tree(&key) {
-        return Err(tf!("{key}: не удалось удалить текущую привязку", "{key}: could not remove the current binding", ja: "{key}: 現在の関連付けを削除できませんでした", pt: "{key}: não foi possível remover a associação atual", zh: "{key}：无法删除当前关联", es: "{key}: no se pudo quitar la asociación actual", de: "{key}: Die aktuelle Zuordnung konnte nicht entfernt werden", fr: "{key} : impossible de supprimer l’association actuelle", tr: "{key}: mevcut bağlamayı kaldıramadı", tw: "{key}：無法移除目前的關聯", uk: "{key}: не вдалося видалити поточну прив'язку"));
-    }
+    reg_del_tree(&key)?;
     if folder_verb_exists(sid, verb)? {
-        return Err(tf!("{key}: не удалось удалить текущую привязку", "{key}: could not remove the current binding", ar: "{key}: تعذر إزالة الربط الحالي", ja: "{key}: 現在の関連付けを削除できませんでした", pt: "{key}: não foi possível remover a associação atual", zh: "{key}：无法删除当前关联", es: "{key}: no se pudo quitar la asociación actual", de: "{key}: Die aktuelle Zuordnung konnte nicht entfernt werden", fr: "{key} : impossible de supprimer l’association actuelle", tr: "{key}: mevcut bağlamayı kaldıramadı", tw: "{key}：無法移除目前的關聯", uk: "{key}: не вдалося видалити поточну прив'язку"));
+        return Err(tf!("{key}: не удалось удалить текущую привязку", "{key}: could not remove the current binding", ar: "{key}: تعذر إزالة الربط الحالي", ja: "{key}: 現在の関連付けを削除できませんでした", pt: "{key}: não foi possível remover a associação atual", zh: "{key}：无法删除当前关联", es: "{key}: no se pudo quitar la asociación actual", de: "{key}: Die aktuelle Zuordnung konnte nicht entfernt werden", fr: "{key} : impossible de supprimer l’association actuelle", tr: "{key}: mevcut bağlamayı kaldıramadı", tw: "{key}：無法移除目前的關聯", uk: "{key}: не вдалося видалити поточну прив'язку", pl: "{key}: nie udało się usunąć bieżącego powiązania"));
     }
     Ok(())
 }
@@ -122,7 +120,7 @@ fn restore_folder_binding(sid: &str, verb: &str, backup: &Path) -> Result<(), St
         |()| {
             run("reg", &["import", &staging.display().to_string()])?;
             if !folder_verb_exists(sid, verb)? {
-                return Err(tf!("{verb}: привязка не найдена после импорта", "{verb}: binding missing after import", ar: "{verb}: الربط مفقود بعد الاستيراد", ja: "{verb}: インポート後に関連付けが見つかりませんでした", pt: "{verb}: associação ausente após a importação", zh: "{verb}：导入后未找到关联", es: "{verb}: falta la asociación después de importar", de: "{verb}: Zuordnung nach dem Import nicht gefunden", fr: "{verb} : association manquante après l’importation", tr: "{verb}: bağlamadan sonra içeri aktarma kayıp", tw: "{verb}：匯入後找不到關聯", uk: "{verb}: прив'язку не знайдено після імпорту"));
+                return Err(tf!("{verb}: привязка не найдена после импорта", "{verb}: binding missing after import", ar: "{verb}: الربط مفقود بعد الاستيراد", ja: "{verb}: インポート後に関連付けが見つかりませんでした", pt: "{verb}: associação ausente após a importação", zh: "{verb}：导入后未找到关联", es: "{verb}: falta la asociación después de importar", de: "{verb}: Zuordnung nach dem Import nicht gefunden", fr: "{verb} : association manquante après l’importation", tr: "{verb}: bağlamadan sonra içeri aktarma kayıp", tw: "{verb}：匯入後找不到關聯", uk: "{verb}: прив'язку не знайдено після імпорту", pl: "{verb}: brak powiązania po imporcie"));
             }
             Ok(())
         },
@@ -141,7 +139,7 @@ pub(super) fn export_sids() -> Vec<String> {
 
 pub(super) fn clear_user_switches(sid: &str) {
     let run_key = i18n::reg::for_user(RUN_KEY, sid);
-    let _ = run("reg", &["delete", &run_key, "/v", "rs-overlay", "/f"]);
+    let _ = reg_del_val(&run_key, "rs-overlay");
     // Only undo the installer-owned switch. NativeDesktop is a user preference that must survive a reinstall.
     let _ = winrust_common::reg::delete_value(&i18n::reg::for_user(RX_SWITCH, sid), "ReplaceExplorer");
 }
@@ -155,7 +153,7 @@ pub(super) fn ensure_user_hive_loaded(sid: &str) -> Result<(), String> {
             unsafe { RegCloseKey(handle) };
             Ok(())
         }
-        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Err(tf!(r"HKU\{sid}: куст пользователя не загружен; войдите в эту учётную запись и повторите операцию", r"HKU\{sid}: user hive is not loaded; sign in as that user and retry", ar: "HKU\\{sid}: لم تُحمّل خلية المستخدم؛ سجّل الدخول بذلك المستخدم وحاول مرة أخرى", ja: r"HKU\{sid}: ユーザー ハイブが読み込まれていません。そのアカウントでサインインして再試行してください", pt: r"HKU\{sid}: o hive do usuário não está carregado; entre nessa conta e tente novamente", zh: r"HKU\{sid}：用户配置单元未加载；请登录该帐户后重试", es: r"HKU\{sid}: el subárbol del usuario no está cargado; inicia sesión con esa cuenta y vuelve a intentarlo", de: r"HKU\{sid}: Benutzerstruktur ist nicht geladen; melde dich mit diesem Konto an und versuche es erneut", fr: "HKU\\{sid}\u{00a0}: la ruche utilisateur n’est pas chargée\u{00a0}; ouvrez une session avec ce compte puis réessayez", tr: r"HKU\{sid}: kullanıcı kovanı yüklü değil; bu hesapla oturum açıp yeniden deneyin", tw: r"HKU\{sid}：使用者登錄區未載入；請登入該帳戶後重試", uk: r"HKU\{sid}: кущ користувача не завантажено; увійдіть під цим обліковим записом і повторіть операцію", cs: r"HKU\{sid}: registr uživatele není načten; přihlaste se k tomuto účtu a zkuste to znovu", ko: r"HKU\{sid}: 사용자 하이브가 로드되지 않았습니다. 해당 계정으로 로그인한 뒤 다시 시도하세요")),
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Err(tf!(r"HKU\{sid}: куст пользователя не загружен; войдите в эту учётную запись и повторите операцию", r"HKU\{sid}: user hive is not loaded; sign in as that user and retry", ar: "HKU\\{sid}: لم تُحمّل خلية المستخدم؛ سجّل الدخول بذلك المستخدم وحاول مرة أخرى", ja: r"HKU\{sid}: ユーザー ハイブが読み込まれていません。そのアカウントでサインインして再試行してください", pt: r"HKU\{sid}: o hive do usuário não está carregado; entre nessa conta e tente novamente", zh: r"HKU\{sid}：用户配置单元未加载；请登录该帐户后重试", es: r"HKU\{sid}: el subárbol del usuario no está cargado; inicia sesión con esa cuenta y vuelve a intentarlo", de: r"HKU\{sid}: Benutzerstruktur ist nicht geladen; melde dich mit diesem Konto an und versuche es erneut", fr: "HKU\\{sid}\u{00a0}: la ruche utilisateur n’est pas chargée\u{00a0}; ouvrez une session avec ce compte puis réessayez", tr: r"HKU\{sid}: kullanıcı kovanı yüklü değil; bu hesapla oturum açıp yeniden deneyin", tw: r"HKU\{sid}：使用者登錄區未載入；請登入該帳戶後重試", uk: r"HKU\{sid}: кущ користувача не завантажено; увійдіть під цим обліковим записом і повторіть операцію", cs: r"HKU\{sid}: registr uživatele není načten; přihlaste se k tomuto účtu a zkuste to znovu", ko: r"HKU\{sid}: 사용자 하이브가 로드되지 않았습니다. 해당 계정으로 로그인한 뒤 다시 시도하세요", pl: r"HKU\{sid}: gałąź użytkownika nie jest załadowana; zaloguj się jako ten użytkownik i spróbuj ponownie")),
         _ => Err(trim_registry_error(&format!(r"HKU\{sid}"), "(key)", code)),
     }
 }

@@ -1901,7 +1901,7 @@ mod tests {
 
     fn gpu(name: &str, vendor: u32) -> GpuState {
         GpuState {
-            adapter: crate::gpu::Adapter { name: name.into(), vendor, luid: (vendor, 0), dedicated: 4 << 30, shared: 8 << 30, dx: "DirectX 12 (FL 12_1)".into(), location: "PCI-шина 0, устройство 2, функция 0".into(), hybrid_discrete: false },
+            adapter: crate::gpu::Adapter { name: name.into(), vendor, luid: (vendor, 0), dedicated: 4 << 30, shared: 8 << 30, dx: "DirectX 12 (FL 12_1)".into(), location: "PCI-шина 0, устройство 2, функция 0".into(), hybrid_discrete: false, npu: false, software: false },
             reg: Default::default(),
             util: 0.0,
             ded_used: 0,

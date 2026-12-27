@@ -172,7 +172,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         let open_tf = IsWindowVisible(TRAYFLY.get()) != 0;
         let turn = hv(TF_KEY, open_tf); // the chevron turns over as the flyout opens, and back
         let cc = cell(l.apps.0, sc(24));
-        chevron(dc, (cc.left + cc.right) / 2, mid, icon_sc(5), if at_top() { 180.0 } else { 0.0 } + 180.0 * turn, mix(pal().text, pal().accent, turn));
+        chevron(dc, (cc.left + cc.right) / 2, mid, status_sc(5), if at_top() { 180.0 } else { 0.0 } + 180.0 * turn, mix(pal().text, pal().accent, turn));
     }
     SelectObject(dc, f_txt);
     let bar = bar_idx();
@@ -206,10 +206,11 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     if has_grp && (tg > 0.01 || pg > 0.0) { fill(dc, grp, mix(mix(pal().bg, tray::hover::color(), tg), pal().accent, 0.5 * pg), sc(8)); }
     SelectObject(dc, f_bold);
     if lang_slot() > 0 { paint_language(dc, cell(tb.left, sc(lang_slot())), pal().text); }
-    if net_slot() > 0 { net_icon(dc, x + sc(SYS_WIFI) / 2, mid, icon_sc(17), f_glyph); }
-    SelectObject(dc, f_glyph);
+    let f_stat = symbol_font(status_sc(16), f_glyph);
+    if net_slot() > 0 { net_icon(dc, x + sc(SYS_WIFI) / 2, mid, status_sc(17), f_stat); }
+    SelectObject(dc, f_stat);
     let xv = x + sc(net_slot());
-    if vol_slot() > 0 && !crate::status::themes::speaker(dc, xv + sc(SYS_VOL)/2, mid, icon_sc(19).min(sc(SYS_VOL)), pal().text) {
+    if vol_slot() > 0 && !crate::status::themes::speaker(dc, xv + sc(SYS_VOL)/2, mid, status_sc(19).min(sc(SYS_VOL)), pal().text) {
         let (vol, muted) = VOL.get();
         let vg = if muted || vol == 0 { "\u{E74F}" } else if vol < 34 { "\u{E993}" } else if vol < 67 { "\u{E994}" } else { "\u{E995}" };
         text(dc, vg, cell(xv, sc(SYS_VOL)), if muted { BAD } else { pal().text }, DT_CENTER);
@@ -217,8 +218,8 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let (pct, ac) = BAT.get();
     if pct >= 0 {
         let x = xv + sc(vol_slot());
-        let col = battery_color(pct, ac, SAVER.load(Relaxed), pal().text);
-        let (bw, bh) = (icon_sc(SYS_BAT_W), icon_sc(11));
+        let col = atmosphere::signal(battery_color(pct, ac, SAVER.load(Relaxed), pal().text));
+        let (bw, bh) = (status_sc(SYS_BAT_W).min(sc(SYS_BAT_W)), status_sc(11).min(sc(11)));
         let by = mid - bh / 2;
         if !crate::status::themes::battery(dc, x + (bw + sc(3))/2, mid, bw + sc(1), col) {
             fill(dc, RECT { left: x, top: by, right: x + bw, bottom: by + bh }, col, sc(4)); // outline
@@ -232,7 +233,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     // the connected devices' batteries (mouse, headset, controller) after the PC's own
     let mut xd = xv + sc(vol_slot()) + if pct >= 0 { sc(SYS_BAT) } else { 0 };
     for d in devs {
-        SelectObject(dc, f_glyph);
+        SelectObject(dc, f_stat);
         text(dc, d.glyph, cell(xd, sc(22)), pal().text, DT_CENTER);
         SelectObject(dc, f_txt);
         text(dc, &format!("{}%", d.pct), cell(xd + sc(24), sc(SYS_DEV - 24)), if d.pct <= 15 { BAD } else { pal().text }, DT_LEFT);

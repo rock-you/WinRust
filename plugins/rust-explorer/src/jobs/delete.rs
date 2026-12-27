@@ -4,13 +4,13 @@ use super::volume::{io_threads};
 use super::walk::{JobError, JobProduct, begin, complete, outermost, spawn, walk_in};
 use std::{path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering::Relaxed}}};
 use winrust_common::{t, tf};
-use crate::undo::UndoAction;
+use crate::undo::{UndoAction, copies::CopyRecord};
 
 /// Deletes files and folders on the background thread instead of blocking the UI on a huge tree. Files are removed
 /// on several threads, then the empty folders are removed deepest-first. Folder links are removed
 /// as links, never followed. Used for permanent deletes of large trees.
 pub fn delete(h: isize, from: Vec<PathBuf>) -> bool {
-    let what = t!("Удаление", "Deleting", ar: "جارٍ الحذف", ja: "削除中", pt: "Excluindo", zh: "正在删除", es: "Eliminando", de: "Löschen", fr: "Suppression", tr: "Siliniyor", tw: "正在刪除", uk: "Видалення").to_string();
+    let what = t!("Удаление", "Deleting", ar: "جارٍ الحذف", ja: "削除中", pt: "Excluindo", zh: "正在删除", es: "Eliminando", de: "Löschen", fr: "Suppression", tr: "Siliniyor", tw: "正在刪除", uk: "Видалення", pl: "Usuwanie").to_string();
     spawn(h, what, move |p| {
         let from = outermost(&from); // else what is inside a chosen folder is listed twice and reported as not deleted
         let mut entries = vec![];
@@ -72,14 +72,14 @@ pub fn delete(h: isize, from: Vec<PathBuf>) -> bool {
         }
         let errors = errors.into_inner().unwrap_or_else(|e| e.into_inner());
         if !errors.is_empty() {
-            return Err(JobError { message: tf!("Не удалено: {}", "Could not delete: {}", ar: "تعذر الحذف: {}", ja: "削除できませんでした: {}", pt: "Não foi possível excluir: {}", zh: "无法删除：{}", es: "No se pudo eliminar: {}", de: "Konnte nicht löschen: {}", fr: "Impossible de supprimer : {}", tr: "Silinemedi: {}", tw: "無法刪除：{}", uk: "Не видалено: {}", errors[..errors.len().min(5)].join("\n")), invalidate_undo: true });
+            return Err(JobError { message: tf!("Не удалено: {}", "Could not delete: {}", ar: "تعذر الحذف: {}", ja: "削除できませんでした: {}", pt: "Não foi possível excluir: {}", zh: "无法删除：{}", es: "No se pudo eliminar: {}", de: "Konnte nicht löschen: {}", fr: "Impossible de supprimer : {}", tr: "Silinemedi: {}", tw: "無法刪除：{}", uk: "Не видалено: {}", pl: "Nie udało się usunąć: {}", errors[..errors.len().min(5)].join("\n")), invalidate_undo: true });
         }
         Ok(JobProduct::Invalidate)
     })
 }
 
 fn recycle_title() -> String {
-    t!("Удаление в корзину", "Deleting to the Recycle Bin", ar: "جارٍ الحذف إلى سلة المحذوفات", ja: "ごみ箱へ削除中", pt: "Excluindo para a Lixeira", zh: "正在删除到回收站", cs: "Přesouvání do koše", es: "Eliminando a la Papelera de reciclaje", de: "In den Papierkorb löschen", fr: "Suppression vers la Corbeille", tr: "Geri Dönüşüm Kutusuna siliniyor", tw: "正在刪除至資源回收筒", ko: "휴지통으로 이동 중", uk: "Видалення до Кошика").to_string()
+    t!("Удаление в корзину", "Deleting to the Recycle Bin", ar: "جارٍ الحذف إلى سلة المحذوفات", ja: "ごみ箱へ削除中", pt: "Excluindo para a Lixeira", zh: "正在删除到回收站", cs: "Přesouvání do koše", es: "Eliminando a la Papelera de reciclaje", de: "In den Papierkorb löschen", fr: "Suppression vers la Corbeille", tr: "Geri Dönüşüm Kutusuna siliniyor", tw: "正在刪除至資源回收筒", ko: "휴지통으로 이동 중", uk: "Видалення до Кошика", pl: "Przenoszenie do Kosza").to_string()
 }
 
 pub(crate) struct Recycled {
@@ -159,12 +159,187 @@ pub fn recycle_delete(h: isize, from: Vec<PathBuf>, asked: bool) -> bool {
 }
 
 pub(crate) fn recycle_modal(h: isize, from: &[PathBuf], asked: bool) -> Recycled {
+    modal(h, |p| recycle_queue(h, from, asked, p))
+}
+
+pub(crate) fn undo_copies(h: isize, items: &[CopyRecord]) -> (Recycled, std::collections::HashSet<PathBuf>) {
+    let mut skipped = std::collections::HashSet::new();
+    let result = modal(h, |p| {
+        crate::sh::init();
+        recycle_copies(items, p, &mut skipped, |src| crate::sh::delete_recycle(h as _, src, false, p.clone()))
+    });
+    (result, skipped)
+}
+
+fn recycle_copies(items: &[CopyRecord], p: &Progress, retired: &mut std::collections::HashSet<PathBuf>, mut delete: impl FnMut(&PathBuf) -> crate::sh::DeleteResult) -> Recycled {
+    use crate::sh::{DeleteResult, Outcome};
+    let index: std::collections::HashMap<_, _> = items.iter().map(|item| (&item.dst, item)).collect();
+    let paths: Vec<_> = items.iter().map(|item| item.dst.clone()).collect();
+    let mut skipped = None;
+    let mut completed = Vec::new();
+    let mut result = recycle_with(&paths, p, |path| {
+        // Also recheck after every retry of a locked file, not just at the start of the batch.
+        if index.get(path).is_some_and(|item| item.unchanged(|| p.wait())) {
+            let r = delete(path);
+            // The shell may report a different spelling or omit the original path. Only a
+            // verified attempt can become redoable, never an item already missing before Undo.
+            if r.deleted.iter().any(|d| crate::pins::same_path(d, path)) || (matches!(r.outcome, Outcome::Done)
+                && matches!(crate::exact::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)) {
+                completed.push(path.clone());
+            }
+            return r;
+        }
+        if p.cancelled() { return DeleteResult { outcome: Outcome::Cancelled, new_paths: vec![], deleted: vec![], locked: None }; }
+        // A stale record must not block every older Ctrl+Z. Shell failures and cancellation remain retryable.
+        retired.insert(path.clone());
+        if !matches!(crate::exact::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            skipped.get_or_insert_with(|| path.clone());
+        }
+        DeleteResult { outcome: Outcome::Done, new_paths: vec![], deleted: vec![], locked: None }
+    });
+    result.deleted = completed;
+    if let Some(path) = skipped {
+        let message = tf!("Копия изменилась или её не удалось проверить. Сохранено: {}", "Copy changed or could not be verified. Kept: {}", ja: "コピーが変更されたか確認できないため保持しました: {}", pt: "Cópia alterada ou não verificada. Mantida: {}", zh: "副本已更改或无法验证，已保留：{}", cs: "Kopie se změnila nebo ji nelze ověřit. Zachováno: {}", es: "La copia cambió o no se pudo verificar. Se conservó: {}", de: "Kopie geändert oder nicht überprüfbar. Beibehalten: {}", fr: "Copie modifiée ou invérifiable. Conservée : {}", tr: "Kopya değişti veya doğrulanamadı. Korundu: {}", tw: "副本已變更或無法驗證，已保留：{}", ko: "복사본이 변경되었거나 확인할 수 없어 유지했습니다: {}", uk: "Копію змінено або не вдалося перевірити. Збережено: {}", ar: "تغيّرت النسخة أو تعذّر التحقق منها. تم الاحتفاظ بها: {}", pl: "Kopia zmieniła się lub nie udało się jej sprawdzić. Zachowano: {}", path.display());
+        result.outcome = Outcome::Failed(match result.outcome {
+            Outcome::Failed(e) => format!("{message}\n{e}"),
+            _ => message,
+        });
+    }
+    result
+}
+
+fn modal(h: isize, work: impl FnOnce(&Arc<Progress>) -> Recycled + Send) -> Recycled {
     let Some(p) = begin(h, recycle_title()) else { return Recycled::empty(crate::sh::Outcome::Cancelled) };
     let result = std::thread::scope(|s| {
-        let worker = s.spawn(|| recycle_queue(h, from, asked, &p));
+        let worker = s.spawn(|| work(&p));
         crate::progress::wait_for_result(|| worker.is_finished());
         worker.join().unwrap()
     });
     complete(&p, matches!(result.outcome, crate::sh::Outcome::Failed(_)));
     result
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+    use crate::undo::copies;
+    use crate::sh::{DeleteResult, Outcome};
+    use std::fs;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rx-undo-copy-{name}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn undo_copy_keeps_changed_replaced_and_extended_items_in_a_mixed_batch() {
+        let root = temp("mixed");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        let bin = root.join("bin");
+        for dir in [&src, &dst, &bin] { fs::create_dir(dir).unwrap(); }
+        let mut paths = Vec::new();
+        for name in ["edited", "replaced", "folder", "untouched", "tree"] {
+            let path = src.join(name);
+            if matches!(name, "folder" | "tree") {
+                fs::create_dir_all(path.join("nested")).unwrap();
+                fs::write(path.join("nested/a"), "data").unwrap();
+            } else {
+                fs::write(&path, "original").unwrap();
+            }
+            paths.push(path);
+        }
+        let p = Progress::new(String::new());
+        let copied = super::super::copy::copy_now(&paths, &dst, false, &p);
+        let Ok(JobProduct::Undo(UndoAction::Copy(items))) = super::super::volume::copy_product(copied, None)
+            else { panic!("no copy history") };
+        fs::write(dst.join("edited"), "my changes").unwrap();
+        fs::rename(dst.join("replaced"), root.join("old")).unwrap();
+        fs::write(dst.join("replaced"), "original").unwrap();
+        fs::write(dst.join("folder/nested/new.txt"), "only copy").unwrap();
+        // No live Shell operations. Move what would be recycled to a private test directory.
+        let mut retired = std::collections::HashSet::new();
+        let result = recycle_copies(&items, &Progress::new(String::new()), &mut retired, |path| {
+            fs::rename(path, bin.join(path.file_name().unwrap())).unwrap();
+            DeleteResult { outcome: Outcome::Done, new_paths: vec![], deleted: vec![], locked: None }
+        });
+        assert!(matches!(result.outcome, Outcome::Failed(_)));
+        assert_eq!(retired.len(), 3);
+        assert_eq!(result.deleted, [dst.join("untouched"), dst.join("tree")]);
+        assert_eq!(fs::read(dst.join("edited")).unwrap(), b"my changes");
+        assert_eq!(fs::read(dst.join("replaced")).unwrap(), b"original");
+        assert_eq!(fs::read(dst.join("folder/nested/new.txt")).unwrap(), b"only copy");
+        assert_eq!(fs::read(bin.join("untouched")).unwrap(), b"original");
+        assert_eq!(fs::read(bin.join("tree/nested/a")).unwrap(), b"data");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn undo_copy_does_not_claim_a_file_added_while_workers_were_copying() {
+        let dir = temp("late");
+        let dst = dir.join("folder");
+        let tracker = copies::Tracker::default();
+        fs::create_dir(&dst).unwrap();
+        tracker.copied(Path::new("folder"), &dst);
+        fs::write(dst.join("new.txt"), "not ours").unwrap();
+        fs::write(dst.join("copied.txt"), "ours").unwrap();
+        tracker.copied(Path::new("folder/copied.txt"), &dst.join("copied.txt"));
+        let items = tracker.finish(vec![(PathBuf::new(), dst.clone())]);
+        assert!(!items[0].unchanged(|| true));
+        fs::remove_file(dst.join("new.txt")).unwrap();
+        assert!(items[0].unchanged(|| true));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn undo_copy_rechecks_a_folder_when_a_new_file_arrives_during_verification() {
+        let dir = temp("during-scan");
+        fs::write(dir.join("first"), "original").unwrap();
+        let items = copies::capture(vec![(PathBuf::new(), dir.clone())], || true);
+        let calls = std::cell::Cell::new(0);
+        assert!(!items[0].unchanged(|| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 3 {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                fs::write(dir.join("later"), "keep").unwrap();
+            }
+            true
+        }));
+        assert_eq!(fs::read(dir.join("later")).unwrap(), b"keep");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn undo_copy_checks_nested_edits_even_when_size_and_write_time_match() {
+        let dir = temp("edited");
+        let file = dir.join("file");
+        fs::write(&file, "old").unwrap();
+        let modified = fs::metadata(&file).unwrap().modified().unwrap();
+        let items = copies::capture(vec![(PathBuf::new(), dir.clone())], || true);
+        assert!(items[0].unchanged(|| true));
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::write(&file, "new").unwrap();
+        fs::File::options().write(true).open(&file).unwrap().set_modified(modified).unwrap();
+        assert!(!items[0].unchanged(|| true));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn undo_copy_requires_a_complete_record_and_refreshes_it_after_redo() {
+        let dir = temp("redo");
+        let file = dir.join("copy");
+        fs::write(&file, "data").unwrap();
+        let pair = (PathBuf::new(), file.clone());
+        let old = copies::capture(vec![pair.clone()], || true);
+        let cancelled = copies::capture(vec![pair.clone()], || false);
+        assert!(!cancelled[0].unchanged(|| true));
+        assert!(!old[0].unchanged(|| false));
+        fs::rename(&file, dir.join("bin")).unwrap();
+        fs::write(&file, "data").unwrap();
+        assert!(!old[0].unchanged(|| true));
+        let new = copies::capture(vec![pair], || true);
+        assert!(new[0].unchanged(|| true));
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

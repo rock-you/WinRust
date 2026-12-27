@@ -4,6 +4,7 @@ use super::*;
 
 /// The path `raw` stands for while `dir` is on screen. What is no path (a command, a web address) comes back as it is.
 pub(crate) fn typed_path(raw: &str, dir: &Path) -> PathBuf {
+    if is_network_address(raw) { return NETWORK.into(); }
     if raw.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("shell:")) || raw.starts_with("::{") {
         return shell_folder(raw).unwrap_or_else(|| raw.into());
     }

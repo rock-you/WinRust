@@ -491,7 +491,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 .into_iter()
                 .find(|p| p.is_file());
                 if let Some(p) = exe {
-                    if winrust_common::launch::program_args(&p.to_string_lossy(), "--productivity") {
+                    if winrust_common::launch::executable_args(&p, &["--productivity"]) {
                         DestroyWindow(WIN.get());
                     }
                 }

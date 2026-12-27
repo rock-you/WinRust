@@ -105,6 +105,7 @@ mod tests {
 
     #[test]
     fn a_finished_job_only_takes_the_deleted_hits_off_the_search_results() {
+        let _exclusive = super::super::sizes::SIZE_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let d = env::temp_dir().join(format!("rx-gone-finding-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();

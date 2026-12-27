@@ -289,11 +289,11 @@ unsafe fn paint(hw: HWND) {
 
         // Category tabs row (y: 44..72) — the labels are collected for one DirectWrite batch below
         let cats = [
-            (Cat::All, t!("Все", "All", ja: "すべて", pt: "Todos", zh: "全部")),
-            (Cat::Faces, t!("Лица", "Faces", ja: "顔", pt: "Rostos", zh: "表情")),
-            (Cat::Hands, t!("Жесты", "Hands", ja: "手", pt: "Mãos", zh: "手势")),
-            (Cat::Objects, t!("Вещи", "Objects", ja: "物", pt: "Objetos", zh: "物品")),
-            (Cat::Symbols, t!("Знаки", "Symbols", ja: "記号", pt: "Símbolos", zh: "符号")),
+            (Cat::All, t!("Все", "All", ar: "الكل", ja: "すべて", pt: "Todos", zh: "全部", es: "Todos", de: "Alle", fr: "Tous", tr: "Tümü", tw: "全部", ko: "모두", uk: "Усі", pl: "Wszystkie")),
+            (Cat::Faces, t!("Лица", "Faces", ar: "وجوه", ja: "顔", pt: "Rostos", zh: "表情", es: "Caras", de: "Gesichter", fr: "Visages", tr: "Yüzler", tw: "表情", ko: "얼굴", uk: "Обличчя", pl: "Twarze")),
+            (Cat::Hands, t!("Жесты", "Hands", ar: "أيدي", ja: "手", pt: "Mãos", zh: "手势", es: "Manos", de: "Hände", fr: "Mains", tr: "Eller", tw: "手勢", ko: "손", uk: "Жести", pl: "Dłonie")),
+            (Cat::Objects, t!("Вещи", "Objects", ar: "أشياء", ja: "物", pt: "Objetos", zh: "物品", es: "Objetos", de: "Objekte", fr: "Objets", tr: "Nesneler", tw: "物品", ko: "사물", uk: "Предмети", pl: "Obiekty")),
+            (Cat::Symbols, t!("Знаки", "Symbols", ar: "رموز", ja: "記号", pt: "Símbolos", zh: "符号", es: "Símbolos", de: "Symbole", fr: "Symboles", tr: "Semboller", tw: "符號", ko: "기호", uk: "Символи", pl: "Symbole")),
         ];
         let mut tabs: Vec<(&str, RECT, u32)> = Vec::new();
         let tw = (w - 20) / cats.len() as i32;

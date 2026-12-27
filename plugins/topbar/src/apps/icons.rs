@@ -34,6 +34,10 @@ pub(crate) unsafe fn lnk_icon_at(lnk: &[u16], px: i32) -> HICON {
 
 /// The target's own icon: SHGetFileInfo on the .lnk adds the shortcut arrow, so that is only the fallback.
 pub(crate) unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
+    let ic = chosen_manager_icon(target);
+    if !ic.is_null() {
+        return ic;
+    }
     let ic = msix_exe_icon(target, || lnk_aumid(lnk));
     if !ic.is_null() {
         return ic;
@@ -206,6 +210,17 @@ unsafe fn item_icon_at(f: &windows::Win32::UI::Shell::IShellItemImageFactory, px
     DeleteObject(mask);
     DeleteObject(color);
     ic
+}
+
+/// Rust Explorer's picture (`exe`) when the user chose another than WinRust's (`icons::explorer_look`), else null.
+pub(crate) unsafe fn chosen_manager_icon(exe: &str) -> HICON {
+    if !exe.to_lowercase().ends_with(r"\rust-explorer.exe") {
+        return null_mut();
+    }
+    match winrust_common::icons::explorer_source(exe) {
+        Some((file, index)) => relaunch_icon(&format!("{file},{index}"), icon_px()),
+        None => null_mut(),
+    }
 }
 
 /// Recreate cached app icons after the size changes so they remain crisp.

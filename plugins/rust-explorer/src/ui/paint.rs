@@ -118,17 +118,24 @@ pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
     // tabs
     let drag = TABDRAG.get().filter(|d| d.moved);
     for (i, t) in l.tabs.iter().enumerate() {
+        if t.right <= t.left { continue; }
         let on = i == active;
-        let (th, ta) = (hv(TAB + i as i32, hot == TAB + i as i32 || hot == CLOSE + i as i32), hv(1000 + i as i32, on));
+        let (th, ta) = (hv(TAB + i as i32, hot == TAB + i as i32 || hot == CLOSE + i as i32), hv(TAB_ACTIVE + i as i32, on));
         let p = press_t(TAB + i as i32);
         let base = mix(mix(mix(pal().bg, pal().hover, th), pal().active, ta), pal().accent, 0.35 * p);
         let (picked, pulled) = drag.map_or((false, false), |d| (d.from == i, d.from == i && d.outside && (l.tabs.len() > 1 || !d.target.is_null())));
         // the dragged tab is dimmed in its old place (or lit while it is being pulled out into a new window)
         fill(dc, *t, if pulled { mix(base, pal().accent, 0.45) } else if picked { mix(base, pal().bg, 0.55) } else { base }, sc(8));
-        if ta > 0.01 { fill(dc, rc(t.left + (t.right - t.left) / 2 - sc(12), t.bottom - sc(3), t.left + (t.right - t.left) / 2 + sc(12), t.bottom), mix(pal().active, pal().accent, ta), sc(3)); }
+        if ta > 0.01 {
+            let half = sc(12).min((t.right - t.left) / 2);
+            let cx = (t.left + t.right) / 2;
+            fill(dc, rc(cx - half, t.bottom - sc(3), cx + half, t.bottom), mix(pal().active, pal().accent, ta), sc(3));
+        }
         SelectObject(dc, f_txt);
-        if let Some(c) = colors[i] { spot(dc, t.left + sc(16), (t.top + t.bottom) / 2, c); }
-        text(dc, &labels[i], rc(t.left + sc(if colors[i].is_some() { 26 } else { 14 }), t.top, t.right - sc(if labels.len() > 1 && l.close[i].right > 0 { 30 } else { 10 }), t.bottom), mix(pal().dim, pal().text, ta.max(th)), DT_LEFT);
+        let close = if labels.len() > 1 { l.close[i] } else { rc(0, 0, 0, 0) };
+        let (text_r, has_spot) = tab_caption(*t, close, colors[i].is_some());
+        if has_spot { if let Some(c) = colors[i] { spot(dc, t.left + sc(16), (t.top + t.bottom) / 2, c); } }
+        if text_r.right > text_r.left { text(dc, &labels[i], text_r, mix(pal().dim, pal().text, ta.max(th)), DT_LEFT); }
         if labels.len() > 1 && l.close[i].right > 0 && (on || th > 0.05) {
             let c = l.close[i];
             glow(dc, CLOSE + i as i32, c, mix(pal().bg, pal().active, ta), pal().hover, sc(6), hot == CLOSE + i as i32);
@@ -140,30 +147,30 @@ pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
     // and a ghost of a locally dragged tab following the pointer
     let local = drag.filter(|d| !d.outside && l.tabs.len() > 1);
     if let Some(slot) = local.map(|d| d.slot).or(REMOTE_HOVER.get()) {
-        let n = l.tabs.len();
-        let gx = if slot == 0 {
-            l.tabs.first().map_or(sc(12), |t| t.left - sc(2))
-        } else if slot >= n {
-            l.tabs.last().map_or(sc(12), |t| t.right + sc(2))
-        } else {
-            l.tabs[slot].left - sc(2)
-        };
+        let gx = tab_gap_x(&l.tabs, slot, sc(12), sc(2));
         fill(dc, rc(gx - sc(5), sc(12), gx + sc(5), sc(32)), mix(pal().bg, pal().accent, 0.28), sc(5));
     }
     if let Some(d) = local {
-        if let Some(from_t) = l.tabs.get(d.from) {
+        if let (Some(from_t), Some(from_label)) = (l.tabs.get(d.from), labels.get(d.from)) {
             let gw = (from_t.right - from_t.left).clamp(sc(76), sc(180));
             let gl = (d.x - gw / 2).clamp(sc(8), (cr.right - sc(8) - gw).max(sc(8)));
             let g = rc(gl, sc(11), gl + gw, sc(33));
             fill(dc, g, pal().accent, sc(8));
             fill(dc, rc(g.left + 1, g.top + 1, g.right - 1, g.bottom - 1), mix(pal().active, pal().accent, 0.10), sc(7));
             SelectObject(dc, f_txt);
-            text(dc, &labels[d.from], rc(g.left + sc(10), g.top, g.right - sc(10), g.bottom), pal().text, DT_LEFT);
+            text(dc, from_label, rc(g.left + sc(10), g.top, g.right - sc(10), g.bottom), pal().text, DT_LEFT);
         }
     }
-    glow(dc, PLUS, l.plus, pal().bg, pal().hover, sc(6), hot == PLUS);
     SelectObject(dc, f_small);
-    text(dc, "\u{E710}", l.plus, pal().dim, DT_CENTER);
+    for (k, r, g, enabled) in [(TABS_PREV, l.tabs_prev, "\u{E76B}", l.can_prev()), (TABS_NEXT, l.tabs_next, "\u{E76C}", l.can_next())] {
+        if r.right <= r.left { continue; }
+        if enabled { glow(dc, k, r, pal().bg, pal().hover, sc(6), hot == k); }
+        text(dc, g, r, if enabled { mix(pal().dim, pal().text, if hot == k { 1.0 } else { 0.4 }) } else { off() }, DT_CENTER);
+    }
+    if l.plus.right > l.plus.left {
+        glow(dc, PLUS, l.plus, pal().bg, pal().hover, sc(6), hot == PLUS);
+        text(dc, "\u{E710}", l.plus, pal().dim, DT_CENTER);
+    }
 
     // toolbar buttons
     SelectObject(dc, f_glyph);
@@ -229,7 +236,7 @@ pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
         let (t, b) = (l.pill.top + sc(5), l.pill.bottom - sc(5));
         if let Some(q) = &searching {
             SelectObject(dc, f_txt);
-            text(dc, &if recent() { recent_label().to_string() } else { tf!("Результаты для «{q}»", "Results for \u{201C}{q}\u{201D}", ar: "نتائج “{q}”", ja: "「{q}」の検索結果", pt: "Resultados para \u{201C}{q}\u{201D}", zh: "“{q}”的搜索结果", es: "Resultados de «{q}»", de: "Ergebnisse für „{q}“", fr: "Résultats pour « {q} »", tr: "\u{201C}{q}\u{201D} için sonuçlar", tw: "「{q}」的搜尋結果", uk: "Результати для «{q}»") }, rc(x0 + sc(6), l.pill.top, x1.max(x0 + sc(6)), l.pill.bottom), pal().accent, DT_LEFT);
+            text(dc, &if recent() { recent_label().to_string() } else { tf!("Результаты для «{q}»", "Results for \u{201C}{q}\u{201D}", ar: "نتائج “{q}”", ja: "「{q}」の検索結果", pt: "Resultados para \u{201C}{q}\u{201D}", zh: "“{q}”的搜索结果", es: "Resultados de «{q}»", de: "Ergebnisse für „{q}“", fr: "Résultats pour « {q} »", tr: "\u{201C}{q}\u{201D} için sonuçlar", tw: "「{q}」的搜尋結果", uk: "Результати для «{q}»", pl: "Wyniki dla „{q}”") }, rc(x0 + sc(6), l.pill.top, x1.max(x0 + sc(6)), l.pill.bottom), pal().accent, DT_LEFT);
         } else {
             let parts = crumbs_of(&dir);
             let width = |s: &str| { let mut r = rc(0, 0, 0, 0); DrawTextW(dc, w(s).as_ptr(), -1, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX); r.right + sc(16) };

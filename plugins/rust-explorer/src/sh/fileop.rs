@@ -9,7 +9,7 @@ pub(super) fn wide(p: &PathBuf) -> Vec<u16> { p.as_os_str().encode_wide().chain(
 pub(super) fn item(p: &PathBuf) -> Result<IShellItem> {
     match ITEMS.with_borrow(|m| m.get(p).cloned()) {
         Some(it) => Ok(it),
-        None if crate::exact::beyond_shell(p) => Err(Error::new(E_INVALIDARG, t!("Имя кончается точкой или пробелом либо зарезервировано, и Windows не может работать с этим файлом. Переименуйте его (F2) или удалите насовсем (Shift+Delete).", "The name ends in a dot or a space, or is reserved, and Windows cannot work with this file. Rename it (F2) or delete it for good (Shift+Delete).", ar: "ينتهي الاسم بنقطة أو مسافة، أو أنه محجوز، ولا يستطيع Windows التعامل مع هذا الملف. أعد تسميته (F2) أو احذفه نهائيًا (Shift+Delete).", ja: "名前の末尾がピリオドか空白、または予約名のため、Windows はこのファイルを扱えません。名前を変更する (F2) か、完全に削除 (Shift+Delete) してください。", pt: "O nome termina com ponto ou espaço, ou é reservado, e o Windows não consegue usar este arquivo. Renomeie-o (F2) ou exclua-o definitivamente (Shift+Delete).", zh: "名称以句点或空格结尾，或为保留名称，Windows 无法处理此文件。请重命名 (F2) 或永久删除 (Shift+Delete)。", es: "El nombre termina en punto o espacio, o está reservado, y Windows no puede usar este archivo. Cámbiale el nombre (F2) o elimínalo definitivamente (Shift+Supr).", de: "Der Name endet mit einem Punkt oder Leerzeichen oder ist reserviert; Windows kann mit dieser Datei nicht arbeiten. Benennen Sie sie um (F2) oder löschen Sie sie endgültig (Umschalt+Entf).", fr: "Le nom se termine par un point ou une espace, ou il est réservé : Windows ne peut pas utiliser ce fichier. Renommez-le (F2) ou supprimez-le définitivement (Maj+Suppr).", tr: "Ad nokta veya boşlukla bitiyor ya da ayrılmış; Windows bu dosyayla çalışamaz. Yeniden adlandırın (F2) veya kalıcı olarak silin (Shift+Delete).", tw: "名稱以句點或空格結尾，或為保留名稱，Windows 無法處理此檔案。請重新命名 (F2) 或永久刪除 (Shift+Delete)。", uk: "Ім’я закінчується крапкою чи пробілом або зарезервоване, і Windows не може працювати з цим файлом. Перейменуйте його (F2) або видаліть назавжди (Shift+Delete)."))),
+        None if crate::exact::beyond_shell(p) => Err(Error::new(E_INVALIDARG, t!("Имя кончается точкой или пробелом либо зарезервировано, и Windows не может работать с этим файлом. Переименуйте его (F2) или удалите насовсем (Shift+Delete).", "The name ends in a dot or a space, or is reserved, and Windows cannot work with this file. Rename it (F2) or delete it for good (Shift+Delete).", ar: "ينتهي الاسم بنقطة أو مسافة، أو أنه محجوز، ولا يستطيع Windows التعامل مع هذا الملف. أعد تسميته (F2) أو احذفه نهائيًا (Shift+Delete).", ja: "名前の末尾がピリオドか空白、または予約名のため、Windows はこのファイルを扱えません。名前を変更する (F2) か、完全に削除 (Shift+Delete) してください。", pt: "O nome termina com ponto ou espaço, ou é reservado, e o Windows não consegue usar este arquivo. Renomeie-o (F2) ou exclua-o definitivamente (Shift+Delete).", zh: "名称以句点或空格结尾，或为保留名称，Windows 无法处理此文件。请重命名 (F2) 或永久删除 (Shift+Delete)。", es: "El nombre termina en punto o espacio, o está reservado, y Windows no puede usar este archivo. Cámbiale el nombre (F2) o elimínalo definitivamente (Shift+Supr).", de: "Der Name endet mit einem Punkt oder Leerzeichen oder ist reserviert; Windows kann mit dieser Datei nicht arbeiten. Benennen Sie sie um (F2) oder löschen Sie sie endgültig (Umschalt+Entf).", fr: "Le nom se termine par un point ou une espace, ou il est réservé : Windows ne peut pas utiliser ce fichier. Renommez-le (F2) ou supprimez-le définitivement (Maj+Suppr).", tr: "Ad nokta veya boşlukla bitiyor ya da ayrılmış; Windows bu dosyayla çalışamaz. Yeniden adlandırın (F2) veya kalıcı olarak silin (Shift+Delete).", tw: "名稱以句點或空格結尾，或為保留名稱，Windows 無法處理此檔案。請重新命名 (F2) 或永久刪除 (Shift+Delete)。", uk: "Ім’я закінчується крапкою чи пробілом або зарезервоване, і Windows не може працювати з цим файлом. Перейменуйте його (F2) або видаліть назавжди (Shift+Delete).", pl: "Nazwa kończy się kropką lub spacją albo jest zastrzeżona i Windows nie może pracować z tym plikiem. Zmień jego nazwę (F2) lub usuń go trwale (Shift+Delete)."))),
         None => unsafe { SHCreateItemFromParsingName(PCWSTR(wide(p).as_ptr()), None) },
     }
 }
@@ -135,6 +135,10 @@ pub fn test_provider_conflicts(dir: &PathBuf, files: &[PathBuf]) -> Option<Vec<b
 /// from still becomes "name - Copy". Renaming every clash on the quiet doubled folders and left the old file under the
 /// name people open (#433).
 pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Outcome {
+    tracked_fileop(h, op, from, to, None)
+}
+
+pub(crate) fn tracked_fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf, tracker: Option<&crate::undo::copies::Tracker>) -> Outcome {
     unsafe {
         let run = || -> Result<IFileOperation> {
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
@@ -166,7 +170,7 @@ pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Outcome
             Ok(fo)
         };
         match run() {
-            Ok(fo) => perform(fo),
+            Ok(fo) => super::copy_sink::run(fo, to, tracker),
             Err(e) => failed(e),
         }
     }
@@ -195,6 +199,10 @@ pub fn move_as(h: *mut c_void, from: &Path, to: &Path) -> Outcome {
 
 /// Copies one item to an exact destination path through the shell (used when redoing a paste).
 pub fn copy_as(h: *mut c_void, from: &Path, to: &Path) -> Outcome {
+    tracked_copy_as(h, from, to, None)
+}
+
+pub(crate) fn tracked_copy_as(h: *mut c_void, from: &Path, to: &Path, tracker: Option<&crate::undo::copies::Tracker>) -> Outcome {
     unsafe {
         let run = || -> Result<IFileOperation> {
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
@@ -207,7 +215,7 @@ pub fn copy_as(h: *mut c_void, from: &Path, to: &Path) -> Outcome {
             Ok(fo)
         };
         match run() {
-            Ok(fo) => perform(fo),
+            Ok(fo) => super::copy_sink::run(fo, to.parent().unwrap(), tracker),
             Err(e) => Outcome::Failed(e.message()),
         }
     }

@@ -7,17 +7,25 @@ thread_local! {
     static ARRIVED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Remembers the current selection before a drop transfer so items arriving in the current folder can be selected.
+pub(crate) fn remember_selection() {
+    BEFORE.set(selected().2);
+}
+
 /// Ctrl+V and the menus: pastes into `dir`, then lists the folder again.
 pub(crate) fn paste_here(h: HWND, dir: &PathBuf) {
-    BEFORE.set(selected().2);
-    paste(h, dir);
-    if ARRIVED.with_borrow(Vec::is_empty) && jobs::busy() { return; } // on its way: WM_JOB shows it
+    remember_selection();
+    if paste(h, dir) { return; } // on its way: WM_JOB / WM_SHELL_TRANSFER shows it
     show_pasted(h);
 }
 
 /// `action` is over: remembers where its files came to.
 pub(crate) fn arrived(action: &UndoAction) {
-    if let UndoAction::Copy(pairs) | UndoAction::Move(pairs) = action { ARRIVED.set(pairs.iter().map(|(_, to)| to.clone()).collect()); }
+    match action {
+        UndoAction::Copy(items) => ARRIVED.set(items.iter().map(|item| item.dst.clone()).collect()),
+        UndoAction::Move(pairs) => ARRIVED.set(pairs.iter().map(|(_, to)| to.clone()).collect()),
+        _ => {}
+    }
 }
 
 /// Lists the folder again and selects what has arrived in it, unless something else was selected while it was on its way.

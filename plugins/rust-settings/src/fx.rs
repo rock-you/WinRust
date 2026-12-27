@@ -9,6 +9,7 @@ pub(super) struct Fx {
     frame: Option<Instant>,
     /// When the view on screen appeared (None until its first paint, so a slow start does not eat the animation).
     shown: Option<Instant>,
+    ready: bool, // a pre-rendered window should already show its entire page
     row: (Option<usize>, f32),
     back: f32,
     pub back_hover: bool,
@@ -62,6 +63,7 @@ impl Fx {
     /// A new view appears.
     pub(super) fn enter(&mut self) {
         self.shown = None;
+        self.ready = false;
         self.row = (None, 0.0);
         self.switches.clear();
         (self.scroll, self.back_hover, self.preview_init) = (0.0, false, 0);
@@ -75,9 +77,10 @@ impl Fx {
         self.previews[slot] = next;
         next
     }
+    pub(super) fn ready(&mut self) { self.ready = true; }
     /// How far the view has come in, 0..1 (linear).
     pub(super) fn appear(&mut self) -> f32 {
-        if self.still {
+        if self.still || self.ready {
             return 1.0;
         }
         let t = self.shown.map_or(0.0, |s| s.elapsed().as_secs_f32() / 0.22);

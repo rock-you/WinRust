@@ -156,7 +156,7 @@ pub(super) unsafe fn choose(hwnd: HWND) {
     let keys = kept(&kept_file(), monitor);
     let all: Vec<(String, String)> = TAPPS.with_borrow(|t| t.iter().filter(|x| !x.hidden).map(|x| (x.key.clone(), x.tip.lines().next().unwrap_or("").trim().to_string())).collect());
     let items = all.iter().map(|(key, tip)| fly::MItem::new(if tip.is_empty() { key.clone() } else { tip.clone() }).on(keys.contains(key))).collect();
-    let head = (null_mut(), "\u{E7F4}", t!("Значки на этом мониторе", "Icons on this monitor", ja: "このモニターのアイコン", pt: "Ícones neste monitor", zh: "此显示器上的图标", es: "Iconos en este monitor", de: "Symbole auf diesem Monitor", fr: "Icônes sur cet écran", tr: "Bu ekrandaki simgeler", tw: "此顯示器上的圖示", uk: "Значки на цьому моніторі", ar: "الأيقونات على هذه الشاشة").to_string(), t!("Нажмите, чтобы показать или убрать", "Click to show or hide", ja: "クリックで表示 / 非表示", pt: "Clique para mostrar ou ocultar", zh: "点击显示或隐藏", es: "Haz clic para mostrar u ocultar", de: "Klicken zum Ein- oder Ausblenden", fr: "Cliquez pour afficher ou masquer", tr: "Göstermek veya gizlemek için tıklayın", tw: "按一下以顯示或隱藏", uk: "Натисніть, щоб показати або сховати", ar: "انقر للإظهار أو الإخفاء").to_string());
+    let head = (null_mut(), "\u{E7F4}", t!("Значки на этом мониторе", "Icons on this monitor", ja: "このモニターのアイコン", pt: "Ícones neste monitor", zh: "此显示器上的图标", es: "Iconos en este monitor", de: "Symbole auf diesem Monitor", fr: "Icônes sur cet écran", tr: "Bu ekrandaki simgeler", tw: "此顯示器上的圖示", uk: "Значки на цьому моніторі", ar: "الأيقونات على هذه الشاشة", pl: "Ikony na tym monitorze").to_string(), t!("Нажмите, чтобы показать или убрать", "Click to show or hide", ja: "クリックで表示 / 非表示", pt: "Clique para mostrar ou ocultar", zh: "点击显示或隐藏", es: "Haz clic para mostrar u ocultar", de: "Klicken zum Ein- oder Ausblenden", fr: "Cliquez pour afficher ou masquer", tr: "Göstermek veya gizlemek için tıklayın", tw: "按一下以顯示或隱藏", uk: "Натисніть, щоб показати або сховати", ar: "انقر للإظهار أو الإخفاء", pl: "Kliknij, aby pokazać lub ukryć").to_string());
     let mut b: RECT = zeroed();
     GetWindowRect(hwnd, &mut b);
     fly::menu(if vert() { (b.top + b.bottom) / 2 } else { (b.left + b.right) / 2 }, Some(head), items, move |i| {
@@ -214,10 +214,10 @@ pub(super) fn entries() -> Vec<Entry> {
     BTNS.with_borrow(|b| b.iter().map(|b| Entry { mon: b.mon, pin: b.pin, running: !b.wins.is_empty() }).collect())
 }
 
-/// The BTNS indices this bar shows, Start first (unless hidden).
+/// The BTNS indices this bar shows, Start first (unless hidden), and Search's slots (`SEARCH_SLOT`) next to Start.
 pub(super) unsafe fn shown(w: HWND) -> Vec<usize> {
     let own = if crate::opt(crate::Opt::OwnMonitor) != 0 { Some(crate::mon_id(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST))) } else { None };
-    pick(&entries(), own, crate::opt(crate::Opt::SecondNoStart) != 0, crate::opt(crate::Opt::SecondNoPins) != 0)
+    search::placed(pick(&entries(), own, crate::opt(crate::Opt::SecondNoStart) != 0, crate::opt(crate::Opt::SecondNoPins) != 0))
 }
 
 /// `row`'s `n` buttons as (x, width) each: none for an empty row.
@@ -266,11 +266,12 @@ pub(super) unsafe fn slots(width: i32, list: &[usize], side: i32) -> Vec<(i32, i
 /// `width` wide, pure.
 pub(super) fn classify(side: &Side, width: i32, x: i32, slots: &[(i32, i32)], list: &[usize]) -> i32 {
     side.hit(width, x).unwrap_or_else(|| {
+        if search::span(list, slots).is_some_and(|(at, len)| x >= at && x < at + len) { return SEARCH; }
         slots.iter().zip(list).find(|&(&(sx, sw), _)| x >= sx && x < sx + sw).map_or(NONE, |(_, &i)| i as i32)
     })
 }
 
-/// CLOCK, CHEV, TAPP + the icon's place on this bar, a button index (0 = Start) or NONE.
+/// CLOCK, CHEV, TAPP + the icon's place on this bar, SEARCH, a button index (0 = Start) or NONE.
 /// `pos` is client x on horizontal bars and client y on vertical bars.
 pub(super) unsafe fn hit(w: HWND, pos: i32) -> i32 {
     if crate::mac_dock() {

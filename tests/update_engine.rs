@@ -239,3 +239,42 @@ fn plugin_staleness_compares_installed_files_with_the_installer_payload() {
     assert!(!manifest::marker_outdated("v0.8.9", "v0.8.9"));
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn first_upgrade_seeds_plugins_marker_before_advancing_version_txt() {
+    let root = temp_root("plugins-seed");
+    let (work, home, bar) = (root.join("work"), root.join("home"), root.join("topbar"));
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&bar).unwrap();
+    fs::write(home.join("version.txt"), "v0.8.9\r\n").unwrap();
+    fs::write(bar.join("WinRust.exe"), b"old-self").unwrap();
+
+    let base = "https://example.test/releases";
+    let (transport, pubkey) = build_release(base, "v0.9.0", &[("WinRust.exe", b"new-self")]);
+    let resolve = |name: &str| if name == "WinRust.exe" { vec![bar.join(name)] } else { vec![] };
+    let cfg = ReleaseConfig { base, work: &work, home: &home, running_own: None, key: &pubkey, approved: None };
+    check_release(&cfg, &transport, &resolve, &copy_place).unwrap();
+    assert_eq!(fs::read_to_string(home.join("version.txt")).unwrap(), "v0.9.0");
+    assert_eq!(fs::read_to_string(home.join("plugins.txt")).unwrap(), "v0.8.9");
+    // Probe against the seeded plugin marker still offers v0.9.0 for retry.
+    assert_eq!(available_version(base, &work, &pubkey, &fs::read_to_string(home.join("plugins.txt")).unwrap(), &transport).unwrap().as_deref(), Some("v0.9.0"));
+
+    // Existing plugins.txt must never be overwritten.
+    fs::write(home.join("version.txt"), "v0.8.9").unwrap();
+    fs::write(home.join("plugins.txt"), "v0.8.8").unwrap();
+    check_release(&cfg, &transport, &resolve, &copy_place).unwrap();
+    assert_eq!(fs::read_to_string(home.join("plugins.txt")).unwrap(), "v0.8.8");
+
+    // Failed target copy must not seed plugins.txt when version.txt does not advance.
+    let (fail_transport, fail_key) = build_release(base, "v0.9.1", &[("WinRust.exe", b"expected")]);
+    let mut bad = FakeTransport { files: fail_transport.files };
+    bad.files.insert(format!("{base}/download/v0.9.1/WinRust.exe"), b"tampered".to_vec());
+    fs::write(home.join("version.txt"), "v0.9.0").unwrap();
+    let _ = fs::remove_file(home.join("plugins.txt"));
+    let cfg = ReleaseConfig { base, work: &work, home: &home, running_own: None, key: &fail_key, approved: None };
+    assert!(check_release(&cfg, &bad, &resolve, &copy_place).is_err());
+    assert_eq!(fs::read_to_string(home.join("version.txt")).unwrap(), "v0.9.0");
+    assert!(!home.join("plugins.txt").exists());
+    let _ = fs::remove_dir_all(&root);
+}

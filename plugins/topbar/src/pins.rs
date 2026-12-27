@@ -34,7 +34,8 @@ pub(super) fn unversioned(exe: &str) -> String {
 }
 
 /// A window of `exe` (with AppUserModelID `id`) belongs to a pin of another exe (#198): the same AppUserModelID, a pin of
-/// Squirrel's launcher (`Update.exe --processStart App.exe`) or of an older version folder. All lower-case but `args`.
+/// Squirrel's launcher (`Update.exe --processStart App.exe`), of an older version folder, or of Steam for its own windows.
+/// All lower-case but `args`.
 pub(super) fn pin_of_other_exe(target: &str, args: &str, aumid: &str, exe: &str, id: &str) -> bool {
     if !aumid.is_empty() && aumid == id {
         return true;
@@ -44,7 +45,35 @@ pub(super) fn pin_of_other_exe(target: &str, args: &str, aumid: &str, exe: &str,
         let name = args[at + "--processstart".len()..].trim_start_matches(['=', ' ', '"']).split(['"', ' ']).next().unwrap_or("");
         return !name.is_empty() && exe.strip_prefix(dir).is_some_and(|r| r.starts_with('\\') && r.rsplit('\\').next() == Some(name));
     }
+    // Steam's windows are its browser helper's, deep in its own folder; its games lie elsewhere and stay their own programs
+    if let Some(dir) = target.strip_suffix(r"\steam.exe") {
+        return exe.ends_with(r"\steamwebhelper.exe") && exe.strip_prefix(dir).is_some_and(|r| r.starts_with(r"\bin\"));
+    }
     !exe.is_empty() && unversioned(target) == unversioned(exe)
+}
+
+/// The pin a window of `exe` (AppUserModelID `id`) joins when no pin is of `exe` itself: one of another exe of the same app,
+/// else, when the user asked for it (`Opt::JoinCopies`), one of another copy of the same program.
+pub(super) fn pin_for_other_exe(p: &[Pin], exe: &str, id: &str) -> Option<usize> {
+    let find = |of: &dyn Fn(&Pin) -> bool| (0..p.len()).find(|&i| !p[i].file_manager && of(&p[i]));
+    find(&|p| pin_of_other_exe(&p.target, &p.args, &p.aumid, exe, id)).or_else(|| {
+        // two different app ids are two apps, whatever their files say
+        let copy = |p: &Pin| (id.is_empty() || p.aumid.is_empty()) && pin_of_a_copy(&p.target, exe, |f| unsafe { crate::mac::app_name(f) });
+        if opt(Opt::JoinCopies) != 0 { find(&copy) } else { None }
+    })
+}
+
+/// A window of `exe` belongs to a pin of another copy of the same program (a portable one is pinned, the installed one runs):
+/// same file name, and both files call themselves the same. `name` gives a file's own name, or its bare file name when it
+/// has none; that says nothing, and neither does a host's or a bare Electron's. Paths are lower-case.
+pub(super) fn pin_of_a_copy(target: &str, exe: &str, name: impl Fn(&str) -> String) -> bool {
+    let file = |p: &str| p.rsplit('\\').next().unwrap_or("").to_string();
+    let stem = file(exe);
+    if stem.is_empty() || stem != file(target) || crate::grouping::is_host(exe) || stem == "electron.exe" {
+        return false;
+    }
+    let own = name(exe);
+    !own.is_empty() && own != stem.trim_end_matches(".exe") && own == name(target)
 }
 
 pub(super) fn pin_dir() -> PathBuf {
@@ -227,9 +256,9 @@ pub(super) unsafe fn drop_files(hwnd: HWND, h: i32, files: Vec<String>) {
             fly::toggle(fly::Kind::Start);
         }
         fly::note(&match added.len() {
-            0 => t!("Уже в «Пуске»", "Already in Start", ar: "موجود في قائمة ابدأ بالفعل", zh: "已在开始菜单中", es: "Ya está en Inicio", tw: "已釘選到「開始」", uk: "Уже в Пуску", fr: "Déjà dans Démarrer", de: "Bereits in Start", tr: "Zaten Başlat'ta").to_string(),
-            1 => tf!("Добавлено в «Пуск»: {}", "Added to Start: {}", ar: "أُضيف إلى قائمة ابدأ: {}", zh: "已添加到开始菜单：{}", es: "Agregado a Inicio: {}", tw: "已將「{}」釘選到「開始」", uk: "Додано до Пуску: {}", fr: "Ajouté à Démarrer : {}", de: "Zu Start hinzugefügt: {}", tr: "Başlat'a eklendi: {}", name(added[0])),
-            n => tf!("Добавлено в «Пуск» элементов: {n}", "Added {n} items to Start", ar: "أُضيفت {n} عناصر إلى قائمة ابدأ", zh: "已将 {n} 项添加到开始菜单", es: "Se agregaron {n} elementos a Inicio", tw: "已將 {n} 個項目釘選到「開始」", uk: "Додано елементів до Пуску: {n}", fr: "{n} éléments ajoutés à Démarrer", de: "{n} Elemente zu Start hinzugefügt", tr: "Başlat'a {n} öğe eklendi"),
+            0 => t!("Уже в «Пуске»", "Already in Start", ar: "موجود في قائمة ابدأ بالفعل", zh: "已在开始菜单中", es: "Ya está en Inicio", tw: "已釘選到「開始」", uk: "Уже в Пуску", fr: "Déjà dans Démarrer", de: "Bereits in Start", tr: "Zaten Başlat'ta", pl: "Już w menu Start").to_string(),
+            1 => tf!("Добавлено в «Пуск»: {}", "Added to Start: {}", ar: "أُضيف إلى قائمة ابدأ: {}", zh: "已添加到开始菜单：{}", es: "Agregado a Inicio: {}", tw: "已將「{}」釘選到「開始」", uk: "Додано до Пуску: {}", fr: "Ajouté à Démarrer : {}", de: "Zu Start hinzugefügt: {}", tr: "Başlat'a eklendi: {}", pl: "Dodano do menu Start: {}", name(added[0])),
+            n => tf!("Добавлено в «Пуск» элементов: {n}", "Added {n} items to Start", ar: "أُضيفت {n} عناصر إلى قائمة ابدأ", zh: "已将 {n} 项添加到开始菜单", es: "Se agregaron {n} elementos a Inicio", tw: "已將 {n} 個項目釘選到「開始」", uk: "Додано елементів до Пуску: {n}", fr: "{n} éléments ajoutés à Démarrer", de: "{n} Elemente zu Start hinzugefügt", tr: "Başlat'a {n} öğe eklendi", pl: "Elementy dodane do menu Start: {n}"),
         });
     } else if let Some((exe, args, manager)) = button_app(h) {
         // the app that starts from here must be allowed to come to the front, the bar never holds the foreground

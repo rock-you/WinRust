@@ -64,6 +64,12 @@ pub(crate) unsafe fn win_icon(w: HWND, aumid: &str) -> HICON {
     }
     // the app id the window names picks its entry of the package: one exe can run several apps of it (ChatGPT and
     // Skydive are both ChatGPT.exe, #2072)
+    if exe.to_lowercase().ends_with(r"\rust-explorer.exe") && winrust_common::icons::explorer_look() != 0 {
+        let ic = cached_exe_icon(&format!("manager:{}", winrust_common::icons::explorer_look()), || super::icons::chosen_manager_icon(&exe));
+        if !ic.is_null() {
+            return ic;
+        }
+    }
     let exe_l = exe.to_lowercase();
     let key = if aumid.is_empty() { exe_l } else { format!("{exe_l}|{}", aumid.to_lowercase()) };
     let ic = cached_exe_icon(&key, || {

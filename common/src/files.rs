@@ -122,6 +122,19 @@ pub fn is_device_name(name: &str) -> bool {
         || n.strip_prefix("COM").or_else(|| n.strip_prefix("LPT")).is_some_and(|d| matches!(d, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
 }
 
+/// Registers a file path in Windows' Recent items (`%APPDATA%\Microsoft\Windows\Recent`),
+/// so it shows up immediately under Recents in both File Explorer and `rust-explorer`.
+pub fn add_to_recent(path: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHAddToRecentDocs(flags: u32, pv: *const core::ffi::c_void);
+    }
+    const SHARD_PATHW: u32 = 3;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe { SHAddToRecentDocs(SHARD_PATHW, wide.as_ptr().cast()) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

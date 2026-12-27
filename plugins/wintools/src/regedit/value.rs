@@ -44,7 +44,11 @@ pub(super) fn readable(path: &str) -> String {
     path.replacen("HKEY_CURRENT_CONFIG", r"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Hardware Profiles\Current", 1)
 }
 
+/// The type of a default value that is not there: `show_values` lists it, only "Modify" does something with it.
+pub(super) const UNSET: u32 = u32::MAX;
+
 pub(super) fn kind(ty: u32) -> &'static str {
+    let ty = if ty == UNSET { 1 } else { ty };
     ["REG_NONE", "REG_SZ", "REG_EXPAND_SZ", "REG_BINARY", "REG_DWORD", "REG_DWORD_BIG_ENDIAN", "REG_LINK", "REG_MULTI_SZ", "REG_RESOURCE_LIST", "REG_FULL_RESOURCE_DESCRIPTOR", "REG_RESOURCE_REQUIREMENTS_LIST", "REG_QWORD"].get(ty as usize).copied().unwrap_or("?")
 }
 
@@ -72,6 +76,16 @@ pub fn preview(ty: u32, b: &[u8], max: usize) -> String {
         _ => return hex(b, max),
     }
     show(ty, b).chars().take(max).collect()
+}
+
+/// The data as its row says it: a number in decimal too, like Windows writes it.
+pub(super) fn listed(ty: u32, b: &[u8]) -> String {
+    let s = preview(ty, b, 300);
+    match (ty, s.strip_prefix("0x").map(|h| u64::from_str_radix(h, 16))) {
+        (4 | 11, Some(Ok(n))) => format!("{s} ({n})"),
+        (7, _) => s.replace('|', " "),
+        _ => s,
+    }
 }
 
 /// Bytes as "0a ff 10", cut to `max` characters, in one buffer. Byte i starts at character 3 * i.

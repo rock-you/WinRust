@@ -1,5 +1,5 @@
 //! The right-click menu, and what is done with the file shown: copy, show in its folder, set as background, Recycle Bin.
-use crate::{APP, decode::Img, full, load, wide, wndproc::{KeyAction, run}};
+use crate::{APP, decode::Img, full, load, slides, wide, wndproc::{KeyAction, run}};
 use std::{os::windows::ffi::OsStrExt, path::{Path, PathBuf}, ptr::null};
 use windows_sys::Win32::{
     Foundation::*,
@@ -28,7 +28,7 @@ pub(crate) fn delete_current(hwnd: HWND) {
         APP.with_borrow_mut(|a| {
             a.files.remove(a.idx);
             a.idx = a.idx.min(a.files.len().saturating_sub(1));
-            a.img = None;
+            (a.img, a.anim_pbgra, a.has_alpha) = (None, None, false);
         });
         load(hwnd);
     }
@@ -72,17 +72,19 @@ pub(crate) fn open(hwnd: HWND, lp: LPARAM) {
         let key = shortcuts::get(a);
         if key.is_none() { a.label().to_string() } else { format!("{}\t{}", a.label(), key.format()) }
     };
-    let copy = t!("Копировать\tCtrl+C", "Copy\tCtrl+C", ja: "コピー\tCtrl+C", pt: "Copiar\tCtrl+C", zh: "复制\tCtrl+C", es: "Copiar\tCtrl+C", de: "Kopieren\tStrg+C", fr: "Copier\tCtrl+C", tr: "Kopyala\tCtrl+C", tw: "複製\tCtrl+C", uk: "Копіювати\tCtrl+C", ar: "نسخ\tCtrl+C");
-    let folder = t!("Открыть расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在的位置", es: "Abrir ubicación del archivo", de: "Dateispeicherort öffnen", fr: "Ouvrir l’emplacement du fichier", tr: "Dosya konumunu aç", tw: "開啟檔案位置", uk: "Відкрити розташування файлу", ar: "فتح موقع الملف");
-    let background = t!("Сделать фоновым изображением рабочего стола", "Set as desktop background", ar: "تعيين كخلفية لسطح المكتب", ja: "デスクトップの背景に設定", pt: "Definir como plano de fundo da área de trabalho", zh: "设置为桌面背景", es: "Establecer como fondo de escritorio", de: "Als Desktophintergrund festlegen", fr: "Choisir comme arrière-plan du Bureau", tr: "Masaüstü arka planı olarak ayarla", tw: "設定為桌面背景", uk: "Зробити фоновим зображенням робочого стола");
+    let copy = t!("Копировать\tCtrl+C", "Copy\tCtrl+C", ja: "コピー\tCtrl+C", pt: "Copiar\tCtrl+C", zh: "复制\tCtrl+C", es: "Copiar\tCtrl+C", de: "Kopieren\tStrg+C", fr: "Copier\tCtrl+C", tr: "Kopyala\tCtrl+C", tw: "複製\tCtrl+C", uk: "Копіювати\tCtrl+C", ar: "نسخ\tCtrl+C", pl: "Kopiuj\tCtrl+C");
+    let folder = t!("Открыть расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在的位置", es: "Abrir ubicación del archivo", de: "Dateispeicherort öffnen", fr: "Ouvrir l’emplacement du fichier", tr: "Dosya konumunu aç", tw: "開啟檔案位置", uk: "Відкрити розташування файлу", ar: "فتح موقع الملف", pl: "Otwórz lokalizację pliku");
+    let background = t!("Сделать фоновым изображением рабочего стола", "Set as desktop background", ar: "تعيين كخلفية لسطح المكتب", ja: "デスクトップの背景に設定", pt: "Definir como plano de fundo da área de trabalho", zh: "设置为桌面背景", es: "Establecer como fondo de escritorio", de: "Als Desktophintergrund festlegen", fr: "Choisir comme arrière-plan du Bureau", tr: "Masaüstü arka planı olarak ayarla", tw: "設定為桌面背景", uk: "Зробити фоновим зображенням робочого стола", pl: "Ustaw jako tło pulpitu");
+    let show = t!("Слайд-шоу\tF5", "Slide show\tF5", ar: "عرض الشرائح\tF5", ja: "スライド ショー\tF5", pt: "Apresentação de slides\tF5", zh: "幻灯片放映\tF5", cs: "Prezentace\tF5", es: "Presentación\tF5", de: "Diashow\tF5", fr: "Diaporama\tF5", tr: "Slayt gösterisi\tF5", tw: "投影片放映\tF5", ko: "슬라이드 쇼\tF5", uk: "Слайд-шоу\tF5", pl: "Pokaz slajdów\tF5");
     let full = if full::on() {
-        t!("Выйти из полноэкранного режима\tF11", "Exit full screen\tF11", ja: "全画面表示を終了\tF11", pt: "Sair da tela cheia\tF11", zh: "退出全屏\tF11", cs: "Ukončit režim celé obrazovky\tF11", es: "Salir de pantalla completa\tF11", de: "Vollbild beenden\tF11", fr: "Quitter le plein écran\tF11", tr: "Tam ekrandan çık\tF11", tw: "結束全螢幕\tF11", ko: "전체 화면 종료\tF11", uk: "Вийти з повноекранного режиму\tF11")
+        t!("Выйти из полноэкранного режима\tF11", "Exit full screen\tF11", ja: "全画面表示を終了\tF11", pt: "Sair da tela cheia\tF11", zh: "退出全屏\tF11", cs: "Ukončit režim celé obrazovky\tF11", es: "Salir de pantalla completa\tF11", de: "Vollbild beenden\tF11", fr: "Quitter le plein écran\tF11", tr: "Tam ekrandan çık\tF11", tw: "結束全螢幕\tF11", ko: "전체 화면 종료\tF11", uk: "Вийти з повноекранного режиму\tF11", pl: "Zamknij pełny ekran\tF11")
     } else {
-        t!("Во весь экран\tF11", "Full screen\tF11", ja: "全画面表示\tF11", pt: "Tela cheia\tF11", zh: "全屏\tF11", cs: "Celá obrazovka\tF11", es: "Pantalla completa\tF11", de: "Vollbild\tF11", fr: "Plein écran\tF11", tr: "Tam ekran\tF11", tw: "全螢幕\tF11", ko: "전체 화면\tF11", uk: "На весь екран\tF11")
+        t!("Во весь экран\tF11", "Full screen\tF11", ja: "全画面表示\tF11", pt: "Tela cheia\tF11", zh: "全屏\tF11", cs: "Celá obrazovka\tF11", es: "Pantalla completa\tF11", de: "Vollbild\tF11", fr: "Plein écran\tF11", tr: "Tam ekran\tF11", tw: "全螢幕\tF11", ko: "전체 화면\tF11", uk: "На весь екран\tF11", pl: "Pełny ekran\tF11")
     };
     // None: a line between two groups; `false`: greyed without a picture
     let items = [
         Some((KeyAction::Copy, copy.to_string(), true)),
+        Some((KeyAction::Print, own(Action::PhotoPrint), picture)),
         Some((KeyAction::Reveal, folder.to_string(), true)),
         Some((KeyAction::Background, background.to_string(), picture)),
         None,
@@ -90,6 +92,7 @@ pub(crate) fn open(hwnd: HWND, lp: LPARAM) {
         Some((KeyAction::Fit, own(Action::PhotoFit), picture)),
         Some((KeyAction::Rotate(true), own(Action::PhotoRotateCw), picture)),
         Some((KeyAction::Rotate(false), own(Action::PhotoRotateCcw), picture)),
+        Some((KeyAction::Slides, show.to_string(), slides::possible())),
         Some((KeyAction::FullScreen, full.to_string(), true)),
         None,
         Some((KeyAction::Delete, own(Action::PhotoDelete), true)),

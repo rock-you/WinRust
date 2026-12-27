@@ -2,10 +2,11 @@
 //! (split out of main.rs; shares its items through `super::*`).
 
 use super::*;
-
 pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == SNIP && matches!(wp, 0 | 1 | 3 | 6) { clip::hint::dismiss(); }
     if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP) { drop_target::bar_press(msg == WM_LBUTTONDOWN); } // a held click of our own is no file drag
+    if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONDOWN) { here::pressed(hwnd); }
+    if winrust_common::startmenu::is_changed_message(msg) { fly::start_preferences_changed(); return 0; }
     if msg == i18n::shortcuts::msg() {
         i18n::shortcuts::reload(); // the shortcut settings changed: the keyboard hook reads the cached table
         settings::invalidate();
@@ -133,6 +134,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         }
         WIN_PANEL => match wp {
             0x41 => { fly::toggle(fly::Kind::Quick); dim::wake(hwnd); }
+            0x47 => open_game_bar(),
             0x4E => { fly::toggle(fly::Kind::Cal); dim::wake(hwnd); }
             0x50 => fly::project(),
             _ => {}
@@ -143,8 +145,10 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         NEXT_LANG => next_lang(hwnd, wp == 1),
         TILE_WINDOWS => tile_windows(), TILER => tiler::command(wp), HDR_DONE => quick::hdr_notice(hwnd, wp),
         ALT_UP if wp == 2 => alt_close(SW.with_borrow(|(_, i)| *i)), ALT_UP => alt_done(wp == 1),
-        VOLUME_READ => { take_volume(); repaint_if_changed(hwnd, false); if matches!(fly::open_kind(), Some(fly::Kind::Volume | fly::Kind::Quick)) { fly::invalidate(); } }
+        VOLUME_READ => handle_volume_read(hwnd),
         BRIGHTNESS_READ => popups::brightness_osd_read(hwnd, wp, lp),
+        DESKTOP_CHANGED => popups::show_desktop_osd(hwnd),
+        BRIGHTNESS_SET => bar_wheel::on_brightness_set(hwnd, wp as i32),
         TOAST => {
             let fresh: Vec<notif::Note> = notif::FRESH.lock().unwrap().drain(..).collect();
             if !fly::any_open() {
@@ -157,8 +161,8 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         }
         SNIP if wp == 13 => say(hwnd, clip::color_notice(lp)), SNIP if wp == 14 => shot::auto_copy::show_pending(hwnd),
         SNIP if wp == 8 => clip::pin::global(lp as usize),
-        SNIP if wp == 9 => say(hwnd, t!("Нет изображения или текста", "No image or text in the clipboard", ar: "لا توجد صورة أو نص في الحافظة", ja: "クリップボードに画像もテキストもありません", pt: "Não há imagem nem texto na área de transferência", zh: "剪贴板中没有可贴出的图片或文字", cs: "Ve schránce není obrázek ani text", es: "No hay imágenes ni texto en el portapapeles", de: "Kein Bild oder Text in der Zwischenablage", fr: "Aucune image ni aucun texte dans le presse-papiers", tr: "Panoda görüntü veya metin yok", tw: "剪貼簿中沒有圖片或文字", ko: "클립보드에 이미지나 텍스트가 없습니다").into()),
-        SNIP if wp == 10 => say(hwnd, t!("Вернуть мышь можно в настройках снимков", "Restore mouse input in Screenshots settings", ar: "استعد إدخال الفأرة في إعدادات لقطات الشاشة", ja: "スクリーンショット設定でマウス操作を元に戻せます", pt: "Reative o mouse nas configurações de captura de tela", zh: "可在截图设置中恢复贴图的鼠标操作", cs: "Ovládání myší obnovíte v nastavení snímků obrazovky", es: "Restablece el uso del ratón en los ajustes de capturas de pantalla", de: "Maussteuerung in den Screenshot-Einstellungen wieder aktivieren", fr: "Réactivez la souris dans les paramètres des captures d’écran", tr: "Ekran görüntüsü ayarlarından fare girişini geri yükleyin", tw: "可在螢幕擷取設定中還原滑鼠操作", ko: "스크린샷 설정에서 마우스 입력을 복원하세요").into()),
+        SNIP if wp == 9 => say(hwnd, t!("Нет изображения или текста", "No image or text in the clipboard", ar: "لا توجد صورة أو نص في الحافظة", ja: "クリップボードに画像もテキストもありません", pt: "Não há imagem nem texto na área de transferência", zh: "剪贴板中没有可贴出的图片或文字", cs: "Ve schránce není obrázek ani text", es: "No hay imágenes ni texto en el portapapeles", de: "Kein Bild oder Text in der Zwischenablage", fr: "Aucune image ni aucun texte dans le presse-papiers", tr: "Panoda görüntü veya metin yok", tw: "剪貼簿中沒有圖片或文字", ko: "클립보드에 이미지나 텍스트가 없습니다", pl: "W schowku nie ma obrazu ani tekstu").into()),
+        SNIP if wp == 10 => say(hwnd, t!("Вернуть мышь можно в настройках снимков", "Restore mouse input in Screenshots settings", ar: "استعد إدخال الفأرة في إعدادات لقطات الشاشة", ja: "スクリーンショット設定でマウス操作を元に戻せます", pt: "Reative o mouse nas configurações de captura de tela", zh: "可在截图设置中恢复贴图的鼠标操作", cs: "Ovládání myší obnovíte v nastavení snímků obrazovky", es: "Restablece el uso del ratón en los ajustes de capturas de pantalla", de: "Maussteuerung in den Screenshot-Einstellungen wieder aktivieren", fr: "Réactivez la souris dans les paramètres des captures d’écran", tr: "Ekran görüntüsü ayarlarından fare girişini geri yükleyin", tw: "可在螢幕擷取設定中還原滑鼠操作", ko: "스크린샷 설정에서 마우스 입력을 복원하세요", pl: "Przywróć obsługę myszy w ustawieniach Zrzutów ekranu").into()),
         SNIP if wp == 11 => clip::hint::show(hwnd, lp != 0),
         SNIP if wp == 1 && opt(Opt::PrtScWindows) != 0 => snip::windows_capture(),
         SNIP if wp == 12 => unsaved_notice(hwnd, lp != 0),
@@ -178,6 +182,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         VOLKEY => {
             if wp == 2 { toggle_mute() } else { add_volume(if wp == 0 { 4 } else { -4 }) }
             popups::show_vol_osd(hwnd);
+            island::volume_changed();
             InvalidateRect(hwnd, null(), 0); if fly::is_open(fly::Kind::Volume) { fly::invalidate(); }
         }
         WM_DROPFILES => on_drop(hwnd, wp as HDROP),
@@ -231,17 +236,18 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             if work_area_drifted() && may_fix_drift() { fix_work_area_drift(hwnd); }
         }
         WM_WTSSESSION_CHANGE => session_changed(hwnd, wp as u32),
+        0x0218 if on_power_broadcast(hwnd, wp) => return 1, // WM_POWERBROADCAST
         WM_DESTROY => {
             snapview::stop();
             tiler::close(); dim::shutdown(hwnd); outside_click::shutdown(); // the tiled windows go back where they were
             liquid::stop(); shelf::release(); mac::release_unused();
-            lang::stop(); desk_icons::reset();
+            lang::stop(); desk_icons::reset(); popups::stop_desktop_watch();
             drop_target::uninstall(hwnd);
             let mut ab: APPBARDATA = zeroed();
             ab.cbSize = size_of::<APPBARDATA>() as u32;
             ab.hWnd = hwnd;
             SHAppBarMessage(ABM_REMOVE, &mut ab);
-            let [l, t, r, b] = barmon::rect();
+            let [l, t, r, b] = tray::appbar::on_bar_destroy(barmon::rect());
             set_work_area(RECT { left: l, top: t, right: r, bottom: b }); // ours: give the strip back
             second::release();
             release_host(hwnd); touchpad::give_back(); system_theme::restore();
@@ -279,7 +285,7 @@ unsafe fn reload_bar_opts(hwnd: HWND, hint: usize) {
     if diff(Opt::CpuWidget) || diff(Opt::MemWidget) || diff(Opt::GpuWidget) || diff(Opt::NetWidget) || diff(Opt::CompactStats) { widgets::poll(); }
     if diff(Opt::AppIconPx) { reload_icons(); }
     if hint == 1 { island::preview_size(next[Opt::IslandAlertSize as usize]); } else { island::update(); }
-    if diff(Opt::NeverCombine) || diff(Opt::SideTitles) || diff(Opt::AppIconPx) { refresh_buttons(); }
+    if diff(Opt::NeverCombine) || diff(Opt::SideTitles) || diff(Opt::AppIconPx) || diff(Opt::JoinCopies) { refresh_buttons(); }
     second::invalidate();
     if second::follow_settings() | clock_changed || old != next { relook(true); }
 }

@@ -197,6 +197,14 @@ mod imagelist_resize_tests {
     #[test]
     fn repitch_details_applies_the_compact_pitch_in_place() {
         let _spacing = compact::TESTING.lock().unwrap_or_else(|e| e.into_inner());
+        for dpi in [96, 120] {
+            ui::set_dpi(dpi);
+            check_repitch_details();
+        }
+        ui::set_dpi(96);
+    }
+
+    fn check_repitch_details() {
         unsafe {
             InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES });
             let inst = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(ptr::null());
@@ -206,12 +214,20 @@ mod imagelist_resize_tests {
             let il = ImageList_Create(16, 16, ILC_COLOR32, 4, 4) as isize;
             put(lv, LVM_SETIMAGELIST, LVSIL_SMALL as usize, il);
             let h = || { let mut r: RECT = std::mem::zeroed(); assert_ne!(put(lv, LVM_GETITEMRECT, 0, &mut r as *mut _ as isize), 0); r.bottom - r.top };
-            compact::set(false);
+            // Measure both native pitches after an explicit view switch. SysListView32
+            // can add different padding across Windows versions and DPI scales.
+            compact::set(true);
             ui::row_height(lv, true);
             put(lv, LVM_SETVIEW, LV_VIEW_ICON as usize, 0);
             put(lv, LVM_SETVIEW, LV_VIEW_DETAILS as usize, 0);
             put(lv, LVM_SETITEMCOUNT, 40, 0);
-            assert_eq!(h(), 41);
+            let compact_pitch = h();
+            compact::set(false);
+            ui::row_height(lv, true);
+            put(lv, LVM_SETVIEW, LV_VIEW_ICON as usize, 0);
+            put(lv, LVM_SETVIEW, LV_VIEW_DETAILS as usize, 0);
+            let normal_pitch = h();
+            assert!(compact_pitch > 0 && compact_pitch < normal_pitch);
             let mut sel: LVITEMW = std::mem::zeroed();
             sel.stateMask = LVIS_SELECTED;
             sel.state = LVIS_SELECTED;
@@ -219,12 +235,13 @@ mod imagelist_resize_tests {
             put(lv, LVM_ENSUREVISIBLE, 30, 1);
             let (top, selected) = (put(lv, LVM_GETTOPINDEX, 0, 0), put(lv, LVM_GETITEMSTATE, 17, LVIS_SELECTED as isize));
             assert!(top > 0);
+            assert_eq!(selected, LVIS_SELECTED as isize);
             compact::set(true);
             // the state image list alone does not re-measure the rows
             ui::row_height(lv, true);
-            assert_eq!(h(), 41);
+            assert_eq!(h(), normal_pitch);
             repitch_details(lv);
-            assert_eq!(h(), 29);
+            assert_eq!(h(), compact_pitch);
             assert_eq!(put(lv, LVM_GETTOPINDEX, 0, 0), top);
             assert_eq!(put(lv, LVM_GETITEMSTATE, 17, LVIS_SELECTED as isize), selected);
             compact::set(false);

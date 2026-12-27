@@ -15,11 +15,12 @@ use windows_sys::Win32::{
 };
 
 pub(crate) const WM_GO: u32 = WM_APP + 1; // address bar: Enter (wp 13) / Esc (wp 27)
-pub(crate) const WM_THUMB: u32 = WM_APP + 2; // worker -> UI: wp = Box<(era, row, HBITMAP)>
+pub(crate) const WM_THUMB: u32 = WM_APP + 2; // thumbnail workers -> UI: ready bitmaps waiting in pictures inbox
 pub(crate) const WM_NAV: u32 = WM_APP + 3; // wp: 1 back, 2 forward, 3 properties, 4 up, 5 address bar
 pub(crate) const WM_UI: u32 = WM_APP + 4; // chrome -> window: wp = action (see Hit), lp = tab index
 pub(crate) const WM_JOB: u32 = WM_APP + 5; // jobs.rs worker finished: wp = Box<jobs::JobDone>
 pub(crate) const WM_SHELL_SELECT: u32 = WM_APP + 6; // shell RPC thread -> UI: wp = Box<PathBuf>
+pub(crate) const WM_SIZE_WATCH: u32 = WM_APP + 50; // start counts once notification setup finishes, wp = era
 pub(crate) const WM_DIRSIZE: u32 = WM_APP + 7; // folder-size worker -> UI: wp = Box<(era, folder name, time, bytes)> (#147)
 pub(crate) const WM_SELECT: u32 = WM_APP + 8; // wp = Box<String>: row to select once the window is up (/select)
 pub(crate) const WM_DESKCHANGED: u32 = WM_APP + 9; // something appeared or vanished on the desktop
@@ -44,9 +45,15 @@ pub(crate) const WM_LOOK: u32 = WM_APP + 46; // pictures are missing on screen: 
 pub(crate) const WM_ROWS: u32 = WM_APP + 48; // folder reader -> UI: wp = Box<listing::Answer>
 pub(crate) const WM_LINK_MADE: u32 = WM_APP + 49; // worker of the New shortcut dialog -> dialog: wp = Box<Result<file, error text>>
 pub(crate) const WM_PREVIEW: u32 = WM_APP + 47; // details preview worker -> pane: picture or icon waiting in PREVIEW_DONE
+pub(crate) const WM_THUMB_ICON: u32 = WM_APP + 56; // thumbicons workers -> UI: ready placeholder icons waiting in inbox
 pub(crate) const WM_FENCE_PROBE: u32 = WM_APP + 51; // fence hang watchdog -> desktop: answer the liveness probe
 pub(crate) const WM_FENCE_RENAME: u32 = WM_APP + 52; // fence menu -> fence: open the inline sheet-name box
 pub(crate) const WM_FENCE_EDIT_KILL: u32 = WM_APP + 53; // fence name box lost focus: commit on the next loop turn
+pub(crate) const WM_SHELL_TRANSFER: u32 = WM_APP + 54; // background shell copy/move/paste worker -> UI
+pub(crate) const WM_DROP_TRANSFER: u32 = WM_APP + 55; // OLE IDropTarget::Drop -> UI (next loop turn so Drop returns immediately)
+
+pub(crate) const WM_SIZE_OPTIONS: u32 = WM_APP + 57; // another Explorer window changed the size cache settings
+pub(crate) const WM_SIZE_RESULTS: u32 = WM_APP + 58; // a batch of folder sizes is ready for this generation
 
 /// Typed handle for a `WM_APP` message whose `WPARAM` carries an owned `Box<T>`.
 pub(crate) struct Msg<T> {
@@ -92,7 +99,6 @@ impl<T> Msg<T> {
     }
 }
 
-pub(crate) const THUMB: Msg<(u32, usize, isize)> = Msg::new(WM_THUMB);
 pub(crate) const JOB: Msg<crate::jobs::JobDone> = Msg::new(WM_JOB);
 pub(crate) const SHELL_SELECT: Msg<PathBuf> = Msg::new(WM_SHELL_SELECT);
 pub(crate) const DIRSIZE: Msg<(u32, String, u64, u64)> = Msg::new(WM_DIRSIZE);
@@ -106,6 +112,8 @@ pub(crate) const NET: Msg<(u32, PathBuf, std::io::Result<()>)> = Msg::new(WM_NET
 pub(crate) const ROWS: Msg<crate::listing::Answer> = Msg::new(WM_ROWS);
 pub(crate) const DESTHUMB: Msg<crate::desk_thumbs::ThumbResult> = Msg::new(WM_DESTHUMB);
 pub(crate) const LINK_MADE: Msg<Result<PathBuf, String>> = Msg::new(WM_LINK_MADE);
+pub(crate) const SHELL_TRANSFER: Msg<crate::actions::ShellTransferDone> = Msg::new(WM_SHELL_TRANSFER);
+pub(crate) const DROP_TRANSFER: Msg<crate::actions::DropTransfer> = Msg::new(WM_DROP_TRANSFER);
 
 /// Wrapping generation counter shared between UI state and background workers.
 pub(crate) struct Epoch(AtomicU32);
@@ -132,6 +140,8 @@ impl Epoch {
 pub(crate) static LISTING: Epoch = Epoch::new();
 /// Independent of thumbnail refresh: only a navigation supersedes a folder still being opened.
 pub(crate) static NETWORK_NAV: Epoch = Epoch::new();
+#[cfg(test)]
+pub(crate) static LISTING_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -148,6 +158,7 @@ mod tests {
             ("WM_UI", WM_UI),
             ("WM_JOB", WM_JOB),
             ("WM_SHELL_SELECT", WM_SHELL_SELECT),
+            ("WM_SIZE_WATCH", WM_SIZE_WATCH),
             ("WM_DIRSIZE", WM_DIRSIZE),
             ("WM_SELECT", WM_SELECT),
             ("WM_DESKCHANGED", WM_DESKCHANGED),
@@ -173,7 +184,13 @@ mod tests {
             ("WM_FENCE_PROBE", WM_FENCE_PROBE),
             ("WM_FENCE_RENAME", WM_FENCE_RENAME),
             ("WM_FENCE_EDIT_KILL", WM_FENCE_EDIT_KILL),
+            ("WM_SHELL_TRANSFER", WM_SHELL_TRANSFER),
+            ("WM_DROP_TRANSFER", WM_DROP_TRANSFER),
             ("WM_ROWS", WM_ROWS),
+            ("WM_LINK_MADE", WM_LINK_MADE),
+            ("WM_THUMB_ICON", WM_THUMB_ICON),
+            ("WM_SIZE_OPTIONS", WM_SIZE_OPTIONS),
+            ("WM_SIZE_RESULTS", WM_SIZE_RESULTS),
         ];
         let mut seen = HashSet::new();
         for &(name, id) in ids {

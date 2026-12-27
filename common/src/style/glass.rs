@@ -146,7 +146,11 @@ pub fn welcome_seen() {
 }
 
 pub fn parse_glass(text: &str) -> GlassCfg {
-    let mut c = GLASS_DEFAULT;
+    parse_glass_over(GLASS_DEFAULT, text)
+}
+
+/// `c` with what `text` sets.
+pub(super) fn parse_glass_over(mut c: GlassCfg, text: &str) -> GlassCfg {
     for l in text.lines() {
         let Some((k, v)) = l.split_once('=') else { continue };
         let Ok(n) = v.trim().parse::<u32>() else { continue };
@@ -238,7 +242,7 @@ pub fn mac_light() -> bool {
 
 
 pub fn glass_cfg() -> GlassCfg {
-    GLASS.get(|t| parse_glass(t.unwrap_or_default()))
+    super::screens::lent().map_or_else(|| GLASS.get(|t| parse_glass(t.unwrap_or_default())), |l| l.0)
 }
 
 /// Writes Oxid's `glass.txt` and refreshes the in-process cache.

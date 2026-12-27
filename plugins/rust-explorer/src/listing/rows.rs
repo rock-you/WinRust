@@ -65,9 +65,10 @@ pub(crate) fn sort_column(h: HWND, list: HWND, c: usize, asc: bool) {
 
 /// Explorer's "Type" column in short form: "File folder", "TXT file", "File".
 pub(crate) fn type_text(name: &str, dir: bool) -> String {
-    if dir { return t!("Папка с файлами", "File folder", ar: "مجلد ملفات", ja: "ファイル フォルダー", pt: "Pasta de arquivos", zh: "文件夹", es: "Carpeta de archivos", de: "Dateiordner", fr: "Dossier", tr: "Dosya klasörü", tw: "檔案資料夾", uk: "Тека з файлами").into(); }
+    if dir && name.starts_with(r"\\") && unc_server(Path::new(name)).is_some() { return t!("Компьютер", "Computer", ar: "كمبيوتر", ja: "コンピューター", pt: "Computador", zh: "计算机", cs: "Počítač", es: "Equipo", de: "Computer", fr: "Ordinateur", tr: "Bilgisayar", tw: "電腦", ko: "컴퓨터", uk: "Комп'ютер", pl: "Komputer").into(); }
+    if dir { return t!("Папка с файлами", "File folder", ar: "مجلد ملفات", ja: "ファイル フォルダー", pt: "Pasta de arquivos", zh: "文件夹", es: "Carpeta de archivos", de: "Dateiordner", fr: "Dossier", tr: "Dosya klasörü", tw: "檔案資料夾", uk: "Тека з файлами", pl: "Folder plików").into(); }
     let file = name.rsplit('\\').next().unwrap_or(name);
-    match file.rsplit_once('.') { Some((stem, e)) if !stem.is_empty() && !e.is_empty() => tf!("Файл {}", "{} file", ar: "ملف {}", ja: "{} ファイル", pt: "Arquivo {}", zh: "{} 文件", es: "Archivo {}", de: "{}-Datei", fr: "{} fichier", tr: "{} dosyası", tw: "{} 檔案", uk: "Файл {}", e.to_uppercase()), _ => t!("Файл", "File", ar: "ملف", ja: "ファイル", pt: "Arquivo", zh: "文件", es: "Archivo", de: "Datei", fr: "Fichier", tr: "Dosya", tw: "檔案", uk: "Файл").into() }
+    match file.rsplit_once('.') { Some((stem, e)) if !stem.is_empty() && !e.is_empty() => tf!("Файл {}", "{} file", ar: "ملف {}", ja: "{} ファイル", pt: "Arquivo {}", zh: "{} 文件", es: "Archivo {}", de: "{}-Datei", fr: "{} fichier", tr: "{} dosyası", tw: "{} 檔案", uk: "Файл {}", pl: "Plik {}", e.to_uppercase()), _ => t!("Файл", "File", ar: "ملف", ja: "ファイル", pt: "Arquivo", zh: "文件", es: "Archivo", de: "Datei", fr: "Fichier", tr: "Dosya", tw: "檔案", uk: "Файл", pl: "Plik").into() }
 }
 
 /// Explorer shows file sizes in KB; the bigger ones read better in MB / GB / TB.
@@ -112,6 +113,11 @@ pub(super) fn rows_sorted_complete(dir: &PathBuf, order: (usize, bool)) -> Optio
 
 fn read_sorted(dir: &PathBuf, (col, asc): (usize, bool), complete: bool) -> Result<Vec<Row>, Option<i32>> {
     if this_pc(dir) { return Ok(ui::drive_rows()); }
+    if is_network(dir) {
+        let mut rows: Vec<Row> = computers().ok_or(None)?.into_iter().map(|name| Row { display_date: None, name, dir: true, size: SIZE_UNKNOWN, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect();
+        sort_rows(&mut rows, col, asc, None);
+        return Ok(rows);
+    }
     if let Some(server) = unc_server(dir) { // bare \\server: its shares, like Explorer's network computer
         let mut rows: Vec<Row> = shares_of_cached(&server).ok_or(None)?.into_iter().map(|name| Row { display_date: None, name, dir: true, size: SIZE_UNKNOWN, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect();
         sort_rows(&mut rows, col, asc, None);
@@ -132,9 +138,9 @@ fn read_sorted(dir: &PathBuf, (col, asc): (usize, bool), complete: bool) -> Resu
     }
     let mut dirs = vec![dir.clone()];
     if desk() { dirs.extend(sh::desktop_dirs().into_iter().skip(1)); }
-    // the desktop shows the Recycle Bin like Explorer's (#219): a row named by its shell address, opened by Explorer;
-    // View -> Show Recycle Bin switches it off (#1073), while the bar's own Recycle Bin button stays independent
-    let mut rows = if desk() && !bin_hidden() { vec![Row { display_date: None, name: BIN.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }] } else { vec![] };
+    // The desktop's system rows (user folder, This PC, Network, Recycle Bin, Control Panel) are pinned on top in a
+    // fixed order, separate from the desktop's own rows; desk_sys gathers them from Windows' desktop-icon settings.
+    let mut rows = vec![];
     for (n, d) in dirs.iter().enumerate() {
         let rd = match exact::read_dir(d) {
             Ok(rd) => rd,
@@ -164,6 +170,7 @@ fn read_sorted(dir: &PathBuf, (col, asc): (usize, bool), complete: bool) -> Resu
     if !desk() { folder_dates::apply(dir, &mut rows); }
     if !desk() { fill_known_sizes(dir, &mut rows); } // sizes found earlier this session: a tab opened again shows them at once
     sort_rows(&mut rows, col, asc, by);
+    if desk() { rows.splice(0..0, special_desktop_rows()); } // the pinned system rows (desk_sys.rs), whatever the sort
     Ok(rows)
 }
 
@@ -230,14 +237,17 @@ pub(crate) fn maybe_auto_calc_folder_sizes(h: HWND, dir: &Path) {
     let thumbs = ST.with_borrow(|st| st.thumbs);
     let minimized = unsafe { IsIconic(h) != 0 };
     if should_auto_calc_folder_sizes(
-        auto_sizes_marker().exists(),
+        smart::enabled() || auto_sizes_marker().exists(),
         thumbs,
         minimized,
         ui::searching(),
         can_calc_folder_sizes(dir),
         is_drive_root(dir),
     ) {
-        calc_dir_folder_sizes(h, true, Some(AUTO_SIZE_MAX_DIRS));
+        // The journal strategy validates on demand. Only the classic automatic
+        // counter needs the live watcher and its auto_sizes_marker readiness gate.
+        if smart::enabled() { calc_dir_folder_sizes(h, true, Some(AUTO_SIZE_MAX_DIRS)); }
+        else { super::size_watch::start(h, dir); }
     }
 }
 

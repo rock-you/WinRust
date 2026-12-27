@@ -1,7 +1,7 @@
 use std::path::Path;
 
 /// The extensions Explorer, not being the shell, opens as a folder instead of starting the program.
-pub(super) const PROGRAM_EXTS: [&str; 7] = ["exe", "com", "scr", "bat", "cmd", "msc", "cpl"];
+const PROGRAM_EXTS: [&str; 7] = ["exe", "com", "scr", "bat", "cmd", "msc", "cpl"];
 
 pub(super) fn ext_of(target: &str) -> String {
     match target.trim().trim_matches('"').rsplit_once('.') {
@@ -117,6 +117,9 @@ pub fn program_data_dir() -> String {
     DIR.get_or_init(|| known_folder(&FOLDERID_ProgramData, r"C:\ProgramData")).clone()
 }
 
+/// The user's Desktop folder, also when it was moved: OneDrive's backup moves it to `OneDrive\Desktop`. Empty: unknown.
+pub fn desktop_dir() -> String { known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Desktop, "") }
+
 /// The user's Downloads folder, also when it was moved to another drive. Empty: unknown.
 pub fn downloads_dir() -> String { known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Downloads, "") }
 
@@ -200,9 +203,36 @@ pub(super) fn line_params(line: &str) -> String {
     line.strip_prefix('"').and_then(|r| r.find('"').map(|i| r[i + 1..].trim().to_string())).unwrap_or_default()
 }
 
+/// Command line for `exe` followed by Windows-quoted `args`.
+pub(super) fn args_cmdline(exe: &Path, args: &[&str]) -> String {
+    let mut cmdline = quoted_arg(&exe.to_string_lossy());
+    for arg in args {
+        cmdline.push(' ');
+        cmdline.push_str(&quoted_arg(arg));
+    }
+    cmdline
+}
+
 /// Formats the `/select,...` argument for Windows `explorer.exe`.
 /// Strips quotes (invalid in Windows paths) and trims trailing backslashes so nothing escapes the closing quote;
 /// a bare drive root (`C:\`) stays unquoted since it ends in `\` and has no spaces or commas.
+pub(super) fn explorer_select_arg(path: &str) -> Option<String> {
+    let clean: String = path.chars().filter(|&c| c != '"').collect();
+    let clean = clean.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let trimmed = clean.trim_end_matches('\\');
+    let bare = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed).as_bytes();
+    if bare.len() == 2 && bare[0].is_ascii_alphabetic() && bare[1] == b':' && clean.ends_with('\\') {
+        Some(format!("/select,{trimmed}\\"))
+    } else if trimmed.is_empty() {
+        Some("/select,\\".into())
+    } else {
+        Some(format!("/select,\"{trimmed}\""))
+    }
+}
+
 /// Windows doubles backslashes before a literal quote or the closing quote of an argument.
 pub fn quoted_arg(arg: &str) -> String {
     let mut out = String::from("\"");

@@ -70,18 +70,45 @@ fn split_for(path: &str, sid: Option<&str>) -> Option<(windows_sys::Win32::Syste
     Some((root, w(sub)))
 }
 
-/// Writes a registry value natively, creating the key when missing. Returns `Ok(())` or the Win32 error code.
-pub(crate) fn set_value(path: &str, name: &str, ty: u32, data: &[u8]) -> Result<(), u32> {
+/// Writes a registry value natively, creating the key when missing (`name` "" = default value). Returns `Ok(())` or the Win32 error code.
+pub fn set_value(path: &str, name: &str, ty: u32, data: &[u8]) -> Result<(), u32> {
     use windows_sys::Win32::{Foundation::ERROR_INVALID_PARAMETER, System::Registry::RegSetKeyValueW};
     let Some((root, sub)) = split(path) else { return Err(ERROR_INVALID_PARAMETER) };
-    let rc = unsafe { RegSetKeyValueW(root, sub.as_ptr(), w(name).as_ptr(), ty, data.as_ptr().cast(), data.len() as u32) };
+    let n = w(name);
+    let n_ptr = if n[0] == 0 { std::ptr::null() } else { n.as_ptr() };
+    let rc = unsafe { RegSetKeyValueW(root, sub.as_ptr(), n_ptr, ty, data.as_ptr().cast(), data.len() as u32) };
     if rc == 0 { Ok(()) } else { Err(rc) }
+}
+
+/// Creates a registry key natively (succeeds if it already exists).
+pub fn create_key(path: &str) -> Result<(), u32> {
+    use windows_sys::Win32::{Foundation::ERROR_INVALID_PARAMETER, System::Registry::*};
+    let Some((root, sub)) = split(path) else { return Err(ERROR_INVALID_PARAMETER) };
+    let mut k = std::ptr::null_mut();
+    let rc = unsafe { RegCreateKeyExW(root, sub.as_ptr(), 0, std::ptr::null(), 0, KEY_WRITE, std::ptr::null(), &mut k, std::ptr::null_mut()) };
+    if rc == 0 { unsafe { RegCloseKey(k) }; Ok(()) } else { Err(rc) }
+}
+
+/// Deletes a registry key and all of its subkeys/values natively (`Ok(())` if already missing).
+pub fn delete_tree(path: &str) -> Result<(), u32> {
+    use windows_sys::Win32::{Foundation::{ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_PATH_NOT_FOUND}, System::Registry::{RegDeleteKeyW, RegDeleteTreeW}};
+    let Some((root, sub)) = split(path) else { return Err(ERROR_INVALID_PARAMETER) };
+    let rc = unsafe { RegDeleteTreeW(root, sub.as_ptr()) };
+    if rc != 0 && rc != ERROR_FILE_NOT_FOUND && rc != ERROR_PATH_NOT_FOUND {
+        return Err(rc);
+    }
+    let rc2 = unsafe { RegDeleteKeyW(root, sub.as_ptr()) };
+    if rc2 == 0 || rc2 == ERROR_FILE_NOT_FOUND || rc2 == ERROR_PATH_NOT_FOUND { Ok(()) } else { Err(rc2) }
+}
+
+/// Writes a REG_DWORD natively, returning the Win32 error code on failure.
+pub fn set_dword_err(path: &str, name: &str, v: u32) -> Result<(), u32> {
+    set_value(path, name, windows_sys::Win32::System::Registry::REG_DWORD, &v.to_le_bytes())
 }
 
 /// Writes a REG_DWORD natively, creating the key when missing. true on success.
 pub fn set_dword(path: &str, name: &str, v: u32) -> bool {
-    use windows_sys::Win32::System::Registry::REG_DWORD;
-    set_value(path, name, REG_DWORD, &v.to_le_bytes()).is_ok()
+    set_dword_err(path, name, v).is_ok()
 }
 
 /// Writes a REG_SZ (or REG_EXPAND_SZ when `expand` is true) natively, creating the key when missing.
@@ -94,20 +121,6 @@ pub fn set_string(path: &str, name: &str, val: &str, expand: bool) -> bool {
     let n_ptr = n.as_ref().map_or(std::ptr::null(), |x| x.as_ptr());
     let ty = if expand { REG_EXPAND_SZ } else { REG_SZ };
     unsafe { RegSetKeyValueW(root, sub.as_ptr(), n_ptr, ty, v.as_ptr().cast(), (v.len() * 2) as u32) == 0 }
-}
-
-/// Creates a registry key (and any missing parents) natively. true on success.
-pub fn create_key(path: &str) -> bool {
-    use windows_sys::Win32::System::Registry::*;
-    let Some((root, sub)) = split(path) else { return false };
-    let mut k = std::ptr::null_mut();
-    let rc = unsafe { RegCreateKeyExW(root, sub.as_ptr(), 0, std::ptr::null(), 0, KEY_WRITE, std::ptr::null(), &mut k, std::ptr::null_mut()) };
-    if rc == 0 {
-        unsafe { RegCloseKey(k) };
-        true
-    } else {
-        false
-    }
 }
 
 /// Deletes an existing value natively, reporting whether this call actually removed it.
@@ -126,18 +139,6 @@ pub fn delete_existing_value(path: &str, name: &str) -> Result<bool, u32> {
 /// Deletes a value natively. true when it is gone (also when it never existed).
 pub fn delete_value(path: &str, name: &str) -> bool {
     delete_existing_value(path, name).is_ok()
-}
-
-/// Deletes a registry key and all its subkeys natively. true when gone (also when already missing).
-pub fn delete_tree(path: &str) -> bool {
-    use windows_sys::Win32::{Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND}, System::Registry::*};
-    let Some((root, sub)) = split(path) else { return false };
-    let rc = unsafe { RegDeleteTreeW(root, sub.as_ptr()) };
-    if rc != 0 && rc != ERROR_FILE_NOT_FOUND && rc != ERROR_PATH_NOT_FOUND {
-        return false;
-    }
-    let rc2 = unsafe { RegDeleteKeyW(root, sub.as_ptr()) };
-    rc2 == 0 || rc2 == ERROR_FILE_NOT_FOUND || rc2 == ERROR_PATH_NOT_FOUND
 }
 
 /// Reads a value as `(reg_type, data)` matching journal format (REG_DWORD as decimal string).
@@ -223,14 +224,49 @@ fn multi(b: &[u8]) -> Vec<String> {
     u.split(|&c| c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy).collect()
 }
 
+/// Writes a REG_SZ (`expand = false`) or REG_EXPAND_SZ (`expand = true`) natively (`name` "" = default value).
+pub fn set_str_err(path: &str, name: &str, value: &str, expand: bool) -> Result<(), u32> {
+    use windows_sys::Win32::System::Registry::{REG_EXPAND_SZ, REG_SZ};
+    let bytes: Vec<u8> = w(value).into_iter().flat_map(u16::to_le_bytes).collect();
+    set_value(path, name, if expand { REG_EXPAND_SZ } else { REG_SZ }, &bytes)
+}
+
 /// Writes a REG_SZ value natively (`name` "" = the key's default value). true when the write worked.
 pub fn set_text(path: &str, name: &str, value: &str) -> bool {
-    use windows_sys::Win32::System::Registry::*;
-    let Some((root, sub)) = split(path) else { return false };
-    let data = w(value);
-    let name = w(name);
-    let name_ptr = if name[0] == 0 { std::ptr::null() } else { name.as_ptr() };
-    unsafe { RegSetKeyValueW(root, sub.as_ptr(), name_ptr, REG_SZ, data.as_ptr().cast(), (data.len() * 2) as u32) == 0 }
+    set_str_err(path, name, value, false).is_ok()
+}
+
+/// Reads a value natively as `(type_name, data)` for the change journal (DWORD in decimal, strings as UTF-16 text).
+/// Returns `Ok(None)` if the key or value does not exist, `Err(rc)` on access/other errors.
+pub fn query_typed(path: &str, name: &str) -> Result<Option<(String, String)>, u32> {
+    use windows_sys::Win32::{Foundation::{ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_PATH_NOT_FOUND}, System::Registry::*};
+    let Some((root, sub)) = split(path) else { return Err(ERROR_INVALID_PARAMETER) };
+    unsafe {
+        let mut k = std::ptr::null_mut();
+        match RegOpenKeyExW(root, sub.as_ptr(), 0, KEY_READ, &mut k) {
+            0 => {}
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => return Ok(None),
+            rc => return Err(rc),
+        }
+        let n = w(name);
+        let n_ptr = if n[0] == 0 { std::ptr::null() } else { n.as_ptr() };
+        let (mut ty, mut len) = (0u32, 0u32);
+        let rc = RegQueryValueExW(k, n_ptr, std::ptr::null(), &mut ty, std::ptr::null_mut(), &mut len);
+        if matches!(rc, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) { RegCloseKey(k); return Ok(None); }
+        if rc != 0 { RegCloseKey(k); return Err(rc); }
+        let mut b = vec![0u8; len as usize];
+        let rc = RegQueryValueExW(k, n_ptr, std::ptr::null(), &mut ty, b.as_mut_ptr(), &mut len);
+        RegCloseKey(k);
+        if rc != 0 { return Err(rc); }
+        b.truncate(len as usize);
+        let res = match ty {
+            REG_DWORD if b.len() >= 4 => ("REG_DWORD", u32::from_le_bytes(b[..4].try_into().unwrap()).to_string()),
+            REG_SZ => ("REG_SZ", text(ty, &b).unwrap_or_default()),
+            REG_EXPAND_SZ => ("REG_EXPAND_SZ", text(ty, &b).unwrap_or_default()),
+            _ => return Err(ERROR_INVALID_PARAMETER),
+        };
+        Ok(Some((res.0.into(), res.1)))
+    }
 }
 
 /// `path` aimed at the signed-in user the installer passed (see `user_args`): `HKCU\x` -> `HKU\<sid>\x`.
@@ -361,14 +397,34 @@ mod tests {
         assert_eq!(get_typed(k, "s"), Some(("REG_SZ".into(), "hello".into())));
         assert!(set_typed(k, "d", "REG_DWORD", "42").is_ok() && get_typed(k, "d") == Some(("REG_DWORD".into(), "42".into())));
         assert!(set_typed(k, "e", "REG_EXPAND_SZ", "%WINDIR%").is_ok() && get_typed(k, "e") == Some(("REG_EXPAND_SZ".into(), "%WINDIR%".into())));
-        assert!(create_key(&format!(r"{k}\sub")) && exists(&format!(r"{k}\sub"), None));
-        assert!(delete_tree(k) && !exists(k, None));
-        assert!(delete_tree(k), "already deleted tree counts as done");
+        assert!(create_key(&format!(r"{k}\sub")).is_ok() && exists(&format!(r"{k}\sub"), None));
+        assert!(delete_tree(k).is_ok() && !exists(k, None));
+        assert!(delete_tree(k).is_ok(), "already deleted tree counts as done");
         assert!(values(r"HKCU\Software\no-such-key-winrust").is_empty());
         let sz: Vec<u8> = w(r"C:\x.exe /s").iter().flat_map(|c| c.to_le_bytes()).collect();
         assert_eq!(text(1, &sz).as_deref(), Some(r"C:\x.exe /s"));
         assert_eq!(text(3, &[1, 2]), None);
         assert!(values(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion").iter().any(|(n, t, _)| n == "ProductName" && *t == 1));
+    }
+
+    #[test]
+    fn native_create_query_typed_and_delete_tree() {
+        let k = r"HKCU\Software\winrust-reg-typed-test-9a2e";
+        let sub = r"HKCU\Software\winrust-reg-typed-test-9a2e\child";
+        assert_eq!(create_key(sub), Ok(()));
+        assert!(exists(sub, None));
+        assert_eq!(query_typed(k, "missing"), Ok(None));
+        assert_eq!(set_dword_err(k, "num", 42), Ok(()));
+        assert_eq!(query_typed(k, "num"), Ok(Some(("REG_DWORD".into(), "42".into()))));
+        assert_eq!(set_str_err(k, "sz", "hello 世界", false), Ok(()));
+        assert_eq!(query_typed(k, "sz"), Ok(Some(("REG_SZ".into(), "hello 世界".into()))));
+        assert_eq!(set_str_err(k, "exp", "%SystemRoot%\\cmd.exe", true), Ok(()));
+        assert_eq!(query_typed(k, "exp"), Ok(Some(("REG_EXPAND_SZ".into(), "%SystemRoot%\\cmd.exe".into()))));
+        assert_eq!(set_str_err(sub, "", "default-val", false), Ok(()));
+        assert_eq!(query_typed(sub, ""), Ok(Some(("REG_SZ".into(), "default-val".into()))));
+        assert_eq!(delete_tree(k), Ok(()));
+        assert!(!exists(k, None));
+        assert_eq!(delete_tree(k), Ok(()), "deleting an already missing tree succeeds");
     }
 
     #[test]

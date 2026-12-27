@@ -278,7 +278,7 @@ fn only_view(v: &mut [Folder], i: usize, view: (bool, i32)) { v.iter_mut().for_e
 
 /// `dir` was opened: score it in memory and write back after a pause.
 pub(super) fn visited(dir: &Path) {
-    if this_pc(dir) { return; }
+    if no_folder(dir) { return; }
     let mut c = synced();
     let key = norm(&dir.to_string_lossy());
     let i = match c.index.get(&key) {

@@ -25,7 +25,9 @@ pub(crate) fn fill(i: usize) {
 
 /// The network was read in its thread.
 pub(crate) unsafe fn net_arrived(hwnd: HWND) {
-    if APP.with_borrow(|a| a.page == NET_PAGE) {
+    if APP.with_borrow(|a| a.page == NET_PAGE && !a.home) {
+        let offline = netdata::get().is_some_and(|d| wifi_offline(&d.adapters, &d.networks));
+        winrust_common::portal::update(offline);
         unsafe { show_page(hwnd) }
     } else {
         let rows = network_rows();
@@ -85,7 +87,7 @@ pub(crate) unsafe fn goto(hwnd: HWND, i: usize) {
         fx::FX.with_borrow_mut(|f| f.enter());
         match i {
             APPS_PAGE => {
-                open_app_search(hwnd);
+                if !mini::active() { open_app_search(hwnd); }
                 ext::read_programs(ping);
             }
             0 => bright::refresh(ping),
@@ -148,6 +150,7 @@ pub(crate) unsafe fn go_home(hwnd: HWND) {
         if close_subview(hwnd) {
             return;
         }
+        if mini::back() { mini::restore_mini(hwnd); return; }
         close_prompt(hwnd);
         let search = GetDlgItem(hwnd, APP_SEARCH);
         if !search.is_null() {

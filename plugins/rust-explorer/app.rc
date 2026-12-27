@@ -1,6 +1,9 @@
 1 ICON "app.ico"
 1 24 "app.manifest"
 
+// the blue folder Rust Explorer had before #1336, for "Rust Explorer icon" (winrust_common::icons::BLUE_FOLDER)
+90 ICON "../../assets/icons/explorer/blue.ico"
+
 // window icons by style and variant (scripts/make-icons.mjs): id * 100 + variant * 10 + look
 100 ICON "../../assets/icons/explorer/a0.ico"
 101 ICON "../../assets/icons/explorer/a1.ico"

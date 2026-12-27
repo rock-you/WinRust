@@ -72,10 +72,10 @@ fn feedback(color: u32, rgb: bool, copied: bool, setting: u32) -> Option<LPARAM>
 
 pub(crate) fn color_notice(data: LPARAM) -> String {
     if data < 0 {
-        return t!("Не удалось скопировать цвет", "Could not copy the color", ar: "تعذّر نسخ اللون", zh: "复制色值失败，请重试", tw: "無法複製色碼，請重試", ja: "色をコピーできませんでした", pt: "Não foi possível copiar a cor", cs: "Barvu se nepodařilo zkopírovat", es: "No se pudo copiar el color", de: "Farbe konnte nicht kopiert werden", fr: "Impossible de copier la couleur", tr: "Renk kopyalanamadı", ko: "색상을 복사하지 못했습니다", uk: "Не вдалося скопіювати колір").into();
+        return t!("Не удалось скопировать цвет", "Could not copy the color", ar: "تعذّر نسخ اللون", zh: "复制色值失败，请重试", tw: "無法複製色碼，請重試", ja: "色をコピーできませんでした", pt: "Não foi possível copiar a cor", cs: "Barvu se nepodařilo zkopírovat", es: "No se pudo copiar el color", de: "Farbe konnte nicht kopiert werden", fr: "Impossible de copier la couleur", tr: "Renk kopyalanamadı", ko: "색상을 복사하지 못했습니다", uk: "Не вдалося скопіювати колір", pl: "Nie udało się skopiować koloru").into();
     }
     let color = value(data as u32, data & (1 << 24) != 0);
-    tf!("Цвет скопирован: {color}", "Copied color: {color}", ar: "اللون المنسوخ: {color}", zh: "已复制色值 {color}", tw: "已複製色碼 {color}", ja: "色をコピーしました: {color}", pt: "Cor copiada: {color}", cs: "Barva zkopírována: {color}", es: "Color copiado: {color}", de: "Farbe kopiert: {color}", fr: "Couleur copiée : {color}", tr: "Renk kopyalandı: {color}", ko: "색상 복사됨: {color}", uk: "Колір скопійовано: {color}")
+    tf!("Цвет скопирован: {color}", "Copied color: {color}", ar: "اللون المنسوخ: {color}", zh: "已复制色值 {color}", tw: "已複製色碼 {color}", ja: "色をコピーしました: {color}", pt: "Cor copiada: {color}", cs: "Barva zkopírována: {color}", es: "Color copiado: {color}", de: "Farbe kopiert: {color}", fr: "Couleur copiée : {color}", tr: "Renk kopyalandı: {color}", ko: "색상 복사됨: {color}", uk: "Колір скопійовано: {color}", pl: "Skopiowano kolor: {color}")
 }
 
 pub(super) unsafe fn copy_color(hw: HWND) -> bool {
@@ -100,29 +100,68 @@ pub(super) unsafe fn paint(dc: HDC, s: &St) {
         info.cbSize = size_of::<MONITORINFO>() as _;
         GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut info);
         let m = info.rcMonitor;
+        let pal = pal();
         let px = |n: i32| (n as f32 * s.scale).round() as i32;
         let k = px(9).max(5);
-        let (w, h) = (px(172), k * 11 + px(68));
+        let pad = px(7);
+        let (gw, gh) = (k * 17, k * 11);
+        let (w, h) = (gw + pad * 2, gh + pad * 2 + px(58));
         let axis = |n: i32, end: i32, size: i32| if n + size + px(22) > end { n - size - px(18) } else { n + px(18) };
         let (l, t) = (axis(x, m.right - s.vx, w), axis(y, m.bottom - s.vy, h));
-        let r = Rect { left: l, top: t, right: l+w, bottom: t+h };
-        draw_rrect(dc, r, rgb(22,25,31), Some(rgb(88,97,110)), px(9));
-        let (cx, cy) = (l + (w - k) / 2, t + px(7) + 5*k);
-        let (sx, sy) = ((x-8).max(0), (y-5).max(0));
-        let (sw, sh) = ((x+9).min(s.w)-sx, (y+6).min(s.h)-sy);
+        let r = Rect { left: l, top: t, right: l + w, bottom: t + h };
+        draw::draw_bar_frame(dc, r, pal.bg, pal.line, px(10));
+
+        // Clip the zoomed pixel grid inside a cleanly framed rounded inset box (device coords for partial repaints).
+        let grid = Rect { left: l + pad, top: t + pad, right: l + pad + gw, bottom: t + pad + gh };
+        let mut dp = [POINT { x: grid.left, y: grid.top }, POINT { x: grid.right, y: grid.bottom }];
+        LPtoDP(dc, dp.as_mut_ptr(), 2);
+        let rad = if crate::style().square() { 0 } else { px(6) };
+        let rgn = CreateRoundRectRgn(dp[0].x, dp[0].y, dp[1].x + 1, dp[1].y + 1, rad, rad);
+        SelectClipRgn(dc, rgn);
+        let (cx, cy) = (grid.left + 8 * k, grid.top + 5 * k);
+        let (sx, sy) = ((x - 8).max(0), (y - 5).max(0));
+        let (sw, sh) = ((x + 9).min(s.w) - sx, (y + 6).min(s.h) - sy);
         SetStretchBltMode(dc, COLORONCOLOR);
-        StretchBlt(dc, cx+(sx-x)*k, cy+(sy-y)*k, sw*k, sh*k, src, sx, sy, sw, sh, SRCCOPY);
-        let mut center = RECT { left: cx, top: cy, right: cx+k, bottom: cy+k };
+        StretchBlt(dc, cx + (sx - x) * k, cy + (sy - y) * k, sw * k, sh * k, src, sx, sy, sw, sh, SRCCOPY);
+        let mut center = RECT { left: cx, top: cy, right: cx + k, bottom: cy + k };
         FrameRect(dc, &center, GetStockObject(WHITE_BRUSH) as _);
         InflateRect(&mut center, 1, 1);
         FrameRect(dc, &center, GetStockObject(BLACK_BRUSH) as _);
+        SelectClipRgn(dc, null_mut());
+        DeleteObject(rgn);
+        let frame = RECT { left: grid.left, top: grid.top, right: grid.right, bottom: grid.bottom };
+        let border = CreateSolidBrush(pal.line);
+        FrameRect(dc, &frame, border);
+        DeleteObject(border);
+
         let old = SelectObject(dc, s.f_dim);
-        SetTextColor(dc, rgb(246,248,255));
         SetBkMode(dc, TRANSPARENT as i32);
-        let mut tr = RECT { left: l, top: cy+6*k+px(4), right: l+w, bottom: t+h };
+        let row_h = px(18);
+        let y0 = grid.bottom + px(5);
+        SetTextColor(dc, pal.dim);
+        let mut r0 = RECT { left: l + pad, top: y0, right: l + w - pad, bottom: y0 + row_h };
+        let coords = crate::wide(&format!("X {} \u{00B7} Y {}", p.x, p.y));
+        DrawTextW(dc, coords.as_ptr(), -1, &mut r0, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        // Live color swatch dot beside the primary color value + C copy hint.
         let use_rgb = crate::opt(crate::Opt::ColorRgb) != 0;
-        let mut txt = crate::wide(&format!("X {}   Y {}\n{}   ·   C\n{}", p.x, p.y, value(c, use_rgb), value(c, !use_rgb)));
-        DrawTextW(dc, txt.as_mut_ptr(), -1, &mut tr, DT_CENTER | DT_NOPREFIX);
+        let primary = crate::wide(&format!("{} \u{00B7} C", value(c, use_rgb)));
+        let mut sz: SIZE = zeroed();
+        GetTextExtentPoint32W(dc, primary.as_ptr(), primary.len().saturating_sub(1) as i32, &mut sz);
+        let dot = px(10);
+        let dgap = px(6);
+        let start_x = l + (w - (dot + dgap + sz.cx)) / 2;
+        let y1 = y0 + row_h;
+        let dot_r = Rect { left: start_x, top: y1 + (row_h - dot) / 2, right: start_x + dot, bottom: y1 + (row_h + dot) / 2 };
+        draw_rrect(dc, dot_r, c, Some(pal.line), dot);
+        SetTextColor(dc, pal.text);
+        let mut r1 = RECT { left: dot_r.right + dgap, top: y1, right: l + w - pad, bottom: y1 + row_h };
+        DrawTextW(dc, primary.as_ptr(), -1, &mut r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        SetTextColor(dc, pal.dim);
+        let mut r2 = RECT { left: l + pad, top: y1 + row_h, right: l + w - pad, bottom: y1 + row_h * 2 };
+        let alt = crate::wide(&value(c, !use_rgb));
+        DrawTextW(dc, alt.as_ptr(), -1, &mut r2, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         SelectObject(dc, old);
     });
 }

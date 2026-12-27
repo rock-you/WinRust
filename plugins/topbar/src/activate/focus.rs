@@ -43,16 +43,31 @@ pub(super) fn choose_toggle(last: Option<LastToggle>, window: usize, active_now:
 pub(crate) unsafe fn toggle_window(w: HWND, fg: HWND, active_now: bool) {
     let iconic_now = IsIconic(w) != 0;
     let now = GetMessageTime() as u32;
-    let action = choose_toggle(LAST_TOGGLE.take(), w as usize, active_now, iconic_now, fg as usize, now);
+    let action = match choose_toggle(LAST_TOGGLE.take(), w as usize, active_now, iconic_now, fg as usize, now) {
+        ToggleAction::Minimize if here::away(w) => ToggleAction::Restore, // it comes to this bar's monitor first
+        a => a,
+    };
     LAST_TOGGLE.set(Some(LastToggle { window: w as usize, action, prev_fg: fg as usize, at: now }));
     match action {
         ToggleAction::Minimize => {
             SWITCH_GEN.fetch_add(1, Relaxed);
-            minimize(if active_now { fg } else { w });
+            let target = if active_now {
+                let owned = !fg.is_null() && !GetWindow(fg, GW_OWNER).is_null();
+                let appwindow = fg.is_null() || GetWindowLongW(fg, GWL_EXSTYLE) as u32 & WS_EX_APPWINDOW != 0;
+                grouping::minimize_target(w as usize, fg as usize, owned, appwindow) as HWND
+            } else {
+                w
+            };
+            minimize(target);
         }
-        ToggleAction::Restore => bring(w),
+        ToggleAction::Restore => here::bring_here(w),
     }
 }
+
+/// A switch that has something to do first: its number, for `is_newest` when it is ready.
+pub(super) fn new_switch() -> u64 { SWITCH_GEN.fetch_add(1, Relaxed) + 1 }
+
+pub(super) fn is_newest(epoch: u64) -> bool { SWITCH_GEN.load(Relaxed) == epoch }
 
 pub(crate) fn clear_toggle() { LAST_TOGGLE.take(); }
 
@@ -109,7 +124,7 @@ unsafe fn switch_to(w: HWND, fast: bool) {
     }
 }
 
-fn take_maximized(w: HWND) -> bool {
+pub(super) fn take_maximized(w: HWND) -> bool {
     let mut v = WAS_MAX.lock().unwrap_or_else(|e| e.into_inner());
     let Some(i) = v.iter().position(|&x| x == w as usize) else { return false };
     v.swap_remove(i);
@@ -227,12 +242,12 @@ pub(crate) unsafe fn click_group(wins: &[HWND]) -> bool {
     ordered.sort_unstable_by_key(|&w| w as usize);
     match grouping::group_click_action(mode, &ordered, active_fg, last) {
         None => false,
-        Some(grouping::GroupClickAction::Minimize(w)) => {
+        Some(grouping::GroupClickAction::Minimize(w)) if !here::away(w) => {
             minimize(w);
             true
         }
-        Some(grouping::GroupClickAction::Focus(w)) => {
-            bring(w);
+        Some(grouping::GroupClickAction::Minimize(w) | grouping::GroupClickAction::Focus(w)) => {
+            here::bring_here(w);
             true
         }
     }

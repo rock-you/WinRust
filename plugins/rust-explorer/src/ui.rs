@@ -298,6 +298,11 @@ fn items_text(k: usize) -> String {
         Lang::De => format!("{k} Element{}", if k == 1 { "" } else { "e" }),
         Lang::Es => format!("{k} elemento{}", if k == 1 { "" } else { "s" }),
         Lang::Ar => format!("{k} عنصر{}", if k == 1 { "" } else { "s" }),
+        Lang::Pl => match (k, k % 10, k % 100) {
+            (1, _, _) => format!("{k} element"),
+            (_, 2..=4, x) if !(12..=14).contains(&x) => format!("{k} elementy"),
+            _ => format!("{k} elementów"),
+        },
         Lang::En | Lang::Cs | Lang::Uk => format!("{k} item{}", if k == 1 { "" } else { "s" }),
     }
 }

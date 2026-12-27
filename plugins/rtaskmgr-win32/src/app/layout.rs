@@ -257,8 +257,9 @@ impl App {
         if self.search_rect.get() != r || self.search.visible() != show {
             self.search_rect.set(r);
             let lg = |v: i32| (v as f64 / s).round() as i32;
-            self.search.set_position(lg(r.l) + 10, lg(r.t) + 7);
-            self.search.set_size((lg(r.w()) - 44).max(40) as u32, 20);
+            if let Some(h) = self.search.handle.hwnd() {
+                sys::place(h, s, (lg(r.l) + 10, lg(r.t) + 7), ((lg(r.w()) - 44).max(40), 20));
+            }
             self.search.set_visible(show);
         }
         if self.search_cue.get() != lay.search_cue {

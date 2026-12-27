@@ -1,13 +1,14 @@
 //! The right-click menu of a key or a value: the commands of the Edit and File menus that fit it.
-use super::{PATH, SHOWN, current, list_h, multi, tree_h, value::show};
+use super::{PATH, SHOWN, current, list_h, multi, tree_h, value::{UNSET, show}};
 use crate::gui::*;
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 
 /// Command ids of the window's menu; 0 = separator. The roots and their first level are never deleted or renamed.
-fn commands(in_list: bool, value: bool, path: &str) -> &'static [usize] {
+fn commands(in_list: bool, value: Option<u32>, path: &str) -> &'static [usize] {
     match (in_list, value) {
-        (true, true) => &[10, 26, 0, 11, 19],
-        (true, false) => &[12, 0, 13, 14, 15, 16, 17, 18],
+        (true, Some(UNSET)) => &[10],
+        (true, Some(_)) => &[10, 26, 0, 11, 19],
+        (true, None) => &[12, 0, 13, 14, 15, 16, 17, 18],
         _ if path.matches('\\').count() < 2 => &[12, 0, 21, 0, 4, 20, 0, 25],
         _ => &[12, 0, 21, 0, 11, 19, 0, 4, 20, 0, 25],
     }
@@ -37,7 +38,7 @@ pub(super) fn open(h: HWND, from: HWND, lp: LPARAM) {
         return;
     }
     unsafe { SetFocus(from) }; // "Delete" and "Rename" act on the side that has the focus
-    let cmd = popup(h, commands(in_list, selected(list_h()).is_some(), &path), pt);
+    let cmd = popup(h, commands(in_list, selected(list_h()).and_then(|i| SHOWN.with_borrow(|v| v.get(i).map(|v| v.1))), &path), pt);
     if cmd != 0 {
         send(h, WM_COMMAND, cmd, 0);
     }
@@ -69,7 +70,7 @@ pub(super) fn copy_name() {
 
 /// Puts the whole data of the selected value on the clipboard, as the edit box shows it.
 pub(super) fn copy_data(h: HWND) {
-    let Some((_, ty, data)) = selected(list_h()).and_then(|i| SHOWN.with_borrow(|v| v.get(i).cloned())) else { return };
+    let Some((_, ty, data)) = selected(list_h()).and_then(|i| SHOWN.with_borrow(|v| v.get(i).filter(|v| v.1 != UNSET).cloned())) else { return };
     copy_text(h, &if ty == 7 { multi::lines(&data) } else { show(ty, &data) });
 }
 
@@ -84,17 +85,18 @@ pub(super) fn copy(h: HWND) {
 
 #[cfg(test)]
 mod tests {
-    use super::commands;
+    use super::{UNSET, commands};
 
     #[test]
     fn the_menu_fits_what_was_clicked() {
-        let key = commands(false, false, r"HKEY_CURRENT_USER\Software\WinRust");
+        let key = commands(false, None, r"HKEY_CURRENT_USER\Software\WinRust");
         assert!([11, 12, 19, 25].iter().all(|id| key.contains(id)) && !key.contains(&10));
         for top in ["HKEY_CURRENT_USER", r"HKEY_CURRENT_USER\Software"] {
-            let top = commands(false, true, top);
+            let top = commands(false, Some(1), top);
             assert!(top.contains(&12) && !top.contains(&11) && !top.contains(&19));
         }
-        assert_eq!(commands(true, true, "HKEY_CURRENT_USER"), [10, 26, 0, 11, 19]);
-        assert!(commands(true, false, "HKEY_CURRENT_USER").contains(&13) && !commands(true, false, "HKEY_CURRENT_USER").contains(&11));
+        assert_eq!(commands(true, Some(1), "HKEY_CURRENT_USER"), [10, 26, 0, 11, 19]);
+        assert_eq!(commands(true, Some(UNSET), "HKEY_CURRENT_USER"), [10]); // nothing there to delete or rename
+        assert!(commands(true, None, "HKEY_CURRENT_USER").contains(&13) && !commands(true, None, "HKEY_CURRENT_USER").contains(&11));
     }
 }

@@ -1,10 +1,10 @@
-use super::num::Num;
+use super::{num::Num, units::Units};
 use winrust_common::t;
 
 pub(super) const FUNCS: [&str; 10] = ["sqrt", "asin", "acos", "atan", "sin", "cos", "tan", "abs", "log", "ln"];
 pub(super) const WORDS: [&str; 6] = ["exp", "pi", "xor", "and", "or", "e"];
 
-/// Operators by rising precedence: or, xor, and, shifts, then + -, * /, ^, functions. Trigonometry is in degrees.
+/// Operators by rising precedence: or, xor, and, shifts, then + -, * /, ^, functions. Trigonometry is in degrees or radians (`num::RADIANS`).
 /// None = bad expression or no finite result.
 #[cfg(test)]
 pub fn eval(s: &str) -> Option<f64> { calc(s).map(|n| n.v) }
@@ -158,14 +158,14 @@ impl Parser {
                 let x = arg.v;
                 return Some(match f {
                     "sqrt" => x.sqrt(),
-                    // whole multiples of 180 come out as exactly zero
-                    "sin" => round(x.to_radians().sin()),
-                    "cos" => round(x.to_radians().cos()),
-                    "tan" if round(x.to_radians().cos()) == 0.0 => return None,
-                    "tan" => round(x.to_radians().tan()),
-                    "asin" => x.asin().to_degrees(),
-                    "acos" => x.acos().to_degrees(),
-                    "atan" => x.atan().to_degrees(),
+                    // whole multiples of 180, or of π, come out as exactly zero
+                    "sin" => round(super::num::angle(x).sin()),
+                    "cos" => round(super::num::angle(x).cos()),
+                    "tan" if round(super::num::angle(x).cos()) == 0.0 => return None,
+                    "tan" => round(super::num::angle(x).tan()),
+                    "asin" => super::num::shown(x.asin()),
+                    "acos" => super::num::shown(x.acos()),
+                    "atan" => super::num::shown(x.atan()),
                     "log" => x.log10(),
                     _ => x.ln(),
                 }.into());
@@ -245,17 +245,17 @@ pub fn clean(s: &str, programmer: bool) -> String {
     out
 }
 
-/// (category, units as (name, size in the base unit)). Temperature is handled apart.
-pub(super) type Units = &'static [(&'static str, f64)];
-pub(super) fn categories() -> [(&'static str, Units); 6] {
-    [
-        (t!("Длина", "Length", ar: "الطول", ja: "長さ", pt: "Comprimento", zh: "长度", cs: "Délka", ko: "길이", tw: "長度", uk: "Довжина", es: "Longitud", fr: "Longueur", de: "Länge", tr: "Uzunluk"), &[("mm", 0.001), ("cm", 0.01), ("m", 1.0), ("km", 1000.0), ("in", 0.0254), ("ft", 0.3048), ("yd", 0.9144), ("mi", 1609.344)]),
-        (t!("Масса", "Mass", ar: "الكتلة", ja: "質量", pt: "Massa", zh: "质量", cs: "Hmotnost", ko: "질량", tw: "質量", uk: "Маса", es: "Masa", fr: "Masse", de: "Masse", tr: "Kütle"), &[("g", 0.001), ("kg", 1.0), ("t", 1000.0), ("oz", 0.028349523125), ("lb", 0.45359237)]),
-        (t!("Данные", "Data", ar: "البيانات", ja: "データ", pt: "Dados", zh: "数据", cs: "Data", ar: "البيانات", ko: "데이터", tw: "資料", uk: "Дані", es: "Datos", fr: "Données", de: "Daten", tr: "Veri"), &[("bit", 0.125), ("B", 1.0), ("KB", 1024.0), ("MB", 1048576.0), ("GB", 1073741824.0), ("TB", 1099511627776.0)]),
-        (t!("Скорость", "Speed", ar: "السرعة", ja: "速度", pt: "Velocidade", zh: "速度", cs: "Rychlost", ko: "속도", tw: "速度", uk: "Швидкість", es: "Velocidad", fr: "Vitesse", de: "Geschwindigkeit", tr: "Hız"), &[("m/s", 1.0), ("km/h", 1.0 / 3.6), ("mph", 0.44704), ("knot", 1852.0 / 3600.0)]),
-        (t!("Площадь", "Area", ar: "المساحة", ja: "面積", pt: "Área", zh: "面积", cs: "Plocha", ko: "넓이", tw: "面積", uk: "Площа", es: "Área", fr: "Surface", de: "Fläche", tr: "Alan"), &[("cm²", 0.0001), ("m²", 1.0), ("ha", 10000.0), ("km²", 1e6), ("ft²", 0.09290304), ("acre", 4046.8564224)]),
-        (t!("Температура", "Temperature", ar: "درجة الحرارة", ja: "温度", pt: "Temperatura", zh: "温度", cs: "Teplota", ko: "온도", tw: "溫度", uk: "Температура", es: "Temperatura", fr: "Température", de: "Temperatur", tr: "Sıcaklık"), &[("°C", 0.0), ("°F", 1.0), ("K", 2.0)]),
-    ]
+/// The categories with their units. Temperature is handled apart.
+pub(super) fn categories() -> Vec<(&'static str, Units)> {
+    let first: [(&'static str, Units); 6] = [
+        (t!("Длина", "Length", ar: "الطول", ja: "長さ", pt: "Comprimento", zh: "长度", cs: "Délka", ko: "길이", tw: "長度", uk: "Довжина", es: "Longitud", fr: "Longueur", de: "Länge", tr: "Uzunluk", pl: "Długość"), &[("mm", 0.001), ("cm", 0.01), ("m", 1.0), ("km", 1000.0), ("in", 0.0254), ("ft", 0.3048), ("yd", 0.9144), ("mi", 1609.344)]),
+        (t!("Масса", "Mass", ar: "الكتلة", ja: "質量", pt: "Massa", zh: "质量", cs: "Hmotnost", ko: "질량", tw: "質量", uk: "Маса", es: "Masa", fr: "Masse", de: "Masse", tr: "Kütle", pl: "Masa"), &[("g", 0.001), ("kg", 1.0), ("t", 1000.0), ("oz", 0.028349523125), ("lb", 0.45359237)]),
+        (t!("Данные", "Data", ar: "البيانات", ja: "データ", pt: "Dados", zh: "数据", cs: "Data", ar: "البيانات", ko: "데이터", tw: "資料", uk: "Дані", es: "Datos", fr: "Données", de: "Daten", tr: "Veri", pl: "Dane"), &[("bit", 0.125), ("B", 1.0), ("KB", 1024.0), ("MB", 1048576.0), ("GB", 1073741824.0), ("TB", 1099511627776.0)]),
+        (t!("Скорость", "Speed", ar: "السرعة", ja: "速度", pt: "Velocidade", zh: "速度", cs: "Rychlost", ko: "속도", tw: "速度", uk: "Швидкість", es: "Velocidad", fr: "Vitesse", de: "Geschwindigkeit", tr: "Hız", pl: "Prędkość"), &[("m/s", 1.0), ("km/h", 1.0 / 3.6), ("mph", 0.44704), ("knot", 1852.0 / 3600.0)]),
+        (t!("Площадь", "Area", ar: "المساحة", ja: "面積", pt: "Área", zh: "面积", cs: "Plocha", ko: "넓이", tw: "面積", uk: "Площа", es: "Área", fr: "Surface", de: "Fläche", tr: "Alan", pl: "Powierzchnia"), &[("cm²", 0.0001), ("m²", 1.0), ("ha", 10000.0), ("km²", 1e6), ("ft²", 0.09290304), ("acre", 4046.8564224)]),
+        (t!("Температура", "Temperature", ar: "درجة الحرارة", ja: "温度", pt: "Temperatura", zh: "温度", cs: "Teplota", ko: "온도", tw: "溫度", uk: "Температура", es: "Temperatura", fr: "Température", de: "Temperatur", tr: "Sıcaklık", pl: "Temperatura"), &[("°C", 0.0), ("°F", 1.0), ("K", 2.0)]),
+    ];
+    first.into_iter().chain(super::units::more()).collect()
 }
 
 pub fn convert(category: usize, v: f64, from: usize, to: usize) -> f64 {

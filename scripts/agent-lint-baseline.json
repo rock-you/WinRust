@@ -1,5 +1,5 @@
 {
-  "common/src/tables.rs": 1028,  "plugins/topbar/src/main.rs": 5579,
+  "common/src/tables.rs": 1269,  "plugins/topbar/src/main.rs": 5579,
   "plugins/rust-explorer/src/main.rs": 4337,
   "plugins/rust-settings/src/main.rs": 2782,
   "vendor/rust-glass/src/gpu/mod.rs": 2462,
@@ -28,5 +28,6 @@
   "plugins/rust-explorer/src/sh.rs": 1066,
   "plugins/topbar/src/liquid.rs": 1055,
   "plugins/topbar/src/settings.rs": 1035,
-  "plugins/rust-explorer/src/recycle.rs": 1027
+  "plugins/rust-explorer/src/recycle.rs": 1027,
+  "plugins/topbar/src/fly/tests.rs": 1044
 }

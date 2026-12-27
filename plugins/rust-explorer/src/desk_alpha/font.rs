@@ -80,7 +80,7 @@ unsafe fn desktop_icon_font() -> (String, i32) {
 
 pub(crate) unsafe fn label_font_px() -> f32 {
     let (_, base_h) = desktop_icon_font();
-    crate::desk_metrics::label_font_px(base_h, crate::desktop_scale())
+    crate::desk_metrics::label_font_px(base_h, crate::ui::scale())
 }
 
 /// Builds fallback family names for GDI+ when Windows' `ChooseFontW` returns a subfamily name

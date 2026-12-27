@@ -1,0 +1,10 @@
+Resource Blue Light	win11-light	100	bg=BAD1F0;line=A4B9D6;hover=B1C8E6;active=A0B6D2;accent=174582;text=0D1A2B;dim=37465B;
+Resource Blue Dark	win11-dark	100	bg=0F1E31;line=2F3E50;hover=1C2B3D;active=314052;accent=9EC6FA;text=E6F1FE;dim=A5BAD5;
+Resource Purple Light	win11-light	100	bg=D2BEEC;line=BAA7D3;hover=C9B5E2;active=B6A4CF;accent=49207E;text=1A1028;dim=473A58;
+Resource Purple Dark	win11-dark	100	bg=1E122E;line=3E324D;hover=2B1F3A;active=40344F;accent=C7A5F3;text=F1E8FC;dim=BAA9D1;
+Resource Green Light	win11-light	100	bg=C0EADC;line=A9D1C4;hover=B7E0D3;active=A6CDC0;accent=1B5A45;text=112720;dim=3B564D;
+Resource Green Dark	win11-dark	100	bg=132C24;line=334B43;hover=203831;active=354D45;accent=7DD4B7;text=E9FBF5;dim=ABCFC3;
+Resource Amber Light	win11-light	100	bg=F0DABA;line=D6C2A4;hover=E6D1B1;active=D2BEA0;accent=6A4713;text=2B1F0D;dim=5B4C37;
+Resource Amber Dark	win11-dark	100	bg=31230F;line=50432F;hover=3D301C;active=524531;accent=E2B46F;text=FEF5E6;dim=D5C1A5;
+Resource Red Light	win11-light	100	bg=EFBBC2;line=D5A5AB;hover=E5B2B9;active=D1A1A8;accent=7D1926;text=2A0E12;dim=58373B;
+Resource Red Dark	win11-dark	100	bg=301014;line=4F3034;hover=3C1D21;active=513236;accent=F8A0AC;text=FEE7EA;dim=D3A6AC;

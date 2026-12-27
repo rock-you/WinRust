@@ -54,12 +54,18 @@ pub struct Settings {
     /// Ширины колонок, заданные перетаскиванием: номер страницы → ширины по колонкам (логические px).
     /// Нет записи или 0 — ширина по умолчанию из `columns()`.
     pub colw: HashMap<usize, Vec<f64>>,
+    /// GPU adapter names hidden from the Performance page (exact case-insensitive match).
+    #[allow(dead_code)]
+    pub hide_gpu: Vec<String>,
+    /// Hide known virtual/indirect display adapters automatically from the Performance page.
+    #[allow(dead_code)]
+    pub hide_virtual_gpu: bool,
     pub rules: Vec<Rule>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { view: 0, sort: 2, desc: true, pos: (150, 60), size: (1000, 740), to_tray: false, tray_asked: false, theme: 2, etw: false, gpu_temp_always: false, hide_system: false, details_panel: true, tree_view: false, cpu_graph: 0, kernel_times: false, summary: false, speed: 1, colw: HashMap::new(), rules: vec![] }
+        Self { view: 0, sort: 2, desc: true, pos: (150, 60), size: (1000, 740), to_tray: false, tray_asked: false, theme: 2, etw: false, gpu_temp_always: false, hide_system: false, details_panel: true, tree_view: false, cpu_graph: 0, kernel_times: false, summary: false, speed: 1, colw: HashMap::new(), hide_gpu: vec![], hide_virtual_gpu: false, rules: vec![] }
     }
 }
 
@@ -70,9 +76,15 @@ pub fn dir() -> PathBuf {
 
 pub fn render(s: &Settings) -> String {
     let mut t = format!(
-        "nav={}\nview={}\npsort={}\ndesc={}\nx={}\ny={}\nw={}\nh={}\nto_tray={}\ntray_asked={}\ntheme={}\nnetproc={}\ngputemp={}\nhidesys={}\npanel={}\ntree={}\ncpugraph={}\nkerneltimes={}\nsummary={}\nspeed={}\n",
-        NAV_VER, s.view, s.sort, s.desc as u8, s.pos.0, s.pos.1, s.size.0, s.size.1, s.to_tray as u8, s.tray_asked as u8, s.theme, s.etw as u8, s.gpu_temp_always as u8, s.hide_system as u8, s.details_panel as u8, s.tree_view as u8, s.cpu_graph, s.kernel_times as u8, s.summary as u8, s.speed
+        "nav={}\nview={}\npsort={}\ndesc={}\nx={}\ny={}\nw={}\nh={}\nto_tray={}\ntray_asked={}\ntheme={}\nnetproc={}\ngputemp={}\nhidesys={}\npanel={}\ntree={}\ncpugraph={}\nkerneltimes={}\nsummary={}\nspeed={}\nhide_virtual_gpu={}\n",
+        NAV_VER, s.view, s.sort, s.desc as u8, s.pos.0, s.pos.1, s.size.0, s.size.1, s.to_tray as u8, s.tray_asked as u8, s.theme, s.etw as u8, s.gpu_temp_always as u8, s.hide_system as u8, s.details_panel as u8, s.tree_view as u8, s.cpu_graph, s.kernel_times as u8, s.summary as u8, s.speed, s.hide_virtual_gpu as u8
     );
+    for name in &s.hide_gpu {
+        let clean = name.trim().replace(['\r', '\n'], "");
+        if !clean.is_empty() {
+            t += &format!("hide_gpu={clean}\n");
+        }
+    }
     for r in &s.rules {
         let act = match r.act {
             RuleAct::Lower => "lower".to_string(),
@@ -118,6 +130,12 @@ pub fn parse(text: &str) -> Settings {
             "kerneltimes" => s.kernel_times = v == "1",
             "summary" => s.summary = v == "1",
             "speed" => s.speed = v.parse().unwrap_or(1).min(3),
+            "hide_virtual_gpu" => s.hide_virtual_gpu = v == "1",
+            "hide_gpu" => {
+                for name in crate::gpu::filter::parse_hide_gpu_value(v) {
+                    crate::gpu::filter::add_hidden_name(&mut s.hide_gpu, &name);
+                }
+            }
             "colw" => {
                 // «страница:ширина,ширина,...»
                 if let Some((p, ws)) = v.split_once(':') {
@@ -198,6 +216,23 @@ pub fn append_history(line: &str) {
     }
 }
 
+/// Writes a history line on a single background worker so the UI thread never blocks on `%APPDATA%` I/O.
+#[allow(dead_code)]
+pub fn append_history_async(line: String) {
+    use std::sync::{OnceLock, mpsc};
+    static TX: OnceLock<mpsc::Sender<String>> = OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<String>();
+        let _ = std::thread::Builder::new().name("rtaskmgr-history".into()).spawn(move || {
+            for entry in rx {
+                append_history(&entry);
+            }
+        });
+        tx
+    });
+    let _ = tx.send(line);
+}
+
 /// Оставляет в файле последние `max` строк (≈ 7 суток при max = 10080).
 pub fn trim_history(max: usize) {
     let Ok(t) = fs::read_to_string(hist_path()) else { return };
@@ -237,6 +272,26 @@ mod tests {
         s.rules.push(Rule { proc: "build.exe".into(), cpu: 0.0, secs: 0, act: RuleAct::AffinityHalf, hits: 3 });
         s.colw.insert(0, vec![300.0, 120.0, 0.0]);
         s.colw.insert(3, vec![90.0]);
+        s.hide_virtual_gpu = true;
+        s.hide_gpu = vec!["GameViewer Virtual Display Adapter".into(), "Microsoft Remote Display Adapter".into()];
+        assert_eq!(parse(&render(&s)), s);
+    }
+
+    #[test]
+    fn hide_gpu_parses_repeated_and_delimited_entries_and_preserves_other_settings() {
+        let ini = "view=2\ntheme=1\nhide_virtual_gpu=1\nhide_gpu=GameViewer Virtual Display Adapter\nhide_gpu=gameviewer virtual display adapter|Microsoft Remote Display Adapter; Parsec Virtual Display Adapter\n";
+        let s = parse(ini);
+        assert_eq!(s.view, 2);
+        assert_eq!(s.theme, 1);
+        assert!(s.hide_virtual_gpu);
+        assert_eq!(
+            s.hide_gpu,
+            [
+                "GameViewer Virtual Display Adapter",
+                "Microsoft Remote Display Adapter",
+                "Parsec Virtual Display Adapter",
+            ]
+        );
         assert_eq!(parse(&render(&s)), s);
     }
 

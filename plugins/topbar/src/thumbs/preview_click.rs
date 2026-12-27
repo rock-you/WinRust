@@ -1,7 +1,7 @@
 //! A button released over the previews: drop a dragged card, a media or thumbnail button, close, or bring forward.
 
 use super::*;
-use super::preview_state::{DRAG_CARD, PV, PV_AWAY, PV_HOLD, PreviewCard, PreviewHold, move_card};
+use super::preview_state::{DRAG_CARD, PV, PV_AWAY, PV_BAR, PV_HOLD, PreviewCard, PreviewHold, move_card};
 use super::preview_wnd::layout_cards;
 use super::thumbbar;
 
@@ -107,8 +107,10 @@ pub(super) unsafe fn release(hwnd: HWND, msg: u32, x: i32, y: i32) {
                     layout_cards(hwnd, pruned, anchor);
                 }
             } else {
+                let bar = PV_BAR.get();
                 hide_preview();
-                bring(w);
+                crate::here::pressed(if bar.is_null() { BAR.load(Relaxed) as HWND } else { bar });
+                crate::here::bring_here(w);
             }
         }
     }

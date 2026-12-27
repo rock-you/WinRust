@@ -53,7 +53,7 @@ pub(crate) fn selected() -> (HWND, PathBuf, Vec<PathBuf>) {
         loop {
             i = put(st.list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
             let Some(r) = usize::try_from(i).ok().and_then(|i| st.rows.get(i)) else { break };
-            if !r.hdr && r.name != BIN { sel.push(crate::exact::row_path(&st.dir, &r.name)); } // the bin is no file: not deleted, copied or dragged
+            if !r.hdr && !is_special_row(&r.name) { sel.push(crate::exact::row_path(&st.dir, &r.name)); } // namespace rows and the home folder are not files to delete, copy or drag
         }
         (st.list, st.dir.clone(), sel)
     })
@@ -129,6 +129,8 @@ fn restoring_selection_uses_row_order_and_ignores_headers_and_missing_paths() {
 /// A refresh leaves the chosen files chosen, whatever came before them; so it does for the drives of This PC.
 #[test]
 fn a_refresh_keeps_the_selection() {
+    // Loading or closing this test window cancels folder walks across the process.
+    let _exclusive = finding::SIZE_TEST.lock().unwrap_or_else(|e| e.into_inner());
     use windows_sys::Win32::UI::Controls::{ICC_LISTVIEW_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx};
     let d = env::temp_dir().join(format!("rx-kept-{}", std::process::id()));
     let _ = fs::remove_dir_all(&d);

@@ -423,6 +423,19 @@ pub(super) fn count_text(n: usize, ru: (&str, &str, &str), en: &str, ja: &str, p
             (_, true) => "نتيجة",
             _ => "نتائج",
         }),
+        winrust_common::Lang::Pl => {
+            let forms = match en {
+                "file" => ("plik", "pliki", "plików"),
+                "item" => ("element", "elementy", "elementów"),
+                "registry entry" => ("wpis rejestru", "wpisy rejestru", "wpisów rejestru"),
+                _ => ("wynik", "wyniki", "wyników"),
+            };
+            format!("{n} {}", match (n, n % 10, n % 100) {
+                (1, _, _) => forms.0,
+                (_, 2..=4, x) if !(12..=14).contains(&x) => forms.1,
+                _ => forms.2,
+            })
+        }
         winrust_common::Lang::En | winrust_common::Lang::Cs => format!("{n} {en}{}", if n == 1 { "" } else { "s" }),
     }
 }

@@ -95,30 +95,34 @@ pub(in crate::fly::draw) unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn 
 
     // the sliders: a capsule that fills up to a white knob, the icon in a round button at its left
     let (vol, muted) = VOL.get();
-    let slider = |y: i32, frac: f32, glyph: &str, ink: u32, press: Option<Act>| {
+    let slider = |y: i32, rc: RECT, frac: f32, glyph: &str, ink: u32, press: Option<Act>| {
         let b = r(QM, y + 4, QM + 32, y + 36);
         if let Some(a) = press {
             wash(dc, b, if hot(a) { 0.18 } else { 0.09 }, sc(16));
         }
         SelectObject(dc, f_glyph);
         crate::status::themes::control(dc, glyph, b, ink, DT_CENTER);
-        let c = r(QM + 38, y + 5, w - QM, y + 35);
-        let (cw, kd) = ((c.right - c.left) as f32, (c.bottom - c.top) as f32);
-        wash(dc, c, 0.12, (kd / 2.0) as i32);
-        let end = kd + (cw - kd) * frac.clamp(0.0, 1.0);
+        let c = slider_capsule(Kind::Quick, rc);
+        let g = crate::slider::capsule_draw(c.left, c.top, c.right, c.bottom, frac);
+        wash(dc, c, 0.12, (g.kd / 2.0) as i32);
         let (x, yy) = (c.left as f32, c.top as f32);
-        fill_round(dc, x, yy, end, kd, kd / 2.0, if light { pal().accent } else { rgb(236, 237, 240) }, 1.0);
+        fill_round(dc, x, yy, g.fill_w, g.kd, g.kd / 2.0, if light { pal().accent } else { rgb(236, 237, 240) }, 1.0);
         // the knob: white, with a faint dark ring that sets it off from the fill
-        fill_round(dc, x + end - kd - 1.0, yy - 1.0, kd + 2.0, kd + 2.0, kd / 2.0 + 1.0, rgb(0, 0, 0), 0.16);
-        fill_round(dc, x + end - kd, yy, kd, kd, kd / 2.0, white, 1.0);
+        fill_round(dc, g.knob_x - 1.0, yy - 1.0, g.kd + 2.0, g.kd + 2.0, g.kd / 2.0 + 1.0, rgb(0, 0, 0), 0.16);
+        fill_round(dc, g.knob_x, yy, g.kd, g.kd, g.kd / 2.0, white, 1.0);
     };
     let mut y = sl_top();
     let b = BRIGHT.get();
     if b >= 0 {
-        slider(y, b as f32 / 100.0, "\u{E706}", soft, None);
+        if let Some(rc) = at(Act::BrightSlide) {
+            slider(y, rc, b as f32 / 100.0, "\u{E706}", soft, None);
+        }
         y += 44;
     }
-    slider(y, if muted { 0.0 } else { vol.max(0) as f32 / 100.0 }, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, if muted { BAD } else { pal().text }, Some(Act::Mute));
+    if let Some(rc) = at(Act::VolSlide) {
+        let vpct = crate::slider::shown_volume((vol, muted));
+        slider(y, rc, vpct as f32 / 100.0, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, if muted { BAD } else { pal().text }, Some(Act::Mute));
+    }
     // where the sound goes: the device's name in a capsule, a click lists the others to switch to
     if let Some(row) = at(Act::Outputs) {
         wash(dc, row, if hot(Act::Outputs) { 0.17 } else { 0.08 }, (row.bottom - row.top) / 2);
@@ -142,14 +146,14 @@ pub(in crate::fly::draw) unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn 
         Some(m) => {
             SelectObject(dc, f_semi);
             let named = !m.artist.is_empty();
-            let title = if m.title.is_empty() { t!("Без названия", "Untitled", ar: "بلا عنوان", ja: "タイトルなし", pt: "Sem título", zh: "无标题", es: "Sin título", tw: "未命名", uk: "Без назви", fr: "Sans titre", de: "Ohne Titel", tr: "Adsız") } else { m.title.as_str() };
+            let title = if m.title.is_empty() { t!("Без названия", "Untitled", ar: "بلا عنوان", ja: "タイトルなし", pt: "Sem título", zh: "无标题", es: "Sin título", tw: "未命名", uk: "Без назви", fr: "Sans titre", de: "Ohne Titel", tr: "Adsız", pl: "Bez tytułu") } else { m.title.as_str() };
             text(dc, title, if named { tr } else { RECT { top: mc.top, bottom: mc.bottom, ..tr } }, pal().text, DT_LEFT);
             SelectObject(dc, f_small);
             text(dc, &m.artist, RECT { top: tr.bottom, bottom: tr.bottom + sc(18), ..tr }, pal().dim, DT_LEFT);
         }
         None => {
             SelectObject(dc, f_txt);
-            text(dc, t!("Ничего не воспроизводится", "Nothing playing", ar: "لا شيء قيد التشغيل", ja: "再生中のメディアはありません", pt: "Nada em reprodução", zh: "没有正在播放的内容", es: "Nada en reproducción", tw: "目前沒有播放任何內容", uk: "Нічого не відтворюється", fr: "Aucune lecture en cours", de: "Keine Wiedergabe", tr: "Çalan bir şey yok"), RECT { top: mc.top, bottom: mc.bottom, ..tr }, pal().dim, DT_LEFT);
+            text(dc, t!("Ничего не воспроизводится", "Nothing playing", ar: "لا شيء قيد التشغيل", ja: "再生中のメディアはありません", pt: "Nada em reprodução", zh: "没有正在播放的内容", es: "Nada en reproducción", tw: "目前沒有播放任何內容", uk: "Нічого не відтворюється", fr: "Aucune lecture en cours", de: "Keine Wiedergabe", tr: "Çalan bir şey yok", pl: "Nic nie jest odtwarzane"), RECT { top: mc.top, bottom: mc.bottom, ..tr }, pal().dim, DT_LEFT);
         }
     }
     SelectObject(dc, f_glyph);

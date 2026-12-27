@@ -84,7 +84,7 @@ pub(crate) unsafe fn icon_heading_bands(list: HWND) -> Vec<(usize, RECT, bool)> 
     if header_h <= 0 { header_h = sc(26); }
     HDR_H.set(header_h);
     // small icons have no blank strip above their first row, as the pictures do: the heading keeps to its own band
-    heading_rows(found, columns_right(cr.right), cr.bottom, if viewmode::small() { header_h } else { sc(ROW_H) })
+    heading_rows(found, grid_right(cr.right), cr.bottom, if viewmode::small() { header_h } else { sc(ROW_H) })
 }
 
 /// Builds the heading rows from the groups' boxes: `found` holds (bucket, group top, folded, band bottom) in any order.
@@ -103,7 +103,7 @@ pub(crate) fn heading_rows(mut found: Vec<(usize, i32, bool, i32)>, right: i32, 
 
 /// Number of the group whose heading is at client point (x, y) of the grouped icon list, if any.
 pub(crate) unsafe fn heading_at(list: HWND, x: i32, y: i32) -> Option<usize> {
-    icon_heading_bands(list).into_iter().find(|(_, band, _)| y >= band.top && y < band.bottom && x < band.right).map(|(b, _, _)| b)
+    icon_heading_bands(list).into_iter().find(|(_, band, _)| y >= band.top && y < band.bottom && x >= band.left && x < band.right).map(|(b, _, _)| b)
 }
 
 /// Paints a group heading in one style for both views: a chevron (folded / unfolded), the title in the accent colour,

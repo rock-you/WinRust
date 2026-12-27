@@ -16,15 +16,15 @@ pub(super) struct Info {
     pub(super) stamp: Stamp, // that file's size and time
 }
 
-fn type_label() -> &'static str { t!("Тип", "Type", ar: "النوع", ja: "種類", pt: "Tipo", zh: "类型", es: "Tipo", de: "Typ", fr: "Type", tr: "Tür", tw: "類型", ko: "유형", uk: "Тип") }
-fn size_label() -> &'static str { t!("Размер", "Size", ar: "الحجم", ja: "サイズ", pt: "Tamanho", zh: "大小", es: "Tamaño", de: "Größe", fr: "Taille", tr: "Boyut", tw: "大小", ko: "크기", uk: "Розмір") }
-fn resolution_label() -> &'static str { t!("Разрешение", "Resolution", ar: "الدقة", ja: "解像度", pt: "Resolução", zh: "分辨率", es: "Resolución", de: "Auflösung", fr: "Résolution", tr: "Çözünürlük", tw: "解析度", ko: "해상도", uk: "Роздільна здатність") }
-pub(super) fn location_label() -> &'static str { t!("Расположение", "Location", ar: "الموقع", ja: "場所", pt: "Local", zh: "位置", es: "Ubicación", de: "Speicherort", fr: "Emplacement", tr: "Konum", tw: "位置", ko: "위치", uk: "Розташування") }
-fn modified_label() -> &'static str { t!("Дата изменения", "Date modified", ar: "تاريخ التعديل", ja: "更新日時", pt: "Data de modificação", zh: "修改日期", es: "Fecha de modificación", de: "Änderungsdatum", fr: "Date de modification", tr: "Değiştirilme tarihi", tw: "修改日期", ko: "수정한 날짜", uk: "Дата змінення") }
+fn type_label() -> &'static str { t!("Тип", "Type", ar: "النوع", ja: "種類", pt: "Tipo", zh: "类型", es: "Tipo", de: "Typ", fr: "Type", tr: "Tür", tw: "類型", ko: "유형", uk: "Тип", pl: "Typ") }
+fn size_label() -> &'static str { t!("Размер", "Size", ar: "الحجم", ja: "サイズ", pt: "Tamanho", zh: "大小", es: "Tamaño", de: "Größe", fr: "Taille", tr: "Boyut", tw: "大小", ko: "크기", uk: "Розмір", pl: "Rozmiar") }
+fn resolution_label() -> &'static str { t!("Разрешение", "Resolution", ar: "الدقة", ja: "解像度", pt: "Resolução", zh: "分辨率", es: "Resolución", de: "Auflösung", fr: "Résolution", tr: "Çözünürlük", tw: "解析度", ko: "해상도", uk: "Роздільна здатність", pl: "Rozdzielczość") }
+pub(super) fn location_label() -> &'static str { t!("Расположение", "Location", ar: "الموقع", ja: "場所", pt: "Local", zh: "位置", es: "Ubicación", de: "Speicherort", fr: "Emplacement", tr: "Konum", tw: "位置", ko: "위치", uk: "Розташування", pl: "Lokalizacja") }
+fn modified_label() -> &'static str { t!("Дата изменения", "Date modified", ar: "تاريخ التعديل", ja: "更新日時", pt: "Data de modificação", zh: "修改日期", es: "Fecha de modificación", de: "Änderungsdatum", fr: "Date de modification", tr: "Değiştirilme tarihi", tw: "修改日期", ko: "수정한 날짜", uk: "Дата змінення", pl: "Data modyfikacji") }
 
 /// "3 items selected" title when more than one row is selected.
 fn selected_title(n: usize) -> String {
-    tf!("Выбрано: {}", "{} items selected", ar: "تم تحديد {} من العناصر", ja: "{} 個の項目を選択", pt: "{} itens selecionados", zh: "已选择 {} 项", es: "{} elementos seleccionados", de: "{} Elemente ausgewählt", fr: "{} éléments sélectionnés", tr: "{} öğe seçildi", tw: "已選取 {} 個項目", ko: "{}개 항목 선택됨", uk: "Вибрано елементів: {}", n)
+    tf!("Выбрано: {}", "{} items selected", ar: "تم تحديد {} من العناصر", ja: "{} 個の項目を選択", pt: "{} itens selecionados", zh: "已选择 {} 项", es: "{} elementos seleccionados", de: "{} Elemente ausgewählt", fr: "{} éléments sélectionnés", tr: "{} öğe seçildi", tw: "已選取 {} 個項目", ko: "{}개 항목 선택됨", uk: "Вибрано елементів: {}", pl: "Zaznaczone elementy: {}", n)
 }
 
 /// The folder that holds `path`, or "This PC" for a drive root (there is no parent folder above it).
@@ -108,7 +108,11 @@ pub(super) fn snapshot() -> Info {
         if pic {
             if let Some((w, h)) = preview_dims(&path) { fields.push(Field { cap: resolution_label(), val: format!("{w} × {h}") }); }
         }
-        if (!*is_dir || *size > 0) && *size != SIZE_UNKNOWN { fields.push(Field { cap: size_label(), val: size_text(*size) }); }
+        if *size != SIZE_UNKNOWN && (!*is_dir || *size > 0 || smart::enabled()) {
+            fields.push(Field { cap: size_label(), val: size_text(*size) });
+        } else if *is_dir && let Some(val) = smart::preview(name) {
+            fields.push(Field { cap: size_label(), val });
+        }
         fields.push(Field { cap: location_label(), val: location_of(&path) });
         let date = date_text(*time);
         if !date.is_empty() { fields.push(Field { cap: if ui::recent() { opened_label() } else { modified_label() }, val: date }); }
@@ -117,7 +121,7 @@ pub(super) fn snapshot() -> Info {
             name: file,
             fields,
             icon: if *icon >= 0 { *icon } else { info_icon(&path, *is_dir) },
-            can_props: name != BIN && !in_zip() && !sh::is_portable(&dir),
+            can_props: !is_special_row(name) && !in_zip() && !sh::is_portable(&dir),
             pic,
             stamp: (*size, *time),
         };

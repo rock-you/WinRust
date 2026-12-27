@@ -53,8 +53,12 @@ fn proc_name(pid: u32) -> Option<String> {
         let mut n = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut n) != 0;
         CloseHandle(h);
+        if !ok {
+            return None;
+        }
         let path = String::from_utf16_lossy(&buf[..n as usize]);
-        ok.then(|| path.rsplit('\\').next().unwrap_or(&path).trim_end_matches(".exe").to_string())
+        let name = path.rsplit('\\').next().unwrap_or(&path).trim_end_matches(".exe").to_string();
+        Some(name)
     }
 }
 
@@ -68,7 +72,7 @@ pub fn apps() -> Vec<(u32, String)> {
         if out.iter().any(|o| o.0 == pid) {
             continue;
         }
-        let name = if pid == 0 { t!("Системные звуки", "System sounds", ja: "システム サウンド", pt: "Sons do sistema", zh: "系统声音", es: "Sonidos del sistema", de: "Systemklänge", fr: "Sons système", tr: "Sistem sesleri", tw: "系統音效").to_string() } else { proc_name(pid).unwrap_or_else(|| format!("PID {pid}")) };
+        let name = if pid == 0 { t!("Системные звуки", "System sounds", ar: "أصوات النظام", ja: "システム サウンド", pt: "Sons do sistema", zh: "系统声音", es: "Sonidos del sistema", de: "Systemklänge", fr: "Sons système", tr: "Sistem sesleri", tw: "系統音效", uk: "Системні звуки", pl: "Dźwięki systemowe").to_string() } else { proc_name(pid).unwrap_or_else(|| format!("PID {pid}")) };
         out.push((pid, name));
     }
     out.sort_by_key(|a| a.1.to_lowercase());

@@ -85,8 +85,8 @@ pub fn start(name: &str) -> bool {
     with(name, SERVICE_START, |s| unsafe { StartServiceW(s, 0, std::ptr::null()) != 0 }).unwrap_or(false)
 }
 
-/// Asks a paused service to resume and does not wait. true when the request was accepted.
-pub fn resume(name: &str) -> bool {
+/// Asks a paused service to continue and does not wait. true when the request was accepted.
+pub fn continue_svc(name: &str) -> bool {
     with(name, SERVICE_PAUSE_CONTINUE, |s| unsafe {
         let mut st: SERVICE_STATUS = std::mem::zeroed();
         ControlService(s, SERVICE_CONTROL_CONTINUE, &mut st) != 0
@@ -106,6 +106,6 @@ mod tests {
         assert!(!super::set_start("no-such-service-winrust", "demand"));
         assert!(!super::set_start("RpcEptMapper", "sometimes"), "unknown mode is refused before anything is opened");
         assert!(!super::start("no-such-service-winrust"));
-        assert!(!super::resume("no-such-service-winrust"));
+        assert!(!super::continue_svc("no-such-service-winrust"));
     }
 }

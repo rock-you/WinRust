@@ -9,7 +9,7 @@ Use it with `#[macro_use] extern crate winrust_common;` at the crate root.
 
 - `t!(ru, en, ja: .., pt: .., zh: .., ..)` is a text in the current language; `tf!` is `format!` with the same arms (checked at compile time).
   A language without its arm shows English.
-- Languages: en, ru, ja, pt, zh, cs, es, de, fr, tr, zh-TW (`tw:`), ko, uk, ar (Arabic, upstream v0.8.9+; the fork's own strings carry no `ar:` arms and show English). The list is `Lang` in `src/i18n.rs` (re-exported from `src/lib.rs`); the choice is in `%ProgramData%\WinRust\lang.txt`.
+- Languages: en, ru, ja, pt, zh, cs, es, de, fr, tr, zh-TW (`tw:`), ko, uk, ar, pl (Arabic from upstream v0.8.9+, Polish from #3404; the fork's own strings carry no `ar:`/`pl:` arms where omitted and show English). The list is `Lang` in `src/i18n.rs` (re-exported from `src/lib.rs`); the choice is in `%ProgramData%\WinRust\lang.txt`.
 - `lang!()` and `en!()` return Russian under `cfg!(test)`, so unit tests keep Russian expectations. Use them, not `lang()`, in code that has tests.
 - Static tables of texts go through `tables.rs` (keyed by the English text; exempt from ADR-0001 line limits as a lookup data table).
 
@@ -63,8 +63,8 @@ Upstream's table above is what the merge brought; these modules are the fork's o
 | `redact.rs` | privacy redaction of diagnostic exports; AES-256-GCM for the `.wrbak` configuration bundles |
 | `uia.rs` (feature `uia`), `vdesk.rs` (feature `vdesk`) | UI Automation trees for self-painted windows; the virtual desktop a window sits on (`IVirtualDesktopManager`) |
 
-The fork also changed `launch/mod.rs` (`split_command` / `program_args`), `search/mod.rs` (exFAT / FAT32 drives, `content:`, the
-exclude file), `reg.rs`, `svc.rs`, `fg.rs` (`force_restore` takes a raw `HWND` and is `unsafe`), `mods.rs` and `power.rs` (`sys_exe`).
+The fork also changed `settings/mod.rs` (`open_native_detached` spawns `rust-explorer --settings`), `search/mod.rs` (exFAT / FAT32 drives, `content:`, the
+exclude file), `reg.rs` (kept upstream's `Result<(), u32>` `create_key`/`delete_tree` with `RegDeleteKeyW`), `svc.rs` (`continue_svc`), `fg.rs` (`force_restore` takes a raw `HWND` and is `unsafe`), `mods.rs` and `power.rs` (`sys_exe`). Upstream replaced `launch::program_args` with `launch::executable_args(&Path, &[&str])`.
 
 
 ## Rules

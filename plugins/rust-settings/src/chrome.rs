@@ -74,7 +74,7 @@ fn hit_at(a: &App, x: i32, y: i32, cw: i32, zoomed: bool) -> u32 {
         return HTTOP;
     }
     let free = if x < p(SIDE) {
-        y < p(sidebar::SEARCH.0 - 6) && !within(&sidebar::logo(a.dpi), x, y)
+        y < p(sidebar::SEARCH.0 - 6) && sidebar::header_at(a.dpi, mini::button_visible(), x, y).is_none()
     } else {
         y < p(HEAD) && !(show_back(a) && within(&back_rect(cw, a.dpi), x, y)) && !(!a.home && a.page == APPS_PAGE && within(&search_rect(cw, a.dpi).0, x, y))
     };
@@ -253,6 +253,7 @@ mod tests {
     fn the_header_drags_the_window_and_its_controls_do_not() {
         let a = App { home: true, ..app(3, 96) };
         let at = |x, y| hit_at(&a, x, y, 1010, false);
+        assert_eq!((at(SIDE - 38, 44), at(SIDE - 63, 44)), (HTCLIENT, HTCAPTION)); // Mini, then its left gap
         assert_eq!((at(1000, 10), at(950, 10), at(900, 10)), (HTCLOSE, HTMAXBUTTON, HTMINBUTTON));
         assert_eq!((at(500, 2), at(500, 50), at(500, HEAD + 5)), (HTTOP, HTCAPTION, HTCLIENT));
         assert_eq!((at(40, 40), at(SIDE - 8, 40), at(60, 105)), (HTCLIENT, HTCAPTION, HTCLIENT)); // the logo, beside it, the search

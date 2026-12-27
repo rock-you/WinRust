@@ -6,7 +6,7 @@ use windows_sys::Win32::Graphics::GdiPlus::*;
 use winrust_common::style::{self, Style};
 
 mod back;
-pub(super) use back::{aurora_enabled, backdrop, dib, fade, reload_aurora, set_aurora_enabled, solid_base_color, use_aurora};
+pub(super) use back::{aurora_enabled, backdrop, dib, fade, reload_aurora, set_aurora_enabled, solid_base_color, use_aurora, write_backdrop_pixels};
 
 const WHITE: u32 = 0xFF_FFFF;
 
@@ -120,7 +120,11 @@ pub(super) unsafe fn outline(g: *mut GpGraphics, r: RECT, color: u32, a: f32, wi
 /// A card on the picture. Glass: a white film, denser at the top, with a hairline edge; other styles get their own surface.
 pub(super) unsafe fn card(g: *mut GpGraphics, r: RECT, t: &Theme, d: i32) {
     unsafe {
-        if !t.glass {
+        if t.themed {
+            // Leave the cached grain visible across the entire card, even when scrolling.
+            fill_rounded_on(g, r, t.card, 0.18, d);
+            outline(g, r, t.fg, 0.10, 1.0, d);
+        } else if !t.glass {
             fill_rounded_on(g, r, t.card, 1.0, d);
             outline(g, r, t.sep, 1.0, 1.0, d);
         } else if t.light {
@@ -136,6 +140,11 @@ pub(super) unsafe fn card(g: *mut GpGraphics, r: RECT, t: &Theme, d: i32) {
 /// A field, a button or a tile inside a card; `lit` 0..1 brightens it under the pointer.
 pub(super) unsafe fn field(g: *mut GpGraphics, r: RECT, t: &Theme, d: i32, lit: f32) {
     unsafe {
+        if t.themed {
+            fill_rounded_on(g, r, t.bg, 0.22, d);
+            fill_rounded_on(g, r, t.accent, 0.13 * lit, d);
+            return outline(g, r, t.fg, 0.14 + 0.13 * lit, 1.0, d);
+        }
         fill_rounded_on(g, r, t.fg, if t.light { 0.045 } else { 0.085 } + 0.06 * lit, d);
         outline(g, r, t.fg, 0.12 + 0.14 * lit, 1.0, d);
     }
@@ -145,6 +154,10 @@ pub(super) unsafe fn field(g: *mut GpGraphics, r: RECT, t: &Theme, d: i32, lit: 
 pub(super) unsafe fn chosen(g: *mut GpGraphics, r: RECT, t: &Theme, d: i32) {
     let glow = if t.light { t.accent } else { mix(t.accent, WHITE, 0.35) };
     unsafe {
+        if t.themed {
+            fill_rounded_on(g, r, t.accent, 0.15, d);
+            return outline(g, r, t.accent, 0.55, 1.0, d);
+        }
         if !t.square {
             // the edge glows outwards
             for (k, a) in [(3, 0.05), (2, 0.08), (1, 0.12)] {
@@ -153,6 +166,21 @@ pub(super) unsafe fn chosen(g: *mut GpGraphics, r: RECT, t: &Theme, d: i32) {
         }
         gradient(g, r, argb(mix(t.accent, WHITE, 0.5), 0.26), argb(t.accent, 0.20), d, false);
         outline(g, r, glow, 0.85, 1.3, d);
+    }
+}
+
+/// Only the edge of a selection. The glass behind the list stays transparent.
+pub(super) unsafe fn menu_edge(g:*mut GpGraphics, r:RECT, t:&Theme, d:i32, dpi:i32) {
+    if !t.glass || t.square { return; }
+    let glow = if t.light { t.accent } else { mix(t.accent, WHITE, 0.35) };
+    let scale = dpi as f32 / 96.;
+    unsafe {
+        for (k,a) in [(3,0.055),(2,0.09),(1,0.17)] {
+            let k = (k as f32 * scale).round() as i32;
+            let ring = RECT { left:r.left-k,top:r.top-k,right:r.right+k,bottom:r.bottom+k };
+            outline(g,ring,glow,a,1.5*scale,d+2*k);
+        }
+        outline(g,r,glow,if t.light {0.50} else {0.70},scale.max(1.25),d);
     }
 }
 
@@ -165,8 +193,13 @@ pub(super) unsafe fn slider(g: *mut GpGraphics, l: i32, r: i32, cy: i32, v: Opti
         fill_rounded_on(g, bar, t.fg, 0.16, rd(h));
         let Some(v) = v else { return };
         let x = l + ((r - l) as f32 * v.clamp(0.0, 1.0)) as i32;
-        gradient(g, RECT { right: x, ..bar }, argb(colors.0, 1.0), argb(colors.1, 1.0), rd(h), true);
         let disc = |rad: i32, color: u32, a: f32| fill_rounded_on(g, RECT { left: x - rad, top: cy - rad, right: x + rad, bottom: cy + rad }, color, a, rd(rad * 2));
+        if t.themed {
+            fill_rounded_on(g, RECT { right: x, ..bar }, t.accent, 1.0, rd(h));
+            disc(p(9), t.card, 1.0);
+            return disc(p(7), t.fg, 1.0);
+        }
+        gradient(g, RECT { right: x, ..bar }, argb(colors.0, 1.0), argb(colors.1, 1.0), rd(h), true);
         disc(p(13), colors.1, 0.22);
         disc(p(10), WHITE, 0.92);
         disc(p(9), colors.1, 1.0);
@@ -184,6 +217,13 @@ pub(super) unsafe fn switch(g: *mut GpGraphics, right: i32, cy: i32, at: Option<
             let k = RECT { left: r.left + p(2), top: r.top + p(2), right: r.left + h - p(2), bottom: r.bottom - p(2) };
             return fill_rounded_on(g, k, t.fg, 0.25, rd(h - p(4)));
         };
+        if t.themed {
+            let x = r.left + p(4) + ((w - h) as f32 * at) as i32;
+            let knob = RECT { left: x, top: r.top + p(4), right: x + h - p(8), bottom: r.bottom - p(4) };
+            fill_rounded_on(g, r, t.accent, at, rd(h));
+            outline(g, r, mix(t.dim, t.accent, at), 1.0, 1.0, rd(h));
+            return fill_rounded_on(g, knob, mix(t.dim, t.bg, at), 1.0, rd(h - p(8)));
+        }
         fill_rounded_on(g, r, t.fg, 0.2 * (1.0 - at), rd(h));
         let end = if warm { rgb(255, 205, 140) } else { blue(t).1 };
         gradient(g, r, argb(t.accent, at), argb(mix(t.accent, end, if warm { 0.75 } else { 0.35 }), at), rd(h), true);

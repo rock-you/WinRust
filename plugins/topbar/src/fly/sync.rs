@@ -30,6 +30,9 @@ pub(crate) fn wifi_changed() { wake_reads(WIFI_CHANGED); }
 /// A Bluetooth connect/disconnect finished. Ask the current panel for a fresh list.
 pub(crate) fn bt_changed() { wake_reads(BT_CHANGED); }
 
+/// Brightness changed outside Quick Settings: refresh its slider if open.
+pub(crate) fn brightness_changed() { wake_reads(BRIGHTNESS_CHANGED); }
+
 /// Radio presence or state finished refreshing in `quick`: resize and repaint Quick Settings if open.
 pub(crate) fn radios_changed() { wake_reads(RADIOS_CHANGED); }
 
@@ -58,6 +61,9 @@ pub(super) unsafe fn deliver_reads(hw: HWND, k: Kind) {
             apply_networks(n);
             redraw = true;
         }
+    }
+    if k == Kind::Wifi && winrust_common::portal::update(matches!(net(), Link::NoInternet(_))) {
+        redraw = true;
     }
     if k == Kind::Bt {
         if let Ok(mut n) = BT_NOTE.lock() && let Some(msg) = n.take() {

@@ -805,7 +805,7 @@ pub fn register_explorer_context_menu(taskmgr_exe: &Path) -> bool {
 pub fn unregister_explorer_context_menu() -> bool {
     let mut ok = true;
     for key in [FILE_KEY, DIR_KEY] {
-        ok &= reg::delete_tree(key);
+        ok &= reg::delete_tree(key).is_ok();
     }
     ok
 }

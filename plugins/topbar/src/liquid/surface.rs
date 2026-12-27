@@ -17,7 +17,7 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
     let cfg = winrust_common::style::glass_cfg();
     let light = winrust_common::style::mac_light();
     let gpu = cfg.liquid && mat != Mat::Label;
-    if gpu { warm(); } else if !cfg.liquid { super::gpu::stop_worker(); }
+    if gpu { warm(); } else if !cfg.liquid && !super::wanted() { super::gpu::stop_worker(); }
     let id = hwnd as isize;
     let mut wr: RECT = std::mem::zeroed();
     GetWindowRect(hwnd, &mut wr);

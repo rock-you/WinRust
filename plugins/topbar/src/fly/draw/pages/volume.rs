@@ -38,7 +38,7 @@ pub(in crate::fly::draw) unsafe fn paint_volume(dc: HDC, w: i32, h: i32, f_txt: 
     let mute_rc = rs[1].0;
     let vol_rc = rs[2].0;
     let (vol, muted) = VOL.get();
-    let vpct = if muted { 0 } else { vol.clamp(0, 100) };
+    let vpct = crate::slider::shown_volume((vol, muted));
     let over = OVER.get();
     let hot = |a: Act| over == Some(a);
 
@@ -64,14 +64,13 @@ pub(in crate::fly::draw) unsafe fn paint_volume(dc: HDC, w: i32, h: i32, f_txt: 
         SelectObject(dc, f_glyph);
         crate::status::themes::control(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, mb, if muted { BAD } else { pal().text }, DT_CENTER);
         // Capsule slider aligned with slide()'s active span + percentage readout
-        let cap = RECT { left: vol_rc.left + sc(4), top: vol_rc.top + sc(7), right: vol_rc.right - sc(SL_PCT_W + 4), bottom: vol_rc.bottom - sc(7) };
-        let (cw, kd) = ((cap.right - cap.left) as f32, (cap.bottom - cap.top) as f32);
-        wash(dc, cap, 0.12, (kd / 2.0) as i32);
-        let end = kd + (cw - kd).max(0.0) * (vpct as f32 / 100.0);
+        let cap = slider_capsule(Kind::Volume, vol_rc);
+        let g = crate::slider::capsule_draw(cap.left, cap.top, cap.right, cap.bottom, vpct as f32 / 100.0);
+        wash(dc, cap, 0.12, (g.kd / 2.0) as i32);
         let (x, yy) = (cap.left as f32, cap.top as f32);
-        fill_round(dc, x, yy, end, kd, kd / 2.0, if light { pal().accent } else { rgb(236, 237, 240) }, 1.0);
-        fill_round(dc, x + end - kd - 1.0, yy - 1.0, kd + 2.0, kd + 2.0, kd / 2.0 + 1.0, rgb(0, 0, 0), 0.16);
-        fill_round(dc, x + end - kd, yy, kd, kd, kd / 2.0, white, 1.0);
+        fill_round(dc, x, yy, g.fill_w, g.kd, g.kd / 2.0, if light { pal().accent } else { rgb(236, 237, 240) }, 1.0);
+        fill_round(dc, g.knob_x - 1.0, yy - 1.0, g.kd + 2.0, g.kd + 2.0, g.kd / 2.0 + 1.0, rgb(0, 0, 0), 0.16);
+        fill_round(dc, g.knob_x, yy, g.kd, g.kd, g.kd / 2.0, white, 1.0);
         SelectObject(dc, f_semi);
         text(dc, &format!("{vpct}%"), RECT { left: vol_rc.right - sc(SL_PCT_W), right: vol_rc.right - sc(4), ..vol_rc }, pal().text, DT_RIGHT);
         return;

@@ -57,7 +57,7 @@ pub(crate) fn warm() {
             }
         }
         let mut reset = Reset(mine, HAD_GPU.load(Relaxed));
-        if winrust_common::vulkan::crashed() {
+        if winrust_common::vulkan::avoid() {
             rust_glass::avoid_vulkan();
         }
         if unsafe { cards() } == 1 {
@@ -185,7 +185,7 @@ pub(crate) fn sync_gpu() {
     let style_glass = crate::style().glass();
     if !style_glass {
         stop();
-    } else if !needs_gpu(style_glass, winrust_common::style::glass_cfg().liquid) {
+    } else if !wanted() {
         stop_worker();
     }
 }

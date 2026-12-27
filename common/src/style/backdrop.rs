@@ -5,6 +5,10 @@ use super::{Style, mix, pal, rgb, style};
 /// `dc` must be a valid device context for the whole call.
 pub unsafe fn backdrop(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sys::Win32::Foundation::RECT, scale: f32) {
     use windows_sys::Win32::Graphics::GdiPlus::*;
+    if let Some(t) = super::atmos::current() {
+        unsafe { super::atmos::fill(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, t.pal.bg) };
+        return;
+    }
     let s = style();
     let ruby = s == Style::Ruby;
     let glows = s.glows();

@@ -3,7 +3,6 @@
 pub(super) use view::wheel_steps;
 
 use super::*;
-
 const SEE_MASK_FLAG_NO_UI: u32 = 0x0000_0400;
 
 /// Back / forward along the visited-folder trail. Search results are not on it: from them Back leads to the folder they cover.
@@ -103,7 +102,7 @@ pub(super) fn open_path(h: HWND, p: PathBuf) {
     } else if p.is_absolute() && !remote(&p) && p.is_file() && zipx::split_zip(&p).is_none() {
         unsafe { activate(h, p, false) }; // a file's path opens the file, as in Explorer
     // a full path is no command: `go` reads it on a worker, asking here would freeze the window on a mapped drive that is offline
-    } else if p.is_absolute() || this_pc(&p) || is_bin(&p) || sh::is_portable(&p) || zipx::split_zip(&p).is_some() {
+    } else if p.is_absolute() || no_folder(&p) || is_bin(&p) || sh::is_portable(&p) || zipx::split_zip(&p).is_some() {
         go(h, p);
     } else if !run_address_cmd(h, &p.to_string_lossy(), &cur_dir()) { go(h, typed::missing(p, &cur_dir())); }
 }
@@ -128,10 +127,10 @@ pub(super) fn general_icon(name: &str, dir: bool) -> i32 {
     unsafe { SHGetFileInfoW(w(name).as_ptr(), attr, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) };
     fi.iIcon
 }
-
 /// System image-list index. Extension-based (no disk access) except for files that carry their own icon.
 /// Can take long on a slow disk: the file list asks through rowicons.rs.
 pub(super) fn icon_of(p: &PathBuf, dir: bool) -> i32 {
+    if unc_server(p).is_some() { return ui::stock_icon(windows_sys::Win32::UI::Shell::SIID_DESKTOPPC); } // a computer is not asked for its icon
     if is_bin(p) {
         use windows_sys::Win32::UI::Shell::{SHGSI_SYSICONINDEX, SHSTOCKICONINFO, SIID_RECYCLER, SIID_RECYCLERFULL, SHGetStockIconInfo};
         let mut si: SHSTOCKICONINFO = unsafe { std::mem::zeroed() };
@@ -141,6 +140,7 @@ pub(super) fn icon_of(p: &PathBuf, dir: bool) -> i32 {
         unsafe { SHGetStockIconInfo(id, SHGSI_SYSICONINDEX, &mut si) };
         return si.iSysImageIndex;
     }
+    if let Some(i) = crate::namespace_icon(p) { return i; } // desktop namespace rows (desk_sys.rs)
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     // a folder customized by desktop.ini is marked read-only or system: only those need the disk (#629)
     let custom = dir && {
@@ -215,9 +215,10 @@ pub(super) fn shown_name(name: &str, desktop: bool) -> String {
 /// The text of a row: the file name alone on the desktop and for search results (their rows carry whole paths), the
 /// row's own name otherwise.
 fn display_label(name: &str, desktop: bool, search: bool) -> String {
-    if desktop && name == BIN { return t!("Корзина", "Recycle Bin", ar: "سلة المحذوفات", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera de reciclaje", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통", uk: "Кошик").to_string(); }
+    if desktop && name == BIN { return t!("Корзина", "Recycle Bin", ar: "سلة المحذوفات", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera de reciclaje", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통", uk: "Кошик", pl: "Kosz").to_string(); }
+    if desktop { if let Some(n) = crate::display_name(name) { return n; } } // the other namespace rows (desk_sys.rs)
     // the file name of a `&str` path is a part of it, so `to_str` cannot fail: one copy, made after the extension is cut
-    let shown = if desktop || search { std::path::Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or(name) } else { name };
+    let shown = if desktop || search { std::path::Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or(name) } else { name.strip_prefix(r"\\").unwrap_or(name) }; // a computer of the Network page
     if desktop { strip_link_ext(shown) } else { shown }.to_string()
 }
 
@@ -238,34 +239,10 @@ pub(super) fn find_row<N: IntoIterator<Item = String>>(len: usize, start: usize,
     (0..len).map(|k| (start.min(len) + k) % len).find(|&i| names_at(i).into_iter().any(|n| starts_with_lower(&n, &typed)))
 }
 
-pub(super) fn this_pc(path: &Path) -> bool { path.as_os_str() == THIS_PC }
-
-pub(super) fn pc_label() -> &'static str { t!("Этот компьютер", "This PC", ar: "هذا الكمبيوتر", ja: "PC", pt: "Este Computador", zh: "此电脑", es: "Este equipo", de: "Dieser PC", fr: "Ce PC", tr: "Bu Bilgisayar", tw: "本機", ko: "내 PC", uk: "Цей ПК") }
-
-pub(super) fn address_text(path: &Path) -> String {
-    if this_pc(path) { pc_label().into() } else { path.to_string_lossy().into_owned() }
-}
-
-pub(super) fn window_target() -> (PathBuf, Option<String>) {
-    if namespace_target().as_deref().is_some_and(is_this_pc_address) { (THIS_PC.into(), None) } else { start_target() }
-}
-
-pub(super) fn up_target(path: &Path) -> Option<PathBuf> {
-    if unc_server(path).is_some() { return Some(THIS_PC.into()); } // \\server: up to This PC
-    if let Some(server) = unc_root_server(path) { return Some(PathBuf::from(format!(r"\\{server}"))); } // \\server\share: up to the server's shares
-    path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf)
-        .or_else(|| path.has_root().then(|| THIS_PC.into()))
-}
-
 pub(super) fn showing_drives() -> bool { !ui::searching() && this_pc(&cur_dir()) }
 
 pub(super) fn drive_at(i: isize) -> Option<PathBuf> {
     ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).map(|r| PathBuf::from(&r.name)))
-}
-
-pub(super) fn label(dir: &PathBuf) -> String {
-    if this_pc(dir) { return pc_label().into(); }
-    dir.file_name().map_or_else(|| dir.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
 }
 
 pub(super) fn col(list: HWND, i: i32, text: &str, width: i32) {
@@ -278,11 +255,12 @@ pub(super) fn col(list: HWND, i: i32, text: &str, width: i32) {
 
 
 mod closed;
+mod targets; pub(super) use targets::{above, address_text, label, pc_label, this_pc, up_target, window_target};
 mod tabs;
 mod typed; pub(super) use typed::typed_path;
 mod view;
 pub(super) use closed::{Closed, tab_open_front, tab_put_back, tab_reopen};
-pub(super) use tabs::{parse_tab_move, tab_close, tab_close_at, tab_detach, tab_drop_index, tab_give, tab_insert, tab_move, tab_new, tab_open, tab_select, tab_show};
+pub(super) use tabs::{moved_active, parse_tab_move, tab_close, tab_close_at, tab_detach, tab_drop_index, tab_give, tab_insert, tab_move, tab_new, tab_open, tab_select, tab_show};
 pub(super) use view::{apply_folder_view, replace_normal_imagelist, rescale_thumbs, set_list, set_thumb_size, set_thumbs, toggle_compact, toggle_view, zoom};
 
 #[cfg(test)]

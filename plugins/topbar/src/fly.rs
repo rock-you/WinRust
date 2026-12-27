@@ -1618,12 +1618,13 @@ pub fn toggle(k: Kind) {
 // ---------- actions ----------
 
 unsafe fn slide(a: Act, x: i32, rect: RECT) {
+    let span = crate::slider::Span::track(rect.left, rect.right, sc(8), sc(8));
     if a == Act::VolSlide {
         // write only when the level changes: fast drags skip redundant audio endpoint COM calls (#1128)
-        if let Some(v) = crate::slider::volume_at(VOL.get().0, x, rect.left + sc(8), rect.right - rect.left - sc(16)).1 {
+        if let Some(v) = crate::slider::volume_at(VOL.get().0, x, span).1 {
             set_volume(v);
         }
-    } else if let Some(v) = crate::slider::brightness_at(BRIGHT.get(), x, rect.left + sc(8), rect.right - rect.left - sc(16)).1 {
+    } else if let Some(v) = crate::slider::brightness_at(BRIGHT.get(), x, span).1 {
         BRIGHT.set(v); // the drag takes effect as it moves, without rewriting the same level (#558)
     }
 }

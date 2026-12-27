@@ -32,7 +32,15 @@ pub(super) unsafe fn next_monitor(w: HWND) {
     mi.cbSize = size_of::<MONITORINFO>() as u32;
     GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut mi);
     let i = mons.iter().position(|m| (m[0], m[1]) == (mi.rcMonitor.left, mi.rcMonitor.top)).unwrap_or(0);
-    let (from, to) = (mons[i], mons[(i + 1) % mons.len()]);
+    send_to(w, mons[i], mons[(i + 1) % mons.len()]);
+    bring(w);
+}
+
+/// Moves `w` from the monitor `from` to the same place on `to`. Waits for the window's thread.
+pub(crate) unsafe fn send_to(w: HWND, from: [i32; 4], to: [i32; 4]) {
+    if IsHungAppWindow(w) != 0 {
+        return;
+    }
     let (zoomed, iconic) = (IsZoomed(w) != 0, IsIconic(w) != 0);
     if zoomed || iconic {
         ShowWindow(w, SW_RESTORE);
@@ -48,5 +56,4 @@ pub(super) unsafe fn next_monitor(w: HWND) {
     if zoomed {
         ShowWindow(w, SW_MAXIMIZE);
     }
-    bring(w);
 }

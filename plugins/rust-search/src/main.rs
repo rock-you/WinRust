@@ -781,7 +781,7 @@ fn pipe_security(allow: Option<&str>) -> Result<Option<SECURITY_ATTRIBUTES>, Str
     let mut sd = ptr::null_mut();
     let ok = unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut sd, ptr::null_mut()) };
     if ok == 0 {
-        return Err(winrust_common::tf!("неверный SID для --allow (ошибка {})", "bad --allow SID (error {})", zh: "--allow 指定的 SID 无效（错误 {}）", ja: "--allow の SID が無効です（エラー {}）", pt: "SID inválido em --allow (erro {})", cs: "Neplatný SID pro --allow (chyba {})", de: "Ungültige SID für --allow (Fehler {})", fr: "SID non valide pour --allow (erreur {})", tr: "--allow için geçersiz SID (hata {})", ko: "--allow SID가 잘못되었습니다(오류 {})", tw: "--allow 指定的 SID 無效（錯誤 {}）", uk: "неправильний --allow SID (помилка {})", es: "--allow SID no válido (error {})", unsafe { GetLastError() }));
+        return Err(winrust_common::tf!("неверный SID для --allow (ошибка {})", "bad --allow SID (error {})", ar: "SID في --allow غير صالح (الخطأ {})", zh: "--allow 指定的 SID 无效（错误 {}）", ja: "--allow の SID が無効です（エラー {}）", pt: "SID inválido em --allow (erro {})", cs: "Neplatný SID pro --allow (chyba {})", de: "Ungültige SID für --allow (Fehler {})", fr: "SID non valide pour --allow (erreur {})", tr: "--allow için geçersiz SID (hata {})", ko: "--allow SID가 잘못되었습니다(오류 {})", tw: "--allow 指定的 SID 無效（錯誤 {}）", uk: "неправильний --allow SID (помилка {})", es: "--allow SID no válido (error {})", pl: "nieprawidłowy SID w --allow (błąd {})", unsafe { GetLastError() }));
     }
     // sd is intentionally never freed: it lives as long as the pipe, i.e. the process
     Ok(Some(SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 }))
@@ -858,7 +858,7 @@ fn serve_walk(drive: char, allow: Option<String>) -> Result<(), String> {
             CreateNamedPipeW(name.as_ptr(), PIPE_ACCESS_DUPLEX | first, PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, INSTANCES, 1 << 16, 1 << 16, 0, sa.as_ref().map_or(ptr::null(), |s| s as *const _))
         };
         if pipe == INVALID_HANDLE_VALUE {
-            return Err(winrust_common::tf!("не удалось создать канал (ошибка {}), возможно, сервер уже запущен", "cannot create pipe (error {}); is a server already running?", zh: "无法创建管道（错误 {}），服务器是否已在运行？", ja: "パイプを作成できません（エラー {}）。サーバーは既に起動していますか？", pt: "Falha ao criar o canal (erro {}). O servidor já está em execução?", cs: "Nelze vytvořit kanál (chyba {}). Je už server spuštěn?", de: "Pipe konnte nicht erstellt werden (Fehler {}). Läuft der Server bereits?", fr: "Création du canal impossible (erreur {}). Le serveur est-il déjà lancé ?", tr: "Kanal oluşturulamadı (hata {}). Sunucu zaten çalışıyor mu?", ko: "파이프를 만들 수 없습니다(오류 {}). 서버가 이미 실행 중인가요?", tw: "無法建立管道（錯誤 {}）。服務可能已在執行。", uk: "не вдалося створити канал (помилка {}); можливо, сервер уже запущено?", es: "no se puede crear la tubería (error {}); ¿ya hay un servidor en ejecución?", unsafe { GetLastError() }));
+            return Err(winrust_common::tf!("не удалось создать канал (ошибка {}), возможно, сервер уже запущен", "cannot create pipe (error {}); is a server already running?", ar: "تعذر إنشاء الأنبوب (الخطأ {})؛ هل يعمل خادم بالفعل؟", zh: "无法创建管道（错误 {}），服务器是否已在运行？", ja: "パイプを作成できません（エラー {}）。サーバーは既に起動していますか？", pt: "Falha ao criar o canal (erro {}). O servidor já está em execução?", cs: "Nelze vytvořit kanál (chyba {}). Je už server spuštěn?", de: "Pipe konnte nicht erstellt werden (Fehler {}). Läuft der Server bereits?", fr: "Création du canal impossible (erreur {}). Le serveur est-il déjà lancé ?", tr: "Kanal oluşturulamadı (hata {}). Sunucu zaten çalışıyor mu?", ko: "파이프를 만들 수 없습니다(오류 {}). 서버가 이미 실행 중인가요?", tw: "無法建立管道（錯誤 {}）。服務可能已在執行。", uk: "не вдалося створити канал (помилка {}); можливо, сервер уже запущено?", es: "no se puede crear la tubería (error {}); ¿ya hay un servidor en ejecución?", pl: "nie można utworzyć potoku (błąd {}); czy serwer już działa?", unsafe { GetLastError() }));
         }
         pipes.push(pipe as usize);
     }
@@ -1141,7 +1141,7 @@ fn handle_content_query(drive: char, sh: &Mutex<Shared>, raw: &str) -> String {
 fn bench(drive: char, args: &[String]) -> Result<(), String> {
     let terms = split_terms(&args.join(" "));
     if terms.is_empty() {
-        return Err(winrust_common::t!("использование: rs --bench <запрос>", "usage: rs --bench <term>", zh: "用法：rs --bench <关键词>", ja: "使い方: rs --bench <検索語>", pt: "Uso: rs --bench <termo>", cs: "Použití: rs --bench <výraz>", de: "Aufruf: rs --bench <Suchbegriff>", fr: "Utilisation : rs --bench <terme>", tr: "Kullanım: rs --bench <terim>", ko: "사용법: rs --bench <검색어>", tw: "用法：rs --bench <關鍵字>", uk: "використання: rs --bench <term>", es: "uso: rs --bench <term>").into());
+        return Err(winrust_common::t!("использование: rs --bench <запрос>", "usage: rs --bench <term>", ar: "الاستخدام: rs --bench <term>", zh: "用法：rs --bench <关键词>", ja: "使い方: rs --bench <検索語>", pt: "Uso: rs --bench <termo>", cs: "Použití: rs --bench <výraz>", de: "Aufruf: rs --bench <Suchbegriff>", fr: "Utilisation : rs --bench <terme>", tr: "Kullanım: rs --bench <terim>", ko: "사용법: rs --bench <검색어>", tw: "用法：rs --bench <關鍵字>", uk: "використання: rs --bench <term>", es: "uso: rs --bench <term>", pl: "użycie: rs --bench <tekst>").into());
     }
     let h = open_volume(drive)?;
     let idx = scan(h);
@@ -1150,7 +1150,7 @@ fn bench(drive: char, args: &[String]) -> Result<(), String> {
     for _ in 0..5 {
         let t = Instant::now();
         let (_, total) = query(&idx, drive, &terms, &[]);
-        println!("{}", winrust_common::tf!("query {:?} -> {total} hits in {:?}", "query {:?} -> {total} hits in {:?}", tw: "查詢 {:?}，找到 {total} 筆結果，耗時 {:?}", terms, t.elapsed()));
+        println!("{}", winrust_common::tf!("запрос {:?} → найдено {total} за {:?}", "query {:?} -> {total} hits in {:?}", ar: "الاستعلام {:?} -> {total} نتيجة في {:?}", zh: "查询 {:?}，找到 {total} 条，用时 {:?}", ja: "検索 {:?}：{total} 件、所要時間 {:?}", pt: "Consulta {:?} → {total} resultados em {:?}", cs: "Dotaz {:?} → {total} výsledků za {:?}", de: "Suche {:?} → {total} Treffer in {:?}", fr: "Recherche {:?} → {total} résultats en {:?}", tr: "Sorgu {:?} → {total} sonuç, süre {:?}", ko: "검색 {:?} → {total}개, 소요 시간 {:?}", tw: "查詢 {:?}，找到 {total} 筆結果，耗時 {:?}", uk: "запит {:?} -> {total} збігів за {:?}", es: "consulta {:?} -> {total} resultados en {:?}", pl: "zapytanie {:?} -> wyniki: {total} w {:?}", terms, t.elapsed()));
     }
     Ok(())
 }
@@ -1269,7 +1269,7 @@ fn serve_log(drive: char) {
     let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) else { return };
     unsafe { SetStdHandle(STD_ERROR_HANDLE, f.into_raw_handle() as _) };
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    eprintln!("{}", winrust_common::tf!("[{t}] запуск службы для {drive}:", "[{t}] serve {drive}: start", zh: "[{t}] 启动 {drive}: 的搜索服务", ja: "[{t}] {drive}: のサービスを開始", pt: "[{t}] Início do serviço de {drive}:", cs: "[{t}] Spouštění služby pro {drive}:", de: "[{t}] Dienst für {drive}: wird gestartet", fr: "[{t}] Démarrage du service pour {drive}:", tr: "[{t}] {drive}: hizmeti başlatılıyor", ko: "[{t}] {drive}: 서비스 시작", tw: "[{t}] 正在啟動 {drive}: 的搜尋服務", uk: "[{t}] serve {drive}: старт", es: "[{t}] serve {drive}: inicio")); // unix seconds, like the launcher's install.log
+    eprintln!("{}", winrust_common::tf!("[{t}] запуск службы для {drive}:", "[{t}] serve {drive}: start", ar: "[{t}] خدمة {drive}: بدء", zh: "[{t}] 启动 {drive}: 的搜索服务", ja: "[{t}] {drive}: のサービスを開始", pt: "[{t}] Início do serviço de {drive}:", cs: "[{t}] Spouštění služby pro {drive}:", de: "[{t}] Dienst für {drive}: wird gestartet", fr: "[{t}] Démarrage du service pour {drive}:", tr: "[{t}] {drive}: hizmeti başlatılıyor", ko: "[{t}] {drive}: 서비스 시작", tw: "[{t}] 正在啟動 {drive}: 的搜尋服務", uk: "[{t}] serve {drive}: старт", es: "[{t}] serve {drive}: inicio", pl: "[{t}] obsługa {drive}: start")); // unix seconds, like the launcher's install.log
 }
 
 fn main() {
@@ -1327,7 +1327,7 @@ fn main() {
         match up_content::search(&query, || true, |_| ()) {
             Some(paths) => paths.iter().for_each(|p| println!("{p}")),
             None => {
-                eprintln!("{}", winrust_common::t!("для поиска по содержимому запустите службу rust-search и обновите её, если она устарела", "searching inside files needs the running rust-search service (update it if it is old)", zh: "搜索文件内容需要运行 rust-search 服务。若版本过旧，请先更新", ja: "ファイル内を検索するには rust-search サービスを起動し、古い場合は更新してください", pt: "A pesquisa no conteúdo requer o serviço rust-search em execução. Atualize-o se for antigo.", cs: "Hledání v obsahu souborů vyžaduje spuštěnou službu rust-search. Starou verzi aktualizujte.", de: "Für die Inhaltssuche muss der Dienst rust-search laufen. Ältere Versionen bitte aktualisieren.", fr: "La recherche dans les fichiers nécessite le service rust-search en cours d’exécution. Mettez-le à jour si nécessaire.", tr: "Dosya içi arama için rust-search hizmetini başlatın. Eskiyse güncelleyin.", ko: "파일 내용 검색에는 실행 중인 rust-search 서비스가 필요합니다. 구버전이면 업데이트하세요.", tw: "搜尋檔案內容需要執行 rust-search 服務。如果版本過舊，請先更新。", uk: "для пошуку всередині файлів потрібна запущена служба rust-search (оновіть її, якщо вона застаріла)", es: "buscar dentro de archivos necesita el servicio rust-search en ejecución (actualízalo si está anticuado)"));
+                eprintln!("{}", winrust_common::t!("для поиска по содержимому запустите службу rust-search и обновите её, если она устарела", "searching inside files needs the running rust-search service (update it if it is old)", ar: "يحتاج البحث داخل الملفات إلى خدمة rust-search العاملة (حدّثها إن كانت قديمة)", zh: "搜索文件内容需要运行 rust-search 服务。若版本过旧，请先更新", ja: "ファイル内を検索するには rust-search サービスを起動し、古い場合は更新してください", pt: "A pesquisa no conteúdo requer o serviço rust-search em execução. Atualize-o se for antigo.", cs: "Hledání v obsahu souborů vyžaduje spuštěnou službu rust-search. Starou verzi aktualizujte.", de: "Für die Inhaltssuche muss der Dienst rust-search laufen. Ältere Versionen bitte aktualisieren.", fr: "La recherche dans les fichiers nécessite le service rust-search en cours d’exécution. Mettez-le à jour si nécessaire.", tr: "Dosya içi arama için rust-search hizmetini başlatın. Eskiyse güncelleyin.", ko: "파일 내용 검색에는 실행 중인 rust-search 서비스가 필요합니다. 구버전이면 업데이트하세요.", tw: "搜尋檔案內容需要執行 rust-search 服務。如果版本過舊，請先更新。", uk: "для пошуку всередині файлів потрібна запущена служба rust-search (оновіть її, якщо вона застаріла)", es: "buscar dentro de archivos necesita el servicio rust-search en ejecución (actualízalo si está anticuado)", pl: "wyszukiwanie w plikach wymaga działającej usługi rust-search (zaktualizuj ją, jeśli jest stara)"));
                 std::process::exit(1);
             }
         }
@@ -1335,7 +1335,7 @@ fn main() {
     }
     let terms = split_terms(&q);
     if terms.is_empty() {
-        eprintln!("{}", winrust_common::t!("использование: rs [-d X] <запрос>...   |   rs [-d X] --serve", "usage: rs [-d X] <term>...   |   rs [-d X] --serve", zh: "用法：rs [-d X] <关键词>...   |   rs [-d X] --serve", ja: "使い方: rs [-d X] <検索語>...   |   rs [-d X] --serve", pt: "Uso: rs [-d X] <termo>...   |   rs [-d X] --serve", cs: "Použití: rs [-d X] <výraz>...   |   rs [-d X] --serve", de: "Aufruf: rs [-d X] <Suchbegriff>...   |   rs [-d X] --serve", fr: "Utilisation : rs [-d X] <terme>...   |   rs [-d X] --serve", tr: "Kullanım: rs [-d X] <terim>...   |   rs [-d X] --serve", ko: "사용법: rs [-d X] <검색어>...   |   rs [-d X] --serve", tw: "用法：rs [-d X] <關鍵字>...   |   rs [-d X] --serve", uk: "використання: rs [-d X] <term>...   |   rs [-d X] --serve", es: "uso: rs [-d X] <term>...   |   rs [-d X] --serve"));
+        eprintln!("{}", winrust_common::t!("использование: rs [-d X] <запрос>...   |   rs [-d X] --serve", "usage: rs [-d X] <term>...   |   rs [-d X] --serve", ar: "الاستخدام: rs [-d X] <term>...   |   rs [-d X] --serve", zh: "用法：rs [-d X] <关键词>...   |   rs [-d X] --serve", ja: "使い方: rs [-d X] <検索語>...   |   rs [-d X] --serve", pt: "Uso: rs [-d X] <termo>...   |   rs [-d X] --serve", cs: "Použití: rs [-d X] <výraz>...   |   rs [-d X] --serve", de: "Aufruf: rs [-d X] <Suchbegriff>...   |   rs [-d X] --serve", fr: "Utilisation : rs [-d X] <terme>...   |   rs [-d X] --serve", tr: "Kullanım: rs [-d X] <terim>...   |   rs [-d X] --serve", ko: "사용법: rs [-d X] <검색어>...   |   rs [-d X] --serve", tw: "用法：rs [-d X] <關鍵字>...   |   rs [-d X] --serve", uk: "використання: rs [-d X] <term>...   |   rs [-d X] --serve", es: "uso: rs [-d X] <term>...   |   rs [-d X] --serve", pl: "użycie: rs [-d X] <tekst>...   |   rs [-d X] --serve"));
         std::process::exit(2);
     }
 
@@ -1350,7 +1350,7 @@ fn main() {
                 if json_out { json_paths.extend(out.lines().filter(|l| !l.is_empty()).map(str::to_string)); } else { print!("{out}"); }
             }
             Some(Err(e)) => {
-                eprintln!("{}", winrust_common::tf!("служба для {d}: недоступна: {e}", "cannot reach the {d}: service: {e}", zh: "无法连接到 {d}: 的搜索服务：{e}", ja: "{d}: のサービスに接続できません：{e}", pt: "Serviço de {d}: inacessível: {e}", cs: "Služba pro {d}: není dostupná: {e}", de: "Dienst für {d}: nicht erreichbar: {e}", fr: "Service de {d}: inaccessible : {e}", tr: "{d}: hizmetine ulaşılamıyor: {e}", ko: "{d}: 서비스에 연결할 수 없습니다: {e}", tw: "無法連線至 {d}: 的搜尋服務：{e}", uk: "не вдалося зв'язатися зі службою {d}: {e}", es: "no se puede conectar al servicio de {d}: {e}"));
+                eprintln!("{}", winrust_common::tf!("служба для {d}: недоступна: {e}", "cannot reach the {d}: service: {e}", ar: "تعذر الوصول إلى {d}: الخدمة: {e}", zh: "无法连接到 {d}: 的搜索服务：{e}", ja: "{d}: のサービスに接続できません：{e}", pt: "Serviço de {d}: inacessível: {e}", cs: "Služba pro {d}: není dostupná: {e}", de: "Dienst für {d}: nicht erreichbar: {e}", fr: "Service de {d}: inaccessible : {e}", tr: "{d}: hizmetine ulaşılamıyor: {e}", ko: "{d}: 서비스에 연결할 수 없습니다: {e}", tw: "無法連線至 {d}: 的搜尋服務：{e}", uk: "не вдалося зв'язатися зі службою {d}: {e}", es: "no se puede conectar al servicio de {d}: {e}", pl: "nie można połączyć się z usługą {d}: {e}"));
                 std::process::exit(1);
             }
             None => {}

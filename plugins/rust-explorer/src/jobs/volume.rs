@@ -98,6 +98,35 @@ fn physical_disk(p: &Path) -> Option<u32> {
     Some(d.DeviceNumber)
 }
 
+/// The physical disks behind the drive letter of `p`. A volume that spans several dynamic disks has them all here, and no
+/// answer to the two queries above. None unless it is a fixed drive.
+fn disks_of(p: &Path) -> Option<Vec<u32>> {
+    use windows_sys::Win32::{Storage::FileSystem::{GetDriveTypeW, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS}, System::{IO::DeviceIoControl, Ioctl::DISK_EXTENT}};
+    #[repr(C)]
+    struct Extents { count: u32, list: [DISK_EXTENT; 32] } // VOLUME_DISK_EXTENTS with room for more than one
+    let slot = drive_slot(p)?;
+    let root = [b'A' as u16 + slot as u16, b':' as u16, b'\\' as u16, 0];
+    if unsafe { GetDriveTypeW(root.as_ptr()) } != 3 { return None; } // DRIVE_FIXED
+    let h = open_volume(slot)?;
+    let mut d: Extents = unsafe { std::mem::zeroed() };
+    let mut n = 0u32;
+    let ok = unsafe {
+        DeviceIoControl(h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, std::ptr::null(), 0, &mut d as *mut _ as _, size_of::<Extents>() as u32, &mut n, std::ptr::null_mut()) != 0
+    };
+    unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
+    ok.then(|| d.list.iter().take(d.count as usize).map(|e| e.DiskNumber).collect())
+}
+
+/// Both lists are known and have no disk in common.
+fn apart(a: Option<&[u32]>, b: Option<&[u32]>) -> bool {
+    a.zip(b).is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && !a.iter().any(|d| b.contains(d)))
+}
+
+/// Whether two paths are known to be on different physical disks.
+pub(super) fn separate_disks(a: &Path, b: &Path) -> bool {
+    apart(disks_of(a).as_deref(), disks_of(b).as_deref())
+}
+
 /// How many copy/delete threads the disks can take without starving the rest of the machine: one at a time on a
 /// spinning disk, four within one SSD, two when a probe could not tell, and the usual up-to-8 only when both ends are
 /// separate SSDs. A failed probe must never turn a slow disk into 8 parallel I/O
@@ -159,9 +188,11 @@ fn copied_step(high: &mut u64, done: i64) -> u64 {
 }
 
 /// CopyFileExW; big files without the cache (faster for them, and they do not push everything else out of memory).
-/// Only on separate SSDs (`unbuffered`): on a spinning disk unbuffered I/O makes the head seek between the small
-/// alternating reads of the source and writes of the copy, cutting a same-disk copy to ~58 MB/s where the cached
-/// copy reaches ~120 MB/s (and a read-a-big-block-then-write-it loop ~140 MB/s).
+/// Only between separate disks (`unbuffered`). Within one spinning disk unbuffered I/O makes the head seek between the small
+/// alternating reads of the source and writes of the copy, cutting the copy to ~58 MB/s where the cached one reaches
+/// ~120 MB/s (and a read-a-big-block-then-write-it loop ~140 MB/s) (#1279). From an SSD to a volume on two spinning disks,
+/// with a worker in background mode and another program reading the SSD without a pause, the cached copy of 7.7 GB was at
+/// 2 % or less after 78 s; the unbuffered one was done in 28 to 60 s.
 pub(super) fn copy_file(src: &Path, dst: &Path, size: u64, unbuffered: bool, p: &Progress) -> std::io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{COPY_FILE_FAIL_IF_EXISTS, COPY_FILE_NO_BUFFERING, CopyFileExW};
     unsafe extern "system" fn cb(_total: i64, done: i64, _st: i64, _sd: i64, _id: u32, _r: u32, _s: *mut core::ffi::c_void, _d: *mut core::ffi::c_void, data: *const core::ffi::c_void) -> u32 {
@@ -202,7 +233,8 @@ pub(super) fn copy_file(src: &Path, dst: &Path, size: u64, unbuffered: bool, p: 
 
 pub(super) fn copy_product(result: Result<Copied, CopyError>, cut: Option<u32>) -> Result<JobProduct, JobError> {
     let pairs = match result {
-        Ok(Copied::Done(pairs)) => pairs,
+        Ok(Copied::Copies(items)) => return Ok(if items.is_empty() { JobProduct::None } else { JobProduct::Undo(UndoAction::Copy(items)) }),
+        Ok(Copied::Moved(pairs)) => pairs,
         Ok(Copied::Cancelled) => return Ok(JobProduct::Invalidate), // the destination was rolled back, the list just refreshes
         Ok(Copied::PartiallyMoved(moved)) => return Ok(JobProduct::Undo(UndoAction::Move(moved))), // the items already moved stay undoable
         Err(e) if !e.moved.is_empty() => return Ok(JobProduct::Partial(UndoAction::Move(e.moved), e.message, e.invalidate_undo)),
@@ -211,7 +243,7 @@ pub(super) fn copy_product(result: Result<Copied, CopyError>, cut: Option<u32>) 
     if pairs.is_empty() { return Ok(JobProduct::None); }
     Ok(match cut {
         Some(seq) => JobProduct::Moved(UndoAction::Move(pairs), seq),
-        None => JobProduct::Undo(UndoAction::Copy(pairs)),
+        None => JobProduct::Undo(UndoAction::Move(pairs)),
     })
 }
 
@@ -219,13 +251,31 @@ pub(super) fn copy_product(result: Result<Copied, CopyError>, cut: Option<u32>) 
 /// drives: the sources go away only when every file arrived.
 pub fn copy(h: isize, from: Vec<PathBuf>, to: PathBuf, cut: Option<u32>) -> bool {
     let then_delete = cut.is_some();
-    let what = if then_delete { t!("Перемещение", "Moving", ar: "جارٍ النقل", ja: "移動中", pt: "Movendo", zh: "正在移动", es: "Moviendo", de: "Verschieben", fr: "Déplacement", tr: "Taşınıyor", tw: "正在移動", uk: "Переміщення") } else { t!("Копирование", "Copying", ar: "جارٍ النسخ", ja: "コピー中", pt: "Copiando", zh: "正在复制", es: "Copiando", de: "Kopieren", fr: "Copie", tr: "Kopyalanıyor", tw: "正在複製", uk: "Копіювання") }.to_string();
+    let what = if then_delete { t!("Перемещение", "Moving", ar: "جارٍ النقل", ja: "移動中", pt: "Movendo", zh: "正在移动", es: "Moviendo", de: "Verschieben", fr: "Déplacement", tr: "Taşınıyor", tw: "正在移動", uk: "Переміщення", pl: "Przenoszenie") } else { t!("Копирование", "Copying", ar: "جارٍ النسخ", ja: "コピー中", pt: "Copiando", zh: "正在复制", es: "Copiando", de: "Kopieren", fr: "Copie", tr: "Kopyalanıyor", tw: "正在複製", uk: "Копіювання", pl: "Kopiowanie") }.to_string();
     spawn(h, what, move |p| copy_product(copy_now(&from, &to, then_delete, p), cut))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::copied_step;
+    use super::{apart, copied_step, separate_disks};
+    use std::path::Path;
+
+    #[test]
+    fn disks_are_apart_only_when_both_lists_are_known_and_share_none() {
+        assert!(apart(Some(&[0]), Some(&[1])));
+        assert!(apart(Some(&[0]), Some(&[4, 5])), "a volume on two disks");
+        assert!(!apart(Some(&[1]), Some(&[1])));
+        assert!(!apart(Some(&[5, 6]), Some(&[4, 5])), "one disk in common");
+        assert!(!apart(None, Some(&[1])) && !apart(Some(&[1]), None) && !apart(None, None), "unknown");
+        assert!(!apart(Some(&[]), Some(&[1])) && !apart(Some(&[1]), Some(&[])), "nothing listed");
+    }
+
+    #[test]
+    fn one_volume_or_a_share_does_not_count_as_separate_disks() {
+        let (here, share) = (std::env::temp_dir(), Path::new(r"\\server\share"));
+        assert!(!separate_disks(&here, &here.join("sub")));
+        assert!(!separate_disks(&here, share) && !separate_disks(share, &here));
+    }
 
     #[test]
     fn copied_step_counts_growth_only_and_never_underflows() {

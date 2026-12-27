@@ -148,6 +148,10 @@ pub(crate) fn run_loop(app: Rc<App>, show: bool) {
                 a.on_startup_read();
                 Some(0)
             }
+            STARTUP_SET => {
+                a.on_startup_set();
+                Some(0)
+            }
             WM_TIMER if w == REPAINT_TIMER => unsafe {
                 KillTimer(hwnd, w);
                 InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -165,7 +169,8 @@ pub(crate) fn run_loop(app: Rc<App>, show: bool) {
             }
             WM_CTLCOLOREDIT => unsafe {
                 // поле поиска: цвета как у плашки в шапке
-                let th = a.ui.borrow().th;
+                let Ok(ui) = a.ui.try_borrow() else { return None };
+                let th = ui.th;
                 winapi::um::wingdi::SetTextColor(w as _, th.text.c());
                 winapi::um::wingdi::SetBkColor(w as _, th.panel.c());
                 Some(a.edit_brush.get())

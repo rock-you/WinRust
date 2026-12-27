@@ -7,8 +7,9 @@ What each plugin changes in Windows and how that is undone. Used by the window a
 
 | File | What |
 |---|---|
-| `mod.rs` | helpers (`out`, `run`, `soft`, `log`, `reg_dword`, `reg_str`), the embedded payload (`with_payload`), `install_plugin`, `uninstall_plugin`, `rollback` |
-| `journal.rs` | `Journal`: writes the old value down before every change (`set_reg`, services, files); uninstall replays it |
+| `mod.rs` | helpers (`out`, `run`, `child_command`, `soft`, `log`, `reg_dword`, `reg_str`), the embedded payload (`with_payload`), `install_plugin`, `uninstall_plugin`, `rollback` |
+| `winreg.rs`, `owned.rs`, `sweep.rs` | native Win32 registry calls replacing `reg.exe`/`sc.exe` (#3467), ownership checks preserving unrelated files on uninstall/rollback (#3419), leftover sweep (#3353) |
+| `journal.rs`, `journal/ops.rs` | `Journal`: writes the old value down before every change (`set_reg`, services, files); uninstall replays it (`ops.rs`: `install-journal` test target) |
 | `session.rs` | whose HKCU to write when UAC was answered by another administrator |
 | `put.rs` | copies an unpacked exe into place (test target) |
 | `search.rs` | rust-search: service task, Alt+Space launcher, disables Windows Search unless its switch (`KeepWindowsSearch`) keeps it |
@@ -32,10 +33,10 @@ What each plugin changes in Windows and how that is undone. Used by the window a
 
 ## This fork's additions (kept through every upstream merge; re-apply them when a file is taken from upstream)
 
-- `mod.rs` holds native registry helpers next to `reg_dword` / `reg_str`: `reg_create_key`, `reg_set_sz`, `reg_set_dword`, `reg_del_val`, `reg_del_key`
-  (no `reg.exe` process for a write the journal already covers), and `wer_dumps` / `wer_dumps_clear` (crash dumps of a component's exes).
+- `mod.rs` holds `child_command` (keeping upstream's PowerShell `PSModulePath` hardening without wiring `shell.rs`), the fork's native registry helpers next to `reg_dword` / `reg_str` (`reg_create_key`, `reg_set_sz`, `reg_set_dword`, `reg_del_val`, `reg_del_key`), and `wer_dumps` / `wer_dumps_clear` (crash dumps of a component's exes; updated to `i18n::reg::create_key`'s `Result`).
+- `taskmgr.rs` registers/unregisters `file_locksmith`'s Explorer context menu when enabled in config.
 - `explorer/mod.rs` and `tools/apps.rs` use them: the folder bindings and the blocked-list of `st_uninstall` are read through
-  `i18n::reg`, `photoview`'s associations are restored from the backup the fork writes, `tools/mod.rs` clears WER dumps on uninstall.
+  `i18n::reg`, `photoview`'s associations are restored from `photoview-assoc-bak.json` in `pv_uninstall`, `tools/mod.rs` clears WER dumps on uninstall.
 - `search.rs` stops and starts the Windows Search service through `i18n::svc::*` (`start_mode` saves the start type before it is changed) and
   reads its `KeepWindowsSearch` switch itself; `rust-capture.exe` is an update target (`src/update/release_targets.rs`).
 - System programs are started through `winrust_common::sys_exe` (the icacls call in `mod.rs`, `explorer.exe` in `explorer/mod.rs` and `ui/input.rs`).

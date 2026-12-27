@@ -146,7 +146,9 @@ pub(super) unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LP
                 return 0;
             }
             if wp == VK_ESCAPE as usize {
-                if selected {
+                if ST.with_borrow_mut(|slot| slot.as_mut().is_some_and(menu::dismiss)) {
+                    InvalidateRect(hw, null(), 0);
+                } else if selected {
                     handle_sel_action(hw, SelAction::Clear);
                 } else {
                     DestroyWindow(hw);

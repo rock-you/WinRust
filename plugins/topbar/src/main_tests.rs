@@ -38,6 +38,18 @@ mod pin_match_tests {
         assert!(!pin_of_other_exe(r"c:\x\launcher.exe", "", "", app, ""));
         assert!(!pin_of_other_exe("", "", "", app, ""));
     }
+
+    #[test]
+    fn steams_own_windows_join_its_pin_but_its_games_do_not() {
+        let pin = r"c:\program files (x86)\steam\steam.exe";
+        let of = |exe: &str| pin_of_other_exe(pin, "", "", exe, "");
+        assert!(of(r"c:\program files (x86)\steam\bin\cef\cef.win64\steamwebhelper.exe"));
+        assert!(!of(r"c:\program files (x86)\steam\steamapps\common\portal\portal.exe"));
+        assert!(!of(r"d:\other\bin\steamwebhelper.exe"));
+        assert!(!of(""));
+        // a program that only ends in "steam.exe" keeps the usual match
+        assert!(pin_of_other_exe(r"c:\a\app-1.0\mysteam.exe", "", "", r"c:\a\app-1.1\mysteam.exe", ""));
+    }
 }
 
 #[cfg(test)]
@@ -284,7 +296,7 @@ mod tests {
         let key = |to: &str| super::WINX_KEYS[targets.iter().position(|&t| t == to).unwrap()];
         // the letters Windows' own Win+X menu uses
         for (to, k) in [("mblctr.exe", "b"), ("ms-settings:appsfeatures", "f"), ("powercfg.cpl", "o"), ("eventvwr.msc", "v"), ("ms-settings:about", "y"),
-            ("devmgmt.msc", "m"), ("ms-settings:network", "w"), ("diskmgmt.msc", "k"), ("compmgmt.msc", "g"), ("!term", "i"), ("taskmgr.exe", "t"),
+            ("devmgmt.msc", "m"), ("ms-settings:network", "w"), ("diskmgmt.msc", "k"), ("compmgmt.msc", "g"), ("!term", "i"), ("!term_admin", "a"), ("taskmgr.exe", "t"),
             ("ms-settings:", "n"), ("shell:MyComputerFolder", "e"), ("!run", "r"), ("!desktop", "d"), ("!sleep", "us"), ("!hibernate", "uh"),
             ("!restart", "ur"), ("!shutdown", "uu")]
         {
@@ -524,7 +536,8 @@ mod tests {
     #[test]
     fn stale_claude_pin_resolves_to_installed_version() {
         // real system check: skipped where the Claude package is not installed (CI)
-        let old = r"c:\program files\windowsapps\claude_5.11492.5.0_x64__pzs8sxrjxfjjc\app\claude.exe";
+        // A real release number can match the installed version, leaving no stale path to repair.
+        let old = r"c:\program files\windowsapps\claude_0.0.0.0_x64__pzs8sxrjxfjjc\app\claude.exe";
         let Some((fam, _)) = super::msix_family(old) else { panic!() };
         let mut n = 0u32;
         let mut len = 0u32;

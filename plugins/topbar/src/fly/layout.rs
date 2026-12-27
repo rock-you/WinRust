@@ -24,26 +24,22 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
             }
             let mut y = sl_top();
             if glass {
-                // a slider is a capsule 30 high from QM + 38 to the right margin; its knob's centre runs from 15 inside
-                // one end to 15 inside the other, and slide() reads a row 8 inside its rectangle: so 7 in at each end
-                let row = |y: i32| r(QM + 38 + 7, y, w - QM - 7, y + 40);
                 if BRIGHT.get() >= 0 {
-                    v.push((row(y), Act::BrightSlide));
+                    v.push((quick_slider_rect(w, y, true, Act::BrightSlide), Act::BrightSlide));
                     y += 44;
                 }
                 v.push((r(QM, y + 4, QM + 32, y + 36), Act::Mute));
-                v.push((row(y), Act::VolSlide));
+                v.push((quick_slider_rect(w, y, true, Act::VolSlide), Act::VolSlide));
                 v.push((out_row(w, y + 44), Act::Outputs));
                 v.push((r(w - QM - 36, h - QM - 36, w - QM, h - QM), Act::Settings("ms-settings:")));
                 return v;
             }
-            let mut y = sl_top();
             if BRIGHT.get() >= 0 {
-                v.push((r(64, y, w - 24, y + 40), Act::BrightSlide));
+                v.push((quick_slider_rect(w, y, false, Act::BrightSlide), Act::BrightSlide));
                 y += 44;
             }
             v.push((r(24, y, 60, y + 40), Act::Mute));
-            v.push((r(64, y, w - 64, y + 40), Act::VolSlide));
+            v.push((quick_slider_rect(w, y, false, Act::VolSlide), Act::VolSlide));
             v.push((r(w - 60, y, w - 24, y + 40), Act::Mixer));
             v.push((r(24, y + 44, w - 24, y + 44 + OUTPUT_H), Act::Outputs));
             v.push((r(w - 54, h - 50, w - 14, h - 10), Act::Settings("ms-settings:")));
@@ -59,8 +55,9 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 (rm(16, cy + 10, CAL_W - 100, cy + 42), Act::CalToday),
             ];
             let (y, m) = CAL.get();
-            let (first, dim) = cal_grid(y, m);
-            v.extend((1..=dim).map(|d| {
+            // six weeks: the grey days around the month count on from its 1st, before (< 1) and after it (past its last)
+            let first = cal_grid(y, m).0;
+            v.extend((1 - first..=42 - first).map(|d| {
                 let (col, row) = ((first + d - 1) % 7, (first + d - 1) / 7);
                 (rm(18 + 42 * col, cy + 84 + 40 * row, 60 + 42 * col, cy + 120 + 40 * row), Act::CalDay(d))
             }));
@@ -81,11 +78,15 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
         }
         Kind::Wifi => {
             // the password box covers the list: no row under it takes a click
+            let portal = wifi_portal_shown();
             let rows = if PASS.with_borrow(|p| p.is_some()) { Vec::new() } else { wifi_rows().0 };
             let mut v: Vec<_> = rows.iter().enumerate().map(|(i, &(t, b))| (r(12, t, w - 12, b), Act::Net(i))).collect();
             NETS.with_borrow(|n| {
                 for (i, &(t, b)) in rows.iter().enumerate().filter(|(i, _)| n[*i].connected) {
-                    v.push((r(w - 12 - 108, t + 14, w - 24, b - 14), Act::NetOff(i)));
+                    v.push((r(w - 12 - 108, t + 14, w - 24, t + 46), Act::NetOff(i)));
+                    if portal {
+                        v.push((r(12 + 44, b - 28, w - 24, b - 4), Act::Portal));
+                    }
                 }
             });
             v.push((r(w - 58, 18, w - 16, 42), Act::WifiSwitch));
@@ -201,7 +202,15 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     })
                     .collect()
             } else {
-                start_content_rects(w)
+                let mut nodes_v = start_content_rects(w);
+                if !start_letters_active() {
+                    let layout = start_layout(w);
+                    for (i, item) in layout.rail.iter().enumerate() {
+                        let rc = r(item.left, item.top, item.right, item.bottom);
+                        if let Some(rc) = clip_to_vp(rc) { nodes_v.push((rc, Act::StartLetter(i))); }
+                    }
+                }
+                nodes_v
             };
             v.extend(start_bar::strip().map(|rc| (rc, Act::StartScroll))); // over the rows, under an open card or menu
             if !crate::start_win7() {
@@ -259,10 +268,33 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
     }
 }
 
+/// Slider row hit-test rect in `Kind::Quick` (`glass` = Oxid style) for `a` at logical row top `y`.
+pub(super) fn quick_slider_rect(w: i32, y: i32, glass: bool, a: Act) -> RECT {
+    if glass { r(QM + 38, y, w - QM, y + 40) }
+    else if a == Act::BrightSlide { r(64, y, w - 24, y + 40) }
+    else { r(64, y, w - 64, y + 40) }
+}
+
+/// Capsule rectangle of an Oxid slider inside its hit-test row `rc`.
+pub(super) fn slider_capsule(k: Kind, rc: RECT) -> RECT {
+    if k == Kind::Volume {
+        RECT { left: rc.left + sc(4), top: rc.top + sc(7), right: rc.right - sc(SL_PCT_W + 4), bottom: rc.bottom - sc(7) }
+    } else {
+        RECT { left: rc.left, top: rc.top + sc(5), right: rc.right, bottom: rc.bottom - sc(5) }
+    }
+}
+
+/// Active thumb-center travel span shared by slider drawing and pointer hit mapping.
+pub(super) fn slider_span(k: Kind, mac: bool, rc: RECT) -> crate::slider::Span {
+    if mac {
+        let c = slider_capsule(k, rc);
+        crate::slider::Span::capsule(c.left, c.top, c.right, c.bottom)
+    } else {
+        crate::slider::Span::track(rc.left, rc.right, sc(10), sc(10 + SL_PCT_W))
+    }
+}
+
 pub(super) fn act_at(k: Kind, x: i32, y: i32) -> Option<(RECT, Act)> {
     if k == Kind::Cal { return calendar_hit(x, y); }
     rects(k).into_iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
 }
-
-// ---------- open / close ----------
-

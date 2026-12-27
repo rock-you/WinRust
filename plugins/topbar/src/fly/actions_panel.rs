@@ -2,6 +2,18 @@
 
 use super::*;
 
+/// Hands off foreground permission, destroys the Start flyout immediately (no fading `WS_EX_TOPMOST` ghost
+/// whose delayed `DestroyWindow` shifts focus and dismisses overlays like Xbox Game Bar, #3194), then opens `path`.
+pub(in crate::fly) unsafe fn launch_from_start(path: &[u16]) {
+    launch_after_dismiss(|| { AllowSetForegroundWindow(u32::MAX); }, close_now, || open(path));
+}
+
+pub(super) fn launch_after_dismiss(allow_fg: impl FnOnce(), dismiss: impl FnOnce(), launch: impl FnOnce()) {
+    allow_fg();
+    dismiss();
+    launch();
+}
+
 pub(super) fn needs_start_power_confirm(confirm_on: bool, mac: bool, armed: i32, p: u8) -> bool {
     if !confirm_on {
         return false;
@@ -42,8 +54,11 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
             REM_PAST.set(false);
         }
         Act::CalDay(d) => {
+            // a grey day of the month before or after turns the page to its month
             let (y, m) = CAL.get();
-            SELDAY.set((y, m, d));
+            let day = super::cal_wheel::glide::day_date(crate::lunar::days_from_civil(y, m as u32, 1) + d - 1);
+            CAL.set((day.0, day.1));
+            SELDAY.set(day);
             REM_PAST.set(false);
         }
         Act::RemEvery => {
@@ -73,13 +88,21 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
             _ => join_with(i, 0),
         },
         Act::NetOff(i) => {
+            winrust_common::portal::clear();
             // only the clicked network's adapter: a second adapter keeps its connection (#1335)
             if let Some(g) = NETS.with_borrow(|n| disconnect_target(n, i)) {
                 with_iface(&g, |h, g| _ = WlanDisconnect(h, g, null()));
             }
             CONNECTING.set(None);
-            NOTE.set(t!("Отключено", "Disconnected", ar: "منقطع الاتصال", ja: "切断", pt: "Desconectado", zh: "已断开", es: "Desconectado", de: "Getrennt", fr: "Déconnecté", tr: "Bağlı değil", tw: "已中斷連線", uk: "Відключено").into());
+            NOTE.set(t!("Отключено", "Disconnected", ar: "منقطع الاتصال", ja: "切断", pt: "Desconectado", zh: "已断开", es: "Desconectado", de: "Getrennt", fr: "Déconnecté", tr: "Bağlı değil", tw: "已中斷連線", uk: "Відключено", pl: "Rozłączono").into());
             networks_changed();
+        }
+        Act::Portal => {
+            if winrust_common::portal::open_current() {
+                close();
+            } else {
+                NOTE.set(t!("Не удалось открыть страницу входа", "Could not open the login page", ar: "تعذّر فتح صفحة تسجيل الدخول", ja: "ログイン ページを開けませんでした", pt: "Não foi possível abrir a página de login", zh: "无法打开登录页面", cs: "Nepodařilo se otevřít přihlašovací stránku", es: "No se pudo abrir la página de inicio de sesión", de: "Anmeldeseite konnte nicht geöffnet werden", fr: "Impossible d’ouvrir la page de connexion", tr: "Giriş sayfası açılamadı", tw: "無法開啟登入頁面", ko: "로그인 페이지를 열 수 없습니다", uk: "Не вдалося відкрити сторінку входу", pl: "Nie udało się otworzyć strony logowania").into());
+            }
         }
         Act::Ctx(j) => {
             let Some((ssid, g, ..)) = CTX.take() else { return };
@@ -109,8 +132,16 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
             }
         }
         Act::App(i) => {
-            if launch(i) {
-                close();
+            _ = launch(i);
+        }
+        Act::StartLetter(i) => {
+            let layout = start_layout(size(Kind::Start).0);
+            let max_y = max_scroll_y(layout.content_h);
+            if let Some(target) = rail_jump_target(&layout.rail, i, max_y) {
+                SCROLL_Y.set(target);
+                clear_tile_glide();
+                BUSY.set(true); // next animation frame paints the new offset and refreshes the active letter
+                InvalidateRect(FH.get(), null(), 0);
             }
         }
         Act::LetterHeader(_) => {
@@ -124,8 +155,7 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
             if app.is_store {
                 bump_name(&app.name);
             }
-            open(&app.path);
-            close();
+            launch_from_start(&app.path);
         }
         Act::PinGroupBackdrop | Act::PinGroupCard => {
             close_pin_group(FH.get(), true);
@@ -141,7 +171,6 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
                 match item {
                     Some(crate::start_pins::StartItem::App(path)) => {
                         launch_path(&path);
-                        close();
                     }
                     Some(crate::start_pins::StartItem::Group { .. }) => {
                         POWER_MENU.set(false);

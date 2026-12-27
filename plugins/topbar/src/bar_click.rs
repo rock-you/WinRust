@@ -11,7 +11,7 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
     match h {
         // the wide pill is a search field itself: typing goes into it, the results open over it (#228)
         SEARCH if left && lead_keys().iter().filter(|&&k| k == SEARCH).count() > 1 => {
-            fly::toggle(fly::Kind::Start);
+            fly::toggle_click(fly::Kind::Start);
             let bar = BAR.load(Relaxed) as HWND;
             let (mut r, mut c): (RECT, RECT) = (zeroed(), zeroed());
             GetWindowRect(bar, &mut r);
@@ -29,10 +29,10 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
                 if !open_launcher() {
                     // killed: restart it; faked Alt+Space opens the window menu (#291)
                     let _ = i18n::launch::program(&exe.to_string_lossy());
-                    fly::toggle(fly::Kind::Start);
+                    fly::toggle_click(fly::Kind::Start);
                 }
             } else {
-                fly::toggle(fly::Kind::Start);
+                fly::toggle_click(fly::Kind::Start);
             }
         }
         // virtual desktops (#83). Task View lives in explorer's shell: without it Win+Tab does nothing (#120), so the button
@@ -50,7 +50,7 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
             NetRightClick::SettingsMenu => {
                 // right click with no wireless adapter: only Network settings (like Windows 11's Ethernet icon)
                 let items = vec![
-                    fly::MItem::new(t!("Параметры сети", "Network settings", ar: "إعدادات الشبكة", ja: "ネットワーク設定", pt: "Configurações de rede", zh: "网络设置", es: "Configuración de red", de: "Netzwerkeinstellungen", fr: "Paramètres réseau", tr: "Ağ ayarları", tw: "網路設定", uk: "Параметри мережі")),
+                    fly::MItem::new(t!("Параметры сети", "Network settings", ar: "إعدادات الشبكة", ja: "ネットワーク設定", pt: "Configurações de rede", zh: "网络设置", es: "Configuración de red", de: "Netzwerkeinstellungen", fr: "Paramètres réseau", tr: "Ağ ayarları", tw: "網路設定", uk: "Параметри мережі", pl: "Ustawienia sieci")),
                 ];
                 fly::menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), WIFI_I), None, items, |_| {
                     open(&wide("ms-settings:network"));
@@ -74,7 +74,7 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
         KEYB if left => fly::touch_keyboard(),
         TRASH if left => { open(&wide("shell:RecycleBinFolder")); }
         TRASH => {
-            let items = vec![fly::MItem::new(t!("Очистить корзину", "Empty Recycle Bin", ar: "إفراغ سلة المحذوفات", ja: "ごみ箱を空にする", pt: "Esvaziar Lixeira", zh: "清空回收站", es: "Vaciar la Papelera", de: "Papierkorb leeren", fr: "Vider la Corbeille", tr: "Geri Dönüşüm Kutusunu boşalt", tw: "清理資源回收筒", ko: "휴지통 비우기", uk: "Очистити Кошик"))];
+            let items = vec![fly::MItem::new(t!("Очистить корзину", "Empty Recycle Bin", ar: "إفراغ سلة المحذوفات", ja: "ごみ箱を空にする", pt: "Esvaziar Lixeira", zh: "清空回收站", es: "Vaciar la Papelera", de: "Papierkorb leeren", fr: "Vider la Corbeille", tr: "Geri Dönüşüm Kutusunu boşalt", tw: "清理資源回收筒", ko: "휴지통 비우기", uk: "Очистити Кошик", pl: "Opróżnij Kosz"))];
             fly::menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), TRASH), None, items, |_| {
                 // Windows asks before it deletes; its own thread, a big bin takes a while
                 crate::shared::spawn(|| _ = unsafe { windows_sys::Win32::UI::Shell::SHEmptyRecycleBinW(null_mut(), null(), 0) });
@@ -93,7 +93,7 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
                 if left {
                     fly_toggle();
                 } else if !mid {
-                    choose_shown(); // right-click / two-finger tap: manage which icons stay on the bar
+                    fly_toggle(); // the ellipsis opens the complete tray list directly
                 }
             } else if mid || (left && GetAsyncKeyState(VK_CONTROL as i32) < 0) {
                 if let Some(k) = bar_idx().get(slot - 1).and_then(|&i| TAPPS.with_borrow(|t| t.get(i).map(|x| x.key.clone()))) {
@@ -134,6 +134,7 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
                             }
                         }
                         if manager {
+                            here::expect(""); // a folder window
                             if let Some(exe) = file_manager::replacement() { open_file_manager(&exe, false); }
                         } else {
                             // a hidden main window is restored for apps that do not live in the tray (#1193); an app with
@@ -147,7 +148,7 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
                                 if let Some((w, _)) = hidden {
                                     let cmd = if IsIconic(w) != 0 { SW_RESTORE } else { SW_SHOW };
                                     ShowWindowAsync(w, cmd); // never wait for a busy app on the bar's thread
-                                    bring(w);
+                                    here::bring_here(w);
                                 }
                             } else {
                                 open(&lnk);
@@ -170,7 +171,7 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
                     // like the Windows taskbar: the active app's button minimizes it, a minimized one restores, any other raises
                     let fg = GetForegroundWindow();
                     let active = fg == w || (
-                        BTNS.with_borrow(|buttons| can_infer_active_window(fg, uncombine(), buttons))
+                        BTNS.with_borrow(|buttons| can_infer_active_window(fg, crate::fullscreen::desktop_class(fg), uncombine(), buttons))
                         && same_app_window(fg, w)
                     );
                     toggle_window(w, fg, active && IsIconic(fg) == 0);
@@ -184,8 +185,10 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
 
 /// A grouped button's cached list can miss a foreground window the app just made or swapped (#2211).
 /// A window with its own button, including on another monitor, already belongs to that button.
-fn can_infer_active_window(fg: HWND, uncombined: bool, buttons: &[Btn]) -> bool {
-    !fg.is_null() && !uncombined && !buttons.iter().any(|b| b.wins.contains(&fg))
+/// The desktop is no window of an app: it runs in rust-explorer.exe (or explorer.exe) as the folder windows do, and a click
+/// on their button minimized it while it had the focus (#3403).
+fn can_infer_active_window(fg: HWND, desktop: bool, uncombined: bool, buttons: &[Btn]) -> bool {
+    !fg.is_null() && !desktop && !uncombined && !buttons.iter().any(|b| b.wins.contains(&fg))
 }
 
 /// Whether `fg` is a window of the app the button's `w` stands for (#2211): the same executable and, when a
@@ -237,16 +240,22 @@ mod window_click_tests {
     fn a_foreground_window_on_another_button_cannot_activate_this_one() {
         let clicked = 1usize as HWND;
         let foreground = 2usize as HWND;
-        assert!(!can_infer_active_window(foreground, true, &[button(clicked, 0), button(foreground, 0)]));
-        assert!(!can_infer_active_window(foreground, false, &[button(clicked, 0), button(foreground, 1)]));
+        assert!(!can_infer_active_window(foreground, false, true, &[button(clicked, 0), button(foreground, 0)]));
+        assert!(!can_infer_active_window(foreground, false, false, &[button(clicked, 0), button(foreground, 1)]));
     }
 
     #[test]
     fn only_grouped_buttons_can_infer_membership_of_unlisted_windows() {
         let foreground = 2usize as HWND;
         let buttons = [button(1usize as HWND, 0)];
-        assert!(can_infer_active_window(foreground, false, &buttons));
-        assert!(!can_infer_active_window(foreground, true, &buttons));
-        assert!(!can_infer_active_window(null_mut(), false, &buttons));
+        assert!(can_infer_active_window(foreground, false, false, &buttons));
+        assert!(!can_infer_active_window(foreground, false, true, &buttons));
+        assert!(!can_infer_active_window(null_mut(), false, false, &buttons));
+    }
+
+    #[test]
+    fn the_desktop_is_never_the_active_window_of_the_file_managers_button() {
+        let buttons = [button(1usize as HWND, 0)];
+        assert!(!can_infer_active_window(2usize as HWND, true, false, &buttons));
     }
 }

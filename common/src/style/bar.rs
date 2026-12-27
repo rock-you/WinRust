@@ -15,14 +15,23 @@ pub enum AutoHide {
     Smart,
 }
 
+impl AutoHide {
+    pub(super) fn from_file(n: u8) -> AutoHide {
+        match n {
+            1 => AutoHide::Always,
+            2 => AutoHide::Smart,
+            _ => AutoHide::Off,
+        }
+    }
+}
+
 static HIDE: CachedU8 = CachedU8::new("autohide.txt", 0);
 
 /// Re-read once a second.
 pub fn autohide_mode() -> AutoHide {
-    match HIDE.get(|s| s.and_then(|s| s.trim().parse().ok()).unwrap_or(0)) {
-        1 => AutoHide::Always,
-        2 => AutoHide::Smart,
-        _ => AutoHide::Off,
+    match super::screens::lent() {
+        Some((_, hide)) => hide,
+        None => AutoHide::from_file(HIDE.get(|s| s.and_then(|s| s.trim().parse().ok()).unwrap_or(0))),
     }
 }
 

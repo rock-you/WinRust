@@ -5,15 +5,15 @@ use super::*;
 use std::sync::Arc;
 
 pub(crate) fn connected_text() -> &'static str {
-    t!("Подключено", "Connected", ar: "متصل", ja: "接続済み", pt: "Conectado", zh: "已连接", cs: "Připojeno", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線", ko: "연결됨", uk: "Підключено")
+    t!("Подключено", "Connected", ar: "متصل", ja: "接続済み", pt: "Conectado", zh: "已连接", cs: "Připojeno", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線", ko: "연결됨", uk: "Підключено", pl: "Połączono")
 }
 
 pub(crate) fn title() -> &'static str {
-    t!("Экран и система", "Display & System", ar: "العرض والنظام", ja: "ディスプレイとシステム", pt: "Tela e sistema", zh: "显示与系统", cs: "Displej a systém", es: "Pantalla y sistema", de: "Anzeige und System", fr: "Écran et système", tr: "Ekran ve sistem", tw: "顯示與系統", ko: "디스플레이 및 시스템", uk: "Екран і система")
+    t!("Экран и система", "Display & System", ar: "العرض والنظام", ja: "ディスプレイとシステム", pt: "Tela e sistema", zh: "显示与系统", cs: "Displej a systém", es: "Pantalla y sistema", de: "Anzeige und System", fr: "Écran et système", tr: "Ekran ve sistem", tw: "顯示與系統", ko: "디스플레이 및 시스템", uk: "Екран і система", pl: "Ekran i system")
 }
 
 pub(crate) fn subtitle() -> String {
-    let what = t!("Управление системой", "System controls", ar: "عناصر التحكم في النظام", ja: "システムの操作", pt: "Controles do sistema", zh: "系统控制", cs: "Ovládání systému", es: "Controles del sistema", de: "Systemsteuerung", fr: "Commandes du système", tr: "Sistem denetimleri", tw: "系統控制", ko: "시스템 제어", uk: "Керування системою");
+    let what = t!("Управление системой", "System controls", ar: "عناصر التحكم في النظام", ja: "システムの操作", pt: "Controles do sistema", zh: "系统控制", cs: "Ovládání systému", es: "Controles del sistema", de: "Systemsteuerung", fr: "Commandes du système", tr: "Sistem denetimleri", tw: "系統控制", ko: "시스템 제어", uk: "Керування системою", pl: "Sterowanie systemem");
     DISP.with_borrow(|d| if d.name.is_empty() { what.into() } else { format!("{what} • {}", d.name) })
 }
 
@@ -36,7 +36,7 @@ pub(crate) unsafe fn paint(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32, scrol
     let label = |page: usize, want: &dyn Fn(&Row) -> bool| a.pages[page].rows.iter().find(|r| want(r)).and_then(find::label).unwrap_or_default();
     let above = |r: RECT, dy: i32| RECT { top: r.top - p(dy), bottom: r.top - p(dy) + p(20), ..r };
     let white = rgb(255, 255, 255);
-    let icon = |page: usize| if t.square { t.accent } else if t.light { ICONS[page].1 } else { mix(ICONS[page].1, white, 0.35) };
+    let icon = |page: usize| if t.themed { mix(t.fg, t.accent, 0.22) } else if t.square { t.accent } else if t.light { ICONS[page].1 } else { mix(ICONS[page].1, white, 0.35) };
     unsafe {
         glass::with_canvas(mem, |g| {
             for c in lay.cards.iter().map(on).filter(visible) {
@@ -53,7 +53,7 @@ pub(crate) unsafe fn paint(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32, scrol
                 match *part {
                     Part::Title(page) => {
                         let name = match page {
-                            NET_PAGE => t!("Сеть и устройства", "Network & devices", ar: "الشبكة والأجهزة", ja: "ネットワークとデバイス", pt: "Rede e dispositivos", zh: "网络和设备", cs: "Síť a zařízení", es: "Red y dispositivos", de: "Netzwerk und Geräte", fr: "Réseau et appareils", tr: "Ağ ve aygıtlar", tw: "網路與裝置", ko: "네트워크 및 장치", uk: "Мережа та пристрої"),
+                            NET_PAGE => t!("Сеть и устройства", "Network & devices", ar: "الشبكة والأجهزة", ja: "ネットワークとデバイス", pt: "Rede e dispositivos", zh: "网络和设备", cs: "Síť a zařízení", es: "Red y dispositivos", de: "Netzwerk und Geräte", fr: "Réseau et appareils", tr: "Ağ ve aygıtlar", tw: "網路與裝置", ko: "네트워크 및 장치", uk: "Мережа та пристрої", pl: "Sieć i urządzenia"),
                             _ => &a.pages[page].title,
                         };
                         ink.icon(16.0, ICONS[page].0, RECT { right: r.left + p(18), ..r }, icon(page), DT_LEFT);
@@ -67,7 +67,7 @@ pub(crate) unsafe fn paint(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32, scrol
                     }
                     Part::Vol => {
                         glass::slider(g, r.left, r.right, (r.top + r.bottom) / 2, snap.volume, glass::sound(t), t, a.dpi);
-                        ink.body(13.5, label(1, &|r| matches!(r, Row::Slider(_, Dial::Sound(audio::Src::Out)))), row, mix(t.dim, t.fg, 0.6), DT_LEFT);
+                        ink.body(13.5, label(1, &|r| matches!(r, Row::Slider(_, Dial::Sound(audio::Src::Out), ..))), row, mix(t.dim, t.fg, 0.6), DT_LEFT);
                         ink.bold(13.5, &percent_text(snap.volume), row, t.fg, DT_RIGHT);
                     }
                     Part::Scale | Part::Out => {
@@ -93,7 +93,9 @@ pub(crate) unsafe fn paint(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32, scrol
                         }
                         let cur = d.cur.is_some_and(|c| c.hz == hz);
                         let cell = RECT { left: r.left + p(2), top: r.top + p(2), right: r.right - p(2), bottom: r.bottom - p(2) };
-                        if cur {
+                        if cur && t.themed {
+                            glass::chosen(g, cell, t, rd(13));
+                        } else if cur {
                             glass::field(g, cell, t, rd(13), 1.0);
                         } else {
                             glass::fill_rounded_on(g, cell, t.fg, 0.07 * lit, rd(13));
@@ -110,7 +112,7 @@ pub(crate) unsafe fn paint(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32, scrol
                         glass::fill_rounded_on(g, r, t.fg, 0.07 * lit, rd(16));
                         let text = d.cur.map_or("?".into(), |c| {
                             let best = d.best == Some((c.w, c.h));
-                            format!("{} × {}{}", c.w, c.h, if best { t!(" (рекомендуется)", " (Recommended)", ar: " (موصى به)", ja: " (推奨)", pt: " (recomendada)", zh: "（推荐）", cs: " (doporučeno)", es: " (recomendada)", de: " (empfohlen)", fr: " (recommandée)", tr: " (önerilen)", tw: "（建議）", ko: " (권장)", uk: " (рекомендовано)") } else { "" })
+                            format!("{} × {}{}", c.w, c.h, if best { t!(" (рекомендуется)", " (Recommended)", ar: " (موصى به)", ja: " (推奨)", pt: " (recomendada)", zh: "（推荐）", cs: " (doporučeno)", es: " (recomendada)", de: " (empfohlen)", fr: " (recommandée)", tr: " (önerilen)", tw: "（建議）", ko: " (권장)", uk: " (рекомендовано)", pl: " (zalecane)") } else { "" })
                         });
                         ink.body(13.5, &text, RECT { right: box_text.right - p(18), ..box_text }, t.fg, DT_LEFT);
                         ink.icon(11.0, "\u{E70D}", box_text, t.dim, DT_RIGHT);
@@ -120,7 +122,7 @@ pub(crate) unsafe fn paint(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32, scrol
                         if let Some((letter, free, total)) = snap.disk.filter(|d| d.2 > 0) {
                             let used = (1.0 - free as f32 / total as f32).clamp(0.0, 1.0);
                             let full = RECT { right: r.left + ((r.right - r.left) as f32 * used) as i32, ..r };
-                            glass::fill_rounded_on(g, full, if used > 0.92 { winrust_common::style::BAD } else { t.accent }, 0.38, rd(16));
+                            glass::fill_rounded_on(g, full, if used > 0.92 { t.bad } else { t.accent }, 0.38, rd(16));
                             ink.body(12.0, &disk_text(letter, free, total), RECT { left: r.left + p(8), right: r.right - p(4), ..r }, t.fg, DT_LEFT);
                         }
                     }
@@ -133,17 +135,17 @@ pub(crate) unsafe fn paint(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32, scrol
                         let net = *part == Part::Net;
                         let (glyph, text, dot) = if net {
                             match &snap.net {
-                                Some(n) => (if n.wifi { "\u{E701}" } else { "\u{E839}" }, format!("{}: {}", if n.wifi { "Wi-Fi" } else { "Ethernet" }, n.name), Some(if n.good { winrust_common::style::GOOD } else { sidebar::warn(t) })),
-                                None => ("\u{E774}", t!("Не подключено", "Not connected", ar: "غير متصل", ja: "未接続", pt: "Não conectado", zh: "未连接", cs: "Nepřipojeno", es: "No conectado", de: "Nicht verbunden", fr: "Non connecté", tr: "Bağlı değil", tw: "未連線", ko: "연결 안 됨", uk: "Не підключено").into(), Some(t.off)),
+                                Some(n) => (if n.wifi { "\u{E701}" } else { "\u{E839}" }, format!("{}: {}", if n.wifi { "Wi-Fi" } else { "Ethernet" }, n.name), Some(if n.good { t.online.unwrap_or(t.good) } else { sidebar::warn(t) })),
+                                None => ("\u{E774}", t!("Не подключено", "Not connected", ar: "غير متصل", ja: "未接続", pt: "Não conectado", zh: "未连接", cs: "Nepřipojeno", es: "No conectado", de: "Nicht verbunden", fr: "Non connecté", tr: "Bağlı değil", tw: "未連線", ko: "연결 안 됨", uk: "Не підключено", pl: "Nie połączono").into(), Some(t.off)),
                             }
                         } else {
                             let on: Vec<&str> = bt.paired.iter().filter(|d| d.connected).map(|d| d.name.as_str()).collect();
                             let s = match bt.bt {
-                                None => t!("нет адаптера", "no adapter", ar: "لا يوجد محوّل", ja: "アダプターなし", pt: "sem adaptador", zh: "无适配器", cs: "žádný adaptér", es: "sin adaptador", de: "kein Adapter", fr: "aucun adaptateur", tr: "bağdaştırıcı yok", tw: "無介面卡", ko: "어댑터 없음", uk: "немає адаптера").into(),
+                                None => t!("нет адаптера", "no adapter", ar: "لا يوجد محوّل", ja: "アダプターなし", pt: "sem adaptador", zh: "无适配器", cs: "žádný adaptér", es: "sin adaptador", de: "kein Adapter", fr: "aucun adaptateur", tr: "bağdaştırıcı yok", tw: "無介面卡", ko: "어댑터 없음", uk: "немає адаптера", pl: "brak karty").into(),
                                 Some(true) if !on.is_empty() => on.join(", "),
                                 Some(b) => security::on_label(b),
                             };
-                            ("\u{E702}", format!("Bluetooth: {s}"), None)
+                            ("\u{E702}", format!("Bluetooth: {s}"), bt.bt.filter(|_| t.themed).map(|enabled| if enabled { t.good } else { t.dim }))
                         };
                         ink.icon(14.0, glyph, RECT { right: r.left + p(34), ..r }, icon(if net { NET_PAGE } else { BT_PAGE }), DT_CENTER);
                         ink.body(13.5, &text, RECT { left: r.left + p(36), right: r.right - p(28), ..r }, t.fg, DT_LEFT);
@@ -155,16 +157,16 @@ pub(crate) unsafe fn paint(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32, scrol
                     Part::Update => {
                         let none = wu.busy.is_none() && wu.found.as_ref().is_some_and(|f| wu::available(f) == 0);
                         let text = match (&wu.busy, &wu.found, &snap.checked) {
-                            (None, None, Some(day)) => tf!("Последняя проверка: {}", "Last checked: {}", ar: "آخر تحقق: {}", ja: "前回の確認: {}", pt: "Última verificação: {}", zh: "上次检查：{}", cs: "Poslední kontrola: {}", es: "Última comprobación: {}", de: "Letzte Prüfung: {}", fr: "Dernière vérification : {}", tr: "Son denetim: {}", tw: "上次檢查：{}", ko: "마지막 확인: {}", uk: "Остання перевірка: {}", day),
+                            (None, None, Some(day)) => tf!("Последняя проверка: {}", "Last checked: {}", ar: "آخر تحقق: {}", ja: "前回の確認: {}", pt: "Última verificação: {}", zh: "上次检查：{}", cs: "Poslední kontrola: {}", es: "Última comprobación: {}", de: "Letzte Prüfung: {}", fr: "Dernière vérification : {}", tr: "Son denetim: {}", tw: "上次檢查：{}", ko: "마지막 확인: {}", uk: "Остання перевірка: {}", pl: "Ostatnio sprawdzono: {}", day),
                             _ => wu_status(&wu),
                         };
                         let r = RECT { right: (r.left + p(48) + text_width(mem, a.fonts[0], &text)).min(r.right), ..r };
                         if none { glass::chosen(g, r, t, rd(16)) } else { glass::field(g, r, t, rd(16), lit) }
                         ink.icon(14.0, if none { "\u{E73E}" } else { "\u{E895}" }, RECT { right: r.left + p(34), ..r }, if none { sidebar::good(t) } else { icon(WU_PAGE) }, DT_CENTER);
-                        ink.body(13.5, &text, RECT { left: r.left + p(36), right: r.right - p(4), ..r }, t.fg, DT_LEFT);
+                        ink.body(13.5, &text, RECT { left: r.left + p(36), right: r.right - p(4), ..r }, if none && t.themed { t.good } else { t.fg }, DT_LEFT);
                     }
                     Part::Check => {
-                        let s = t!("Проверить", "Check now", ar: "التحقق الآن", ja: "今すぐ確認", pt: "Verificar agora", zh: "立即检查", cs: "Zkontrolovat", es: "Comprobar", de: "Jetzt prüfen", fr: "Vérifier", tr: "Şimdi denetle", tw: "立即檢查", ko: "지금 확인", uk: "Перевірити");
+                        let s = t!("Проверить", "Check now", ar: "التحقق الآن", ja: "今すぐ確認", pt: "Verificar agora", zh: "立即检查", cs: "Zkontrolovat", es: "Comprobar", de: "Jetzt prüfen", fr: "Vérifier", tr: "Şimdi denetle", tw: "立即檢查", ko: "지금 확인", uk: "Перевірити", pl: "Sprawdź teraz");
                         let r = RECT { left: (r.right - p(32) - text_width(mem, a.fonts[0], s)).max(r.left), ..r };
                         glass::field(g, r, t, rd(16), lit);
                         ink.body(13.5, s, r, if wu.busy.is_some() { t.dim } else { t.fg }, DT_CENTER);
@@ -173,8 +175,9 @@ pub(crate) unsafe fn paint(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32, scrol
                         let page = TILES[k];
                         glass::field(g, r, t, rd(18), lit);
                         let (sub, ok) = match page {
-                            SECURITY_PAGE => (snap.secure.map(|ok| if ok { t!("Система защищена", "System protected", ar: "النظام محمي", ja: "システムは保護されています", pt: "Sistema protegido", zh: "系统受保护", cs: "Systém je chráněn", es: "Sistema protegido", de: "System geschützt", fr: "Système protégé", tr: "Sistem korunuyor", tw: "系統受保護", ko: "시스템이 보호됨", uk: "Систему захищено") } else { t!("Требует внимания", "Needs attention", ar: "يحتاج إلى انتباه", ja: "確認が必要です", pt: "Requer atenção", zh: "需要注意", cs: "Vyžaduje pozornost", es: "Requiere atención", de: "Aktion erforderlich", fr: "Attention requise", tr: "Dikkat gerekiyor", tw: "需要注意", ko: "주의 필요", uk: "Потребує уваги") }.to_string()), snap.secure),
-                            SHORTCUTS_PAGE if snap.shortcuts > 0 => (Some(tf!("Активно: {}", "{} active", ar: "{} نشط", ja: "有効: {}", pt: "{} ativos", zh: "已启用 {} 个", cs: "Aktivních: {}", es: "{} activos", de: "{} aktiv", fr: "{} actifs", tr: "{} etkin", tw: "已啟用 {} 個", ko: "{}개 사용 중", uk: "Активних: {}", snap.shortcuts)), None),
+                            SECURITY_PAGE if t.themed && snap.secure.is_none() => (Some(t!("Неизвестно", "Unknown", ar: "غير معروف", ja: "不明", pt: "Desconhecido", zh: "未知", cs: "Neznámé", es: "Desconocido", de: "Unbekannt", fr: "Inconnu", tr: "Bilinmiyor", tw: "未知", ko: "알 수 없음", uk: "Невідомо").into()), None),
+                            SECURITY_PAGE => (snap.secure.map(|ok| if ok { t!("Система защищена", "System protected", ar: "النظام محمي", ja: "システムは保護されています", pt: "Sistema protegido", zh: "系统受保护", cs: "Systém je chráněn", es: "Sistema protegido", de: "System geschützt", fr: "Système protégé", tr: "Sistem korunuyor", tw: "系統受保護", ko: "시스템이 보호됨", uk: "Систему захищено", pl: "System chroniony") } else { t!("Требует внимания", "Needs attention", ar: "يحتاج إلى انتباه", ja: "確認が必要です", pt: "Requer atenção", zh: "需要注意", cs: "Vyžaduje pozornost", es: "Requiere atención", de: "Aktion erforderlich", fr: "Attention requise", tr: "Dikkat gerekiyor", tw: "需要注意", ko: "주의 필요", uk: "Потребує уваги", pl: "Wymaga uwagi") }.to_string()), snap.secure),
+                            SHORTCUTS_PAGE if snap.shortcuts > 0 => (Some(tf!("Активно: {}", "{} active", ar: "{} نشط", ja: "有効: {}", pt: "{} ativos", zh: "已启用 {} 个", cs: "Aktivních: {}", es: "{} activos", de: "{} aktiv", fr: "{} actifs", tr: "{} etkin", tw: "已啟用 {} 個", ko: "{}개 사용 중", uk: "Активних: {}", pl: "Aktywne: {}", snap.shortcuts)), None),
                             _ => (None, None),
                         };
                         let color = match ok {
@@ -182,11 +185,25 @@ pub(crate) unsafe fn paint(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32, scrol
                             Some(false) => sidebar::warn(t),
                             None => icon(page),
                         };
-                        ink.icon(18.0, ICONS[page].0, RECT { right: r.left + p(38), ..r }, color, DT_CENTER);
+                        if t.themed && ok.is_some() {
+                            let mark = RECT { left: r.left + p(5), right: r.left + p(33), top: r.top + p(10), bottom: r.bottom - p(10) };
+                            glass::fill_rounded_on(g, mark, color, 0.13, rd(28));
+                        }
+                        let glyph = match (t.themed, ok) {
+                            (true, Some(true)) => "\u{E73E}",
+                            (true, Some(false)) => "\u{E7BA}",
+                            _ => ICONS[page].0,
+                        };
+                        ink.icon(18.0, glyph, RECT { right: r.left + p(38), ..r }, color, DT_CENTER);
                         let tr = RECT { left: r.left + p(40), right: r.right - p(6), ..r };
                         if let Some(sub) = sub {
                             ink.body(13.5, &a.pages[page].title, RECT { top: r.top + p(6), bottom: r.top + p(26), ..tr }, t.fg, DT_LEFT);
-                            ink.body(12.0, &sub, RECT { top: r.top + p(24), bottom: r.top + p(42), ..tr }, t.dim, DT_LEFT);
+                            let sr = RECT { top: r.top + p(24), bottom: r.top + p(42), ..tr };
+                            if t.themed && ok.is_some() {
+                                ink.bold(12.0, &sub, sr, color, DT_LEFT);
+                            } else {
+                                ink.body(12.0, &sub, sr, t.dim, DT_LEFT);
+                            }
                         } else {
                             ink.body(13.5, &a.pages[page].title, tr, t.fg, DT_LEFT);
                         }
@@ -194,7 +211,7 @@ pub(crate) unsafe fn paint(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32, scrol
                 }
             }
             if let Some(c) = lay.cards.last().map(on).filter(visible) {
-                ink.bold(14.5, t!("Безопасность и настройки", "Security & settings", ar: "الأمان والإعدادات", ja: "セキュリティと設定", pt: "Segurança e ajustes", zh: "安全与设置", cs: "Zabezpečení a nastavení", es: "Seguridad y ajustes", de: "Sicherheit und Einstellungen", fr: "Sécurité et réglages", tr: "Güvenlik ve ayarlar", tw: "安全性與設定", ko: "보안 및 설정", uk: "Безпека та налаштування"), RECT { left: c.left + p(PAD), top: c.top + p(8), right: c.right - p(PAD), bottom: c.top + p(36) }, t.fg, DT_LEFT);
+                ink.bold(14.5, t!("Безопасность и настройки", "Security & settings", ar: "الأمان والإعدادات", ja: "セキュリティと設定", pt: "Segurança e ajustes", zh: "安全与设置", cs: "Zabezpečení a nastavení", es: "Seguridad y ajustes", de: "Sicherheit und Einstellungen", fr: "Sécurité et réglages", tr: "Güvenlik ve ayarlar", tw: "安全性與設定", ko: "보안 및 설정", uk: "Безпека та налаштування", pl: "Zabezpieczenia i ustawienia"), RECT { left: c.left + p(PAD), top: c.top + p(8), right: c.right - p(PAD), bottom: c.top + p(36) }, t.fg, DT_LEFT);
             }
         });
     }

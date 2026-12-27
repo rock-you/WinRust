@@ -40,6 +40,14 @@ pub(crate) fn same_app(exe_a: &str, id_a: &str, exe_b: &str, id_b: &str) -> bool
     }
 }
 
+/// Which window a single-window button's active click minimizes: normally the foreground window of the app (it may
+/// be a newer window than the cached button), except for an owned dialog without `WS_EX_APPWINDOW` — a modal dialog
+/// ignores `SC_MINIMIZE`, so minimize the button's own window instead. `fg_appwindow` is true when the foreground
+/// window asks for a taskbar button of its own.
+pub(crate) fn minimize_target(button: usize, fg: usize, fg_owned: bool, fg_appwindow: bool) -> usize {
+    if fg == 0 || (fg_owned && !fg_appwindow) { button } else { fg }
+}
+
 /// Non-default grouped taskbar button left-click modes (`Opt::GroupClick`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GroupClickMode {
@@ -150,6 +158,14 @@ mod tests {
         assert!(same_app(tc, "", tc, ""), "the app's window in front is the button's app even when the cached list missed it");
         let web = r"c:\program files\app\app.exe";
         assert!(same_app(web, "app.id", web, "app.id"), "a web app's windows carry one id");
+    }
+
+    #[test]
+    fn minimize_target_keeps_a_dialog_from_swallowing_the_click() {
+        assert_eq!(minimize_target(10, 20, false, false), 20, "an unowned foreground window minimizes itself");
+        assert_eq!(minimize_target(10, 20, true, true), 20, "an owned app window with WS_EX_APPWINDOW minimizes itself");
+        assert_eq!(minimize_target(10, 20, true, false), 10, "a modal dialog has no minimize box: minimize the button's window");
+        assert_eq!(minimize_target(10, 0, false, false), 10, "no foreground window: the button's own window");
     }
 
     #[test]

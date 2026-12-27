@@ -179,6 +179,10 @@ pub fn ui_face() -> &'static str {
     if let Some(custom) = custom_ui_font() {
         return intern_face(&custom);
     }
+    if super::atmos::current().is_some() {
+        static CASCADIA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        return if *CASCADIA.get_or_init(|| font_file("CascadiaMono.ttf")) { "Cascadia Mono" } else { "Consolas" };
+    }
     match style() {
         s if s.mono() => mono_ui_face(),
         Style::Win98 => "Tahoma",

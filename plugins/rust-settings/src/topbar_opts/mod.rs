@@ -49,6 +49,7 @@ const FLAGS: &[(usize, &str, bool)] = &[
     (31, "topbar-no-drag-snap.txt", true),
     (32, "topbar-own-monitor.txt", false),
     (33, "topbar-second-no-start.txt", true),
+    (101, "topbar-second-no-search.txt", true),
     (34, "topbar-second-no-pins.txt", true),
     (35, "topbar-second-no-tray.txt", true),
     (36, "topbar-second-no-clock.txt", true),
@@ -69,8 +70,9 @@ const FLAGS: &[(usize, &str, bool)] = &[
     (59, "topbar-no-clock.txt", true),
     (78, "topbar-no-emoji.txt", true),
     (85, "topbar-no-volume-keys.txt", true),
+    (100, "topbar-no-win-num.txt", true),
     (79, "topbar-no-device-battery.txt", true),
-    (86, "topbar-wheel-volume-icon.txt", false),
+    (86, "topbar-wheel-volume-icon.txt", false), (104, "topbar-wheel-brightness.txt", false),
     (87, "topbar-no-power-confirm.txt", true),
     (88, "topbar-classic-flyouts.txt", false),
     (80, "topbar-cal-clock.txt", false),
@@ -78,12 +80,12 @@ const FLAGS: &[(usize, &str, bool)] = &[
     (82, "topbar-cal-no-notifs.txt", false),
     (89, "topbar-shot-autocopy.txt", false),
     (98, "topbar-no-bar-hibernate.txt", true),
+    (99, "topbar-join-copies.txt", false), // 90..=96 are the Start power buttons, 97 the tiler
+    (102, "topbar-cal-jump.txt", true), // on: the months glide
 ];
-
 fn appdata_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(PathBuf::from)
 }
-
 fn read_opt_in(dir: &std::path::Path, name: &str) -> Option<u32> {
     std::fs::read_to_string(dir.join(name)).ok().and_then(|s| s.trim().parse().ok())
 }
@@ -228,13 +230,8 @@ pub(super) fn flag_state(id: u8) -> Option<bool> {
 pub(crate) fn toggle_flag(id: u8) {
     match id {
         tiler::FLAG => tiler::toggle(),
-        0 => {
-            // Preserve the legacy link when IslandQuiet has never been set explicitly.
-            if read_opt("topbar-island-quiet.txt") == 0 {
-                write_opt("topbar-island-quiet.txt", if island_hud_on() { 2 } else { 1 }, 0);
-            }
-            write_opt("topbar-island.txt", (read_opt("topbar-island.txt") == 0) as u32, 0);
-        }
+        // topbar-island-quiet.txt stays as it is: 0 follows this switch, so an island switched off is silent too (#3417)
+        0 => write_opt("topbar-island.txt", (read_opt("topbar-island.txt") == 0) as u32, 0),
         1 => write_opt("topbar-island-quiet.txt", if island_hud_on() { 1 } else { 2 }, 0),
         47 => write_opt("topbar-prtsc-region.txt", if read_opt("topbar-prtsc-region.txt") == 1 { 2 } else { 1 }, 0),
         49 => {
@@ -436,6 +433,17 @@ mod tests {
     }
 
     #[test]
+    fn plain_flags_stay_out_of_the_numbers_handled_on_their_own() {
+        let mut seen = std::collections::HashSet::new();
+        for &(id, file, _) in FLAGS {
+            assert!(seen.insert(id), "{file}: {id} is used twice");
+            let id = id as u8;
+            assert!(!(START_POWER_FLAG_BASE..=96).contains(&id) && id != tiler::FLAG, "{file}: {id} is taken");
+        }
+        assert!(FLAGS.contains(&(99, "topbar-join-copies.txt", false)));
+    }
+
+    #[test]
     fn start_logo_choices_match_persisted_values() {
         let (labels, _) = choices(30);
         assert_eq!(labels, vec!["Как в теме", "Windows 10", "Windows 11"]);
@@ -501,5 +509,64 @@ mod tests {
         assert_eq!(read_opt_in(&dir, "topbar-no-bar-hibernate.txt"), None);
         assert!(!dir.join("topbar-no-bar-hibernate.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn island_opacity_choice_id_is_unique_round_trips_and_resets() {
+        let (labels, _) = choices(31);
+        assert_eq!(labels, ["Как у панели", "100 %", "85 %", "70 %", "55 %", "40 %", "0 %"]);
+        let island_rows = sections::rows_for(cards::TopbarView::Island);
+        assert!(island_rows.iter().any(|r| matches!(r, Row::Hint(inner, _) if matches!(inner.as_ref(), Row::Cycle(_, _, Op::BarOpt(31))))));
+        assert!(include_str!("editors.rs").contains("\"topbar-island-opacity.txt\""));
+
+        // Pure encoding, index mapping, and independent resolution.
+        assert_eq!(editors::island_opacity_index(0), Some(0));
+        assert_eq!(editors::island_opacity_index(101), Some(1));
+        assert_eq!(editors::island_opacity_index(1), Some(6));
+        assert_eq!(editors::island_opacity_index(51), None); // custom 50%
+        assert_eq!(editors::resolve_island_opacity(0, 0, false), 40);
+        assert_eq!(editors::resolve_island_opacity(0, 101, false), 100);
+        assert_eq!(editors::resolve_island_opacity(100, 1, false), 0);
+        assert_eq!(editors::resolve_island_opacity(100, 56, true), 55);
+
+        // File persistence round-trip (0 deletes file, non-zero writes).
+        let dir = std::env::temp_dir().join(format!("wr_island_opacity_opt_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(read_opt_in(&dir, editors::ISLAND_OPACITY_FILE), None);
+        write_opt_in(&dir, editors::ISLAND_OPACITY_FILE, editors::encode_island_opacity(Some(100)));
+        assert_eq!(read_opt_in(&dir, editors::ISLAND_OPACITY_FILE), Some(101));
+        write_opt_in(&dir, editors::ISLAND_OPACITY_FILE, editors::encode_island_opacity(Some(0)));
+        assert_eq!(read_opt_in(&dir, editors::ISLAND_OPACITY_FILE), Some(1));
+        write_opt_in(&dir, editors::ISLAND_OPACITY_FILE, editors::encode_island_opacity(None));
+        assert_eq!(read_opt_in(&dir, editors::ISLAND_OPACITY_FILE), None);
+        assert!(!dir.join(editors::ISLAND_OPACITY_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wheel_brightness_flag_is_unique_defaults_off_persists_and_resets() {
+        let mut seen = std::collections::HashSet::new();
+        for &(id, _, _) in FLAGS {
+            assert!(seen.insert(id), "duplicate flag id {id}");
+        }
+        assert!(FLAGS.contains(&(104, "topbar-wheel-brightness.txt", false)));
+        assert!(!(START_POWER_FLAG_BASE..=96).contains(&104));
+        assert_ne!(104, tiler::FLAG);
+        assert!(editors::extra_flag_state(104).is_none());
+        let dir = std::env::temp_dir().join(format!("wr_wheel_bright_opt_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(read_opt_in(&dir, "topbar-wheel-brightness.txt"), None);
+        write_opt_in(&dir, "topbar-wheel-brightness.txt", 1);
+        assert_eq!(read_opt_in(&dir, "topbar-wheel-brightness.txt"), Some(1));
+        write_opt_in(&dir, "topbar-wheel-brightness.txt", 0);
+        assert_eq!(read_opt_in(&dir, "topbar-wheel-brightness.txt"), None);
+        assert!(!dir.join("topbar-wheel-brightness.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        let windows = sections::rows_for(cards::TopbarView::Windows);
+        assert!(windows.iter().any(|r| matches!(r, Row::Hint(inner, _) if matches!(inner.as_ref(), Row::Switch(_, _, Op::BarFlag(104))))));
+        // Reset action 6 iterates FLAGS to remove every flag file.
+        assert!(include_str!("editors.rs").contains("for &(_, f, _) in FLAGS"));
     }
 }

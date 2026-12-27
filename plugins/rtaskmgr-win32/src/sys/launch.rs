@@ -32,14 +32,16 @@ fn elevation_type() -> Option<TOKEN_ELEVATION_TYPE> {
 }
 
 // For a standard user "Highest" starts another standard instance, which would request the task again.
-fn can_elevate_via_task(kind: Option<TOKEN_ELEVATION_TYPE>) -> bool {
-    kind == Some(TokenElevationTypeLimited)
+// A filtered Full token can have the administrators group marked deny-only.
+fn can_elevate_via_task(kind: Option<TOKEN_ELEVATION_TYPE>, admin: bool) -> bool {
+    use winapi::um::winnt::TokenElevationTypeFull;
+    !admin && (kind == Some(TokenElevationTypeLimited) || kind == Some(TokenElevationTypeFull))
 }
 
 /// Запускает задачу `rtaskmgr` только для администратора с ограниченным токеном.
 pub fn run_elevated_task() -> bool {
     use std::os::windows::process::CommandExt;
-    if !can_elevate_via_task(elevation_type()) {
+    if !can_elevate_via_task(elevation_type(), is_admin()) {
         return false;
     }
     std::process::Command::new("schtasks").args(["/run", "/tn", "rtaskmgr"]).creation_flags(0x0800_0000).status().is_ok_and(|s| s.success())
@@ -50,6 +52,37 @@ pub fn relaunch_as_admin(args: &str) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let (verb, path, params) = (wide("runas"), wide(&exe.to_string_lossy()), wide(args));
     unsafe { winapi::um::shellapi::ShellExecuteW(null_mut(), verb.as_ptr(), path.as_ptr(), params.as_ptr(), std::ptr::null(), 1) as usize > 32 }
+}
+
+/// Runs this program elevated with `args` and waits for its exit code. Err: the Win32 error, 1223 when UAC was declined.
+/// `owner` is the window asking: without one Windows may leave the prompt as a flashing taskbar button.
+pub fn run_as_admin(owner: usize, args: &str) -> Result<u32, u32> {
+    use winapi::um::{
+        processthreadsapi::GetExitCodeProcess,
+        shellapi::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
+        synchapi::WaitForSingleObject,
+        winbase::INFINITE,
+    };
+    let exe = std::env::current_exe().map_err(|e| e.raw_os_error().unwrap_or(2) as u32)?;
+    let (verb, path, params) = (wide("runas"), wide(&exe.to_string_lossy()), wide(args));
+    unsafe {
+        let mut i: SHELLEXECUTEINFOW = std::mem::zeroed();
+        i.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        i.hwnd = owner as _;
+        i.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC; // the calling thread has no message loop
+        (i.lpVerb, i.lpFile, i.lpParameters) = (verb.as_ptr(), path.as_ptr(), params.as_ptr());
+        if ShellExecuteExW(&mut i) == 0 {
+            return Err(GetLastError());
+        }
+        if i.hProcess.is_null() {
+            return Err(6); // ERROR_INVALID_HANDLE: started, but there is nothing to wait for
+        }
+        WaitForSingleObject(i.hProcess, INFINITE);
+        let mut code = 1;
+        GetExitCodeProcess(i.hProcess, &mut code);
+        CloseHandle(i.hProcess);
+        Ok(code)
+    }
 }
 
 /// The Properties window of a file.
@@ -220,12 +253,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_limited_split_token_can_use_the_highest_task() {
+    fn split_tokens_without_effective_admin_can_use_the_highest_task() {
         use winapi::um::winnt::{TokenElevationTypeDefault, TokenElevationTypeFull};
-        assert!(!can_elevate_via_task(Some(TokenElevationTypeDefault)));
-        assert!(!can_elevate_via_task(Some(TokenElevationTypeFull)));
-        assert!(!can_elevate_via_task(None));
-        assert!(can_elevate_via_task(Some(TokenElevationTypeLimited)));
+        assert!(!can_elevate_via_task(Some(TokenElevationTypeDefault), false));
+        assert!(!can_elevate_via_task(Some(TokenElevationTypeFull), true));
+        assert!(can_elevate_via_task(Some(TokenElevationTypeFull), false));
+        assert!(!can_elevate_via_task(None, false));
+        assert!(can_elevate_via_task(Some(TokenElevationTypeLimited), false));
     }
 
     #[test]

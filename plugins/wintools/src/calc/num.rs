@@ -1,4 +1,12 @@
 //! A number of the calculator: always an f64, and next to it the whole number while that is known to the last digit.
+use std::cell::Cell;
+
+thread_local! { pub(super) static RADIANS: Cell<bool> = const { Cell::new(false) }; }
+
+/// `x` as typed, in radians.
+pub(super) fn angle(x: f64) -> f64 { if RADIANS.get() { x } else { x.to_radians() } }
+/// An angle in radians as it is shown.
+pub(super) fn shown(x: f64) -> f64 { if RADIANS.get() { x } else { x.to_degrees() } }
 
 #[derive(Clone, Copy, Default)]
 pub struct Num {

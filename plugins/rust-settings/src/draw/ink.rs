@@ -30,7 +30,7 @@ enum Face {
 }
 
 impl Ink {
-    pub(super) fn new(clip: RECT, alpha: f32) -> Ink {
+    pub(crate) fn new(clip: RECT, alpha: f32) -> Ink {
         Ink { items: Vec::new(), clip, alpha }
     }
     fn add(&mut self, face: Face, px: f32, s: &str, r: RECT, color: u32, flags: u32) {
@@ -50,7 +50,7 @@ impl Ink {
         self.add(Face::Icon, px, s, r, color, flags);
     }
     /// Draws what was collected.
-    pub(super) unsafe fn flush(&mut self, dc: HDC, bounds: RECT, a: &App) {
+    pub(crate) unsafe fn flush(&mut self, dc: HDC, bounds: RECT, a: &App) {
         use winrust_common::{dwrite, style};
         let px = |v: f32| (v * a.dpi as f32 / 96.0).round() as i32;
         let words = std::mem::take(&mut self.items);

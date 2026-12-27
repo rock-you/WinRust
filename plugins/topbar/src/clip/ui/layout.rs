@@ -28,7 +28,8 @@ pub(crate) fn lerp_rect(a: Rect, b: Rect, t: f32) -> RectF {
 pub(crate) fn indicator_rect(from: Option<Rect>, to: Option<Rect>, t: f32, width_scale: f32, scale: f32) -> Option<RectF> {
     let t = t.clamp(0.0, 1.0);
     let e = ease_out_cubic(t);
-    let base_w = 18.0 * scale * width_scale.clamp(0.0, 1.5);
+    let slot_w = to.or(from).map_or(80.0, |r| r.w() as f32);
+    let base_w = (if slot_w <= 36.0 * scale { 12.0 } else { 18.0 }) * scale * width_scale.clamp(0.0, 1.5);
     let ih = (3.0 * scale).max(2.0);
     let inset = (2.0 * scale).max(2.0);
 
@@ -91,9 +92,20 @@ pub(crate) fn top_bar_layout(primary: Rect, scale: f32) -> TopBarLayout {
     TopBarLayout { bar, items, seps }
 }
 
+/// Visible tools inside a grouped dropdown, respecting the user's saved toolbar visibility/order.
+pub(crate) fn group_tools(group: ToolGroup, order: &[(SelAction, bool)]) -> Vec<Tool> {
+    let mut tools: Vec<Tool> = group.tools().iter().copied()
+        .filter(|&t| !order.contains(&(SelAction::Tool(t), false)))
+        .collect();
+    if !order.is_empty() {
+        tools.sort_by_key(|&t| order.iter().position(|p| p.0 == SelAction::Tool(t)).unwrap_or(order.len()));
+    }
+    tools
+}
+
 /// Floating selection action bar positioned below `sel` (flips above if near the bottom edge).
-/// Only includes `Undo` when `has_undo` is true (at least one annotation stroke exists).
-/// With `video` it offers only what a recording needs: sound and microphone on or off, and Record.
+/// Photo mode uses compact icon-only buttons with Shapes (Box/Ellipse/Arrow) and Privacy (Blur/Redact)
+/// grouped into dropdown menus, showing button names in a hover tooltip. Video mode stays labeled.
 pub(crate) fn selection_layout(
     sel: Rect, bounds: Rect, top_bar: Rect, video: bool, has_undo: bool, scale: f32, order: &[(SelAction, bool)],
 ) -> SelBarLayout {
@@ -101,41 +113,54 @@ pub(crate) fn selection_layout(
     let gap = px(4, scale);
     let sep = px(13, scale);
     let btn_h = px(32, scale);
-    let mut specs: Vec<(SelAction, i32, bool)> = Vec::with_capacity(14);
+    let icon_w = px(32, scale);
+    let group_w = px(44, scale);
+    let mut specs: Vec<(SelAction, i32, bool)> = Vec::with_capacity(13);
     if video {
         specs.push((SelAction::Sound, px(122, scale), false));
         specs.push((SelAction::Mic, px(136, scale), true));
         specs.push((SelAction::Record, px(112, scale), true));
     } else {
-        specs.push((SelAction::Tool(Tool::Pen), px(64, scale), false));
-        specs.push((SelAction::Tool(Tool::Rect), px(64, scale), false));
-        specs.push((SelAction::Tool(Tool::Ellipse), px(80, scale), false));
-        specs.push((SelAction::Tool(Tool::Arrow), px(80, scale), false));
-        specs.push((SelAction::Tool(Tool::Text), px(64, scale), false));
-        specs.push((SelAction::Tool(Tool::Blur), px(68, scale), false));
-        specs.push((SelAction::Tool(Tool::Redact), px(117, scale), !has_undo));
+        specs.push((SelAction::Tool(Tool::Pen), icon_w, false));
+        specs.push((SelAction::Group(ToolGroup::Shapes), group_w, false));
+        specs.push((SelAction::Tool(Tool::Text), icon_w, false));
+        specs.push((SelAction::Group(ToolGroup::Privacy), group_w, !has_undo));
         if has_undo {
-            specs.push((SelAction::Undo, px(32, scale), true));
+            specs.push((SelAction::Undo, icon_w, true));
         }
-        specs.push((SelAction::Scroll, px(100, scale), false));
-        specs.push((SelAction::Pin, px(62, scale), false));
-        specs.push((SelAction::Edit, px(64, scale), false));
-        specs.push((SelAction::Save, px(70, scale), false));
-        specs.push((SelAction::Ocr, px(64, scale), false));
-        specs.push((SelAction::Copy, px(76, scale), true));
+        for (act, has_sep) in [
+            (SelAction::Scroll, false),
+            (SelAction::Pin, false),
+            (SelAction::Edit, false),
+            (SelAction::Save, false),
+            (SelAction::Ocr, false),
+            (SelAction::Copy, true),
+        ] {
+            specs.push((act, icon_w, has_sep));
+        }
     }
-    specs.push((SelAction::Clear, px(32, scale), false));
+    specs.push((SelAction::Clear, icon_w, false));
     if !video && !order.is_empty() {
-        // Keep Undo with the tools and Clear at the end. New commands remain visible.
+        // Keep Undo with the tools and Clear at the end. Groups appear where their first visible tool sits.
         let group = |act| match act {
-            SelAction::Tool(_) => 0,
+            SelAction::Tool(_) | SelAction::Group(_) => 0,
             SelAction::Undo => 1,
             SelAction::Clear => 3,
             _ => 2,
         };
-        specs.retain(|(act, ..)| !order.contains(&(*act, false)));
-        specs.sort_by_key(|(act, ..)| (group(*act), order.iter().position(|p| p.0 == *act).unwrap_or(order.len())));
-        for i in 0..specs.len() - 1 {
+        let visible = |act| match act {
+            SelAction::Group(g) => !group_tools(g, order).is_empty(),
+            _ => !order.contains(&(act, false)),
+        };
+        let rank = |act| match act {
+            SelAction::Group(g) => group_tools(g, order).into_iter()
+                .filter_map(|t| order.iter().position(|p| p.0 == SelAction::Tool(t)))
+                .min().unwrap_or(order.len()),
+            _ => order.iter().position(|p| p.0 == act).unwrap_or(order.len()),
+        };
+        specs.retain(|(act, ..)| visible(*act));
+        specs.sort_by_key(|(act, ..)| (group(*act), rank(*act)));
+        for i in 0..specs.len().saturating_sub(1) {
             let next = specs[i + 1].0;
             specs[i].2 = (group(specs[i].0) < 2 && group(next) >= 2) || next == SelAction::Clear;
         }

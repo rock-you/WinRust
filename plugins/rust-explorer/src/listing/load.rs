@@ -100,6 +100,11 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
     let by = group_by(&dir);
     let list_mode = thumbs && viewmode::list() && !this_pc(&dir);
     let grouped_icons = thumbs && !list_mode && by.is_some();
+    let smart_sizes = smart::enabled() && can_calc_folder_sizes(&dir);
+    // A background read could have filled these from the timestamp cache just before Enable.
+    if smart_sizes {
+        for row in rows.iter_mut().filter(|r| r.dir && !r.hdr) { row.size = SIZE_UNKNOWN; }
+    }
     let groups = group_titles(&rows, by);
     let hidden = if grouped_icons || list_mode { vec![] } else { insert_headers(&mut rows, &groups, &collapsed) };
     SEEN_CHANGE.set(seen);
@@ -113,7 +118,7 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
     } else {
         reset_thumbs();
     }
-    if !same { cancel_dir_sizes(); }
+    if !same || smart_sizes { cancel_dir_sizes(); }
     let (list, main_list, glist, tab, edit, active, n) = ST.with_borrow_mut(|st| {
         if let Some(t) = st.tabs.get_mut(st.active) { t.set_dir(dir.clone()); }
         st.dir = dir.clone(); st.rows = rows; st.groups = groups; st.hidden = hidden; st.collapsed = collapsed;
@@ -134,7 +139,7 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
     }
     unsafe { SetWindowTextW(edit, w(&address_text(&dir)).as_ptr()) };
     if !network_refresh { shellwin::navigated(h as isize, &dir); } // shell parsing can contact the server
-    if !desk() { list_view(list, this_pc(&dir)); unsafe { ui::measure_columns(main_list, same) }; ui::place_edit(tab); }
+    if !desk() { list_view(list, this_pc(&dir)); if !thumbs { unsafe { ui::measure_columns(main_list, same) }; } ui::place_edit(tab); }
     tab_text(tab, active, &label(&dir), false);
     ui::nav_dirty(); // the pane highlights where we are
     if desk() {

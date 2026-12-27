@@ -88,6 +88,8 @@ pub(super) unsafe fn draw_card_art(dc: HDC, r: RECT, idx: usize, badge: Badge, i
     use windows_sys::Win32::Graphics::GdiPlus::*;
     let mut g = null_mut();
     unsafe {
+        use winrust_common::style::atmos;
+        let at = atmos::current();
         if GdipCreateFromHDC(dc, &mut g) != Ok || g.is_null() {
             return;
         }
@@ -224,8 +226,8 @@ pub(super) unsafe fn draw_card_art(dc: HDC, r: RECT, idx: usize, badge: Badge, i
         match badge {
             Badge::Ok => {
                 fill_disc(g, cx, cy, ring_r, bg);
-                fill_disc(g, cx, cy, badge_r, rgb(46, 176, 67));
-                let wpen = make_round_pen(rgb(255, 255, 255), 1.85 * s);
+                fill_disc(g, cx, cy, badge_r, at.map_or(rgb(46, 176, 67), |p| p.good));
+                let wpen = make_round_pen(at.map_or(rgb(255, 255, 255), |p| p.pal.bg), 1.85 * s);
                 if !wpen.is_null() {
                     stroke_poly(g, wpen, &[
                         (cx - 3.1 * s, cy + 0.1 * s),
@@ -237,7 +239,7 @@ pub(super) unsafe fn draw_card_art(dc: HDC, r: RECT, idx: usize, badge: Badge, i
             }
             Badge::Warn => {
                 fill_disc(g, cx, cy, ring_r, bg);
-                fill_disc(g, cx, cy, badge_r, rgb(240, 180, 16));
+                fill_disc(g, cx, cy, badge_r, at.map_or(rgb(240, 180, 16), |p| p.warn));
                 let dpen = make_round_pen(rgb(20, 20, 20), 1.85 * s);
                 if !dpen.is_null() {
                     stroke_poly(g, dpen, &[(cx, cy - 3.65 * s), (cx, cy + 0.05 * s)], false);

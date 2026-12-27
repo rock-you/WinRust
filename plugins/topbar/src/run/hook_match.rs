@@ -140,6 +140,11 @@ pub(super) fn matches_win_q_fallback(table: &i18n::shortcuts::Table, cur: u32, v
         && !sc::ALL.iter().any(|&a| a.global() && table[a as usize].matches(sc::MOD_WIN, 0x51))
 }
 
+/// The app button (`WIN_NUM`'s wParam) that Win and a digit alone stand for; None leaves the key to other programs.
+pub(super) fn win_digit(mods: u32, vk: u32, disabled: bool) -> Option<usize> {
+    (!disabled && mods == sc::MOD_WIN && (0x31..=0x39).contains(&vk)).then(|| vk as usize - 0x31)
+}
+
 /// The volume step (`VOLKEY`'s wParam) of a key the bar takes for itself without Explorer; None leaves the key to other programs.
 pub(super) fn volume_key(vk: u32, disabled: bool) -> Option<usize> {
     if disabled { return None; }
@@ -165,6 +170,13 @@ pub(super) fn matches_emoji_hook(table: &i18n::shortcuts::Table, cur: u32, vk: u
 
 pub(super) fn matches_bar_toggle(table: &i18n::shortcuts::Table, cur: u32, vk: u32) -> bool {
     table[Action::BarToggle as usize].matches(cur, vk)
+}
+
+/// Win+A / Win+G / Win+N / Win+P when Explorer is absent (or Win was swallowed over a protected game).
+/// Leaves Explorer's own bindings and any explicit global remap alone.
+pub(super) fn panel_key(table: &sc::Table, mods: u32, vk: u32, shell_sees_win: bool) -> bool {
+    !shell_sees_win && mods == sc::MOD_WIN && matches!(vk, 0x41 | 0x47 | 0x4E | 0x50)
+        && !sc::ALL.iter().any(|a| a.global() && table[*a as usize].matches(mods, vk))
 }
 
 /// Whether this event is a new press of a Win+key shortcut, not the auto-repeat of the key in `held`.

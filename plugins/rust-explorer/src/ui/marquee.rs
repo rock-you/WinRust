@@ -17,7 +17,7 @@ pub unsafe fn over_list_area(list: HWND, lp: LPARAM) -> bool {
     in_list_area(r, lp as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32, margin)
 }
 
-/// A left press in the list margins (the gap left of the list and the strip right of the last column) is sent to the
+/// A left press in the list margins (the gap left of the list or either side of the cards) is sent to the
 /// list, so a drag from a margin selects rows the same way as a drag inside the list.
 pub unsafe fn forward_margin_press(h: HWND, wp: WPARAM, lp: LPARAM) -> bool {
     let list = ST.with(|c| c.try_borrow().ok().map_or(ptr::null_mut(), |s| s.list));
@@ -47,10 +47,10 @@ pub unsafe fn forward_margin_press(h: HWND, wp: WPARAM, lp: LPARAM) -> bool {
         return true;
     }
     let left_margin = pt.x < 0;
-    let right_margin = pt.x >= columns_right(cr.right) && pt.x < cr.right;
+    let right_margin = pt.x >= grid_right(cr.right) && pt.x < cr.right;
     if !left_margin && !right_margin { return false; }
     let l = (((pt.y & 0xFFFF) as isize) << 16) | ((pt.x & 0xFFFF) as isize);
-    SendMessageW(list, WM_LBUTTONDOWN, wp | 1, l);
+    grouped_margin_press(list, wp, l, pt);
     true
 }
 
@@ -80,8 +80,8 @@ pub(crate) unsafe fn grid_view(h: HWND) -> bool {
 }
 
 /// The visible card of a detail row; the space around it is a margin.
-pub(crate) fn card_rect(item: RECT, cr: RECT) -> RECT {
-    rc(sc(CARD_X), item.top + sc(compact::cur().card_top), columns_right(cr.right) - sc(CARD_X), item.bottom - sc(compact::cur().card_bottom))
+pub(crate) fn card_rect(item: RECT, right: i32) -> RECT {
+    rc(sc(CARD_X), item.top + sc(compact::cur().card_top), right - sc(CARD_X), item.bottom - sc(compact::cur().card_bottom))
 }
 
 /// The visible card of a thumbnail grid item; the space around it is a margin.
@@ -97,10 +97,10 @@ pub(crate) unsafe fn point_on_row(h: HWND, cr: RECT, pt: POINT) -> bool {
     let i = SendMessageW(h, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
     let Some(i) = usize::try_from(i).ok() else { return false };
     let hdr = ST.with(|c| c.try_borrow().ok().and_then(|s| s.rows.get(i).map(|r| r.hdr)).unwrap_or(false));
-    if hdr { return pt.x >= 0 && pt.x < columns_right(cr.right); }
+    if hdr { return pt.x >= 0 && pt.x < fitted::rows_right(h, cr.right); }
     let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
     if SendMessageW(h, LVM_GETITEMRECT, i, &mut r as *mut _ as isize) == 0 { return false; }
-    let card = card_rect(r, cr);
+    let card = card_rect(r, fitted::rows_right(h, cr.right));
     pt.x >= card.left && pt.x < card.right && pt.y >= card.top && pt.y < card.bottom
 }
 
@@ -210,7 +210,7 @@ pub(crate) unsafe fn move_margin_drag(h: HWND, pt: POINT) {
             }
         }
     } else if n > 0 {
-        let (left, right) = (sc(CARD_X), columns_right(cr.right) - sc(CARD_X));
+        let (left, right) = (sc(CARD_X), fitted::rows_right(h, cr.right) - sc(CARD_X));
         let x_hit = new_r.left < right && new_r.right > left;
         if x_hit {
             let row_h = sc(compact::cur().details_row_h).max(1);
@@ -257,44 +257,6 @@ pub(crate) unsafe fn move_margin_drag(h: HWND, pt: POINT) {
     invalidate_marquee(h, dirty);
 }
 
-
-#[test]
-pub(crate) fn shrinking_a_details_marquee_deselects_rows_outside_the_box() {
-    let _spacing = compact::TESTING.lock().unwrap_or_else(|e| e.into_inner()); unsafe {
-        InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES });
-        let inst = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(ptr::null());
-        let host = CreateWindowExW(0, w("STATIC").as_ptr(), ptr::null(), WS_POPUP, 0, 0, 360, 400, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
-        assert!(!host.is_null());
-        struct Window(HWND);
-        impl Drop for Window { fn drop(&mut self) { unsafe { DestroyWindow(self.0); } } }
-        let _host = Window(host);
-        let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | LVS_REPORT | LVS_OWNERDATA, 0, 0, 340, 380, host, ptr::null_mut(), inst, ptr::null());
-        assert!(!list.is_null());
-        col(list, 0, "Name", 250);
-        put(list, LVM_SETITEMCOUNT, 8, 0);
-        ST.with_borrow_mut(|s| {
-            s.main_list = list;
-            s.rows = (0..8).map(|i| row(i.to_string(), None)).collect();
-        });
-        let base = LVITEMW { state: LVIS_SELECTED, stateMask: LVIS_SELECTED, ..std::mem::zeroed() };
-        put(list, LVM_SETITEMSTATE, 7, &base as *const _ as isize);
-        let mut top: RECT = std::mem::zeroed();
-        assert_ne!(put(list, LVM_GETITEMRECT, 0, &mut top as *mut _ as isize), 0);
-        let start = POINT { x: 0, y: top.top + 1 };
-        let mut applied = vec![false; 8];
-        applied[7] = true;
-        MARQUEE.with_borrow_mut(|m| *m = Some(Marquee { hwnd: list, start, cur: start, base: vec![7], applied }));
-        let selected = || (0..8).filter(|&i| put(list, LVM_GETITEMSTATE, i, LVIS_SELECTED as isize) != 0).collect::<Vec<_>>();
-        move_margin_drag(list, POINT { x: 200, y: top.top + sc(DETAILS_ROW_H) * 3 + sc(CARD_TOP) + 3 });
-        assert_eq!(selected(), [0, 1, 2, 3, 7]);
-        move_margin_drag(list, POINT { x: 200, y: top.top + sc(CARD_TOP) + 3 });
-        assert_eq!(selected(), [0, 7]);
-        move_margin_drag(list, POINT { x: 0, y: top.top + sc(DETAILS_ROW_H) });
-        assert_eq!(selected(), [7]);
-        MARQUEE.with_borrow_mut(|m| *m = None);
-    }
-}
-
 /// Ends the margin drag: applies the last point, removes the box and releases the mouse capture.
 pub(crate) unsafe fn finish_margin_drag(h: HWND, release: bool, pt: Option<POINT>) {
     if !marquee_active(h) { return; }
@@ -333,4 +295,47 @@ pub(crate) unsafe fn draw_marquee(dc: HDC, clip: RECT, mut mr: RECT) {
     fill(dc, rc(mr.left, mr.top, mr.right, mr.top + t), line, 0); fill(dc, rc(mr.left, mr.bottom - t, mr.right, mr.bottom), line, 0);
     fill(dc, rc(mr.left, mr.top, mr.left + t, mr.bottom), line, 0); fill(dc, rc(mr.right - t, mr.top, mr.right, mr.bottom), line, 0);
     RestoreDC(dc, saved);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shrinking_a_details_marquee_deselects_rows_outside_the_box() {
+        let _spacing = compact::TESTING.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES });
+            let inst = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(ptr::null());
+            let host = CreateWindowExW(0, w("STATIC").as_ptr(), ptr::null(), WS_POPUP, 0, 0, 360, 400, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
+            assert!(!host.is_null());
+            struct Window(HWND);
+            impl Drop for Window { fn drop(&mut self) { unsafe { DestroyWindow(self.0); } } }
+            let _host = Window(host);
+            let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | LVS_REPORT | LVS_OWNERDATA, 0, 0, 340, 380, host, ptr::null_mut(), inst, ptr::null());
+            assert!(!list.is_null());
+            col(list, 0, "Name", 250);
+            put(list, LVM_SETITEMCOUNT, 8, 0);
+            ST.with_borrow_mut(|s| {
+                s.main_list = list;
+                s.rows = (0..8).map(|i| row(i.to_string(), None)).collect();
+            });
+            let base = LVITEMW { state: LVIS_SELECTED, stateMask: LVIS_SELECTED, ..std::mem::zeroed() };
+            put(list, LVM_SETITEMSTATE, 7, &base as *const _ as isize);
+            let mut top: RECT = std::mem::zeroed();
+            assert_ne!(put(list, LVM_GETITEMRECT, 0, &mut top as *mut _ as isize), 0);
+            let start = POINT { x: 0, y: top.top + 1 };
+            let mut applied = vec![false; 8];
+            applied[7] = true;
+            MARQUEE.with_borrow_mut(|m| *m = Some(Marquee { hwnd: list, start, cur: start, base: vec![7], applied }));
+            let selected = || (0..8).filter(|&i| put(list, LVM_GETITEMSTATE, i, LVIS_SELECTED as isize) != 0).collect::<Vec<_>>();
+            move_margin_drag(list, POINT { x: 200, y: top.top + sc(DETAILS_ROW_H) * 3 + sc(CARD_TOP) + 3 });
+            assert_eq!(selected(), [0, 1, 2, 3, 7]);
+            move_margin_drag(list, POINT { x: 200, y: top.top + sc(CARD_TOP) + 3 });
+            assert_eq!(selected(), [0, 7]);
+            move_margin_drag(list, POINT { x: 0, y: top.top + sc(DETAILS_ROW_H) });
+            assert_eq!(selected(), [7]);
+            MARQUEE.with_borrow_mut(|m| *m = None);
+        }
+    }
 }

@@ -5,6 +5,7 @@ mod history;
 mod keys;
 mod last;
 mod num;
+mod units;
 mod ui;
 
 use ui::{proc, set_mode};
@@ -14,7 +15,7 @@ pub(super) fn title_for(l: Lang) -> &'static str {
     match l {
         Lang::Ru => "Калькулятор", Lang::En => "Calculator", Lang::Ja => "電卓", Lang::Pt => "Calculadora",
         Lang::Zh => "计算器", Lang::Cs => "Kalkulačka", Lang::Es => "Calculadora", Lang::De => "Rechner",
-        Lang::Fr => "Calculatrice", Lang::Tr => "Hesap Makinesi", Lang::ZhTw => "小算盤", Lang::Ko => "계산기", Lang::Uk => "Калькулятор", Lang::Ar => "الحاسبة",
+        Lang::Fr => "Calculatrice", Lang::Tr => "Hesap Makinesi", Lang::ZhTw => "小算盤", Lang::Ko => "계산기", Lang::Uk => "Калькулятор", Lang::Ar => "الحاسبة", Lang::Pl => "Kalkulator",
     }
 }
 
@@ -152,6 +153,16 @@ mod tests {
     }
 
     #[test]
+    fn angles_are_in_degrees_or_radians() {
+        assert_eq!((eval("sin(90)"), eval("atan(1)")), (Some(1.0), Some(45.0)));
+        super::num::RADIANS.set(true);
+        for (s, v) in [("sin(π/2)", "1"), ("cos(π)", "-1"), ("sin(π)", "0"), ("asin(1)-π/2", "0"), ("sin(1)", "0.8414709848079"), ("4*atan(1)-π", "0")] {
+            assert_eq!(eval(s).map(show).as_deref(), Some(v), "{s}");
+        }
+        assert_eq!(eval("tan(π/2)"), None);
+    }
+
+    #[test]
     fn evaluates_with_precedence() {
         for (s, v) in [("1+2*3", "7"), ("0,1+0,2", "0.3"), ("-2^2", "-4"), ("2^3^2", "512"), ("sqrt(16)/2", "2"), ("50%*200", "100"), ("(1+2)×3", "9"),
             ("sin(180)", "0"), ("cos(60)", "0.5"), ("log(1000)", "3"), ("5!", "120"), ("0xff and 0x0f", "15"), ("1<<4|1", "17"), ("6 xor 3", "5"), ("7 mod 4", "3"), ("~0", "-1")] {
@@ -164,6 +175,21 @@ mod tests {
         assert!((eval(&show(big)).unwrap() / big - 1.0).abs() < 1e-9);
         assert_eq!(show(convert(5, 100.0, 0, 1)), "212");
         assert_eq!(show(convert(0, 1.0, 3, 2)), "1000");
+    }
+
+    #[test]
+    fn the_other_categories_convert_too() {
+        let to = |category: &str, v: f64, from: &str, to: &str| {
+            let all = super::eval::categories();
+            let c = all.iter().position(|c| c.0 == category).unwrap();
+            let unit = |name: &str| all[c].1.iter().position(|u| u.0 == name).unwrap();
+            show(convert(c, v, unit(from), unit(to)))
+        };
+        for (category, v, from, unit, want) in [("Объём", 1.0, "gal (US)", "l", "3.785411784"), ("Объём", 2.0, "cup (US)", "fl oz (US)", "16"), ("Время", 1.0, "wk", "h", "168"), ("Энергия", 1.0, "kWh", "kJ", "3600"),
+            ("Энергия", 1.0, "kcal", "J", "4184"), ("Мощность", 100.0, "kW", "PS", "135.96216173039"), ("Давление", 1.0, "atm", "hPa", "1013.25"), ("Давление", 1.0, "mmHg", "Pa", "133.322387415"), ("Угол", 200.0, "gon", "°", "180")] {
+            assert_eq!(to(category, v, from, unit), want, "{v} {from}");
+        }
+        assert_eq!(to("Угол", std::f64::consts::PI, "rad", "°"), "180");
     }
 
     #[test]

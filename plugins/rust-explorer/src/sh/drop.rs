@@ -28,7 +28,7 @@ impl DropT {
                 self.pin.set(false);
                 crate::ui::nav_pin_hot(false);
                 crate::ui::nav_hot(h.0 as i32);
-                return (!crate::this_pc(&h.1)).then_some(DropAt::Folder(h.1));
+                return (!crate::no_folder(&h.1)).then_some(DropAt::Folder(h.1));
             }
             let pin = self.pin_ok.get() && crate::ui::nav_pin_zone(p.y);
             self.pin.set(pin);
@@ -54,7 +54,7 @@ impl DropT {
         if crate::in_zip() || (row.is_none() && crate::ui::searching()) { return None; }
         row.or_else(|| {
             let dir = crate::cur_dir();
-            (!crate::this_pc(&dir)).then_some(DropAt::Folder(dir))
+            (!crate::no_folder(&dir)).then_some(DropAt::Folder(dir))
         })
     }
 
@@ -271,10 +271,7 @@ impl IDropTarget_Impl for DropT_Impl {
             return Ok(());
         }
         self.notify_drop(&o, pt, eff);
-        if crate::undo::shell_paste(self.main as *mut c_void, !copy, &paths, &to) {
-            unsafe { *e = eff }; // the source hears what was done only when it was
-        }
-        unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), crate::WM_APP, WPARAM(0), LPARAM(0)); }
+        unsafe { *e = super::drop_async::dispatch_drop(self.main, o.ok().ok(), paths, to, !copy, eff, crate::actions::AfterTransfer::Refresh) };
         Ok(())
     }
 }

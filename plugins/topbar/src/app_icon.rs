@@ -2,7 +2,7 @@
 //!
 //! Two settings decide it: the bar size (small / normal / large / very small) and the app-icon size
 //! (Auto, or 16 / 20 / 24 / 28 / 32 px). Auto follows Explorer: 16 / 24 / 32 px with the
-//! bar size. The general "Icons" percentage scales status symbols and automatic button icons.
+//! bar size. The general "Icons" percentage scales automatic button icons; status symbols follow the tray icons.
 //! Applying it to app icons on top of Auto made the default 48 px
 //! bar draw 14 px app icons (#490).
 

@@ -117,9 +117,9 @@ pub fn perf_metrics(d: &Data, kind: PerfKind) -> PerfMetrics {
 pub fn graph_span(tick_ms: u32) -> String {
     let secs = (CAP as u64 * tick_ms as u64 / 1000) as u32;
     if secs >= 120 && secs.is_multiple_of(60) {
-        tf!("{} минуты", "{} minutes", ar: "{} دقيقة", ja: "{} 分", pt: "{} minutos", zh: "{} 分钟", es: "{} minutos", de: "{} Minuten", fr: "{} minutes", tr: "{} dakika", tw: "{} 分鐘", uk: "{} хвилин", secs / 60)
+        tf!("{} минуты", "{} minutes", ar: "{} دقيقة", ja: "{} 分", pt: "{} minutos", zh: "{} 分钟", es: "{} minutos", de: "{} Minuten", fr: "{} minutes", tr: "{} dakika", tw: "{} 分鐘", uk: "{} хвилин", pl: "{} min", secs / 60)
     } else {
-        tf!("{} секунд", "{} seconds", ar: "{} ثانية", ja: "{} 秒", pt: "{} segundos", zh: "{} 秒", es: "{} segundos", de: "{} Sekunden", fr: "{} secondes", tr: "{} saniye", tw: "{} 秒", uk: "{} секунд", secs)
+        tf!("{} секунд", "{} seconds", ar: "{} ثانية", ja: "{} 秒", pt: "{} segundos", zh: "{} 秒", es: "{} segundos", de: "{} Sekunden", fr: "{} secondes", tr: "{} saniye", tw: "{} 秒", uk: "{} секунд", pl: "{} s", secs)
     }
 }
 
@@ -184,7 +184,7 @@ pub fn perf_kinds(d: &Data) -> Vec<PerfKind> {
     let mut v = vec![PerfKind::Cpu, PerfKind::Mem];
     v.extend(disk_perf_kinds(&d.disks, &d.pools));
     v.extend((0..d.nics.len()).map(PerfKind::Nic));
-    v.extend((0..d.gpus.len()).map(PerfKind::Gpu));
+    v.extend(crate::gpu::filter::visible_gpu_indices(&d.gpus, &d.cfg).into_iter().map(PerfKind::Gpu));
     v
 }
 

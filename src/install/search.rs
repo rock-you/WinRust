@@ -15,7 +15,7 @@ pub(crate) fn prog_dir() -> PathBuf {
 /// defaults where it saved nothing.
 pub(crate) fn journal() -> Result<Journal, String> {
     let j = Journal::open("rust-search", || {
-        if !reg_exists(STATE) && !prog_dir().join("rs.exe").is_file() {
+        if !i18n::reg::exists(STATE, None) && !prog_dir().join("rs.exe").is_file() {
             return vec![]; // never installed
         }
         let ws = svc_mode(reg_dword(STATE, "WSearchStart"), reg_dword(STATE, "WSearchDelayed")).unwrap_or("delayed-auto");
@@ -26,7 +26,7 @@ pub(crate) fn journal() -> Result<Journal, String> {
             Entry::Reg { key: SB_KEY.into(), name: "SearchboxTaskbarMode".into(), old: Some(("REG_DWORD".into(), sb.to_string())) },
         ]
     })?;
-    let _ = reg_del_key(STATE);
+    let _ = reg_del_tree(STATE);
     Ok(j)
 }
 
@@ -46,7 +46,7 @@ pub(crate) fn keep_windows_search() -> bool {
 
 /// What the component says instead of its usual text (which promises to switch Windows' search off) while that one is kept.
 pub(crate) fn kept_text(plugin: &str) -> Option<&'static str> {
-    (plugin == "rust-search" && keep_windows_search()).then(|| t!("Быстрый поиск файлов по NTFS (Alt+Space). Поиск Windows остаётся включённым рядом с ним: так выбрано в настройках компонента.", "Fast NTFS file search (Alt+Space). Windows' own search stays on next to it, as chosen in this component's settings.", ar: "بحث سريع عن ملفات NTFS (Alt+Space). يبقى بحث Windows نفسه يعمل بجانبه، كما اخترت في إعدادات هذا المكوّن.", ja: "NTFS の高速ファイル検索 (Alt+Space)。このコンポーネントの設定により、Windows 検索も有効のままになります。", pt: "Pesquisa rápida de arquivos em NTFS (Alt+Space). A pesquisa do Windows continua ativa ao lado dela, como escolhido nas configurações deste componente.", zh: "基于 NTFS 的快速文件搜索（Alt+Space）。按照此组件的设置，Windows 自带的搜索同时保持启用。", es: "Búsqueda rápida de archivos en NTFS (Alt+Espacio). La búsqueda de Windows sigue activa junto a ella, según la configuración de este componente.", de: "Schnelle NTFS-Dateisuche (Alt+Space). Die Windows-Suche bleibt daneben eingeschaltet, wie in den Einstellungen dieser Komponente gewählt.", fr: "Recherche rapide de fichiers NTFS (Alt+Espace). La recherche Windows reste active à côté, comme choisi dans les paramètres de ce composant.", tr: "Hızlı NTFS dosya araması (Alt+Space). Bu bileşenin ayarlarında seçildiği gibi Windows araması da açık kalır.", tw: "基於 NTFS 的快速檔案搜尋（Alt+Space）。依照此元件的設定，Windows 內建的搜尋會同時保持啟用。", ko: "빠른 NTFS 파일 검색(Alt+Space). 이 구성 요소의 설정에 따라 Windows 검색도 계속 켜져 있습니다.", uk: "Швидкий пошук файлів по NTFS (Alt+Space). Пошук Windows лишається ввімкненим поруч із ним: так вибрано в налаштуваннях компонента."))
+    (plugin == "rust-search" && keep_windows_search()).then(|| t!("Быстрый поиск файлов по NTFS (Alt+Space). Поиск Windows остаётся включённым рядом с ним: так выбрано в настройках компонента.", "Fast NTFS file search (Alt+Space). Windows' own search stays on next to it, as chosen in this component's settings.", ar: "بحث سريع عن ملفات NTFS (Alt+Space). يبقى بحث Windows نفسه يعمل بجانبه، كما اخترت في إعدادات هذا المكوّن.", ja: "NTFS の高速ファイル検索 (Alt+Space)。このコンポーネントの設定により、Windows 検索も有効のままになります。", pt: "Pesquisa rápida de arquivos em NTFS (Alt+Space). A pesquisa do Windows continua ativa ao lado dela, como escolhido nas configurações deste componente.", zh: "基于 NTFS 的快速文件搜索（Alt+Space）。按照此组件的设置，Windows 自带的搜索同时保持启用。", es: "Búsqueda rápida de archivos en NTFS (Alt+Espacio). La búsqueda de Windows sigue activa junto a ella, según la configuración de este componente.", de: "Schnelle NTFS-Dateisuche (Alt+Space). Die Windows-Suche bleibt daneben eingeschaltet, wie in den Einstellungen dieser Komponente gewählt.", fr: "Recherche rapide de fichiers NTFS (Alt+Espace). La recherche Windows reste active à côté, comme choisi dans les paramètres de ce composant.", tr: "Hızlı NTFS dosya araması (Alt+Space). Bu bileşenin ayarlarında seçildiği gibi Windows araması da açık kalır.", tw: "基於 NTFS 的快速檔案搜尋（Alt+Space）。依照此元件的設定，Windows 內建的搜尋會同時保持啟用。", ko: "빠른 NTFS 파일 검색(Alt+Space). 이 구성 요소의 설정에 따라 Windows 검색도 계속 켜져 있습니다.", uk: "Швидкий пошук файлів по NTFS (Alt+Space). Пошук Windows лишається ввімкненим поруч із ним: так вибрано в налаштуваннях компонента.", pl: "Szybkie wyszukiwanie plików NTFS (Alt+Spacja). Wyszukiwanie Windows pozostaje obok niego włączone, zgodnie z ustawieniami tego składnika."))
 }
 
 /// Turns the switch. With the search installed Windows changes at once; else the next install reads it. The choice is stored
@@ -64,7 +64,7 @@ pub(crate) fn set_keep_windows_search(keep: bool) -> Result<(), String> {
         }
         r?;
     }
-    reg_set_dword(KEEP_KEY, KEEP, keep as u32)?;
+    reg_add_dword(KEEP_KEY, KEEP, u32::from(keep))?;
     log(&format!("rust-search: {KEEP}={} {}", keep as u8, WARN.lock().unwrap().join(" | ")));
     Ok(())
 }
@@ -75,7 +75,7 @@ fn block_windows_search(j: &Journal) -> Result<(), String> {
         j.set_svc("WSearch", "disabled")?;
         let _ = i18n::svc::stop("WSearch");
     } else {
-        WARN.lock().unwrap().push(t!("службы Windows Search (WSearch) нет в этой системе: шаг пропущен", "the Windows Search service (WSearch) does not exist on this system: step skipped", ar: "خدمة Windows Search (WSearch) غير موجودة في هذا النظام: تم تخطي الخطوة", ja: "Windows Search サービス (WSearch) がこのシステムに存在しません: 手順をスキップしました", pt: "o serviço Pesquisa do Windows (WSearch) não existe neste sistema: etapa ignorada", zh: "此系统上不存在 Windows Search 服务（WSearch）：已跳过该步骤", es: "el servicio Búsqueda de Windows (WSearch) no existe en este sistema: paso omitido", de: "Der Windows-Suchdienst (WSearch) existiert auf diesem System nicht: Schritt übersprungen", fr: "le service Windows Search (WSearch) n’existe pas sur ce système : étape ignorée", tr: "Bu sistemde Windows Arama hizmeti (WSearch) mevcut değil: adım atlandı", tw: "此系統上不存在 Windows Search 服務（WSearch）：已略過此步驟", uk: "служби Windows Search (WSearch) немає в цій системі: крок пропущено").into());
+        WARN.lock().unwrap().push(t!("службы Windows Search (WSearch) нет в этой системе: шаг пропущен", "the Windows Search service (WSearch) does not exist on this system: step skipped", ar: "خدمة Windows Search (WSearch) غير موجودة في هذا النظام: تم تخطي الخطوة", ja: "Windows Search サービス (WSearch) がこのシステムに存在しません: 手順をスキップしました", pt: "o serviço Pesquisa do Windows (WSearch) não existe neste sistema: etapa ignorada", zh: "此系统上不存在 Windows Search 服务（WSearch）：已跳过该步骤", es: "el servicio Búsqueda de Windows (WSearch) no existe en este sistema: paso omitido", de: "Der Windows-Suchdienst (WSearch) existiert auf diesem System nicht: Schritt übersprungen", fr: "le service Windows Search (WSearch) n’existe pas sur ce système : étape ignorée", tr: "Bu sistemde Windows Arama hizmeti (WSearch) mevcut değil: adım atlandı", tw: "此系統上不存在 Windows Search 服務（WSearch）：已略過此步驟", uk: "служби Windows Search (WSearch) немає в цій системі: крок пропущено", pl: "usługa Windows Search (WSearch) nie istnieje w tym systemie: pominięto krok").into());
     }
     // SearchHost.exe (the Start/Win+S search UI) is not a service, so it gets the same IFEO trick as taskmgr: Windows runs `cmd /c exit` instead.
     j.set_reg(SH_KEY, "Debugger", "REG_SZ", "cmd.exe /c exit")?;
@@ -93,7 +93,8 @@ fn give_back_windows_search(j: &Journal) -> Result<(), String> {
 }
 
 fn start_wsearch() {
-    if i18n::svc::start_mode("WSearch").is_some_and(|m| m.ends_with("auto")) {
+    let k = svc_key("WSearch");
+    if svc_mode(reg_dword(&k, "Start"), reg_dword(&k, "DelayedAutostart")).is_some_and(|m| m.ends_with("auto")) {
         let _ = i18n::svc::start("WSearch");
     }
 }
@@ -118,20 +119,19 @@ pub(crate) fn install() -> Result<(), String> {
         // without its guard, and Windows' search ran on until the next sign-in.
         let blocked = if keep { Ok(()) } else { block_windows_search(&j) };
         // with the desktop user's normal token (launch::program): started from here it would inherit admin rights, and
-        // every file opened from search would run elevated too; fall back to direct spawn if no session shell token exists.
-        if !winrust_common::launch::program(&dst.to_string_lossy()) {
-            let _ = Command::new(&dst).spawn();
-        }
-        blocked?;
+        // every file opened from search would run elevated too. Also after a failed block: an update keeps its launcher.
         wer_dumps(&["rs.exe", "rs-launcher.exe"])?;
-        Ok(())
+        let _ = winrust_common::launch::program(&dst.to_string_lossy());
+        blocked
     })
 }
 
 pub(crate) fn uninstall() -> Result<(), String> {
     wer_dumps_clear(&["rs.exe", "rs-launcher.exe"]);
-    // Restore Windows Search before removing the launcher. An error leaves the plugin available for a retry.
-    journal()?.undo()?;
+    // Restore Windows Search before removing the launcher, keeping an empty journal until rs.exe is gone so a
+    // retry never mistakes the already-restored install for a pre-journal one and replays legacy defaults (#3315).
+    let j = journal()?;
+    j.give_back()?;
     let _ = run("taskkill", &["/f", "/im", "rs-launcher.exe"]);
     let _ = reg_del_val(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "rs-launcher");
     let _ = crate::task::delete("rs-launcher");
@@ -140,8 +140,9 @@ pub(crate) fn uninstall() -> Result<(), String> {
     let files = with_payload(&["rs.exe"], |src| run(src.join("rs.exe").to_str().unwrap(), &["--uninstall"]));
     let _ = fs::remove_dir_all(prog_dir());
     // what the text search remembered about the user's files (the registry backups next to it stay)
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let _ = fs::remove_file(std::path::Path::new(&local).join(r"rs-search\content.bin"));
+    if let Some(local) = user_local_appdata() {
+        winrust_common::launch::as_user(|| fs::remove_file(local.join(r"rs-search\content.bin")));
     }
+    j.finish_if(files.is_ok() && !prog_dir().join("rs.exe").is_file());
     files
 }

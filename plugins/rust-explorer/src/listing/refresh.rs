@@ -3,7 +3,7 @@
 
 use super::load::load_rows;
 use super::poll::{ScanGuard, View, network_due, network_path, snapshot};
-use super::reader::{Answer, above, front};
+use super::reader::{Answer, front};
 use super::rows::{rows_changed_from, rows_sorted, rows_sorted_complete};
 use super::select::{selected, selection_indices};
 use super::pictures;
@@ -88,12 +88,13 @@ pub(crate) unsafe fn refresh_if_changed(h: HWND) { unsafe {
         if showing_drives() { InvalidateRect(list, ptr::null(), 0); } // This PC draws free space from the drive table: no reload, the selection stays
         if showing_drives() || dir.parent().is_none() { details::refresh(); }
     }
-    if ui::searching() || this_pc(&dir) || sh::is_portable(&dir) || unc_server(&dir).is_some() { return; }
+    if ui::searching() || no_folder(&dir) || sh::is_portable(&dir) || unc_server(&dir).is_some() { return; }
     let Some(network) = network_path(&dir, ui::known_local_drive) else { return; };
     let now = Instant::now();
     if network && !network_due(LAST_NETWORK_SCAN.get(), now) { return; }
     let zip = in_zip();
     if !network && zip { return; }
+    if !network && IsIconic(h) == 0 { super::size_watch::refresh(h, &dir); }
     let Some(guard) = ScanGuard::claim(if network { &NETWORK_BUSY } else { &LOCAL_BUSY }) else { return; };
     if network {
         LAST_NETWORK_SCAN.set(Some(now));

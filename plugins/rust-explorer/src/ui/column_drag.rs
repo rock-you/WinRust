@@ -17,6 +17,35 @@ thread_local! {
 /// Width of the dragged column with the pointer at `x`: the divider stays as far from the pointer as it was taken.
 fn target(d: &Drag, x: i32) -> i32 { x - d.grip - d.from[..d.k].iter().sum::<i32>() }
 
+/// Applies a divider drag on the list: from the widths `from` it began with, column `k` goes to `target` px within the
+/// limits (see `resized`). Dragging back gives the columns pushed together their room again.
+unsafe fn resize_column(list: HWND, from: [i32; 4], k: usize, target: i32) {
+    let fit = fitted::on();
+    if k > if fit { 3 } else { 2 } || !columns_resizable(list) { return; }
+    let min = COL_MIN.with(|c| c.get());
+    let mins = [sc(200), min[0], min[1], min[2]];
+    let mut cr: RECT = std::mem::zeroed();
+    GetClientRect(list, &mut cr);
+    let next = if fit {
+        fitted::resized(from, mins, k, target, columns_right(cr.right))
+    } else {
+        let from = grown(from, min); // a folder size that arrived meanwhile may need more room than at the start
+        resized(from, mins, k, target).unwrap_or(from)
+    };
+    if fit && k == 0 { fitted::dragged(next[0]); }
+    COL_W.set([next[1], next[2], next[3]]);
+    let cur = widths_now(list);
+    let Some(left) = changed_from(cur, next, sc(60)) else { return };
+    // on a big screen most of the list is the names left of the divider, which stay as they are: drawing them again for
+    // each step took longer than a frame. Switching the redraw back on marks everything, so what was marked before is kept.
+    let mut old: RECT = std::mem::zeroed();
+    let waiting = GetUpdateRect(list, &mut old, 0) != 0;
+    set_widths(list, cur, next);
+    ValidateRect(list, ptr::null());
+    if waiting { InvalidateRect(list, &old, 0); }
+    InvalidateRect(list, &rc(left, 0, cr.right, cr.bottom), 0);
+}
+
 /// Moves the divider to the pointer and paints at once: the list first, which takes the longest, then the header, so that both
 /// halves of a divider reach the screen in the same frame.
 unsafe fn step(hdr: HWND, d: &Drag, x: i32) {
@@ -61,7 +90,7 @@ unsafe fn paint(h: HWND) -> bool {
 /// sets the widths too, which ghosts on fast moves. The header's own hit test (HDM_HITTEST) says what is a divider,
 /// so no press on a divider, however close to it, falls through to the header; a drag moves the divider right of
 /// column `k` through `resize_column`; the right edge of the last column does not move, so the columns always fill
-/// the list.
+/// the list, unless they are kept next to the names (`fitted.rs`).
 pub(crate) unsafe extern "system" fn hdr_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
     match m {
         WM_PAINT if HELD.get() => {
@@ -77,7 +106,7 @@ pub(crate) unsafe extern "system" fn hdr_sub(h: HWND, m: u32, wp: WPARAM, lp: LP
             if ht.flags & HHT_ONDIVIDER != 0 {
                 let list = GetParent(h);
                 let k = ht.iItem;
-                if m == WM_LBUTTONDOWN && (0..3).contains(&k) && columns_resizable(list) {
+                if m == WM_LBUTTONDOWN && (0..if fitted::on() { 4 } else { 3 }).contains(&k) && columns_resizable(list) {
                     let (k, from, x) = (k as usize, widths_now(list), ht.pt.x);
                     DRAG.set(Some(Drag { k, grip: x - from[..=k].iter().sum::<i32>(), from }));
                     SetCapture(h);

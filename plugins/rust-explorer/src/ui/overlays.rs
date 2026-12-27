@@ -79,7 +79,7 @@ pub(crate) mod checks {
         }
     }
 
-    pub(crate) fn label() -> &'static str { t!("Флажки элементов", "Item check boxes", ja: "項目チェック ボックス", pt: "Caixas de seleção de item", zh: "项目复选框", es: "Casillas de elemento", de: "Elementkontrollkästchen", fr: "Cases à cocher des éléments", tr: "Öğe onay kutuları", tw: "項目核取方塊", ko: "항목 확인란", uk: "Прапорці елементів", ar: "مربعات اختيار العناصر") }
+    pub(crate) fn label() -> &'static str { t!("Флажки элементов", "Item check boxes", ja: "項目チェック ボックス", pt: "Caixas de seleção de item", zh: "项目复选框", es: "Casillas de elemento", de: "Elementkontrollkästchen", fr: "Cases à cocher des éléments", tr: "Öğe onay kutuları", tw: "項目核取方塊", ko: "항목 확인란", uk: "Прапорці елементів", ar: "مربعات اختيار العناصر", pl: "Pola wyboru elementów") }
 
     const PX: i32 = 16;
 
@@ -98,7 +98,7 @@ pub(crate) mod checks {
         if custom_rows(list) {
             let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
             if SendMessageW(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize) == 0 { return None; }
-            return Some(row_box(r.left, card_rect(r, cr)));
+            return Some(row_box(r.left, card_rect(r, fitted::rows_right(list, cr.right))));
         }
         let r = picture(list, i, cr)?;
         let (x, y) = (r.left + sc(GRID_CARD_X), r.top + sc(GRID_CARD_TOP)); // on the card: a press beside it goes to the window

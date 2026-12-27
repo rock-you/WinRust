@@ -128,6 +128,7 @@ pub(crate) unsafe fn save_bitmap(bmp: HBITMAP, app: &str, file: bool) -> Option<
                 sent = true;
             }
             if disk {
+                winrust_common::files::add_to_recent(&path);
                 saved = path.to_string_lossy().into_owned();
             } else {
                 let _ = std::fs::remove_file(&path);

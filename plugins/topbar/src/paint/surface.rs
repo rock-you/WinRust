@@ -45,7 +45,7 @@ pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
     let h = cr.bottom;
     let p = pal();
     let flat = crate::opt(Opt::FlatBar) != 0;
-    let key = key_of((cr.right, h, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, style().light(), format!("{:?}", style()), [p.bg, p.text, p.line, p.accent], SCALE.get().to_bits(), flat));
+    let key = key_of((cr.right, h, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, style().light(), format!("{:?}", style()), [p.bg, p.text, p.line, p.accent], atmosphere::texture_key(), SCALE.get().to_bits(), flat));
     let (mut dc, mut bmp, k) = BG.get();
     if k == key && !dc.is_null() {
         return dc;
@@ -89,22 +89,22 @@ pub(crate) unsafe fn bar_fonts() -> [HFONT; 4] {
     // the Oxid dock sizes its text and its symbols from its own height; the other styles: fixed text, symbols by the setting
     let (kt, kg) = if mac_dock() { mac::side() } else { (1.0, icon_size as f32 / 100.0) };
     let key = bar_fonts_key(SCALE.get(), ui_face(), winrust_common::style::icon_face(), icon_size) ^ pct as u64 ^ key_of((kt.to_bits(), kg.to_bits()));
-    let [recent, older] = FONTS.get();
-    if recent.1 == key {
-        return recent.0;
+    let mut sets = FONTS.get();
+    if let Some(i) = sets.iter().position(|s| s.1 == key) {
+        sets[..=i].rotate_right(1); // another bar's set (its monitor's DPI, its own dock height): kept, not remade per paint
+        FONTS.set(sets);
+        return sets[0].0;
     }
-    if older.1 == key {
-        FONTS.set([older, recent]); // the other scale's set (a bar on a monitor with its own DPI): kept, not remade per paint
-        return older.0;
-    }
-    older.0.iter().filter(|f| !f.is_null()).for_each(|&f| {
+    sets.rotate_right(1);
+    sets[0].0.iter().filter(|f| !f.is_null()).for_each(|&f| {
         DeleteObject(f);
     });
     let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
     let font = |f: &[u16], px: f32, wt: i32| CreateFontW(-((px * SCALE.get()).round() as i32).max(1), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
     let (txt, small) = ((13 * pct / 100) as f32 * kt, (12 * pct / 100) as f32 * kt);
     let fonts = [font(&face, txt, 400), font(&face, small, 400), font(&gface, (16.0 * kg).round(), 400), font(&face, txt, 600)];
-    FONTS.set([(fonts, key), recent]);
+    sets[0] = (fonts, key);
+    FONTS.set(sets);
     fonts
 }
 
@@ -222,7 +222,7 @@ pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: 
 pub(super) fn bar_alpha_of(opacity: u8) -> u8 { ((255 * opacity.min(100) as u32 / 100) as u8).max(1) }
 
 /// The background's alpha for the chosen bar opacity (never 0 so the bar stays clickable).
-pub(crate) fn bar_alpha() -> u8 { bar_alpha_of(i18n::style::bar_opacity()) }
+pub(crate) fn bar_alpha() -> u8 { atmosphere::bar_alpha() }
 
 /// Vertical inset of the bar's buttons from the bar's top and bottom edges; the Windows 7 style is a little lower.
 pub(crate) fn bar_btn_inset() -> i32 {

@@ -54,7 +54,7 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 
 **手动更新：** 从 releases 页面下载新的 `WinRust.exe`，以管理员身份运行，选要更新或安装的组件。更新时已安装的 `rust-explorer` 默认保持勾选。你的设置和保存下来的 Windows 原值都会保留。
 
-安装程序打开时是英文。右上角是语言下拉框（English、Русский、日本語、Português (Brasil)、简体中文、Čeština、Español、Deutsch、Français、Türkçe、繁體中文（台灣）、한국어、Українська（没有译文的文本显示英文）），任务栏的齿轮里也有同一份列表（**任务栏设置 → 语言**），rust-settings 的「个性化」页里同样可以切换（**界面语言**）。选择保存在 `%ProgramData%\WinRust\lang.txt`（`en`、`ru`、`ja`、`pt`、`zh`、`cs`、`es`、`de`、`fr`、`tr`、`zh-TW`、`ko`、`uk`）：所有正在运行的 WinRust 程序都会在一秒内切换，无需重启（窗口打开时生成的部分文字，比如菜单或列标题，会在下次打开时换成新语言）。
+安装程序打开时是英文。右上角是语言下拉框（English、Русский、日本語、Português (Brasil)、简体中文、Čeština、Español、Deutsch、Français、Türkçe、繁體中文（台灣）、한국어、Українська、العربية、Polski（没有译文的文本显示英文）），任务栏的齿轮里也有同一份列表（**任务栏设置 → 语言**），rust-settings 的「个性化」页里同样可以切换（**界面语言**）。选择保存在 `%ProgramData%\WinRust\lang.txt`（`en`、`ru`、`ja`、`pt`、`zh`、`cs`、`es`、`de`、`fr`、`tr`、`zh-TW`、`ko`、`uk`、`ar`、`pl`）：所有正在运行的 WinRust 程序都会在一秒内切换，无需重启（窗口打开时生成的部分文字，比如菜单或列标题，会在下次打开时换成新语言）。
 
 ## 杀毒软件报毒
 
@@ -76,6 +76,7 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 - 安装程序窗口里的**全部移除**会撤销一切：Windows 搜索、任务栏、资源管理器和相关服务都会回来。
 - 没有安装程序时（例如被杀毒软件删除）：**设置 → 应用 → 已安装的应用 → WinRust → 卸载**，效果与“移除 WinRust”相同。
 - 一次卸一个插件：`plugin-launcher uninstall <plugin>`（见[命令行](#命令行)）。
+- 全部移除时，缓存和日志也会删除，并询问是否删除你的设置（命令行用 `--settings`）。模组、记事本中未保存的文本和注册表备份始终保留。
 - **如果屏幕上的任务栏或桌面没了：** 按 Ctrl+Alt+Del → 任务管理器 → 运行新任务 → `explorer.exe`，然后运行安装程序并按「全部移除」。
 
 卸载时 `rust-explorer` 会还原安装前保存的服务启动类型和 svchost 分组阈值。没有这些备份的旧安装会保留当前值，并给出一条警告。
@@ -127,7 +128,11 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 
 想要青色浮动停靠栏：把 [Mist Teal](assets/themes/mist-teal.txt) 中的两行追加到 `%ProgramData%\WinRust\themes.txt`（UTF-8），然后打开**任务栏设置 → 已保存的外观**。
 
-让外观跟随 Windows：**任务栏设置 → 已保存的外观 → 跟随 Windows**，分别为浅色和深色选择一个已保存的外观。
+[Resource colors](assets/themes/resource-colors.txt) 另有十种外观，添加方式相同：**Resource Blue**、**Purple**、**Green**、**Amber** 和 **Red**，各有 Light 和 Dark。电脑的每种资源各有一种颜色：CPU、内存、磁盘、网络和 GPU。它们会应用到任务栏、文件管理器、搜索，以及记事本和计算器等工具；任务管理器保留自己的颜色。要制作自己的外观，请复制一行并更改名称和 `RRGGBB` 值。
+
+让外观跟随 Windows：**任务栏设置 → 已保存的外观 → 跟随 Windows**，分别为浅色（**Light**）和深色（**Dark**）选择一个已保存的外观。WinRust 跟随 Windows 的**应用**模式；选择**使用固定外观**或直接切换主题会退出自动切换。
+
+可选文件 `%ProgramData%\WinRust\windows-looks.txt` 每行写入 `light=<外观名>` 和 `dark=<外观名>`。配对不完整或外观被删除时会保持固定外观。
 
 在**任务栏设置**的透明度部分开启**窗口预览使用透明背景**，Alt+Tab 和任务栏窗口预览的外缘会透出后面的内容，卡片、标题和实时缩略图仍保持实色。该选项默认关闭，独立于**任务栏不透明度**。
 
@@ -183,7 +188,7 @@ src/            安装程序（plugin-launcher.exe）
   main.rs         插件表 PLUGINS：名字、文案、安装/卸载函数对、图标
   install/        每个插件改了什么、怎么撤销（一个插件一个文件）
   cli.rs, ui.rs   命令行和窗口；两者调用同一批安装函数
-common/         winrust-common：语言切换（t!/tf!: 13 种语言）、UI 样式和配色、reg.exe 输出解析、NTFS MFT 读取
+common/         winrust-common：语言切换（t!/tf!: 15 种语言）、UI 样式和配色、reg.exe 输出解析、NTFS MFT 读取
 plugins/        所有插件的源码，每个都是独立的 crate
 ReShell/        reshell（桌面快捷键、topbar 的安全网），随 topbar 一起装
 payload.txt     内嵌进安装程序的 exe，以及构建产物放哪里
@@ -221,7 +226,7 @@ plugin-launcher install <plugin>... --yes (一个或多个名字，或者 `all` 
 **安全模式**只安装 WinRust Settings、WinRust Disk 和照片查看器：不改动 Windows 搜索、任务管理器和资源管理器，已安装的组件保持不变。
 plugin-launcher update <plugin>|all        (从 exe 旁边的 payload\ 重装)
 plugin-launcher uninstall <plugin>
-plugin-launcher rollback --yes           (全部移除)
+plugin-launcher rollback --yes [--settings] (全部移除)
 plugin-launcher try [分钟]               (从临时文件夹试用任务栏 15 分钟，之后一切恢复原样)
 ```
 

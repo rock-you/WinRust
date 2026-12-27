@@ -115,7 +115,7 @@ pub(crate) fn tab_move(from: usize, to: usize) {
         st.active = moved_active(st.active, from, to);
         Some(st.tab)
     });
-    if let Some(tab) = tab { tab_text(tab, 0, "", false); }
+    if let Some(tab) = tab { ui::on_tab_moved(from, to); tab_text(tab, 0, "", false); }
 }
 
 /// The payload of a tab moved to another explorer window: `slot\0folder`.
@@ -134,6 +134,7 @@ pub(crate) fn tab_insert(h: HWND, at: usize, dir: PathBuf, activate: bool) {
         st.active = if at <= before { before + 1 } else { before };
         (st.tab, at)
     });
+    ui::on_tab_inserted(at, activate);
     tab_text(tab, 0, "", true);
     if activate { tab_select(h, at); }
 }
@@ -152,6 +153,7 @@ pub(crate) fn tab_give(h: HWND, i: usize) {
         st.active = if i < active { active - 1 } else { active.min(st.tabs.len() - 1) };
         (st.tab, i == active)
     });
+    ui::on_tab_removed(i, was_active);
     if was_active {
         closed::show_active(h);
     } else {
@@ -173,7 +175,7 @@ pub(crate) fn tab_detach(h: HWND, i: usize) {
     let dir = ST.with_borrow(|st| (st.tabs.len() > 1).then(|| st.tabs.get(i).map(|t| t.dir.clone())).flatten());
     let Some(dir) = dir else { return };
     if let Err(e) = new_window(&dir) {
-        warn(h, &tf!("Не удалось открыть новое окно: {}", "Couldn't open a new window: {}", ar: "تعذر فتح نافذة جديدة: {}", ja: "新しいウィンドウを開けませんでした: {}", pt: "Não foi possível abrir uma nova janela: {}", zh: "无法打开新窗口：{}", es: "No se pudo abrir una ventana nueva: {}", de: "Neues Fenster konnte nicht geöffnet werden: {}", fr: "Impossible d’ouvrir une nouvelle fenêtre : {}", tr: "Yeni pencere açılamadı: {}", tw: "無法開啟新視窗：{}", ko: "새 창을 열 수 없습니다: {}", uk: "Не вдалося відкрити нове вікно: {}", e));
+        warn(h, &tf!("Не удалось открыть новое окно: {}", "Couldn't open a new window: {}", ar: "تعذر فتح نافذة جديدة: {}", ja: "新しいウィンドウを開けませんでした: {}", pt: "Não foi possível abrir uma nova janela: {}", zh: "无法打开新窗口：{}", es: "No se pudo abrir una ventana nueva: {}", de: "Neues Fenster konnte nicht geöffnet werden: {}", fr: "Impossible d’ouvrir une nouvelle fenêtre : {}", tr: "Yeni pencere açılamadı: {}", tw: "無法開啟新視窗：{}", ko: "새 창을 열 수 없습니다: {}", uk: "Не вдалося відкрити нове вікно: {}", pl: "Nie udało się otworzyć nowego okna: {}", e));
         return;
     }
     let (tab, was_active) = ST.with_borrow_mut(|st| {
@@ -182,6 +184,7 @@ pub(crate) fn tab_detach(h: HWND, i: usize) {
         st.active = if i < before { before - 1 } else { before.min(st.tabs.len() - 1) };
         (st.tab, i == before)
     });
+    ui::on_tab_removed(i, was_active);
     if was_active {
         closed::show_active(h);
     } else {
@@ -218,15 +221,15 @@ pub(crate) fn tab_close_at(h: HWND, i: usize) {
         (st.tab, Some(i == before))
     });
     match was_active {
-        Some(true) => closed::show_active(h),
-        Some(false) => tab_text(tab, 0, "", false),
+        Some(true) => { ui::on_tab_removed(i, true); closed::show_active(h); }
+        Some(false) => { ui::on_tab_removed(i, false); tab_text(tab, 0, "", false); }
         None => {}
     }
 }
 
 #[cfg(test)]
 mod tab_drag_tests {
-    use super::{moved_active, parse_tab_move, tab_drop_index};
+    use super::*;
 
     #[test]
     fn dropped_tab_lands_in_the_gap_it_was_released_on() {
@@ -257,10 +260,9 @@ mod tab_drag_tests {
         assert_eq!(parse_tab_move("1\0"), None);
         assert_eq!(parse_tab_move("C:\\Users"), None);
     }
-}
 
-#[test]
-fn details_tab_restores_scroll_and_selection_by_path() {
+    #[test]
+    fn details_tab_restores_scroll_and_selection_by_path() {
     unsafe {
         InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES });
         let inst = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(ptr::null());
@@ -338,5 +340,6 @@ fn icon_view_restores_vertical_origin() {
         assert_ne!(put(list, LVM_GETORIGIN, 0, &mut after_up as *mut _ as isize), 0);
         assert_eq!(after_up.y, mid);
     }
+}
 }
 

@@ -111,7 +111,7 @@ pub(crate) const DESKTOP_SWIPE: u32 = WM_USER + 449;
 
 
 thread_local! {
-    pub(crate) static FONTS: Cell<[([HFONT; 4], u64); 2]> = const { Cell::new([([null_mut(); 4], 0); 2]) }; // the last two sets: the primary scale and that of a monitor with its own DPI
+    pub(crate) static FONTS: Cell<[([HFONT; 4], u64); 4]> = const { Cell::new([([null_mut(); 4], 0); 4]) }; // the last four sets, the one in use first: the primary scale and that of a monitor with its own DPI
 }
 
 // ---------- input ----------

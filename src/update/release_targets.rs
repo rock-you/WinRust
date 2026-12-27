@@ -20,7 +20,7 @@ pub(super) fn targets(name: &str) -> Vec<PathBuf> {
     }
 }
 
-/// The payload exes each updatable (`bulk: true`) plugin installs, with the paths they live at.
+/// The payload exes each updatable (non-cleanup) plugin installs, with the paths they live at.
 /// Used to tell whether an installed component differs from the copy this installer carries (the Update page).
 pub(super) fn plugin_files(plugin: &str) -> Vec<(&'static str, PathBuf)> {
     match plugin {
@@ -28,6 +28,8 @@ pub(super) fn plugin_files(plugin: &str) -> Vec<(&'static str, PathBuf)> {
         "rtaskmgr-win32" => vec![("Task manager.exe", tm_dir().join("rtaskmgr-win32.exe")), ("rs-du.exe", tm_dir().join("rs-du.exe")), ("debloat.exe", tm_dir().join("debloat.exe"))],
         "topbar" => vec![("topbar.exe", bar_dir().join("topbar.exe")), ("reshell.exe", bar_dir().join("reshell.exe")), ("oxid-settings.exe", bar_dir().join("oxid-settings.exe")), ("rs-du.exe", tm_dir().join("rs-du.exe"))],
         "rust-explorer" => vec![("rust-explorer.exe", rx_dir().join("rust-explorer.exe")), ("rs-shell.exe", rx_dir().join("rs-shell.exe"))],
+        "rust-explorer-app" => vec![("rust-explorer.exe", files_dir().join(FILES_EXE))],
+        "wintools" => vec![("wintools.exe", wt_dir().join("wintools.exe"))],
         "wiztree" => vec![("wiztree.exe", wz_dir().join("wiztree.exe"))],
         "photoview" => vec![("photoview.exe", pv_dir().join("photoview.exe"))],
         "rust-settings" => vec![("rust-settings.exe", st_dir().join("rust-settings.exe")), ("rs-wallpaper.exe", st_dir().join("rs-wallpaper.exe"))],

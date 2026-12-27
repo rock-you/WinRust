@@ -60,43 +60,65 @@ impl std::ops::Deref for Mark {
     fn deref(&self) -> &Stroke { &self.stroke }
 }
 
-pub(super) struct Palette { bar: Rect, cell: i32 }
+pub(super) struct Palette { bar: Rect, cell: i32, sep: i32 }
 
 pub(super) fn palette(s: &St) -> Option<Palette> {
-    if s.video || !matches!(s.tool, Some(Tool::Pen | Tool::Rect | Tool::Ellipse | Tool::Arrow | Tool::Text)) { return None; }
+    if s.video || s.open_menu.is_some() || !matches!(s.tool, Some(Tool::Pen | Tool::Rect | Tool::Ellipse | Tool::Arrow | Tool::Text)) { return None; }
+    let sel = s.sel?;
     let sb = current_sel_bar(s)?;
-    Some(Palette::at(sb.bar, sb.above, s.w, s.h, s.scale))
+    let (bounds, _) = draw::sel_bounds(s, sel);
+    Some(Palette::at(sb.bar, sb.above, bounds, s.scale))
 }
 
 impl Palette {
-    fn at(anchor: Rect, above: bool, w: i32, h: i32, scale: f32) -> Self {
+    fn at(anchor: Rect, above: bool, bounds: Rect, scale: f32) -> Self {
         let count = (COLORS.len() + WIDTHS.len()) as i32;
-        let cell = ((28.0 * scale).round() as i32).min(w / count).max(1);
-        let width = count * cell;
-        let gap = cell / 6;
-        let left = anchor.left.clamp(0, (w - width).max(0));
-        let y = if (above || anchor.bottom + gap + cell > h) && anchor.top >= gap + cell {
+        let sep = (9.0 * scale).round().max(5.0) as i32;
+        let avail = (bounds.w() - sep).max(count);
+        let cell = ((28.0 * scale).round() as i32).min(avail / count).max(1);
+        let width = count * cell + sep;
+        let gap = (cell / 4).max(4);
+        let max_l = (bounds.right - width).max(bounds.left);
+        let left = anchor.left.clamp(bounds.left, max_l);
+        let y = if (above || anchor.bottom + gap + cell > bounds.bottom) && anchor.top - gap - cell >= bounds.top {
             anchor.top - gap - cell
         } else {
             anchor.bottom + gap
         };
-        let top = y.clamp(0, (h - cell).max(0));
-        Self { bar: Rect { left, top, right: left + width, bottom: top + cell }, cell }
+        let top = y.clamp(bounds.top, (bounds.bottom - cell).max(bounds.top));
+        Self { bar: Rect { left, top, right: left + width, bottom: top + cell }, cell, sep }
+    }
+
+    fn cell_x(&self, i: usize) -> i32 {
+        let shift = if i >= COLORS.len() { self.sep } else { 0 };
+        self.bar.left + i as i32 * self.cell + shift + self.cell / 2
     }
 
     pub(super) fn hit(&self, pt: (i32, i32)) -> Option<usize> {
-        self.bar.contains(pt).then(|| ((pt.0 - self.bar.left) / self.cell) as usize)
+        if !self.bar.contains(pt) { return None; }
+        let dx = pt.0 - self.bar.left;
+        let split = COLORS.len() as i32 * self.cell;
+        if dx < split {
+            Some((dx / self.cell) as usize)
+        } else if dx >= split + self.sep {
+            let idx = COLORS.len() + ((dx - split - self.sep) / self.cell) as usize;
+            (idx < COLORS.len() + WIDTHS.len()).then_some(idx)
+        } else {
+            None
+        }
     }
 
-    pub(super) unsafe fn paint(&self, dc: HDC, ink: Ink) {
+    pub(super) unsafe fn paint(&self, dc: HDC, ink: Ink, hover: Option<usize>) {
         let p = pal();
         let cell = self.cell;
         let unit = cell as f32 / 28.0;
         let y = self.bar.top + cell / 2;
         let rect = |x, a, b| Rect { left: x-a, right: x+a, top: y-b, bottom: y+b };
-        draw_rrect(dc, self.bar, p.bg, Some(p.line), cell / 2);
+        draw::draw_bar_frame(dc, self.bar, p.bg, p.line, cell / 2);
+        let sep_x = self.bar.left + COLORS.len() as i32 * cell + self.sep / 2;
+        draw::draw_divider(dc, sep_x, self.bar, p.line, unit);
         for i in 0..COLORS.len() + WIDTHS.len() {
-            let x = self.bar.left + i as i32 * cell + cell / 2;
+            let x = self.cell_x(i);
             let color = COLORS.get(i);
             let selected = match color {
                 Some(&c) => ink.color == c,
@@ -105,6 +127,9 @@ impl Palette {
             if selected {
                 let d = cell * 2 / 5;
                 draw_rrect(dc, rect(x, d, d), p.active, Some(p.accent), d);
+            } else if hover == Some(i) {
+                let d = cell * 2 / 5;
+                draw_rrect(dc, rect(x, d, d), p.hover, None, d);
             }
             if let Some(&c) = color {
                 draw_rrect(dc, rect(x, cell/4, cell/4), c, Some(p.line), cell/2);
@@ -126,11 +151,15 @@ fn palette_keeps_previous_ink_and_maps_both_placements() {
     ink.choose(COLORS.len() + 2);
     assert_eq!(first, Ink { color: STROKE_COLOR, width: 2.5 });
     assert_eq!(ink, Ink { color: COLORS[4], width: 5.0 });
+    let bounds = Rect { left: 100, top: 0, right: 612, bottom: 200 };
     let anchor = Rect { left: 420, top: 80, right: 510, bottom: 124 };
     for above in [true, false] {
-        let bar = Palette::at(anchor, above, 512, 200, 1.5);
+        let bar = Palette::at(anchor, above, bounds, 1.5);
+        assert!(bar.bar.left >= bounds.left && bar.bar.right <= bounds.right);
         assert_eq!(bar.bar.bottom <= anchor.top, above);
         assert_eq!(bar.hit((bar.bar.left, bar.bar.top)), Some(0));
+        let sep_x = bar.bar.left + COLORS.len() as i32 * bar.cell + bar.sep / 2;
+        assert_eq!(bar.hit((sep_x, bar.bar.top)), None);
         assert_eq!(bar.hit((bar.bar.right - 1, bar.bar.top)), Some(10));
         assert_eq!(bar.hit((bar.bar.right, bar.bar.top)), None);
     }

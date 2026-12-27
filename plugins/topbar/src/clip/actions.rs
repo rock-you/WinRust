@@ -38,9 +38,7 @@ unsafe fn render_selection_bitmap() -> Option<(HBITMAP, String, Rect, i32, i32)>
 unsafe fn selection_pixels(s: &St) -> Option<(Vec<u8>, i32, i32)> {
     let r = s.sel?;
     let (w, h) = (r.w(), r.h());
-    if w < 3 || h < 3 {
-        return None;
-    }
+    if w < 3 || h < 3 { return None; }
     let scr = GetDC(null_mut());
     let (src, dst) = (CreateCompatibleDC(scr), CreateCompatibleDC(scr));
     let piece = CreateCompatibleBitmap(scr, w, h);
@@ -123,20 +121,15 @@ fn full_rect(s: &St) -> Rect {
 pub(super) unsafe fn set_video(hw: HWND, video: bool) {
     ST.with_borrow_mut(|slot| {
         let Some(s) = slot.as_mut() else { return };
-        if s.video == video {
-            return;
-        }
+        if s.video == video { return; }
         s.video = video;
         s.video_anim = Some(Instant::now());
         text_tool::commit(s);
         s.tool = None;
         s.tool_anim = None;
-        if s.mode == Mode::Full {
-            s.sel = Some(full_rect(s));
-        }
-        if s.sel.is_some() {
-            s.sel_bar_at = Some(Instant::now());
-        }
+        menu::dismiss(s);
+        if s.mode == Mode::Full { s.sel = Some(full_rect(s)); }
+        if s.sel.is_some() { s.sel_bar_at = Some(Instant::now()); }
     });
     SetTimer(hw, ANIM_TIMER, ANIM_TICK_MS, None);
     InvalidateRect(hw, null(), 0);
@@ -153,9 +146,7 @@ pub(super) unsafe fn record(hw: HWND) {
         s.film = Some((Rect { left: r.0, top: r.1, right: r.2, bottom: r.3 }.offset(s.vx, s.vy), win));
         true
     });
-    if ready {
-        DestroyWindow(hw);
-    }
+    if ready { DestroyWindow(hw); }
 }
 
 pub(super) unsafe fn set_mode(hw: HWND, mode: Mode) {
@@ -169,6 +160,9 @@ pub(super) unsafe fn set_mode(hw: HWND, mode: Mode) {
         s.mode = mode;
         s.tool = None;
         s.tool_anim = None;
+        s.hover_sel = None;
+        s.hover_ink = None;
+        menu::dismiss(s);
         s.sel_pressed = false;
         s.sel_press_anim = None;
         s.strokes.clear();
@@ -176,21 +170,24 @@ pub(super) unsafe fn set_mode(hw: HWND, mode: Mode) {
         s.active_stroke = None;
         s.drag = None;
         s.sel = if mode == Mode::Full { Some(full_rect(s)) } else { None };
-        s.sel_bar_at = if s.sel.is_some() {
-            start_anim = true;
-            Some(Instant::now())
-        } else {
-            None
-        };
+        s.sel_bar_at = s.sel.map(|_| { start_anim = true; Instant::now() });
     });
-    if start_anim {
-        SetTimer(hw, ANIM_TIMER, ANIM_TICK_MS, None);
-    }
+    if start_anim { SetTimer(hw, ANIM_TIMER, ANIM_TICK_MS, None); }
     InvalidateRect(hw, null(), 0);
 }
 
 pub(super) unsafe fn handle_sel_action(hw: HWND, act: SelAction) {
+    if !matches!(act, SelAction::Group(_)) {
+        ST.with_borrow_mut(|slot| if let Some(s) = slot.as_mut() { menu::dismiss(s); });
+    }
     match act {
+        SelAction::Group(g) => {
+            ST.with_borrow_mut(|slot| if let Some(s) = slot.as_mut() {
+                s.open_menu = (s.open_menu != Some(g)).then_some(g);
+                s.hover_menu = None;
+            });
+            InvalidateRect(hw, null(), 0);
+        }
         SelAction::Tool(t) => {
             ST.with_borrow_mut(|slot| {
                 if let Some(s) = slot.as_mut() {
@@ -219,6 +216,8 @@ pub(super) unsafe fn handle_sel_action(hw: HWND, act: SelAction) {
                     s.active_stroke = None;
                     s.tool = None;
                     s.tool_anim = None;
+                    s.hover_sel = None;
+                    s.hover_ink = None;
                     s.sel_pressed = false;
                     s.sel_press_anim = None;
                 }

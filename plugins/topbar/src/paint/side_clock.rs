@@ -13,7 +13,7 @@ pub(crate) const NARROW_PAD_X: i32 = 2;
 /// Minimum logical font height before trying compact date/time fallbacks.
 pub(crate) const MIN_LOGICAL_PX: i32 = 9;
 /// Absolute logical font floor used only when compact fallbacks still overflow an ultra-narrow bar.
-pub(crate) const FLOOR_LOGICAL_PX: i32 = 7;
+pub(crate) const FLOOR_LOGICAL_PX: i32 = 6;
 
 type FontKey = (i32, i32, u8, [u16; 32]); // (px, weight, italic, face)
 
@@ -180,6 +180,18 @@ pub(crate) fn fit_line(
             }
         }
     }
+    // A wide monospaced face may still clip the last letter on a 44px bar.
+    // Keep seconds and the AM/PM distinction using the one-letter designator
+    // only after the two-letter time has failed even at the font floor.
+    if text.contains(':') && extra_fallback.is_none() {
+        let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        if compact.ends_with("AM") || compact.ends_with("PM") {
+            let short = &compact[..compact.len()-1];
+            if let Some(px) = best_fit_px(base_px, floor_px, avail_w, |px| measure(short, px)) {
+                return (short.to_string(), px);
+            }
+        }
+    }
     (fallbacks.pop().unwrap_or_else(|| text.to_string()), floor_px)
 }
 
@@ -272,6 +284,15 @@ mod tests {
     }
 
     #[test]
+    fn narrow_monospace_clock_keeps_seconds_and_period() {
+        let fit = |s, w| fit_line(s, None, 12, 9, 7, w, |t, px| (t.len() as i32 * px * 6 + 9) / 10).0;
+        assert_eq!(fit("12:34:56 PM", 40), "12:34:56P");
+        assert_eq!(fit("12:34:56AM", 40), "12:34:56A");
+        assert_eq!(fit("12:34:56 PM", 42), "12:34:56PM");
+        assert_eq!(fit("12:34:56 PM", 96), "12:34:56 PM");
+    }
+
+    #[test]
     fn side_clock_rect_uses_tight_insets_on_narrow_bars_and_wide_insets_with_titles() {
         let edges = |r: RECT| (r.left, r.top, r.right, r.bottom);
         assert_eq!(edges(side_clock_rect(60, 100, 144, false, 2, 6)), (2, 100, 58, 144));
@@ -329,6 +350,15 @@ mod tests {
         assert_eq!(tighten_time_meridiem("12:34:56 PM").as_deref(), Some("12:34:56PM"));
         assert_eq!(tighten_time_meridiem("12:34\u{202F}PM").as_deref(), Some("12:34PM"));
         assert_eq!(tighten_time_meridiem("23:59:59"), None);
+    }
+
+    #[test]
+    fn wide_meridiem_can_use_one_smaller_step_without_losing_seconds() {
+        // At 100% a 44 px side bar leaves 40 px for a time that still needs 42 px at 7.
+        let measure = |s: &str, px| (if s.contains(' ') { 7 } else { 6 }) * px;
+        let fit = |w| fit_line("12:34:56 PM", None, 13, MIN_LOGICAL_PX, FLOOR_LOGICAL_PX, w, measure);
+        assert_eq!(fit(40), ("12:34:56PM".into(), 6));
+        assert_eq!(fit(42), ("12:34:56PM".into(), 7));
     }
 
     #[test]

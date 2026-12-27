@@ -53,8 +53,9 @@ unsafe fn window_title(h: HWND) -> String {
 }
 
 /// Whether `owner` is VCL's hidden `TApplication` window: Delphi/C++Builder forms are owned by that visible,
-/// zero-height `WS_EX_APPWINDOW` proxy, so the forms themselves must stand for the app on the bar (`TFormMain`
-/// has a real frame and rect). The proxy class is rejected as a helper in `winfilter::is_helper_window`.
+/// zero-height `WS_EX_APPWINDOW` proxy, so the forms themselves must stand for the app while it is open
+/// (`TFormMain` has a real frame and rect). When minimized, the form is hidden and the iconic proxy passes
+/// `too_small` instead, so the bar keeps the app's button and restores it through the window VCL minimized.
 unsafe fn owner_is_vcl_proxy(owner: HWND) -> bool {
     !owner.is_null() && is_vcl_proxy_window(&window_class(owner), GetWindowLongW(owner, GWL_EXSTYLE) as u32)
 }

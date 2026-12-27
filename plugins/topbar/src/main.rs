@@ -1845,6 +1845,10 @@ fn pin_of_other_exe(target: &str, args: &str, aumid: &str, exe: &str, id: &str) 
         let name = args[at + "--processstart".len()..].trim_start_matches(['=', ' ', '"']).split(['"', ' ']).next().unwrap_or("");
         return !name.is_empty() && exe.strip_prefix(dir).is_some_and(|r| r.starts_with('\\') && r.rsplit('\\').next() == Some(name));
     }
+    // Steam's windows are its browser helper's, deep in its own folder; its games lie elsewhere and stay their own programs
+    if let Some(dir) = target.strip_suffix(r"\steam.exe") {
+        return exe.ends_with(r"\steamwebhelper.exe") && exe.strip_prefix(dir).is_some_and(|r| r.starts_with(r"\bin\"));
+    }
     !exe.is_empty() && unversioned(target) == unversioned(exe)
 }
 
@@ -3937,6 +3941,11 @@ fn windows_ru(n: usize) -> String {
         Lang::De => "Fenster",
         Lang::Es => if n == 1 { "ventana" } else { "ventanas" },
         Lang::Ar => if n == 1 { "نافذة" } else { "نافذات" },
+        Lang::Pl => match (n, n % 10, n % 100) {
+            (1, _, _) => "okno",
+            (_, 2..=4, x) if !(12..=14).contains(&x) => "okna",
+            _ => "okien",
+        },
         Lang::Uk => match (n % 10, n % 100) {
             (1, x) if x != 11 => "вікно",
             (2..=4, x) if !(12..=14).contains(&x) => "вікна",
@@ -4360,7 +4369,7 @@ unsafe fn launch_rust_capture(arg: &str) {
         beside.filter(|p| p.is_file())
     };
     if let Some(p) = exe {
-        let _ = winrust_common::launch::program_args(&p.to_string_lossy(), arg);
+        let _ = winrust_common::launch::executable_args(&p, &[arg]);
     } else if arg == "--region" || arg == "--repeat" {
         mac::corner_hide(); // the desktop corner would take the selection's first click
         clip::start();
@@ -4404,7 +4413,7 @@ unsafe fn open_launcher() -> bool {
 
 /// Right click on Start: the Win+X menu (Explorer's own is gone with the bar).
 /// Win+X: (label in ru/en/ja/pt/zh, target); "!" targets are actions of ours, the rest goes through `open`.
-const WINX_TOOLS: [(&str, &str, &str, &str, &str, &str); 16] = [
+const WINX_TOOLS: [(&str, &str, &str, &str, &str, &str); 17] = [
     ("Центр мобильности", "Mobility Center", "モビリティ センター", "Central de Mobilidade", "移动中心", "mblctr.exe"),
     ("Приложения и возможности", "Apps and Features", "アプリと機能", "Aplicativos e Recursos", "应用和功能", "ms-settings:appsfeatures"),
     ("Электропитание", "Power Options", "電源オプション", "Opções de Energia", "电源选项", "powercfg.cpl"),
@@ -4415,6 +4424,7 @@ const WINX_TOOLS: [(&str, &str, &str, &str, &str, &str); 16] = [
     ("Управление дисками", "Disk Management", "ディスクの管理", "Gerenciamento de Disco", "磁盘管理", "diskmgmt.msc"),
     ("Управление компьютером", "Computer Management", "コンピューターの管理", "Gerenciamento do Computador", "计算机管理", "compmgmt.msc"),
     ("Терминал", "Terminal", "ターミナル", "Terminal", "终端", "!term"),
+    ("Терминал (администратор)", "Terminal (Admin)", "ターミナル (管理者)", "Terminal (Administrador)", "终端 (管理员)", "!term_admin"),
     ("Диспетчер задач", "Task Manager", "タスク マネージャー", "Gerenciador de Tarefas", "任务管理器", "taskmgr.exe"),
     ("Параметры", "Settings", "設定", "Configurações", "设置", "ms-settings:"),
     ("Проводник", "File Explorer", "エクスプローラー", "Explorador de Arquivos", "文件资源管理器", "shell:MyComputerFolder"),
@@ -4431,7 +4441,7 @@ const WINX_POWER: [(&str, &str, &str, &str, &str, &str); 5] = [
 ];
 /// The letters of each Win+X item in order, Windows' own (#321): Win+X, U, U shuts down; U, R restarts. The test below
 /// keeps them on their items: one item added on top once shifted them all, and U, U hibernated.
-const WINX_KEYS: [&str; 21] = ["b", "f", "o", "v", "y", "m", "w", "k", "g", "i", "t", "n", "e", "r", "d", "", "", "us", "uh", "ur", "uu"];
+const WINX_KEYS: [&str; 22] = ["b", "f", "o", "v", "y", "m", "w", "k", "g", "i", "a", "t", "n", "e", "r", "d", "", "", "us", "uh", "ur", "uu"];
 
 unsafe fn start_menu() {
     let bar = BAR.load(Relaxed) as HWND;

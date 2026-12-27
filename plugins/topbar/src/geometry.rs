@@ -157,6 +157,11 @@ pub(super) fn icon_sc(v: i32) -> i32 {
     sc((v as f32 * i18n::style::icon_size() as f32 / 100.0).round() as i32).max(1)
 }
 
+/// Network, volume, battery and the tray arrow: the size of the tray icons they stand next to (`v` is for 16 px).
+pub(super) fn status_sc(v: i32) -> i32 {
+    sc((v as f32 * tray::tray_px() as f32 / 16.0).round() as i32).max(1)
+}
+
 pub(super) fn bar_h() -> i32 {
     if mac_dock() {
         return mac::bar_height();

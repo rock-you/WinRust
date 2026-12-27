@@ -3,6 +3,10 @@
 
 use super::*;
 
+mod header;
+use header::header;
+pub(super) use header::header_at;
+
 pub(super) const NAV_TOP: i32 = 138;
 pub(super) const NAV_H: i32 = 32;
 const FOOT: i32 = 62; // the user's strip at the bottom
@@ -14,6 +18,7 @@ pub(super) const NAV_SEARCH: i32 = 102;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Nav {
     Logo,
+    Mini,
     Search,
     Item(usize),
     User,
@@ -43,11 +48,6 @@ fn line_text(e: &find::Hit, list: &[find::Hit], pages: &[Page]) -> String {
     }
 }
 
-pub(super) fn logo(dpi: i32) -> RECT {
-    let p = |v: i32| v * dpi / 96;
-    RECT { left: p(16), top: p(16), right: p(SIDE - 16), bottom: p(72) }
-}
-
 fn search_pill(dpi: i32) -> RECT {
     let p = |v: i32| v * dpi / 96;
     RECT { left: p(16), top: p(SEARCH.0), right: p(SIDE - 16), bottom: p(SEARCH.1) }
@@ -58,7 +58,7 @@ fn search_placeholder_for(l: winrust_common::Lang) -> &'static str {
     match l {
         Ru => "Поиск настроек", En => "Search settings", Ja => "設定を検索", Pt => "Buscar configurações",
         Zh => "搜索设置", Cs => "Hledat v nastavení", Es => "Buscar ajustes", De => "Einstellungen suchen",
-        Fr => "Rechercher", Tr => "Ayarlarda ara", ZhTw => "搜尋設定", Ko => "설정 검색", Uk => "Пошук налаштувань", Ar => "البحث في الإعدادات",
+        Fr => "Rechercher", Tr => "Ayarlarda ara", ZhTw => "搜尋設定", Ko => "설정 검색", Uk => "Пошук налаштувань", Ar => "البحث في الإعدادات", Pl => "Szukaj ustawień",
     }
 }
 
@@ -92,9 +92,7 @@ pub(super) fn max_scroll(n: usize, ch: i32) -> i32 {
 pub(super) fn at(a: &App, x: i32, y: i32, ch: i32) -> Option<Nav> {
     let p = |v: i32| v * a.dpi / 96;
     let within = |r: RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
-    if within(logo(a.dpi)) {
-        return Some(Nav::Logo);
-    }
+    if let Some(nav) = header_at(a.dpi, mini::button_visible(), x, y) { return Some(nav); }
     if within(search_pill(a.dpi)) {
         return Some(Nav::Search);
     }
@@ -191,8 +189,9 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
     let list = entries(&a.pages, &a.nav_query);
     let scroll = p(a.nav_scroll.clamp(0, max_scroll(list.len(), ch * 96 / a.dpi.max(1))));
     let hot = |n: Nav| if a.nav_hover == Some(n) { 1.0 } else { 0.0 };
-    let (lg, sp, us, foot) = (logo(a.dpi), search_pill(a.dpi), user_pill(ch, a.dpi), ch - p(FOOT));
-    let tint = |c: u32| if t.square { t.accent } else if t.light { c } else { mix(c, rgb(255, 255, 255), 0.3) };
+    let (lg, mini) = header(a.dpi, mini::button_visible());
+    let (sp, us, foot) = (search_pill(a.dpi), user_pill(ch, a.dpi), ch - p(FOOT));
+    let tint = |c: u32| if t.themed { mix(t.fg, t.accent, 0.22) } else if t.square { t.accent } else if t.light { c } else { mix(c, rgb(255, 255, 255), 0.3) };
     let row = |i: usize| RECT { left: p(16), top: p(NAV_TOP + NAV_H * i as i32) - scroll, right: p(SIDE - 16), bottom: p(NAV_TOP + NAV_H * (i as i32 + 1) - 3) - scroll };
     let shown = |r: &RECT| r.bottom > p(NAV_TOP) && r.top < foot;
     let current = |e: &find::Hit| !a.home && e.page == a.page && e.name.is_empty();
@@ -210,6 +209,10 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
             RECT { left: r.right - p(8) - w, top: r.top + p(6), right: r.right - p(8), bottom: r.bottom - p(6) }
         };
         glass::with_canvas(mem, |g| {
+            if let Some(mini) = mini {
+                glass::card(g, mini, t, rd(22));
+                glass::fill_rounded_on(g, mini, t.accent, 0.1 + 0.14 * hot(Nav::Mini), rd(22));
+            }
             glass::card(g, lg, t, rd(24));
             if a.home {
                 glass::chosen(g, lg, t, rd(24));
@@ -217,7 +220,7 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
                 glass::fill_rounded_on(g, lg, t.fg, 0.05 * hot(Nav::Logo), rd(24));
             }
             let mark = RECT { left: lg.left + p(10), top: lg.top + p(12), right: lg.left + p(42), bottom: lg.top + p(44) };
-            glass::fill_rounded_on(g, mark, if t.light { t.accent } else { mix(t.accent, rgb(255, 255, 255), 0.25) }, if t.square { 1.0 } else { 0.75 }, rd(16));
+            glass::fill_rounded_on(g, mark, if t.light || t.themed { t.accent } else { mix(t.accent, rgb(255, 255, 255), 0.25) }, if t.square || t.themed { 1.0 } else { 0.75 }, rd(16));
             glass::field(g, sp, t, rd(30), hot(Nav::Search));
             if searching {
                 let r = RECT { left: sp.left + 1, top: sp.top + 1, right: sp.right - 1, bottom: sp.bottom - 1 };
@@ -226,10 +229,7 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
             glass::fill_rounded_on(g, RECT { left: p(16), top: foot, right: p(SIDE - 16), bottom: foot + 1 }, t.fg, 0.13, 0);
             glass::field(g, us, t, rd(16), hot(Nav::User));
         });
-        ink.icon(17.0, "\u{E713}", RECT { left: lg.left + p(10), top: lg.top + p(12), right: lg.left + p(42), bottom: lg.top + p(44) }, rgb(255, 255, 255), DT_CENTER);
-        let tx = lg.left + p(52);
-        ink.bold(14.0, t!("Параметры", "Settings", ar: "الإعدادات", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定", ko: "설정", uk: "Параметри"), RECT { left: tx, top: lg.top + p(9), right: lg.right - p(8), bottom: lg.top + p(29) }, t.fg, DT_LEFT);
-        ink.body(12.0, t!("Обзор системы", "System overview", ar: "نظرة عامة على النظام", ja: "システムの概要", pt: "Visão geral do sistema", zh: "系统概览", cs: "Přehled systému", es: "Resumen del sistema", de: "Systemübersicht", fr: "Vue d’ensemble", tr: "Sisteme genel bakış", tw: "系統概觀", ko: "시스템 개요", uk: "Огляд системи"), RECT { left: tx, top: lg.top + p(28), right: lg.right - p(8), bottom: lg.top + p(47) }, t.dim, DT_LEFT);
+        header::labels(ink, lg, mini, a.dpi, t);
         ink.icon(14.0, "\u{E721}", RECT { right: sp.left + p(30), ..sp }, t.dim, DT_CENTER);
         if !searching {
             ink.body(13.5, search_placeholder_for(lang!()), search_placeholder_rect(a.dpi), t.dim, DT_LEFT);
@@ -237,8 +237,8 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
         }
         let user = user_name();
         let face = RECT { left: us.left + p(6), top: us.top + p(5), right: us.left + p(28), bottom: us.top + p(27) };
-        glass::with_canvas(mem, |g| glass::fill_rounded_on(g, face, if t.square { t.accent } else { rgb(132, 120, 226) }, 1.0, rd(22)));
-        ink.bold(12.0, &user.chars().next().map_or(String::new(), |c| c.to_uppercase().to_string()), face, rgb(255, 255, 255), DT_CENTER);
+        glass::with_canvas(mem, |g| glass::fill_rounded_on(g, face, if t.square || t.themed { t.accent } else { rgb(132, 120, 226) }, 1.0, rd(22)));
+        ink.bold(12.0, &user.chars().next().map_or(String::new(), |c| c.to_uppercase().to_string()), face, t.on_accent, DT_CENTER);
         ink.body(13.5, &user, RECT { left: face.right + p(9), right: us.right - p(10), ..us }, t.fg, DT_LEFT);
 
         // the list, cut at its top and at the user's strip
@@ -255,7 +255,7 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
             }
             for (i, b, w) in &badges {
                 match b {
-                    overview::Badge::Good(_) => glass::fill_rounded_on(g, pill(*i, *w), winrust_common::style::GOOD, 0.18, rd(20)),
+                    overview::Badge::Good(_) => glass::fill_rounded_on(g, pill(*i, *w), t.online.unwrap_or(t.good), if t.themed { winrust_common::style::atmos::ONLINE_TINT } else { 0.18 }, rd(20)),
                     overview::Badge::Plain(_) => glass::fill_rounded_on(g, pill(*i, *w), t.fg, 0.12, rd(20)),
                     _ => {}
                 }
@@ -272,14 +272,14 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
         for (i, b, w) in &badges {
             let r = pill(*i, *w);
             match b {
-                overview::Badge::Good(s) => ink.body(12.0, s, r, good(t), DT_CENTER),
+                overview::Badge::Good(s) => ink.body(12.0, s, r, t.online.unwrap_or_else(|| good(t)), DT_CENTER),
                 overview::Badge::Plain(s) => ink.body(12.0, s, r, mix(t.dim, t.fg, 0.5), DT_CENTER),
                 overview::Badge::Ok => ink.icon(14.0, "\u{E73E}", r, good(t), DT_CENTER),
                 overview::Badge::Warn => ink.icon(14.0, "\u{E7BA}", r, warn(t), DT_CENTER),
             }
         }
         if list.is_empty() {
-            ink.body(13.5, t!("Ничего не найдено", "Nothing found", ar: "لم يتم العثور على شيء", ja: "見つかりませんでした", pt: "Nada encontrado", zh: "未找到结果", cs: "Nic nenalezeno", es: "Sin resultados", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Sonuç yok", tw: "找不到結果", ko: "결과 없음", uk: "Нічого не знайдено"), RECT { left: p(24), top: p(NAV_TOP), right: p(SIDE - 16), bottom: p(NAV_TOP + NAV_H) }, t.dim, DT_LEFT);
+            ink.body(13.5, t!("Ничего не найдено", "Nothing found", ar: "لم يتم العثور على شيء", ja: "見つかりませんでした", pt: "Nada encontrado", zh: "未找到结果", cs: "Nic nenalezeno", es: "Sin resultados", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Sonuç yok", tw: "找不到結果", ko: "결과 없음", uk: "Нічого не знайдено", pl: "Nic nie znaleziono"), RECT { left: p(24), top: p(NAV_TOP), right: p(SIDE - 16), bottom: p(NAV_TOP + NAV_H) }, t.dim, DT_LEFT);
         }
         ink.clip = whole;
         RestoreDC(mem, saved);
@@ -288,12 +288,12 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
 
 /// The green of "all is well" as text: darker on a light background.
 pub(super) fn good(t: &Theme) -> u32 {
-    if t.light { rgb(20, 128, 54) } else { mix(winrust_common::style::GOOD, rgb(255, 255, 255), 0.25) }
+    if t.themed { t.good } else if t.light { rgb(20, 128, 54) } else { mix(winrust_common::style::GOOD, rgb(255, 255, 255), 0.25) }
 }
 
 /// The yellow of "look at this", on a light background the amber that shows there.
 pub(super) fn warn(t: &Theme) -> u32 {
-    if t.light { rgb(176, 104, 0) } else { winrust_common::style::WARN }
+    if t.light { rgb(176, 104, 0) } else { t.warn }
 }
 
 #[cfg(test)]
@@ -328,12 +328,33 @@ mod tests {
     }
 
     #[test]
+    fn hiding_mini_extends_the_overview_across_the_button_and_gap() {
+        for dpi in [96, 120, 144, 192, 240] {
+            let (logo, visible) = header(dpi, true);
+            let button = visible.unwrap();
+            let (wide, hidden) = header(dpi, false);
+            assert!(hidden.is_none());
+            assert_eq!(wide.right, search_pill(dpi).right);
+            assert_eq!(header_at(dpi, true, logo.right, logo.top), None);
+            assert_eq!(header_at(dpi, true, button.left, logo.top), Some(Nav::Mini));
+            for x in logo.right..button.right {
+                assert_eq!(header_at(dpi, false, x, logo.top), Some(Nav::Logo));
+            }
+            assert_eq!(header_at(dpi, false, button.right, logo.top), None);
+        }
+    }
+
+    #[test]
     fn the_sidebar_is_hit_where_it_is_drawn_at_every_scale() {
         for dpi in [96, 120, 144, 192] {
             let p = |v: i32| v * dpi / 96;
             let a = App { pages: pages(), dpi, ..App::default() };
             let (ch, n) = (p(720), entries(&a.pages, &a.nav_query).len());
             let hit = |y: i32| at(&a, p(SIDE / 2), y, ch);
+            assert_eq!(at(&a, p(SIDE - 38), p(44), ch), Some(Nav::Mini));
+            let (logo, button) = header(dpi, true);
+            assert!(logo.right < button.unwrap().left);
+            assert!(button.unwrap().bottom < search_pill(dpi).top);
             assert_eq!((hit(p(40)), hit(p(100)), hit(ch - p(30))), (Some(Nav::Logo), Some(Nav::Search), Some(Nav::User)));
             for i in 0..n as i32 {
                 assert_eq!(hit(p(NAV_TOP + NAV_H * i) + p(NAV_H) / 2), Some(Nav::Item(i as usize)));

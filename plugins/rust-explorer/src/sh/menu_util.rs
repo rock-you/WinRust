@@ -115,6 +115,13 @@ pub(crate) fn top_windows() -> Vec<isize> {
     v
 }
 
+/// OpenWith.exe stays running and shows its old window again, so the chooser is never a "new" window (#3336).
+fn is_open_with(h: isize) -> bool {
+    let mut class = [0u16; 16];
+    let n = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(h as _, class.as_mut_ptr(), class.len() as i32) };
+    String::from_utf16_lossy(&class[..n.max(0) as usize]) == "Open With"
+}
+
 /// Dialogs the shell opens for a command ("Open with" > choose another app, Properties) can land partly or fully off
 /// screen on some setups. For a few seconds after the command, any new window that sticks out of its monitor is centered
 /// back inside the monitor's work area (works on any resolution, DPI, and multi-monitor layout).
@@ -122,7 +129,7 @@ pub(crate) fn keep_on_screen(before: Vec<isize>) {
     std::thread::spawn(move || {
         for _ in 0..40 {
             std::thread::sleep(std::time::Duration::from_millis(150));
-            for h in top_windows().into_iter().filter(|h| !before.contains(h)) {
+            for h in top_windows().into_iter().filter(|&h| !before.contains(&h) || is_open_with(h)) {
                 let _ = winrust_common::place::reposition_dialog(h as _, false);
             }
         }

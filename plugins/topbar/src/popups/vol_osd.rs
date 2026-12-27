@@ -14,6 +14,7 @@ pub(super) const OSD_H: i32 = 52;
 pub(super) enum OsdKind {
     Volume,
     Brightness(i32),
+    Desktop,
 }
 
 #[derive(Clone, Copy)]
@@ -128,13 +129,17 @@ pub(super) fn vol_osd_pos(
 
 /// Positions and shows the bottom-center OSD pill for volume or brightness.
 pub(super) unsafe fn show_osd_pill(tw: HWND, kind: OsdKind) {
+    show_osd_pill_sized(tw, kind, sc(OSD_W), sc(OSD_H));
+}
+
+/// Positions and shows a `w`x`h` bottom-center OSD pill on `TIPWND`.
+pub(super) unsafe fn show_osd_pill_sized(tw: HWND, kind: OsdKind, w: i32, h: i32) {
     shot::forget_notice();
     thumb_drop();
     TIP_BTNS.set(Vec::new());
     liquid::forget(tw);
     TIP_OSD.set(Some(kind));
     set_tip_transparent(tw, true);
-    let (w, h) = (sc(OSD_W), sc(OSD_H));
     if mac() {
         SetWindowRgn(tw, null_mut(), 1);
     } else {
@@ -176,7 +181,7 @@ pub(crate) unsafe fn show_vol_osd(bar: HWND) -> bool {
     true
 }
 
-pub(super) unsafe fn show_brightness_osd(bar: HWND, level: i32) -> bool {
+pub(crate) unsafe fn show_brightness_osd(bar: HWND, level: i32) -> bool {
     let tw = TIPWND.get();
     if tw.is_null() || osd_blocked(osd_suppressed(), crate::island::alerting()) {
         return false;
@@ -192,9 +197,11 @@ unsafe fn paint_vol_osd_content(dc: HDC, w: i32, h: i32, kind: OsdKind) {
         OsdKind::Volume => {
             let (vol, muted) = VOL.get();
             let vol = vol.clamp(0, 100);
-            (vol_osd_glyph(vol, muted), if muted { pal().dim } else { pal().text }, vol, muted)
+            let ink = if muted { i18n::style::atmos::current().map_or(pal().dim, |t| t.bad) } else { pal().text };
+            (vol_osd_glyph(vol, muted), ink, vol, muted)
         }
         OsdKind::Brightness(level) => ("\u{E706}", pal().text, level.clamp(0, 100), false),
+        OsdKind::Desktop => return desk_osd::paint_desktop_osd_content(dc, w, h),
     };
     let layout = vol_osd_layout(w, h, display_scale());
     SetBkMode(dc, TRANSPARENT as i32);
@@ -261,7 +268,9 @@ pub(super) unsafe fn paint_vol_osd(hwnd: HWND, wdc: HDC, r: RECT, kind: OsdKind)
     let border = if style().light() { mix(pal().bg, pal().dim, 0.28) } else { mix(pal().bg, pal().text, 0.14) };
     let rad = rr(16);
     fill(dc, r, border, rad);
-    fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, (rad - 2).max(0));
+    let inner = RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 };
+    fill(dc, inner, pal().bg, (rad - 2).max(0));
+    crate::paint::atmosphere::paper(dc, inner, (rad - 2).max(0));
     paint_vol_osd_content(dc, r.right, r.bottom, kind);
     BitBlt(wdc, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY);
     SelectObject(dc, old);

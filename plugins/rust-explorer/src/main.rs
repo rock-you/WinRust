@@ -89,7 +89,7 @@ fn desk_list_rect() -> (i32, i32, i32, i32) {
 /// picture instead of latching black: the 2 s timer retries until it succeeds.
 fn reload_wall() {
     let (vx, vy, cw, ch) = virt();
-    let new = wall::load(vx, vy, cw, ch);
+    let new = wall::load(vx, vy, cw, ch, wall::fit());
     let old = WALL.replace((new, cw, ch));
     if new == 0 && old.0 != 0 {
         WALL.set(old);
@@ -3861,6 +3861,7 @@ fn main() {
             // where it was last closed, maximized again if it was (#71); a first start gets the default size
             let win = CreateWindowExW(0, cls.as_ptr(), ptr::null(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, ui::sc(1000), ui::sc(660), 0 as _, 0 as _, inst, ptr::null());
             winrust_common::uia::attach_name(win, "WinRust Explorer");
+            winrust_common::icons::apply_explorer(win);
             match saved_place() {
                 // the same API that saved it: rcNormalPosition is in work-area coordinates, which CreateWindow does not use
                 Some((max, r)) => {

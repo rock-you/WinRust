@@ -2,11 +2,22 @@
 
 use super::*;
 
+unsafe fn rrect_path(r: RectF, rad: f32) -> *mut GpPath {
+    let (x, y, w, h) = (r.left, r.top, r.w(), r.h());
+    let d = rad.min(w).min(h);
+    let mut path: *mut GpPath = null_mut();
+    GdipCreatePath(FillModeAlternate, &mut path);
+    GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+    GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+    GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+    GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+    GdipClosePathFigure(path);
+    path
+}
+
 pub(super) unsafe fn draw_rrect_f(dc: HDC, r: RectF, fill_col: u32, border_col: Option<u32>, rad: f32) {
     let (w, h) = (r.w(), r.h());
-    if w <= 0.0 || h <= 0.0 {
-        return;
-    }
+    if w <= 0.0 || h <= 0.0 { return; }
     let rad = if crate::style().square() { 0.0 } else { rad };
     let mut g: *mut GpGraphics = null_mut();
     if rad <= 0.0 || GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
@@ -23,14 +34,7 @@ pub(super) unsafe fn draw_rrect_f(dc: HDC, r: RectF, fill_col: u32, border_col: 
     }
     GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
     GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
-    let (x, y, d) = (r.left, r.top, rad.min(w).min(h));
-    let mut path: *mut GpPath = null_mut();
-    GdipCreatePath(FillModeAlternate, &mut path);
-    GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
-    GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
-    GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
-    GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
-    GdipClosePathFigure(path);
+    let path = rrect_path(r, rad);
     let mut br: *mut GpSolidFill = null_mut();
     GdipCreateSolidFill(argb(fill_col, 246), &mut br);
     GdipFillPath(g, br as *mut GpBrush, path);
@@ -48,6 +52,24 @@ pub(super) unsafe fn draw_rrect_f(dc: HDC, r: RectF, fill_col: u32, border_col: 
 
 pub(super) unsafe fn draw_rrect(dc: HDC, r: Rect, fill_col: u32, border_col: Option<u32>, rad: i32) {
     draw_rrect_f(dc, RectF { left: r.left as f32, top: r.top as f32, right: r.right as f32, bottom: r.bottom as f32 }, fill_col, border_col, rad as f32);
+}
+
+/// Floating pill surface with a subtle outer contrast halo so light/dark bars stay legible on any backdrop.
+pub(super) unsafe fn draw_bar_frame(dc: HDC, r: Rect, fill_col: u32, border_col: u32, rad: i32) {
+    let mut g: *mut GpGraphics = null_mut();
+    if !crate::style().square() && rad > 0 && GdipCreateFromHDC(dc, &mut g) == 0 && !g.is_null() {
+        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        let halo = RectF { left: r.left as f32 - 1.0, top: r.top as f32 - 1.0, right: r.right as f32 + 1.0, bottom: r.bottom as f32 + 1.0 };
+        let path = rrect_path(halo, (rad + 1) as f32);
+        let mut pen: *mut GpPen = null_mut();
+        if GdipCreatePen1(argb(0, 72), 1.5, UnitPixel, &mut pen) == 0 && !pen.is_null() {
+            GdipDrawPath(g, pen, path);
+            GdipDeletePen(pen);
+        }
+        GdipDeletePath(path);
+        GdipDeleteGraphics(g);
+    }
+    draw_rrect(dc, r, fill_col, Some(border_col), rad);
 }
 
 pub(super) unsafe fn draw_divider(dc: HDC, x: i32, bar: Rect, col: u32, scale: f32) {
@@ -79,7 +101,8 @@ pub(super) unsafe fn draw_btn(dc: HDC, r: Rect, glyph: &str, label: &str, f_ico:
     SetBkMode(dc, TRANSPARENT as i32);
     SetTextColor(dc, st.fg);
     let wg = crate::wide(glyph);
-    if label.is_empty() {
+    let label_visible = !label.is_empty() && r.w() > (36.0 * scale).round() as i32;
+    if !label_visible {
         let old = SelectObject(dc, f_ico);
         let mut tr = RECT { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
         DrawTextW(dc, wg.as_ptr(), -1, &mut tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -87,7 +110,7 @@ pub(super) unsafe fn draw_btn(dc: HDC, r: Rect, glyph: &str, label: &str, f_ico:
     } else {
         let wl = crate::wide(label);
         let gap = (5.0 * scale).round() as i32;
-        let pad = (6.0 * scale).round() as i32;
+        let pad = (8.0 * scale).round() as i32;
         let mut gs: SIZE = zeroed();
         let mut ls: SIZE = zeroed();
         let old = SelectObject(dc, f_ico);
@@ -100,9 +123,12 @@ pub(super) unsafe fn draw_btn(dc: HDC, r: Rect, glyph: &str, label: &str, f_ico:
         SelectObject(dc, f_ico);
         let mut ir = RECT { left: start_x, top: r.top, right: start_x + gs.cx, bottom: r.bottom };
         DrawTextW(dc, wg.as_ptr(), -1, &mut ir, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        SelectObject(dc, f_ui);
-        let mut lr = RECT { left: ir.right + gap, top: r.top, right: r.right - pad, bottom: r.bottom };
-        DrawTextW(dc, wl.as_ptr(), -1, &mut lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        let right = (r.right - pad).max(ir.right + gap);
+        if right > ir.right + gap {
+            SelectObject(dc, f_ui);
+            let mut lr = RECT { left: ir.right + gap, top: r.top, right, bottom: r.bottom };
+            DrawTextW(dc, wl.as_ptr(), -1, &mut lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
         SelectObject(dc, old);
     }
 }
@@ -112,15 +138,18 @@ pub(super) unsafe fn draw_selection_chrome(dc: HDC, r: Rect, accent: u32, show_h
     if GdipCreateFromHDC(dc, &mut g) == 0 && !g.is_null() {
         GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
         GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
-        let mut pen: *mut GpPen = null_mut();
         let bw = (1.5 * scale).max(1.5);
-        if GdipCreatePen1(argb(accent, 255), bw, UnitPixel, &mut pen) == 0 && !pen.is_null() {
-            let (l, t, rr, bb) = (r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
-            GdipDrawLine(g, pen, l, t, rr, t);
-            GdipDrawLine(g, pen, rr, t, rr, bb);
-            GdipDrawLine(g, pen, rr, bb, l, bb);
-            GdipDrawLine(g, pen, l, bb, l, t);
-            GdipDeletePen(pen);
+        let (l, t, rr, bb) = (r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
+        // Subtle dark outer halo keeps the accent selection border readable over bright or matching windows.
+        for (col, w, pad) in [(argb(0, 140), bw + 1.5, 0.75), (argb(accent, 255), bw, 0.0)] {
+            let mut pen: *mut GpPen = null_mut();
+            if GdipCreatePen1(col, w, UnitPixel, &mut pen) == 0 && !pen.is_null() {
+                GdipDrawLine(g, pen, l - pad, t - pad, rr + pad, t - pad);
+                GdipDrawLine(g, pen, rr + pad, t - pad, rr + pad, bb + pad);
+                GdipDrawLine(g, pen, rr + pad, bb + pad, l - pad, bb + pad);
+                GdipDrawLine(g, pen, l - pad, bb + pad, l - pad, t - pad);
+                GdipDeletePen(pen);
+            }
         }
         if show_handles {
             let outer_d = (10.0 * scale).round();
@@ -138,12 +167,8 @@ pub(super) unsafe fn draw_selection_chrome(dc: HDC, r: Rect, accent: u32, show_h
                     dot(g, br_wht as *mut GpBrush, fx - inner_d / 2.0, fy - inner_d / 2.0, inner_d, inner_d);
                 }
             }
-            if !br_acc.is_null() {
-                GdipDeleteBrush(br_acc as *mut GpBrush);
-            }
-            if !br_wht.is_null() {
-                GdipDeleteBrush(br_wht as *mut GpBrush);
-            }
+            if !br_acc.is_null() { GdipDeleteBrush(br_acc as *mut GpBrush); }
+            if !br_wht.is_null() { GdipDeleteBrush(br_wht as *mut GpBrush); }
         }
         GdipDeleteGraphics(g);
     }
@@ -251,18 +276,14 @@ pub(super) fn sel_bounds(s: &St, sel: Rect) -> (Rect, Rect) {
 
 pub(super) fn current_sel_bar(s: &St) -> Option<SelBarLayout> {
     let sel = s.sel?;
-    if s.drag.is_some() || sel.w() < 12 || sel.h() < 12 {
+    if matches!(s.drag, Some(DragKind::New(..) | DragKind::Move { .. } | DragKind::Resize { .. })) || sel.w() < 12 || sel.h() < 12 {
         return None;
     }
     let (bounds, top_bar) = sel_bounds(s, sel);
     let sb = ui::selection_layout(sel, bounds, top_bar, s.video, !s.strokes.is_empty(), s.scale, &s.toolbar);
-    let dy = if let Some(at) = s.sel_bar_at {
-        let elapsed = at.elapsed().as_secs_f32() * 1000.0;
-        let dist = (10.0 * s.scale).round() as i32;
-        ui::anim_offset(elapsed, SEL_ANIM_MS, if sb.above { dist } else { -dist })
-    } else {
-        0
-    };
+    let dy = s.sel_bar_at.map_or(0, |at| {
+        ui::anim_offset(at.elapsed().as_secs_f32() * 1000.0, SEL_ANIM_MS, (10.0 * s.scale).round() as i32 * if sb.above { 1 } else { -1 })
+    });
     Some(sb.offset_y(dy))
 }
 

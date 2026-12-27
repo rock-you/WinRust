@@ -44,9 +44,8 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
     if FLY.get() == Some(k) && unsafe { IsWindow(FH.get()) } != 0 {
         return close();
     }
-    // No debounce here: a Win press right after the panel closed (or while it is still fading out) must open it. The bar is
-    // WS_EX_NOACTIVATE, so the click that closes the panel never comes back as a second toggle of its own.
-    close();
+    // Close any previous flyout immediately when another replaces it so two panels never overlap.
+    close_now();
     DEACT.set((None, 0));
     crate::liquid::note("open: start");
     unsafe {
@@ -70,6 +69,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
         if k == Kind::Cal {
             let t = display_now();
             CAL.set((t.wYear as i32, t.wMonth as i32));
+            cal_wheel::glide::rest(); // and the weeks stand: they glide only when the month is turned
         }
         SELDAY.set((0, 0, 0)); // each opening starts on today
         REM_TEXT.set(String::new());
@@ -181,7 +181,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             if glass {
                 crate::mac_glass(hw); // also tells Windows not to round the window: the glass has its own corners
             } else {
-                SetLayeredWindowAttributes(hw, 0, if animate { 0 } else { 255 }, LWA_ALPHA); // starts invisible, anim_step fades it in
+                SetLayeredWindowAttributes(hw, 0, if animate { 0 } else { crate::paint::atmosphere::fade(1.0) }, LWA_ALPHA); // starts invisible, anim_step fades it in
             }
             if k == Kind::Start {
                 // accept file drops (an app dragged onto the panel is added to Start); the bar may be elevated, so lift UIPI for them
@@ -253,3 +253,18 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
 
 // ---------- actions ----------
 
+/// `move_over_pill` for another monitor's `bar`: the just opened Start over its search field, whose left edge is at screen
+/// `x` (in that monitor's real pixels).
+pub(crate) fn move_over_second_pill(bar: HWND, x: i32, top: bool) {
+    if !is_open(Kind::Start) { return; }
+    unsafe {
+        at_bar(bar, |b| {
+            place_at_bar(Kind::Start, bar, b, top);
+            let (w, h) = (sc(size(Kind::Start).0), sc(size(Kind::Start).1));
+            // the bar is as wide as its monitor
+            let (x, y) = (x.min(b.right - w - sc(8)).max(b.left + sc(8)), FIN.get().1);
+            FIN.set((x, y));
+            settle(Kind::Start, x, y, w, h);
+        });
+    }
+}

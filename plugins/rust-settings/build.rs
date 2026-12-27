@@ -4,12 +4,15 @@ fn main() {
     embed_resource::compile("app.rc", embed_resource::NONE).manifest_optional().unwrap();
     // wlanapi.dll only on first use: Windows Server without the Wireless LAN Service has none, and a missing import
     // stopped the exe before main (#390). Every Wlan* call asks winrust_common::wlan_api() first.
-    println!("cargo:rustc-link-arg=/DELAYLOAD:wlanapi.dll");
-    // the same for wscapi.dll: Windows Server has no Security Center (security.rs asks security_center() first)
-    println!("cargo:rustc-link-arg=/DELAYLOAD:wscapi.dll");
-    for dll in ["d2d1", "dwrite", "dxva2"] {
-        println!("cargo:rustc-link-arg=/DELAYLOAD:{dll}.dll");
+    // /DELAYLOAD is an MSVC linker flag: the GNU toolchain has no delayimp, so there the DLLs are ordinary imports.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg=/DELAYLOAD:wlanapi.dll");
+        // the same for wscapi.dll: Windows Server has no Security Center (security.rs asks security_center() first)
+        println!("cargo:rustc-link-arg=/DELAYLOAD:wscapi.dll");
+        for dll in ["d2d1", "dwrite", "dxva2"] {
+            println!("cargo:rustc-link-arg=/DELAYLOAD:{dll}.dll");
+        }
+        println!("cargo:rustc-link-arg=/IGNORE:4199"); // the test build uses only some of them
+        println!("cargo:rustc-link-arg=delayimp.lib");
     }
-    println!("cargo:rustc-link-arg=/IGNORE:4199"); // the test build uses only some of them
-    println!("cargo:rustc-link-arg=delayimp.lib");
 }

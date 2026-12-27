@@ -9,7 +9,7 @@ pub use windows_sys::Win32::{
 use windows_sys::Win32::{
     Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
-    UI::HiDpi::GetDpiForSystem,
+    UI::{HiDpi::GetDpiForSystem, Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass}},
 };
 
 /// Resource id of this tool's icon (app.rc), set once by main.
@@ -148,13 +148,32 @@ pub fn apply_icon(h: HWND) {
 /// Added to the virtual key of a Ctrl+Shift shortcut in `keys`.
 pub const SHIFT: u16 = 0x100;
 
+/// The tool opens with the size and place it closed with; the mode or file it starts with has set its size before this.
+fn remember(main: HWND) -> SHOW_WINDOW_CMD {
+    let id = ICON.load(std::sync::atomic::Ordering::Relaxed);
+    let Some(&(tool, ..)) = TOOLS.get(id.wrapping_sub(1)) else { return SW_SHOW };
+    unsafe { SetWindowSubclass(main, Some(closing_proc), CLOSING_ID, id) };
+    winrust_common::window_memory::restore(main, tool)
+}
+
+const CLOSING_ID: usize = 0xC105;
+
+unsafe extern "system" fn closing_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, icon: usize) -> LRESULT {
+    if msg == WM_DESTROY {
+        winrust_common::window_memory::save(h, TOOLS[icon - 1].0);
+        unsafe { RemoveWindowSubclass(h, Some(closing_proc), CLOSING_ID) };
+    }
+    unsafe { DefSubclassProc(h, msg, wp, lp) }
+}
+
 /// Shows the window and pumps messages. `keys`: (Ctrl held, virtual key, command id) sent to the window as WM_COMMAND.
 pub fn run(main: HWND, keys: &[(bool, u16, usize)]) {
     set_identity(main);
     theme::attach(main);
-    crate::anim::open(main);
+    let show = remember(main);
+    if show != SW_SHOWMAXIMIZED { crate::anim::open(main); } // the motion moves the window, a maximized one stays put
     unsafe {
-        ShowWindow(main, SW_SHOW);
+        ShowWindow(main, show);
         let mut m: MSG = std::mem::zeroed();
         while winrust_common::msg::next(&mut m) {
             let ctrl = GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_MENU as i32) >= 0; // AltGr is Ctrl+Alt: it types letters

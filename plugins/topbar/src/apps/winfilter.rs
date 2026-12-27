@@ -15,7 +15,9 @@ const WS_MINIMIZEBOX: u32 = 0x0002_0000;
 const WS_THICKFRAME: u32 = 0x0004_0000;
 
 /// VCL's hidden application window (Delphi/C++Builder): it is visible and carries `WS_EX_APPWINDOW`, but has no
-/// real frame. The app's forms are owned by it; those forms are the windows the bar lists for the app.
+/// real frame. The app's visible forms are owned by it and stand for the app while it is not minimized. Once the
+/// user minimizes it, its forms are hidden and the proxy is iconic: `too_small` keeps iconic windows, so the proxy
+/// stands for the app until the user restores it from its button. (A zero-height, non-iconic proxy is dropped.)
 pub(crate) fn is_vcl_proxy_window(class: &str, ex: u32) -> bool {
     class == "TApplication" && ex & WS_EX_APPWINDOW != 0
 }
@@ -44,8 +46,7 @@ pub(crate) struct WinFacts<'a> {
 pub(crate) fn is_helper_window(class: &str, title: &str) -> bool {
     matches!(
         class,
-        "TApplication"
-            | "topbar"
+        "topbar"
             | "QTrayIconMessageWindow"
             | "Chrome_MessageWindow"
             | "Default IME"
@@ -274,10 +275,16 @@ mod tests {
             ..visible("TFormMain", "БАЗИС-Мебельщик 2025.12.25 (64-bit) - [ExportTest.fr3d]", 0x0001_0110, APP_FRAME)
         };
         assert!(visible_listable(&form));
-        assert!(is_helper_window("TApplication", "БАЗИС-Мебельщик"), "the proxy window itself is not a button");
         assert!(is_vcl_proxy_window("TApplication", WS_EX_APPWINDOW));
         assert!(!is_vcl_proxy_window("TApplication", 0));
         assert!(!is_vcl_proxy_window("TFormMain", WS_EX_APPWINDOW));
+        // the proxy itself is no button while the form is visible: its zero-height rect is too small; once the
+        // form is hidden by minimizing the proxy, the iconic proxy keeps the taskbar button alive
+        let proxy = visible("TApplication", "БАЗИС-Мебельщик", WS_EX_APPWINDOW, WS_POPUP);
+        assert!(visible_listable(&proxy));
+        assert!(too_small(&WinFacts { width: 0, height: 40, ..proxy }));
+        let minimized_proxy = WinFacts { iconic: true, width: 166, height: 45, ..proxy };
+        assert!(!too_small(&minimized_proxy), "the minimized VCL proxy must stay on the bar");
         // an ordinary owned dialog is still not a taskbar button, even next to a VCL form
         let dialog = WinFacts { owned: true, ..visible("TFormDialog", "Dialog", 0, APP_FRAME) };
         assert!(!visible_listable(&dialog));

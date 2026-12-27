@@ -54,7 +54,7 @@ UAC が**別の管理者**のパスワードを求めた場合でも、ユーザ
 
 **手動更新:** リリース ページから新しい `WinRust.exe` をダウンロードし、管理者として実行して、更新またはインストールするコンポーネントを選びます。既存の `rust-explorer` は、更新時には既定で選択されたままになります。設定と、保存された Windows の元の値は保持されます。
 
-インストーラーは英語で表示されます。右上の言語ドロップダウン (English、Русский、日本語、Português (Brasil)、简体中文、Čeština、Español、Deutsch、Français、Türkçe、繁體中文（台灣）、한국어、Українська (訳のない文は英語))、バーの歯車 (**バーの設定 → 言語**)、rust-settings の **個人用設定** ページ (**表示言語**) のどれからでも切り替えられます。選択は `%ProgramData%\WinRust\lang.txt` (`en`、`ru`、`ja`、`pt`、`zh`、`cs`、`es`、`de`、`fr`、`tr`、`zh-TW`、`ko`、`uk`) に保存され、実行中のすべての WinRust プログラムが 1 秒以内に切り替わり、再起動は不要です (メニューや列見出しなど、開いたときに作られるテキストは、次に開いたときに新しい言語になります)。
+インストーラーは英語で表示されます。右上の言語ドロップダウン (English、Русский、日本語、Português (Brasil)、简体中文、Čeština、Español、Deutsch、Français、Türkçe、繁體中文（台灣）、한국어、Українська、العربية、Polski (訳のない文は英語))、バーの歯車 (**バーの設定 → 言語**)、rust-settings の **個人用設定** ページ (**表示言語**) のどれからでも切り替えられます。選択は `%ProgramData%\WinRust\lang.txt` (`en`、`ru`、`ja`、`pt`、`zh`、`cs`、`es`、`de`、`fr`、`tr`、`zh-TW`、`ko`、`uk`、`ar`、`pl`) に保存され、実行中のすべての WinRust プログラムが 1 秒以内に切り替わり、再起動は不要です (メニューや列見出しなど、開いたときに作られるテキストは、次に開いたときに新しい言語になります)。
 
 ## ウイルス対策ソフトの警告
 
@@ -76,6 +76,7 @@ UAC が**別の管理者**のパスワードを求めた場合でも、ユーザ
 - インストーラー ウィンドウの **すべて削除** で、すべてが元に戻ります: Windows 検索、タスクバー、エクスプローラー、サービスが復活します。
 - インストーラーがない場合 (ウイルス対策ソフトが削除した場合など): **設定 → アプリ → インストールされているアプリ → WinRust → アンインストール** で「WinRust を削除」と同じことができます。
 - プラグインを 1 つずつ削除するには: `plugin-launcher uninstall <plugin>` ([コマンド ライン](#コマンド-ライン)を参照)。
+- すべて削除するとキャッシュとログも消え、設定も削除するか確認されます (コマンド ラインでは `--settings`)。Mod、メモ帳の未保存テキスト、レジストリのバックアップは常に残ります。
 - **画面にタスクバーもデスクトップもなくなった場合:** Ctrl+Alt+Del → タスク マネージャー → 新しいタスクの実行 → `explorer.exe` と操作し、その後インストーラーを実行して「すべて削除」を押します。
 
 アンインストール時、`rust-explorer` はインストール前に保存したサービスの開始値と svchost のグループ化しきい値を復元します。これらのバックアップがない古いインストールでは現在の値が維持され、警告が報告されます。
@@ -119,7 +120,9 @@ UAC が**別の管理者**のパスワードを求めた場合でも、ユーザ
 
 ティール色のフローティングドックは、[Mist Teal](assets/themes/mist-teal.txt) の 2 行を `%ProgramData%\WinRust\themes.txt` (UTF-8) に追記し、**バーの設定 → 保存した外観** から選びます。
 
-外観を Windows に合わせるには、**バーの設定 → 保存した外観 → Windows に合わせる** でライトとダークの外観を選びます。
+[Resource colors](assets/themes/resource-colors.txt) には、同じ方法で追加できる外観がさらに 10 個あります。**Resource Blue**、**Purple**、**Green**、**Amber**、**Red** の各色に Light と Dark があり、CPU、メモリ、ディスク、ネットワーク、GPU に 1 色ずつ対応します。色が変わるのはバー、ファイル マネージャー、検索と、メモ帳や電卓などのツールです。タスク マネージャーは独自の色のままです。自分の外観を作るには、1 行をコピーして名前と `RRGGBB` の値を変えます。
+
+外観を Windows に合わせるには、**バーの設定 → 保存した外観 → Windows に合わせる** で **Light** と **Dark** の外観を選びます。WinRust は Windows の**アプリ** モードに従います。固定の外観に戻すかテーマを直接選ぶと自動切り替えは解除されます。
 
 Alt+Tab とタスクバーのプレビュー背景を半透明にするには、**バーの設定 → プレビューの背景を透過** をオンにします。
 
@@ -187,7 +190,7 @@ src/            インストーラー (plugin-launcher.exe)
   main.rs         プラグイン テーブル PLUGINS: 名前、テキスト、インストール/アンインストールの組、アイコン
   install/        各プラグインが何を変更し、どう元に戻すか (プラグインごとに 1 ファイル)
   cli.rs, ui.rs   コマンド ラインとウィンドウ。どちらも同じインストール関数を呼びます
-common/         winrust-common: 言語切り替え (t!/tf!: 13 言語)、UI スタイルとパレット、reg.exe 出力のパーサー、NTFS MFT リーダー
+common/         winrust-common: 言語切り替え (t!/tf!: 15 言語)、UI スタイルとパレット、reg.exe 出力のパーサー、NTFS MFT リーダー
 plugins/        各プラグインのソース (それぞれ独立したクレート)
 ReShell/        reshell (デスクトップのホットキー、topbar のセーフティ ネット)。topbar に同梱
 payload.txt     インストーラーに埋め込まれる exe と、ビルドがそれらを置く場所
@@ -225,7 +228,7 @@ plugin-launcher install <plugin>... --yes (1 つ以上の名前、または既�
 **セーフ モード** は WinRust Settings、WinRust Disk、Photo Viewer だけをインストールします。Windows Search、タスク マネージャー、エクスプローラーはそのままで、導入済みのコンポーネントも残ります。
 plugin-launcher update <plugin>|all        (exe の隣の payload\ から再インストール)
 plugin-launcher uninstall <plugin>
-plugin-launcher rollback --yes           (すべて削除)
+plugin-launcher rollback --yes [--settings] (すべて削除)
 plugin-launcher try [分]                 (一時フォルダーからバーを 15 分間試用し、その後すべて元どおり)
 ```
 

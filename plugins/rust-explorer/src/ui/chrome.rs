@@ -68,10 +68,10 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
                     TABDRAG.set(Some(d));
                     if d.outside {
                         if !d.target.is_null() {
-                            let hint = t!("Отпустите, чтобы перенести в это окно", "Release to move to this window", ar: "أفلت للنقل إلى هذه النافذة", ja: "離すとこのウィンドウに移動します", pt: "Solte para mover para esta janela", zh: "松开以移动到该窗口", es: "Suelta para mover a esta ventana", de: "Loslassen, um in dieses Fenster zu verschieben", fr: "Relâchez pour déplacer dans cette fenêtre", tr: "Bırakınca bu pencereye taşınır", tw: "放開即可移到此視窗", ko: "놓으면 이 창으로 이동합니다", uk: "Відпустіть, щоб перемістити в це вікно");
+                            let hint = t!("Отпустите, чтобы перенести в это окно", "Release to move to this window", ar: "أفلت للنقل إلى هذه النافذة", ja: "離すとこのウィンドウに移動します", pt: "Solte para mover para esta janela", zh: "松开以移动到该窗口", es: "Suelta para mover a esta ventana", de: "Loslassen, um in dieses Fenster zu verschieben", fr: "Relâchez pour déplacer dans cette fenêtre", tr: "Bırakınca bu pencereye taşınır", tw: "放開即可移到此視窗", ko: "놓으면 이 창으로 이동합니다", uk: "Відпустіть, щоб перемістити в це вікно", pl: "Upuść, aby przenieść do tego okna");
                             show_drag_hint(h, x, y, hint);
                         } else if l.tabs.len() > 1 {
-                            let hint = t!("Отпустите, чтобы открыть в новом окне", "Release to open in a new window", ar: "أفلت للفتح في نافذة جديدة", ja: "離すと新しいウィンドウで開きます", pt: "Solte para abrir em uma nova janela", zh: "松开以在新窗口中打开", es: "Suelta para abrir en una ventana nueva", de: "Loslassen, um in einem neuen Fenster zu öffnen", fr: "Relâchez pour ouvrir dans une nouvelle fenêtre", tr: "Bırakınca yeni bir pencerede açılır", tw: "放開即可在新視窗中開啟", ko: "놓으면 새 창에서 열립니다", uk: "Відпустіть, щоб відкрити в новому вікні");
+                            let hint = t!("Отпустите, чтобы открыть в новом окне", "Release to open in a new window", ar: "أفلت للفتح في نافذة جديدة", ja: "離すと新しいウィンドウで開きます", pt: "Solte para abrir em uma nova janela", zh: "松开以在新窗口中打开", es: "Suelta para abrir en una ventana nueva", de: "Loslassen, um in einem neuen Fenster zu öffnen", fr: "Relâchez pour ouvrir dans une nouvelle fenêtre", tr: "Bırakınca yeni bir pencerede açılır", tw: "放開即可在新視窗中開啟", ko: "놓으면 새 창에서 열립니다", uk: "Відпустіть, щоб відкрити в новому вікні", pl: "Upuść, aby otworzyć w nowym oknie");
                             show_drag_hint(h, x, y, hint);
                         } else {
                             hide_tip(h);
@@ -123,6 +123,18 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
                 InvalidateRect(h, ptr::null(), 0);
                 return 0;
             }
+            if k == TABS_PREV || k == TABS_NEXT {
+                if m == WM_LBUTTONDOWN {
+                    let (n, active) = ST.with(|c| c.try_borrow().map_or((1, 0), |s| (s.tabs.len(), s.active)));
+                    let mut cr: RECT = std::mem::zeroed();
+                    GetClientRect(h, &mut cr);
+                    if scroll_tabs(if k == TABS_PREV { -1 } else { 1 }, cr.right, n, active) {
+                        PRESS.set((k, now()));
+                        InvalidateRect(h, ptr::null(), 0);
+                    }
+                }
+                return 0;
+            }
             PRESS.set((k, now()));
             InvalidateRect(h, ptr::null(), 0);
             // a tab pressed can be dragged along the bar, pulled out into a window of its own, or dropped on another explorer
@@ -135,10 +147,27 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             if k == 0 { return 0; } // dismissed the overflow menu
             let (act, idx) = match k {
                 k if (CMD..CMD_END).contains(&k) => (k as usize - CMD as usize + 10, 0), NEW => (24, 0), BACK => (4, 0), FWD => (5, 0), UP => (6, 0), RELOAD => (7, 0), SEARCH => (9, 0), VIEW => (8, 0), MORE => (23, 0), SCOPE => (25, 0), SIDE => (26, 0), PLUS => (3, 0),
-                k if k >= CLOSE => (2, (k - CLOSE) as isize),
-                k => (if m == WM_MBUTTONDOWN { 2 } else { 1 }, (k - TAB) as isize), // middle click on a tab closes it
+                k if (CLOSE..CRUMB).contains(&k) => (2, (k - CLOSE) as isize),
+                k if (TAB..CLOSE).contains(&k) => (if m == WM_MBUTTONDOWN { 2 } else { 1 }, (k - TAB) as isize), // middle click on a tab closes it
+                _ => return 0,
             };
             PostMessageW(GetParent(h), WM_UI, act, idx);
+        }
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            if wp & 0x0008 != 0 { return 0; } // Ctrl+wheel zooms the folder view
+            let mut pt = POINT { x, y };
+            ScreenToClient(h, &mut pt);
+            if pt.y < 0 || pt.y >= sc(40) { return 0; }
+            let mut cr: RECT = std::mem::zeroed();
+            GetClientRect(h, &mut cr);
+            let (n, active) = ST.with(|c| c.try_borrow().map_or((1, 0), |s| (s.tabs.len(), s.active)));
+            let delta = ((wp >> 16) & 0xFFFF) as i16 as i32;
+            if wheel_tabs(delta, m == WM_MOUSEHWHEEL, cr.right, n, active) {
+                hide_tip(h);
+                let l = layout(cr.right, n);
+                HOT.set(hit(&l, pt.x, pt.y));
+                InvalidateRect(h, ptr::null(), 0);
+            }
         }
         WM_LBUTTONUP => {
             if let Some(d) = TABDRAG.take() {

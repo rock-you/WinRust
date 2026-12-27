@@ -98,6 +98,7 @@ pub(crate) unsafe fn bolt(dc: HDC, r: RECT) {
 }
 
 pub(crate) unsafe fn text(dc: HDC, s: &str, r: RECT, c: u32, flags: u32) {
+    let c = atmosphere::signal(c);
     winrust_common::dwrite::draw_text(dc, s, r, c, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 

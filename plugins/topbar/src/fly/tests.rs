@@ -333,6 +333,40 @@ mod fly_tests {
     }
 
     #[test]
+    fn start_launch_destroys_flyout_without_ghost_before_launching() {
+        use super::*;
+        let _guard = START_PANEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            let class = crate::wide("STATIC");
+            let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.as_ptr(), null(), WS_POPUP, -32000, -32000, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            assert!(!hw.is_null() && IsWindow(hw) != 0);
+            FH.set(hw);
+            FLY.set(Some(Kind::Start));
+            RECLAIM_TRIES.set(5);
+            let steps = RefCell::new(Vec::new());
+            actions_panel::launch_after_dismiss(
+                || {
+                    assert_ne!(IsWindow(hw), 0, "foreground grant must run while Start is still alive");
+                    steps.borrow_mut().push("allow_fg");
+                },
+                || {
+                    close_now();
+                    steps.borrow_mut().push("dismiss");
+                },
+                || {
+                    assert_eq!(IsWindow(hw), 0, "Start window must be destroyed before launching");
+                    assert!(GHOST.get().0.is_null(), "no fading ghost window may linger across launch");
+                    assert!(FH.get().is_null() && FLY.get().is_none());
+                    assert_eq!(RECLAIM_TRIES.get(), 0);
+                    steps.borrow_mut().push("launch");
+                },
+            );
+            assert_eq!(steps.into_inner(), vec!["allow_fg", "dismiss", "launch"]);
+            close_now();
+        }
+    }
+
+    #[test]
     fn toggle_click_never_blocks_closing_a_live_open_panel() {
         // Stale DEACT within 400ms must not block closing a live open Start panel.
         assert!(!should_suppress_toggle_click(Some(Kind::Start), true, (Some(Kind::Start), 1_000), Kind::Start, false, 1_100));
@@ -614,6 +648,33 @@ mod tile_tests {
         // the glass panel: four wide ones, the rest round, five a row
         assert_eq!([3, 9, 10, 11].map(round_rows), [1, 1, 2, 2]);
     }
+
+    #[test]
+    fn vpn_tile_quit_and_app_buttons_are_disjoint_across_scales() {
+        struct ScaleGuard(f32);
+        impl Drop for ScaleGuard {
+            fn drop(&mut self) { SCALE.set(self.0); }
+        }
+        let _guard = ScaleGuard(SCALE.get());
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            SCALE.set(scale);
+            for (l, t) in [(16, 16), (128, 16), (240, 16), (16, 292)] {
+                let badge = tile_badge_rect(l, t);
+                let quit = tile_vpn_quit_rect(l, t);
+                let open = tile_more_rect(l, t);
+                // act_at excludes the right edge. The first pixel of Open must never run Quit (#3465).
+                assert_eq!(badge.right, quit.left);
+                assert_eq!(quit.right, open.left);
+                assert_eq!(open.left, sc(l + 66));
+                assert!(quit.top <= sc(t + 23) && sc(t + 23) < quit.bottom);
+                assert!(open.top <= quit.top && quit.bottom <= open.bottom);
+                if scale == 1.0 {
+                    assert_eq!((quit.right - quit.left, quit.bottom - quit.top), (22, 22));
+                    assert_eq!((open.right - open.left, open.bottom - open.top), (30, 30));
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -727,6 +788,26 @@ mod disconnect_tests {
         NETS.set(prev_nets);
         WIFI.set(prev_wifi);
     }
+
+    #[test]
+    fn wifi_rows_expand_connected_card_when_portal_link_is_shown() {
+        let a = 0x1111_1111_1111_1111_1111_1111_1111_1111u128;
+        let nets = [net("campus", true, a), net("guest", false, a)];
+        let (rows_plain, label_plain, h_plain) = wifi_rows_for(&nets, false);
+        let (rows_portal, label_portal, h_portal) = wifi_rows_for(&nets, true);
+        assert_eq!(rows_plain[0], (64, 124));
+        assert_eq!(rows_portal[0], (64, 148));
+        assert_eq!(label_portal, label_plain.map(|y| y + 24));
+        assert_eq!(h_portal, h_plain + 24);
+        assert_eq!(rows_portal[1].0, rows_plain[1].0 + 24);
+        // The sign-in link sits strictly inside the connected card and clear of the 32 px Disconnect button.
+        let (t, b) = rows_portal[0];
+        let w = 360;
+        let disconnect = r(w - 12 - 108, t + 14, w - 24, t + 46);
+        let portal = r(12 + 44, b - 28, w - 24, b - 4);
+        assert!(portal.top >= t && portal.bottom <= b && portal.left >= 12 && portal.right <= w - 12);
+        assert!(portal.top >= disconnect.bottom);
+    }
 }
 
 #[cfg(test)]
@@ -824,5 +905,140 @@ mod classic_flyout_tests {
         CAL.set(prev_cal);
         CAL_MINI.set(prev_mini);
         set_cal_opts(prev[0], prev[1], prev[2]);
+    }
+
+    #[test]
+    fn overdue_ghost_is_swept_and_external_destroy_clears_open_state() {
+        assert!(!panel::ghost_overdue(0, 10_000));
+        assert!(!panel::ghost_overdue(1_000, 1_499));
+        assert!(panel::ghost_overdue(1_000, 1_500));
+        assert!(panel::ghost_overdue(1_000, 30_000));
+        unsafe {
+            init(GetModuleHandleW(null()));
+            let cls = wide("topbar_fly");
+            let g = CreateWindowExW(WS_EX_TOOLWINDOW, cls.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            assert!(!g.is_null() && IsWindow(g) != 0);
+            let now = now_ms();
+            GHOST.set((g, now.saturating_sub(100), (0, 0)));
+            sweep_ghost();
+            assert_ne!(IsWindow(g), 0, "fresh ghost stays alive while fading");
+            GHOST.set((g, now.saturating_sub(600), (0, 0)));
+            sweep_ghost();
+            assert_eq!(IsWindow(g), 0, "overdue ghost is destroyed by sweep");
+            assert!(GHOST.get().0.is_null());
+
+            // External destruction (e.g. Alt+F4 -> WM_CLOSE -> DestroyWindow) clears open Start state.
+            let s = CreateWindowExW(WS_EX_TOOLWINDOW, cls.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            assert!(!s.is_null());
+            FH.set(s);
+            FLY.set(Some(Kind::Start));
+            START_HW.store(s as isize, Release);
+            DestroyWindow(s);
+            assert!(FH.get().is_null());
+            assert!(!is_open(Kind::Start));
+            assert!(start_hwnd().is_null());
+        }
+    }
+
+    struct ScaleGuard(f32);
+    impl ScaleGuard {
+        fn set(s: f32) -> Self { Self(SCALE.replace(s)) }
+    }
+    impl Drop for ScaleGuard {
+        fn drop(&mut self) { SCALE.set(self.0); }
+    }
+
+    fn drawn_thumb_x(k: Kind, mac: bool, rc: RECT, pct: i32) -> i32 {
+        let frac = pct as f32 / 100.0;
+        if mac {
+            let c = slider_capsule(k, rc);
+            crate::slider::capsule_draw(c.left, c.top, c.right, c.bottom, frac).center_x().round() as i32
+        } else {
+            crate::slider::track_draw(slider_span(k, false, rc), frac).thumb_x
+        }
+    }
+
+    #[test]
+    fn quick_and_volume_sliders_round_trip_drawn_thumb_under_scaling() {
+        const SCALES: [f32; 6] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5];
+
+        // 96 DPI regression values from #3460: non-Oxid Quick Settings volume row 64..296 and brightness row 64..336
+        {
+            let _g = ScaleGuard::set(1.0);
+            let vrc = quick_slider_rect(360, 200, false, Act::VolSlide);
+            assert_eq!((vrc.left, vrc.right), (64, 296));
+            let vspan = slider_span(Kind::Quick, false, vrc);
+            assert_eq!(crate::slider::track_draw(vspan, 0.0).thumb_x, 74);
+            assert_eq!(crate::slider::track_draw(vspan, 0.10).thumb_x, 91);
+            assert_eq!(crate::slider::track_draw(vspan, 1.0).thumb_x, 240);
+            assert_eq!(slide_pick(Kind::Quick, false, Act::VolSlide, 10, 91, vrc), (10, None));
+            assert_eq!(slide_pick(Kind::Quick, false, Act::VolSlide, 100, 240, vrc), (100, None));
+            assert_eq!(slide_pick(Kind::Quick, false, Act::VolSlide, 0, 74, vrc), (0, None));
+
+            let brc = quick_slider_rect(360, 156, false, Act::BrightSlide);
+            assert_eq!((brc.left, brc.right), (64, 336));
+            let bspan = slider_span(Kind::Quick, false, brc);
+            assert_eq!(crate::slider::track_draw(bspan, 1.0).thumb_x, 280);
+            assert_eq!(slide_pick(Kind::Quick, false, Act::BrightSlide, 100, 280, brc), (100, None));
+            assert_eq!(slide_pick(Kind::Quick, false, Act::BrightSlide, 50, brc.left, brc), (1, Some(1)));
+            assert_eq!(slide_pick(Kind::Quick, false, Act::BrightSlide, 1, brc.left, brc), (1, None));
+        }
+
+        for scale in SCALES {
+            let _g = ScaleGuard::set(scale);
+            let (vw, vh) = draw::volume_size();
+            let vol_panel_rc = draw::volume_rects(vw, vh).into_iter().find(|(_, a)| *a == Act::VolSlide).unwrap().0;
+            let cases = [
+                (Kind::Quick, false, Act::VolSlide, quick_slider_rect(360, 200, false, Act::VolSlide), 0),
+                (Kind::Quick, false, Act::BrightSlide, quick_slider_rect(360, 156, false, Act::BrightSlide), 1),
+                (Kind::Quick, true, Act::VolSlide, quick_slider_rect(QW, 200, true, Act::VolSlide), 0),
+                (Kind::Quick, true, Act::BrightSlide, quick_slider_rect(QW, 156, true, Act::BrightSlide), 1),
+                (Kind::Volume, false, Act::VolSlide, vol_panel_rc, 0),
+                (Kind::Volume, true, Act::VolSlide, vol_panel_rc, 0),
+            ];
+            for (k, mac, act, rc, min_v) in cases {
+                if mac {
+                    let cap = slider_capsule(k, rc);
+                    assert!(cap.left >= rc.left && cap.right <= rc.right && cap.top >= rc.top && cap.bottom <= rc.bottom, "capsule inside hit rect at scale {scale}");
+                    assert_eq!(slide_pick(k, true, act, 50, cap.left, rc), (min_v, Some(min_v)));
+                    assert_eq!(slide_pick(k, true, act, 50, cap.right - 1, rc), (100, Some(100)));
+                }
+                for v in min_v..=100 {
+                    let x = drawn_thumb_x(k, mac, rc, v);
+                    assert!(x >= rc.left && x < rc.right, "thumb x={x} inside hit rect [{}, {}) at scale {scale}", rc.left, rc.right);
+                    // Clicking the drawn thumb at its current level must round-trip without triggering a write.
+                    assert_eq!(slide_pick(k, mac, act, v, x, rc), (v, None), "{k:?} mac={mac} v={v} x={x} scale={scale}");
+                    // Dragging to that thumb from a different level writes the exact target level once.
+                    let other = if v == 50 { 25 } else { 50 };
+                    assert_eq!(slide_pick(k, mac, act, other, x, rc), (v, Some(v)), "drag {k:?} mac={mac} v={v} scale={scale}");
+                }
+                // Endpoints beyond the hit rect still clamp cleanly and preserve brightness minimum 1.
+                assert_eq!(slide_pick(k, mac, act, 50, rc.left - 20, rc), (min_v, Some(min_v)));
+                assert_eq!(slide_pick(k, mac, act, min_v, rc.left - 20, rc), (min_v, None));
+                assert_eq!(slide_pick(k, mac, act, 50, rc.right + 20, rc), (100, Some(100)));
+                assert_eq!(slide_pick(k, mac, act, 100, rc.right + 20, rc), (100, None));
+            }
+
+            // Live hit-test dispatch via rects() / act_at() for both Quick Settings and the separate Volume flyout.
+            let prev_bright = BRIGHT.replace(50);
+            let mac = crate::mac();
+            for (k, act, min_v) in [(Kind::Quick, Act::BrightSlide, 1), (Kind::Quick, Act::VolSlide, 0), (Kind::Volume, Act::VolSlide, 0)] {
+                let rs = rects(k);
+                let rc = rs.iter().find(|(_, a)| *a == act).unwrap().0;
+                for &(other_rc, other_act) in &rs {
+                    if other_act != act {
+                        assert!(!overlaps(rc, other_rc), "slider {k:?} overlapped another control at scale {scale}");
+                    }
+                }
+                let mid_y = (rc.top + rc.bottom) / 2;
+                for v in [min_v, 10, 15, 29, 50, 73, 100] {
+                    let x = drawn_thumb_x(k, mac, rc, v);
+                    let hit = act_at(k, x, mid_y);
+                    assert!(hit.is_some_and(|(hrc, ha)| ha == act && hrc.left == rc.left && hrc.right == rc.right), "act_at missed thumb at v={v} scale={scale}");
+                    assert_eq!(slide_pick(k, mac, act, v, x, rc), (v, None));
+                }
+            }
+            BRIGHT.set(prev_bright);
+        }
     }
 }

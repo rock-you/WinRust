@@ -1,13 +1,17 @@
 //! Windows Service Control Manager operations for rust-explorer.
 use super::service_state::{ServiceError, ServiceState};
 use crate::wide;
-use std::{ptr::{null, null_mut}, thread, time::{Duration, Instant}};
+use std::{
+    ptr::{null, null_mut},
+    thread,
+    time::{Duration, Instant},
+};
 use windows_sys::Win32::{
     Foundation::ERROR_ACCESS_DENIED,
     System::Services::{
         ChangeServiceConfigW, CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
         SC_HANDLE, SC_MANAGER_CONNECT, SERVICE_CHANGE_CONFIG, SERVICE_CONTINUE_PENDING, SERVICE_CONTROL_CONTINUE,
-        SERVICE_CONTROL_STOP, SERVICE_NO_CHANGE, SERVICE_PAUSE_PENDING, SERVICE_PAUSED, SERVICE_PAUSE_CONTINUE,
+        SERVICE_CONTROL_STOP, SERVICE_NO_CHANGE, SERVICE_PAUSE_CONTINUE, SERVICE_PAUSE_PENDING, SERVICE_PAUSED,
         SERVICE_QUERY_STATUS, SERVICE_START, SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STOP, SERVICE_STOP_PENDING,
         StartServiceW,
     },
@@ -52,7 +56,7 @@ impl Handle {
             }
             if Instant::now() >= deadline {
                 return Err(ServiceError::other(tf!("{name}: служба не достигла нужного состояния (код {state})",
-                    "{name}: service did not reach the expected state (status {state})", ar: "{name}: لم تصل الخدمة إلى الحالة المتوقعة (الحالة {state})", es: "{name}: el servicio no llegó al estado esperado (estado {state})", de: "{name}: Der Dienst hat den erwarteten Zustand nicht erreicht (Status {state})", fr: "{name} : le service n’a pas atteint l’état attendu (état {state})", tr: "{name}: hizmet beklenen duruma ulaşmadı (durum {state})", tw: "{name}：服務未達到預期狀態（狀態 {state}）", uk: "{name}: служба не досягла очікуваного стану (код {state})")));
+                    "{name}: service did not reach the expected state (status {state})", ar: "{name}: لم تصل الخدمة إلى الحالة المتوقعة (الحالة {state})", es: "{name}: el servicio no llegó al estado esperado (estado {state})", de: "{name}: Der Dienst hat den erwarteten Zustand nicht erreicht (Status {state})", fr: "{name} : le service n’a pas atteint l’état attendu (état {state})", tr: "{name}: hizmet beklenen duruma ulaşmadı (durum {state})", tw: "{name}：服務未達到預期狀態（狀態 {state}）", uk: "{name}: служба не досягла очікуваного стану (код {state})", pl: "{name}: usługa nie osiągnęła oczekiwanego stanu (stan {state})")));
             }
             thread::sleep(Duration::from_millis(250));
         }
@@ -64,6 +68,26 @@ fn service_error(name: &str) -> ServiceError {
     ServiceError::new(err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32), format!("{name}: {err}"))
 }
 
+fn control_service(command: &str, name: &str) -> Result<(), ServiceError> {
+    let ok = match command {
+        "start" => {
+            let service = Handle::open(name, SERVICE_START)?;
+            unsafe { StartServiceW(service.0, 0, null()) != 0 }
+        }
+        "stop" => {
+            let service = Handle::open(name, SERVICE_STOP)?;
+            let mut st: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+            unsafe { ControlService(service.0, SERVICE_CONTROL_STOP, &mut st) != 0 }
+        }
+        "continue" => {
+            let service = Handle::open(name, SERVICE_PAUSE_CONTINUE)?;
+            let mut st: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+            unsafe { ControlService(service.0, SERVICE_CONTROL_CONTINUE, &mut st) != 0 }
+        }
+        _ => return Err(ServiceError::other(format!("{name}: unknown service command '{command}'"))),
+    };
+    if ok { Ok(()) } else { Err(service_error(name)) }
+}
 
 fn is_settled(status: u32) -> bool {
     !matches!(status, SERVICE_START_PENDING | SERVICE_STOP_PENDING | SERVICE_CONTINUE_PENDING | SERVICE_PAUSE_PENDING)
@@ -80,7 +104,7 @@ pub(super) fn is_stopped(name: &str) -> Result<bool, ServiceError> {
 pub(super) fn current_state(name: &str) -> Result<ServiceState, ServiceError> {
     let status = settled_status(name)?;
     ServiceState::from_status(status).ok_or_else(|| ServiceError::other(tf!("{name}: нельзя сохранить состояние службы (код {status})",
-        "{name}: cannot save the service state (status {status})", ar: "{name}: لا يمكن حفظ حالة الخدمة (الحالة {status})", es: "{name}: no se puede guardar el estado del servicio (estado {status})", de: "{name}: Der Dienstzustand kann nicht gespeichert werden (Status {status})", fr: "{name} : impossible d’enregistrer l’état du service (état {status})", tr: "{name}: hizmet durumunu kaydedilemiyor (durum {status})", tw: "{name}：無法儲存服務狀態（狀態 {status}）", uk: "{name}: не можна зберегти стан служби (код {status})")))
+        "{name}: cannot save the service state (status {status})", ar: "{name}: لا يمكن حفظ حالة الخدمة (الحالة {status})", es: "{name}: no se puede guardar el estado del servicio (estado {status})", de: "{name}: Der Dienstzustand kann nicht gespeichert werden (Status {status})", fr: "{name} : impossible d’enregistrer l’état du service (état {status})", tr: "{name}: hizmet durumunu kaydedilemiyor (durum {status})", tw: "{name}：無法儲存服務狀態（狀態 {status}）", uk: "{name}: не можна зберегти стан служби (код {status})", pl: "{name}: nie można zapisać stanu usługi (stan {status})")))
 }
 
 pub(super) fn change_start(name: &str, start: u32) -> Result<(), ServiceError> {
@@ -103,20 +127,12 @@ pub(super) fn ensure_state(name: &str, expected: ServiceState) -> Result<(), Ser
     if current == expected as u32 {
         return Ok(());
     }
-    let ok = match expected {
-        ServiceState::Stopped => Handle::open(name, SERVICE_STOP).and_then(|svc| {
-            let mut st: SERVICE_STATUS = unsafe { std::mem::zeroed() };
-            if unsafe { ControlService(svc.0, SERVICE_CONTROL_STOP, &mut st) } != 0 { Ok(()) } else { Err(service_error(name)) }
-        }),
-        ServiceState::Running if current == SERVICE_PAUSED => Handle::open(name, SERVICE_PAUSE_CONTINUE).and_then(|svc| {
-            let mut st: SERVICE_STATUS = unsafe { std::mem::zeroed() };
-            if unsafe { ControlService(svc.0, SERVICE_CONTROL_CONTINUE, &mut st) } != 0 { Ok(()) } else { Err(service_error(name)) }
-        }),
-        ServiceState::Running => Handle::open(name, SERVICE_START).and_then(|svc| {
-            if unsafe { StartServiceW(svc.0, 0, null()) } != 0 { Ok(()) } else { Err(service_error(name)) }
-        }),
+    let command = match expected {
+        ServiceState::Stopped => "stop",
+        ServiceState::Running if current == SERVICE_PAUSED => "continue",
+        ServiceState::Running => "start",
     };
-    if let Err(error) = ok {
+    if let Err(error) = control_service(command, name) {
         if handle.status(name)? != expected as u32 {
             return Err(error);
         }

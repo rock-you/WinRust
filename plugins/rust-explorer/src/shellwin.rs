@@ -31,13 +31,9 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> { s.encode_wide().chain([0]).collect() 
 pub(crate) fn norm_dir_key(s: &str) -> String {
     let low = s.replace('/', "\\").to_ascii_lowercase();
     let trimmed = low.trim_end_matches('\\');
-    if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' {
-        format!("{trimmed}\\")
-    } else if trimmed.is_empty() && !low.is_empty() {
-        "\\".into()
-    } else {
-        trimmed.to_string()
-    }
+    if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' { format!("{trimmed}\\") }
+    else if trimmed.is_empty() && !low.is_empty() { "\\".into() }
+    else { trimmed.to_string() }
 }
 
 fn pidl_variant(dir: &Path, desktop_pidl: bool) -> Option<VARIANT> {

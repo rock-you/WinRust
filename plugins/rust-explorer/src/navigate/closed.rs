@@ -12,6 +12,7 @@ thread_local! { static CLOSED: RefCell<Vec<Closed>> = const { RefCell::new(Vec::
 
 /// Shows the tab in front after the one on screen went; a folder that is gone gives its nearest parent, at worst This PC.
 pub(super) fn show_active(h: HWND) {
+    ui::reveal_active_tab();
     let dir = ST.with_borrow(|st| st.tabs[st.active].dir.clone());
     listing::front(h, dir.clone(), Box::new(move || if cur_dir() == dir { restore_tab_view(ST.with_borrow(|st| st.active)); }));
 }
@@ -44,6 +45,7 @@ pub(crate) fn tab_put_back(closed: Closed, show: impl FnOnce()) {
         st.active = at;
         at
     });
+    ui::reveal_active_tab();
     show();
     restore_tab_view(at);
 }

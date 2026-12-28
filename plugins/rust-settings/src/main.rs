@@ -194,6 +194,8 @@ enum Cmd {
     Check,
     Install,
     InstallPicked,
+    PickAllUpdates, // every optional update at once (#3970)
+    InstallAll,     // everything that waits, including the optional ones (#3970)
     PickUpdate(String),
     Wallpaper,
     FlushDns,
@@ -846,6 +848,8 @@ fn wu_rows() -> Vec<Row> {
         } else {
             Row::Item(label.into(), tf!("выбрано: {}", "selected: {}", ja: "選択: {}", pt: "selecionadas: {}", zh: "已选择：{}", picked), Cmd::InstallPicked)
         });
+        rows.push(Row::Item(t!("Выбрать все необязательные обновления", "Select all optional updates", ar: "تحديد كل التحديثات الاختيارية", ja: "オプションの更新プログラムをすべて選択", pt: "Selecionar todas as atualizações opcionais", zh: "选择所有可选更新", es: "Seleccionar todas las actualizaciones opcionales", de: "Alle optionalen Updates auswählen", fr: "Sélectionner toutes les mises à jour facultatives", tr: "Tüm isteğe bağlı güncellemeleri seç", tw: "選取所有選用更新", ko: "선택적 업데이트 모두 선택", uk: "Вибрати всі необов'язкові оновлення", pl: "Zaznacz wszystkie aktualizacje opcjonalne").into(), if s.all_picked() { t!("снять выделение", "clear the selection", ja: "選択を解除", pt: "limpar a seleção", zh: "取消选择", es: "borrar la selección", de: "Auswahl aufheben", fr: "effacer la sélection", tr: "seçimi temizle", tw: "取消選取", ko: "선택 해제").into() } else { String::new() }, Cmd::PickAllUpdates));
+        rows.push(Row::Item(t!("Установить всё сейчас", "Install all now", ar: "تثبيت الكل الآن", ja: "今すぐすべてインストール", pt: "Instalar tudo agora", zh: "立即全部安装", es: "Instalar todo ahora", de: "Jetzt alle installieren", fr: "Tout installer maintenant", tr: "Tümünü şimdi yükle", tw: "立即全部安裝", ko: "지금 모두 설치", uk: "Установити все зараз", pl: "Zainstaluj wszystko teraz").into(), tf!("обновлений: {}, вместе с необязательными", "updates: {}, including the optional ones", ja: "更新プログラム: {} (オプションを含む)", pt: "atualizações: {}, incluindo as opcionais", zh: "更新：{}（包括可选更新）", es: "actualizaciones: {}, incluidas las opcionales", de: "Updates: {}, einschließlich der optionalen", fr: "mises à jour : {}, facultatives comprises", tr: "güncellemeler: {}, isteğe bağlı olanlar dahil", tw: "更新：{}（包括選用更新）", ko: "업데이트: {}(선택적 업데이트 포함)", uk: "оновлень: {}, разом із необов'язковими", pl: "aktualizacje: {}, łącznie z opcjonalnymi", found.len()), Cmd::InstallAll));
     }
     rows
 }
@@ -1847,11 +1851,12 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         BY_DATE.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
                         ping();
                     }
-                    Cmd::Install | Cmd::InstallPicked => {
-                        wu::install(matches!(c, Cmd::InstallPicked), ping);
+                    Cmd::Install | Cmd::InstallPicked | Cmd::InstallAll => {
+                        wu::install(match c { Cmd::Install => wu::Which::Available, Cmd::InstallPicked => wu::Which::Picked, _ => wu::Which::All }, ping);
                         ping();
                     }
                     Cmd::PickUpdate(id) => wu::pick(&id),
+                    Cmd::PickAllUpdates => wu::pick_all(),
                     Cmd::WinRustUpdate => run_winrust("autoupdate now"),
                     Cmd::BtDevice(id) => {
                         if bt::state().paired.iter().any(|d| d.id == id && d.connected) {

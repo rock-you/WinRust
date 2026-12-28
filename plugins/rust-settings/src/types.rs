@@ -32,8 +32,8 @@ pub(crate) enum Row {
     Menu(menu::Entry),
     /// A compact, indented detail line under an expanded right-click menu entry.
     Detail(menu::Detail),
-    /// An optional Windows update (id, title, picked): its switch picks it for "Install selected".
-    Optional(String, String, bool),
+    /// An optional Windows update, or all of them (command, title, picked): its switch picks it for "Install selected".
+    Optional(Cmd, String, bool),
     /// One row of the style gallery; like `Arrange`, every row draws its part of a two-row line of cards.
     Styles(u8), Walls(Vec<live::Video>, u8), // Walls: a line of wallpaper thumbnails, in two rows like Styles
     /// The colour circles, over two rows.
@@ -93,6 +93,7 @@ pub(crate) enum Op {
     Orient,
     Scale,
     Hdr,
+    AdaptiveBrightness,
     Monitor,  // which display the rows below act on
     Topology, // extend / duplicate / one screen only
     Primary,  // make the selected display the main one
@@ -127,6 +128,7 @@ pub(crate) enum Op {
     BarFlag(u8), StartList, StartGroups, // topbar flag; Start list and letter groups
     WinRustAutoUpdate, // turns WinRust's scheduled auto-update on/off
     WinRustNotifyOnly, // switch between silent auto-install and notify-before-install
+    WinRustDevChannel, // opt-in Developer update channel toggle
     PictureScreen, PictureFit, LiveScreen, // which display "Choose a picture…", its fit mode, and the video rows act on
     LiveVolume,
     LiveSpeed,
@@ -146,14 +148,14 @@ pub(crate) enum Cmd {
     Vpn(ext::Vpn),
     CleanTemp,
     EmptyBin,
-    /// Check for a newer WinRust without admin rights (read-only).
-    WinRustUpdate,
-    /// Apply a detected WinRust update in-place inside Settings (asks UAC when clicked).
-    WinRustApply(String),
-    /// Restart one stale updated component in-place from Settings.
-    WinRustRestart(&'static str),
-    /// Restart all stale updated components in-place from Settings.
-    WinRustRestartAll,
+    WinRustUpdate, // check for a newer WinRust without admin rights
+    WinRustApply(String), // apply a detected WinRust update in-place inside Settings (asks UAC)
+    WinRustRestart(&'static str), // restart one stale updated component in-place
+    WinRustRestartAll, // restart all stale updated components in-place
+    WinRustDevRetry, // retry local plugin refresh without downloading
+    WinRustDevDownload, // interactive unelevated GCM download + verification
+    WinRustDevOpenUrl(String), // open allowlisted GitHub commit or Git download URL
+    WinRustDevOpenFolder(String), // open verified dev download directory
     /// The uninstall command and the program's icon (file, index).
     Uninstall(String, Option<(String, i32)>),
     BtPair(String),
@@ -165,6 +167,7 @@ pub(crate) enum Cmd {
     Install,
     InstallPicked,
     PickUpdate(String),
+    PickAllUpdates, InstallAll, // every optional update; everything that waits
     Wallpaper, LockWallpaper, LockFromDesktop,
     /// Opens a site with free wallpapers in the browser.
     WallpaperSite(&'static str),
@@ -200,6 +203,10 @@ pub(crate) enum Cmd {
     /// Removes a Defender path exclusion after a second click.
     RemoveExclusion(String),
     Reveal(String),
+    /// Opens a Windows Control Panel applet (e.g. `mmsys.cpl`) via `winrust_common::launch::program`.
+    ControlApplet(&'static str),
+    /// Opens Windows' own Settings at `uri`, bypassing the `rust-settings` redirect.
+    NativeSettings(&'static str),
 }
 pub(crate) struct Page {
     pub(crate) title: String,

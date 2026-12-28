@@ -8,6 +8,7 @@ thread_local! {
     pub(super) static FS_OFF: Cell<u64> = const { Cell::new(0) }; // when a fullscreen window was last missing, ms (0 = it is there)
     pub(super) static FS_POLL: Cell<bool> = const { Cell::new(true) }; // timer 3 runs (set in main)
     pub(super) static BAR_REVEAL: Cell<bool> = const { Cell::new(false) }; // explicit taskbar reveal shortcut hold (#2950)
+    static FS_MON: Cell<Option<[i32; 4]>> = const { Cell::new(None) }; // the monitor FS_WND was full screen on; None once seen in front as an ordinary window
     static FS_FRONT: Cell<(isize, u64)> = const { Cell::new((0, 0)) }; // the window that holds the front and since when, ms
 }
 
@@ -17,13 +18,15 @@ mod detect;
 mod dock;
 mod exclusive;
 mod rules;
+mod shrunk;
 
 pub(crate) use autohide::{AutoHideState, KeepOpen, classic_menu_on, keep_bar_awake, on_monitor, pointer_over_secondary_popup, primary_keep_open, primary_over_edge, should_dismiss_tray_flyout, step_primary_autohide, tray_in_use};
-pub(crate) use detect::{desktop_class, fullscreen_now, fullscreen_monitors, bare, covers_monitor};
+pub(crate) use detect::{covers_own_monitor, desktop_class, fullscreen_now, fullscreen_monitors, bare, covers_monitor};
+pub(crate) use shrunk::was_fullscreen;
 pub(crate) use exclusive::{exclusive_fullscreen, quns_exclusive_fullscreen, quns_fullscreen};
 #[cfg(test)]
 pub(crate) use detect::keeps_fullscreen;
-pub(crate) use rules::{needs_fs_poll, shell_hook_checks_fullscreen};
+pub(crate) use rules::{flyout_holds_bar, needs_fs_poll, shell_hook_checks_fullscreen, win_event_checks_fullscreen};
 #[cfg(test)]
 pub(crate) use rules::{back_to_own_window, left_for_real};
 #[cfg(test)]

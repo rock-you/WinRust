@@ -11,8 +11,8 @@ pub fn decimal_comma() -> bool {
     })
 }
 
-/// The commas of `s`: those between thousands go, one before a fraction becomes a point. "1,000" alone can be either, there
-/// `decimal_comma` says which.
+/// Normalize decimal fractions to points, removing thousands separators. "1,000" alone can be either, there
+/// `decimal_comma` says which. In a decimal-comma locale, also accept dotted thousands before an explicit fraction.
 pub fn points(s: &str, decimal_comma: bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -20,18 +20,31 @@ pub fn points(s: &str, decimal_comma: bool) -> String {
         let in_number = |c: char| c.is_ascii_digit() || c == ',' || c == '.';
         let end = rest.find(|c| !in_number(c)).unwrap_or(rest.len());
         let (number, tail) = rest.split_at(end);
-        let (whole, fraction) = number.split_once('.').map_or((number, None), |(w, f)| (w, Some(f)));
-        let groups: Vec<&str> = whole.split(',').collect();
-        let thousands = groups.len() > 1
-            && (1..=3).contains(&groups[0].len()) && !groups[0].starts_with('0') && groups[1..].iter().all(|g| g.len() == 3)
-            && fraction.is_none_or(|f| !f.contains(','))
-            && (groups.len() > 2 || fraction.is_some() || !decimal_comma);
-        out += &number.replace(',', if thousands { "" } else { "." });
+        if decimal_comma && dotted_thousands(number) {
+            out += &number.replace('.', "").replace(',', ".");
+        } else {
+            let (whole, fraction) = number.split_once('.').map_or((number, None), |(w, f)| (w, Some(f)));
+            let groups: Vec<&str> = whole.split(',').collect();
+            let thousands = groups.len() > 1
+                && (1..=3).contains(&groups[0].len()) && !groups[0].starts_with('0') && groups[1..].iter().all(|g| g.len() == 3)
+                && fraction.is_none_or(|f| !f.contains(','))
+                && (groups.len() > 2 || fraction.is_some() || !decimal_comma);
+            out += &number.replace(',', if thousands { "" } else { "." });
+        }
         let skip = tail.find(in_number).unwrap_or(tail.len());
         out += &tail[..skip];
         rest = &tail[skip..];
     }
     out
+}
+
+// Only unambiguous groups followed by a comma fraction: 1.234,56, not a bare 1.234 or a malformed 1.23,56.
+fn dotted_thousands(number: &str) -> bool {
+    let Some((whole, fraction)) = number.split_once(',') else { return false; };
+    let Some((first, rest)) = whole.split_once('.') else { return false; };
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    (1..=3).contains(&first.len()) && !first.starts_with('0') && digits(first)
+        && rest.split('.').all(|group| group.len() == 3 && digits(group)) && !fraction.is_empty() && digits(fraction)
 }
 
 /// The `p` of a "p%" at the start of `t` that ends a term, and its length: in 200+10% the ten percent are of the 200.
@@ -49,6 +62,17 @@ mod tests {
     fn commas_between_thousands_and_before_a_fraction() {
         for (s, point, comma) in [("1,000+1", "1000+1", "1.000+1"), ("1,5*2", "1.5*2", "1.5*2"), ("1,234,567", "1234567", "1234567"), ("1,000.5-0,500", "1000.5-0.500", "1000.5-0.500"),
             ("12,34", "12.34", "12.34"), ("sin(1,000)", "sin(1000)", "sin(1.000)"), ("", "", ""), (",5", ".5", ".5")] {
+            assert_eq!((points(s, false).as_str(), points(s, true).as_str()), (point, comma), "{s}");
+        }
+    }
+
+    #[test]
+    fn periods_in_grouped_decimal_comma_numbers() {
+        for (s, point, comma) in [("1.234,56", "1.234.56", "1234.56"), ("1.234.567,89", "1.234.567.89", "1234567.89"), ("-12.345,6+1,5", "-12.345.6+1.5", "-12345.6+1.5"),
+            ("1.234,567", "1.234.567", "1234.567"), ("1.234", "1.234", "1.234"), ("1.23,56", "1.23.56", "1.23.56"), ("1.234,", "1.234.", "1.234."), ("1.234,5,6", "1.234.5.6", "1.234.5.6"),
+            ("0.123,45", "0.123.45", "0.123.45"), ("1234.567,89", "1234.567.89", "1234.567.89"), ("1.23.456,78", "1.23.456.78", "1.23.456.78"), (".234,56", ".234.56", ".234.56"),
+            ("1..234,56", "1..234.56", "1..234.56"), ("1,234.56+1.5", "1234.56+1.5", "1234.56+1.5"),
+            ("1,234.56+1.234,56", "1234.56+1.234.56", "1234.56+1234.56"), ("1.234,56+2.345,67/1,5", "1.234.56+2.345.67/1.5", "1234.56+2345.67/1.5")] {
             assert_eq!((points(s, false).as_str(), points(s, true).as_str()), (point, comma), "{s}");
         }
     }

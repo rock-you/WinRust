@@ -280,7 +280,7 @@ fn every_setting_with_and_without_own_monitor() {
                     None => f[i].pin.is_some() && !f[i].running,
                     Some(_) => f[i].mon == 0,
                 };
-                let want: Vec<usize> = before(&f, own).into_iter().filter(|&i| !(no_start && i == 0) && !(no_pins && i > 0 && idle(i))).collect();
+                let want: Vec<usize> = before(&f, own).into_iter().filter(|&i| !(no_start && i == 0 || no_pins && i > 0 && idle(i))).collect();
                 assert_eq!(list, want, "{at}");
                 // every running button of this bar stays
                 for (i, b) in f.iter().enumerate().skip(1) {

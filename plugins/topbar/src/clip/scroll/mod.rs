@@ -90,7 +90,7 @@ pub(super) fn monitor(s: &St, sel: Rect) -> Rect {
     }
 }
 
-fn center(area: Rect) -> POINT {
+pub(super) fn center(area: Rect) -> POINT {
     POINT { x:(area.left + area.right) / 2, y:(area.top + area.bottom) / 2 }
 }
 
@@ -207,7 +207,7 @@ impl Session {
                 }
             }
             Some(Change::NoOverlap) => {
-                status = t!("Нет стыка", "No overlap", ar: "لا يوجد تداخل", zh: "重叠不足", tw: "重疊不足", ja: "重なり不足", pt: "Sem encaixe", cs: "Bez překryvu", es: "Sin solape", de: "Keine Deckung", fr: "Sans raccord", tr: "Örtüşme yok", ko: "겹침 부족", pl: "Brak zakładki");
+                status = t!("Нет стыка", "No overlap", ar: "لا يوجد تداخل", zh: "重叠不足", tw: "重疊不足", ja: "重なり不足", pt: "Sem encaixe", cs: "Bez překryvu", es: "Sin solape", de: "Keine Überlappung", fr: "Sans raccord", tr: "Örtüşme yok", ko: "겹침 부족", pl: "Brak zakładki");
                 if !finish {
                     if self.phase != Phase::Manual || self.status != status {
                         self.set_phase(hw, Phase::Manual, status);

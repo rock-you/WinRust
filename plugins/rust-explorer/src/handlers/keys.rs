@@ -116,7 +116,7 @@ pub(crate) unsafe fn handle_list_key(h: HWND, vk: u32, mods: u32) -> bool {
             Action::ExplorerSearch => search_focus(),
             Action::ExplorerAddress => address_focus(),
             Action::ExplorerToggleView => toggle_view(h),
-            Action::ExplorerNewTab => { tab_new(); reload(h); }
+            Action::ExplorerNewTab => tab_new(h),
             Action::ExplorerCloseTab => tab_close(h),
             Action::ExplorerNextTab => {
                 let next = ST.with_borrow(|st| (st.active + 1) % st.tabs.len());
@@ -143,10 +143,10 @@ pub(crate) unsafe fn handle_list_key(h: HWND, vk: u32, mods: u32) -> bool {
                 toggle_show_hidden();
                 reload_kept(h);
             }
-            Action::ExplorerRefresh if ui::recent() => { rowicons::refresh_types(); thumbicons::clear_cache(); show_recent(h); }
+            Action::ExplorerRefresh if ui::recent() => { rowicons::refresh_types(); thumbicons::clear_cache(); listing::pictures::clear_caches(); show_recent(h); }
             Action::ExplorerRefresh => { // reload, then keep the selected rows (the renamed file) selected and in view
                 if showing_drives() { ui::nav_refresh(); }
-                if !desk() { rowicons::refresh_types(); thumbicons::clear_cache(); }
+                if !desk() { rowicons::refresh_types(); thumbicons::clear_cache(); listing::pictures::clear_caches(); }
                 forget_sizes();
                 reload_kept(h);
             }
@@ -160,22 +160,7 @@ pub(crate) unsafe fn handle_list_key(h: HWND, vk: u32, mods: u32) -> bool {
         return true;
     }
     if mods == sc::MOD_SHIFT && vk == 0x2E && !paths.is_empty() && !in_zip() {
-        // permanent delete: ask first (like Explorer), then background, multi-threaded, so a huge folder never freezes the UI
-        let title = t!("Удаление файлов", "Delete File", ar: "حذف الملف", ja: "ファイルの削除", pt: "Excluir arquivo", zh: "删除文件", es: "Eliminar archivo", de: "Datei löschen", fr: "Supprimer le fichier", tr: "Dosyayı sil", tw: "刪除檔案", ko: "파일 삭제", uk: "Видалення файлу", pl: "Usuwanie pliku");
-        let prompt = if paths.len() == 1 {
-            let name = paths[0].file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            tf!("Вы действительно хотите безвозвратно удалить «{}»?", "Are you sure you want to permanently delete \"{}\"?", ar: "هل أنت متأكد أنك تريد حذف \"{}\" نهائيًا؟", ja: "「{}」を完全に削除してもよろしいですか?", pt: "Tem certeza de que deseja excluir \"{}\" permanentemente?", zh: "确实要永久删除“{}”吗？", es: "¿Seguro que quieres eliminar \"{}\" de forma permanente?", de: "Möchten Sie \"{}\" wirklich endgültig löschen?", fr: "Voulez-vous vraiment supprimer définitivement « {} » ?", tr: "\"{}\" öğesini kalıcı olarak silmek istediğinizden emin misiniz?", tw: "確定要永久刪除「{}」嗎？", ko: "\"{}\"을(를) 영구적으로 삭제하시겠습니까?", uk: "Ви дійсно хочете назавжди видалити «{}»?", pl: "Czy na pewno chcesz trwale usunąć „{}”?", name)
-        } else {
-            tf!("Вы действительно хотите безвозвратно удалить эти элементы ({})?", "Are you sure you want to permanently delete these {} items?", ar: "هل أنت متأكد أنك تريد حذف هذه العناصر الـ{} نهائيًا؟", ja: "これらの {} 個の項目を完全に削除してもよろしいですか?", pt: "Tem certeza de que deseja excluir estes {} itens permanentemente?", zh: "确定要永久删除这 {} 个项目吗？", es: "¿Seguro que quieres eliminar estos {} elementos de forma permanente?", de: "Möchten Sie diese {} Elemente wirklich endgültig löschen?", fr: "Voulez-vous vraiment supprimer définitivement ces {} éléments ?", tr: "Bu {} öğeyi kalıcı olarak silmek istediğinizden emin misiniz?", tw: "確定要永久刪除這 {} 個項目嗎？", ko: "이 {}개 항목을 영구적으로 삭제하시겠습니까?", uk: "Ви дійсно хочете назавжди видалити ці елементи ({})?", pl: "Czy na pewno chcesz trwale usunąć te elementy ({})?", paths.len())
-        };
-        if MessageBoxW(h, w(&prompt).as_ptr(), w(title).as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES {
-            if paths.iter().all(|p| p.has_root() && exact::symlink_metadata(p).is_ok()) {
-                if !jobs::delete(h as isize, paths.clone()) { crate::undo::warn_busy(h); }
-            } else if matches!(sh::fileop(h, sh::Op::Erase, &paths, &dir), sh::Outcome::Done) {
-                record_unsupported();
-            }
-            after_job(h);
-        }
+        delete_permanently(h, &paths);
         return true;
     }
     if mods == 0 && vk == 0x5D && !desk() {

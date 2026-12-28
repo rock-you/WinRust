@@ -8,6 +8,7 @@ pub(crate) struct View {
     pub(crate) text: Vec<u16>,
     pub(crate) rows: Vec<(String, String, isize, String)>, // title, subtitle, icon, glyph (instant rows)
     pub(crate) total: usize,
+    pub(crate) notice: Option<(RECT, String)>,
     pub(crate) sel_f: f32,
     pub(crate) caret: bool,
     pub(crate) cursor: usize,
@@ -17,6 +18,7 @@ pub(crate) struct View {
     pub(crate) composing: std::ops::Range<usize>, // the input method's unfinished text
     pub(crate) renaming: bool,
     pub(crate) menu: Option<(i32, i32, usize, usize)>, // left, top, hot item, number of actions
+    pub(crate) menu_f: f32, // eased 0..1 menu opening
     pub(crate) menu_items: Vec<usize>, // the actions, as indexes into menu_labels()
     pub(crate) menu_pinned: bool, // the menu's file is already in Start: item 3 reads "Remove from Start"
     pub(crate) menu_search_pinned: bool, // the menu's file is pinned in search: item 4 reads "Unpin from search"

@@ -4,8 +4,7 @@
 //! expressible as a Latin initial shares `# A–Z`: accented Latin folds to its base letter, Chinese reads pinyin,
 //! Japanese kana and Korean syllables use romanised initials, and tested Cyrillic/Greek transliterations may join.
 //! Anything without a reliable reading/transliteration is `#`, never a random letter. Native Cyrillic/Greek systems
-//! keep their own alphabet. These functions are pure when given an explicit locale; only `compare_apps` asks Windows
-//! for the current user locale.
+//! keep their own alphabet. Only `system_locale` asks Windows for the current user locale.
 
 use std::cmp::Ordering;
 use std::sync::OnceLock;
@@ -20,7 +19,20 @@ const GREEK: &[&str] = &["#", "Α", "Β", "Γ", "Δ", "Ε", "Ζ", "Η", "Θ", "�
 enum Kind { Latin, Cyrillic, Greek }
 
 #[derive(Clone, Copy, Debug)]
-struct Profile { kind: Kind, lang: &'static str }
+pub(crate) struct Profile { kind: Kind, lang: &'static str }
+
+impl Profile {
+    fn uses_pinyin(self) -> bool { self.kind == Kind::Latin && self.lang != "ja" }
+
+    /// Keep native headings for other scripts even when the sort key is romanised.
+    pub(crate) fn letter_bucket(self, name: &str) -> String {
+        match name.trim_start().chars().next() {
+            Some(c) if self.uses_pinyin() && is_han(c) => name_pinyin_initial(name).unwrap_or('#').to_string(),
+            Some(c) if c.is_alphabetic() => c.to_uppercase().to_string(),
+            _ => "#".to_string(),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IndexKey {
@@ -31,7 +43,7 @@ pub(crate) struct IndexKey {
 
 fn lang_code(locale: &str) -> String { locale.split(['-', '_']).next().unwrap_or("en").to_ascii_lowercase() }
 
-fn profile_for(locale: &str) -> Profile {
+pub(crate) fn profile_for(locale: &str) -> Profile {
     let lang = lang_code(locale);
     let kind = match lang.as_str() {
         "ru" | "uk" | "bg" | "be" | "sr" | "mk" | "kk" | "ky" | "tg" | "mn" => Kind::Cyrillic,
@@ -45,7 +57,7 @@ fn profile_for(locale: &str) -> Profile {
     Profile { kind, lang }
 }
 
-fn system_locale() -> &'static str {
+pub(crate) fn system_locale() -> &'static str {
     static LOCALE: OnceLock<String> = OnceLock::new();
     LOCALE.get_or_init(|| unsafe {
         let mut buf = [0u16; 85];
@@ -101,11 +113,38 @@ fn pinyin_initial(c: char) -> Option<char> {
     first.is_ascii_uppercase().then_some(first)
 }
 
+/// Word readings for frequent polyphonic Chinese names, places and app words. Per-character lookup cannot tell
+/// 重庆 (chongqing) from 重要 (zhongyao), or 银行 (yinhang) from 行为 (xingwei); these words supply their full reading.
+const HAN_WORD_READINGS: &[(&str, &str)] = &[
+    ("重庆", "chongqing"), ("重慶", "chongqing"), ("重阳", "chongyang"), ("重陽", "chongyang"), ("重启", "chongqi"), ("重啟", "chongqi"), ("重置", "chongzhi"), ("重构", "chonggou"), ("重構", "chonggou"), ("重装", "chongzhuang"), ("重裝", "chongzhuang"), ("重试", "chongshi"), ("重試", "chongshi"), ("重命名", "chongmingming"), ("重定向", "chongdingxiang"),
+    ("厦门", "xiamen"), ("廈門", "xiamen"),
+    ("长沙", "changsha"), ("長沙", "changsha"), ("长春", "changchun"), ("長春", "changchun"), ("长城", "changcheng"), ("長城", "changcheng"), ("长安", "changan"), ("長安", "changan"), ("长虹", "changhong"), ("長虹", "changhong"), ("长江", "changjiang"), ("長江", "changjiang"),
+    ("银行", "yinhang"), ("銀行", "yinhang"), ("行长", "hangzhang"), ("行長", "hangzhang"), ("行业", "hangye"), ("行業", "hangye"), ("行情", "hangqing"), ("行列", "hanglie"), ("行号", "hanghao"), ("行號", "hanghao"), ("行距", "hangju"), ("行高", "hanggao"),
+    ("乐器", "yueqi"), ("樂器", "yueqi"), ("乐曲", "yuequ"), ("樂曲", "yuequ"), ("乐谱", "yuepu"), ("樂譜", "yuepu"), ("乐队", "yuedui"), ("樂隊", "yuedui"), ("乐团", "yuetuan"), ("樂團", "yuetuan"), ("乐理", "yueli"), ("樂理", "yueli"), ("音乐", "yinyue"), ("音樂", "yinyue"),
+    ("藏族", "zangzu"), ("藏语", "zangyu"), ("藏語", "zangyu"), ("藏药", "zangyao"), ("藏藥", "zangyao"), ("藏医", "zangyi"), ("藏醫", "zangyi"), ("藏传", "zangchuan"), ("藏傳", "zangchuan"),
+];
+
+/// Initial for a Han-leading name: a known polyphonic word uses its reading, otherwise the first character does.
+fn name_pinyin_initial(name: &str) -> Option<char> {
+    let rest = name.trim_start();
+    if let Some((_, reading)) = HAN_WORD_READINGS.iter().find(|(word, _)| rest.starts_with(word)) {
+        let first = reading.chars().next()?.to_ascii_uppercase();
+        return first.is_ascii_uppercase().then_some(first);
+    }
+    pinyin_initial(rest.chars().next()?)
+}
+
 /// Full primary pinyin reading of the Chinese characters in a display name, keeping Latin letters/digits; enough for
 /// comparing names inside the same Latin bucket (e.g. English `WeChat` against `微信` → `weixin`).
 fn zh_sort_key(name: &str) -> String {
     let mut out = String::new();
-    for c in name.chars() {
+    let mut rest = name;
+    while let Some(c) = rest.chars().next() {
+        if let Some((word, reading)) = HAN_WORD_READINGS.iter().find(|(word, _)| rest.starts_with(word)) {
+            out.push_str(reading);
+            rest = &rest[word.len()..];
+            continue;
+        }
         if is_han(c) {
             if let Some(p) = c.to_pinyin_multi().and_then(|readings| readings.into_iter().next()) { out.push_str(p.plain()); }
         } else if c.is_ascii_alphanumeric() {
@@ -113,6 +152,7 @@ fn zh_sort_key(name: &str) -> String {
         } else if c.is_alphabetic() && !is_kana(c) && !is_hangul(c) && !is_han(c) {
             out.extend(c.to_lowercase());
         }
+        rest = &rest[c.len_utf8()..];
     }
     if out.is_empty() { name.to_lowercase() } else { out }
 }
@@ -155,9 +195,9 @@ fn greek_to_latin(c: char) -> Option<char> {
     })
 }
 
-fn latin_bridge(first: char, lang: &str) -> Option<char> {
+fn latin_bridge(first: char, lang: &str, name: &str) -> Option<char> {
     if let Some(b) = latin_base(first) { return Some(b); }
-    if is_han(first) { return if lang == "ja" { None } else { pinyin_initial(first) }; }
+    if is_han(first) { return if lang == "ja" { None } else { name_pinyin_initial(name) }; }
     if is_kana(first) { return kana_initial(first); }
     if is_hangul(first) { return hangul_initial(first); }
     if is_cyrillic(first) { return cyrillic_to_latin(first).filter(|c| c.is_ascii_uppercase()); }
@@ -172,7 +212,7 @@ pub(crate) fn index_key_for(name: &str, locale: &str) -> IndexKey {
     let first = name.trim_start().chars().next();
     let (bucket, rank) = match profile.kind {
         Kind::Latin => {
-            let letter = first.and_then(|c| latin_bridge(c, profile.lang));
+            let letter = first.and_then(|c| latin_bridge(c, profile.lang, name));
             let bucket = letter.map(String::from).unwrap_or_else(|| "#".to_string());
             let rank = LATIN.iter().position(|&b| b == bucket).unwrap_or(0);
             (bucket, rank)
@@ -189,7 +229,7 @@ pub(crate) fn index_key_for(name: &str, locale: &str) -> IndexKey {
             (GREEK[rank].to_string(), rank)
         }
     };
-    let sort_key = if profile.kind == Kind::Latin && first.is_some_and(is_han) && profile.lang != "ja" {
+    let sort_key = if profile.uses_pinyin() && first.is_some_and(is_han) {
         zh_sort_key(name)
     } else { name.to_lowercase() };
     IndexKey { bucket, rank, sort_key }
@@ -228,6 +268,23 @@ mod tests {
         assert!(compare_for("WeChat", "微信", "zh-CN").is_lt(), "romanised wechat sorts before weixin inside W");
         assert!(index_key_for("微信", "zh-CN").sort_key.starts_with("weixin"));
         assert_eq!(compare_for("微信", "alipay", "zh-CN"), Ordering::Greater);
+    }
+
+    #[test]
+    fn polyphonic_chinese_words_use_their_word_reading_for_initial_and_order() {
+        for (name, want) in [("重庆银行", "C"), ("长沙银行", "C"), ("厦门航空", "X"), ("银行", "Y"), ("行业", "H"), ("行长", "H"), ("音乐", "Y"), ("乐器", "Y"), ("藏族", "Z")] {
+            assert_eq!(b(name, "zh-CN"), want, "{name}");
+        }
+        assert!(index_key_for("重庆银行", "zh-CN").sort_key.starts_with("chongqingyinhang"));
+        assert!(index_key_for("厦门航空", "zh-CN").sort_key.starts_with("xiamenhangkong"));
+        assert!(index_key_for("行业", "zh-CN").sort_key.starts_with("hangye"));
+        assert!(index_key_for("重要", "zh-CN").sort_key.starts_with("zhongyao"), "non-phrase polyphones keep the primary reading");
+        assert!(compare_for("行为", "行业", "zh-CN").is_gt(), "xingwei sorts after hangye");
+        assert!(compare_for("银行", "音乐", "zh-CN").is_lt(), "yinhang sorts before yinyue");
+        assert!(compare_for("重庆银行", "支付宝", "zh-CN").is_lt(), "chongqingyinhang sorts before zhifubao");
+        assert_eq!(b("重慶銀行", "zh-TW"), "C");
+        assert!(index_key_for("重慶銀行", "zh-TW").sort_key.starts_with("chongqingyinhang"));
+        assert_eq!(b("廈門航空", "zh-TW"), "X");
     }
 
     #[test]

@@ -76,6 +76,7 @@ pub(crate) fn names_of(volume: HANDLE, frn: u64) -> Result<Vec<(u64, String)>, u
     let id = FILE_ID_DESCRIPTOR { dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32, Type: FileIdType, Anonymous: FILE_ID_DESCRIPTOR_0 { FileId: frn as i64 } };
     let f = unsafe { OpenFileById(volume, &id, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, ptr::null(), FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT) };
     if f == INVALID_HANDLE_VALUE { return Err(unsafe { GetLastError() }); }
+    let _ = io_prio::set_very_low_io_priority(f);
     let mut buf = vec![0u64; 512]; // u64: the entries are aligned to 8
     let r = loop {
         let mut io: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };

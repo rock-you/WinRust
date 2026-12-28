@@ -39,9 +39,7 @@ impl DropT {
         self.pin.set(false);
         let list = crate::ST.with_borrow(|st| st.list);
         unsafe { ScreenToClient(list, &mut p) };
-        let mut ht: crate::LVHITTESTINFO = unsafe { std::mem::zeroed() };
-        ht.pt = p;
-        let i = crate::put(list, crate::LVM_HITTEST, 0, &mut ht as *mut _ as isize);
+        let i = unsafe { crate::desk_alpha::drop_row(list, p) };
         let row = crate::ST.with_borrow(|st| {
             let r = usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| !r.hdr && (r.dir || r.name == crate::BIN || takes_files(Path::new(&r.name))))?;
             let p = crate::exact::row_path(&st.dir, &r.name);

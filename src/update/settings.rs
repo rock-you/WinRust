@@ -1,7 +1,10 @@
 use super::*;
 
 pub(crate) fn probe_latest() -> Result<Option<String>, String> {
-    let r = probe();
+    if i18n::install::update_channel() == i18n::install::UpdateChannel::Developer {
+        return Ok(None);
+    }
+    let r = probe().map(|opt| opt.filter(|v| dev_channel::stable_allowed_by_wait(v)));
     match &r {
         Ok(Some(v)) => save_state(Some(v), &format!("Update available: {v}")),
         Ok(None) => save_state(None, "Up to date"),
@@ -30,21 +33,35 @@ pub(super) fn probe() -> Result<Option<String>, String> {
     let work = env::temp_dir().join(format!("winrust-vercheck-{}-{nonce}", std::process::id()));
     fs::create_dir(&work).map_err(|e| e.to_string())?;
     let base_ver = tracked_version();
-    let r = available_version(BASE, &work, KEY, &base_ver, &CurlTransport);
+    let wait_base = i18n::install::dev_wait_baseline();
+    let allow_equal = i18n::install::update_channel() == i18n::install::UpdateChannel::Stable
+        && wait_base.is_some()
+        && i18n::install::installed_dev_build().is_some();
+    let r = engine::available_version_for(BASE, &work, KEY, &base_ver, allow_equal, &CurlTransport)
+        .map(|opt| opt.filter(|v| !allow_equal || wait_base.as_deref().is_none_or(|b| i18n::install::should_offer_stable_after_wait(b, v))));
     let _ = fs::remove_dir_all(&work);
     r
 }
 
 pub(crate) fn manual_check(confirm: impl FnOnce(&str) -> bool) -> Result<String, String> {
-    let result = probe();
+    if i18n::install::update_channel() == i18n::install::UpdateChannel::Developer {
+        return Err(t!("Канал обновлён до Developer — переключитесь на Stable для установки выпусков.", "Update channel is set to Developer — switch to Stable to install releases.", ar: "تم ضبط القناة على المطور — انتقل إلى القناة المستقرة لتثبيت الإصدارات.", ja: "更新チャンネルが開発者に設定されています。リリースをインストールするには安定版に切り替えてください。", pt: "O canal está em Desenvolvedor — mude para Estável para instalar lançamentos.", zh: "更新频道已设为开发者，请先切回稳定版以安装正式版本。", cs: "Kanál aktualizací je nastaven na Vývojář — pro instalaci vydání přepněte na Stable.", es: "El canal está en Desarrollador; cambia a Estable para instalar versiones.", de: "Der Update-Kanal ist Entwickler — wechseln Sie zu Stable, um Releases zu installieren.", fr: "Le canal est défini sur Développeur — passez à Stable pour installer les versions.", tr: "Güncelleme kanalı Geliştirici olarak ayarlı — sürümleri yüklemek için Kararlı’ya geçin.", tw: "更新頻道目前為開發者，請先切換回穩定版以安裝正式發行。", ko: "업데이트 채널이 개발자로 설정되어 있습니다. 릴리스를 설치하려면 안정판으로 전환하세요.", uk: "Канал оновлень налаштовано на Developer — перемкніться на Stable для встановлення випусків.", pl: "Kanał aktualizacji to Deweloper — przełącz na Stable, aby instalować wydania.").into());
+    }
+    let result = probe().map(|opt| opt.filter(|v| dev_channel::stable_allowed_by_wait(v)));
     let available = matches!(result, Ok(Some(_)));
     let applied = engine::manual_update(result, confirm, |v| autoupdate(Some(v)))?;
     Ok(applied.unwrap_or_else(|| if available {
-        t!("Обновление отменено", "Update canceled", ar: "أُلغي التحديث", tw: "已取消更新", uk: "Оновлення скасовано", es: "Actualización cancelada", de: "Update abgebrochen", pl: "Anulowano aktualizację").into()
+        t!("Обновление отменено", "Update canceled", ar: "أُلغي التحديث", ja: "更新がキャンセルされました", pt: "Atualização cancelada", zh: "已取消更新", cs: "Aktualizace zrušena", es: "Actualización cancelada", de: "Update abgebrochen", fr: "Mise à jour annulée", tr: "Güncelleme iptal edildi", tw: "已取消更新", ko: "업데이트가 취소되었습니다", uk: "Оновлення скасовано", pl: "Anulowano aktualizację").into()
     } else { String::new() }))
 }
 
 pub(super) fn check(work: &Path, approved: Option<&str>) -> Result<String, String> {
+    if i18n::install::update_channel() == i18n::install::UpdateChannel::Developer {
+        return Err(t!("Канал обновлён до Developer — переключитесь на Stable для установки выпусков.", "Update channel is set to Developer — switch to Stable to install releases.", ar: "تم ضبط القناة على المطور — انتقل إلى القناة المستقرة لتثبيت الإصدارات.", ja: "更新チャンネルが開発者に設定されています。リリースをインストールするには安定版に切り替えてください。", pt: "O canal está em Desenvolvedor — mude para Estável para instalar lançamentos.", zh: "更新频道已设为开发者，请先切回稳定版以安装正式版本。", cs: "Kanál aktualizací je nastaven na Vývojář — pro instalaci vydání přepněte na Stable.", es: "El canal está en Desarrollador; cambia a Estable para instalar versiones.", de: "Der Update-Kanal ist Entwickler — wechseln Sie zu Stable, um Releases zu installieren.", fr: "Le canal est défini sur Développeur — passez à Stable pour installer les versions.", tr: "Güncelleme kanalı Geliştirici olarak ayarlı — sürümleri yüklemek için Kararlı’ya geçin.", tw: "更新頻道目前為開發者，請先切換回穩定版以安裝正式發行。", ko: "업데이트 채널이 개발자로 설정되어 있습니다. 릴리스를 설치하려면 안정판으로 전환하세요.", uk: "Канал оновлень налаштовано на Developer — перемкніться на Stable для встановлення випусків.", pl: "Kanał aktualizacji to Deweloper — przełącz na Stable, aby instalować wydania.").into());
+    }
+    if let Some(v) = approved && !dev_channel::stable_allowed_by_wait(v) {
+        return Ok(t!("Ожидание следующего выпуска Stable", "Waiting for next Stable release", ar: "بانتظار الإصدار المستقر التالي", ja: "次の安定版リリースを待機中", pt: "Aguardando próxima versão Estável", zh: "正在等待下一个稳定版", cs: "Čekání na další vydání Stable", es: "Esperando la próxima versión Estable", de: "Warten auf nächstes Stable-Release", fr: "En attente de la prochaine version Stable", tr: "Sonraki Kararlı sürüm bekleniyor", tw: "正在等待下一個穩定版發行", ko: "다음 안정판 릴리스 대기 중", uk: "Очікування наступного випуску Stable", pl: "Oczekiwanie na kolejne wydanie Stable").into());
+    }
     if !i18n::install::RELEASES_FIT_CPU {
         return Ok(i18n::install::no_release_for_cpu()); // not an error: the scheduled run still applies this build's own payload
     }
@@ -57,7 +74,7 @@ pub(super) fn check(work: &Path, approved: Option<&str>) -> Result<String, Strin
         None
     };
     let cfg = ReleaseConfig { base: BASE, approved, work, home: &home(), running_own: running_own.as_deref(), key: KEY };
-    check_release(&cfg, &CurlTransport, &targets, &put)
+    engine::check_release_with_policy(&cfg, false, i18n::install::dev_wait_baseline().as_deref(), &CurlTransport, &targets, &put)
 }
 
 /// After install / uninstall: the task and the installer copy exist exactly while at least one plugin is installed. An
@@ -171,6 +188,8 @@ pub(super) fn enable() -> Result<(), String> {
     let same = me.canonicalize().ok().zip(self_exe().canonicalize().ok()).is_some_and(|(a, b)| a == b);
     // a long-ago downloaded installer must not replace a newer updater: version.txt would go on calling it current
     let newer = fs::read_to_string(version_file()).ok().filter(|s| self_exe().is_file() && marker_outdated(current(), s));
+    let dev_meta = dev_channel::embedded_dev_build();
+    let mut need_plugin_refresh = false;
     if !same && newer.is_none() {
         place_own(&me, &self_exe(), &put)?;
         // installed by hand over an older release (or fresh install with no marker yet): keep version.txt current (#836)
@@ -178,6 +197,10 @@ pub(super) fn enable() -> Result<(), String> {
         let existing = fs::read_to_string(&marker).ok();
         if existing.as_deref().is_none_or(|s| s.trim().is_empty() || marker_outdated(s, current())) {
             soft("version.txt", fs::write(&marker, current()).map_err(|e| e.to_string()));
+        }
+        match dev_channel::record_manual_build_in(&home(), same, newer.is_some(), current(), dev_meta.as_ref()) {
+            Ok(pl) => need_plugin_refresh = pl.need_plugin_refresh,
+            Err(e) => soft("dev-build.txt", Err(e.to_string())),
         }
     }
     let exe = self_exe().display().to_string();
@@ -191,6 +214,9 @@ pub(super) fn enable() -> Result<(), String> {
     }
     let installed_self = self_exe();
     sync_updater_presence(swap::updater_source(newer.is_some(), &installed_self, &me));
+    if need_plugin_refresh && dev_channel::plugins_refresh_pending_in(&home(), current()) {
+        soft("plugins (retry without redownloading)", run_self_apply().map(|_| ()));
+    }
     if !autoupdate_enabled() {
         return crate::task::set_enabled(TASK, false);
     }

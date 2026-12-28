@@ -5,9 +5,11 @@ pub(super) unsafe fn paint(h: HWND) {
     let dc0 = BeginPaint(h, &mut ps);
     let mut rc: RECT = zeroed();
     GetClientRect(h, &mut rc);
-    let dc = CreateCompatibleDC(dc0);
-    let bmp = CreateCompatibleBitmap(dc0, rc.right, rc.bottom);
-    let old = SelectObject(dc, bmp);
+    let dc = FRAME.with(|f| f.get(dc0, rc.right, rc.bottom));
+    if dc.is_null() {
+        EndPaint(h, &ps);
+        return;
+    }
     let sc = ss(|s| s.scale);
     let p = |v: i32| (v as f32 * sc).round() as i32;
     let (bg, txt, dim, acc) = (c_bg(), c_text(), c_dim(), c_accent());
@@ -53,14 +55,18 @@ pub(super) unsafe fn paint(h: HWND) {
         let fg = if installed { txt } else { bg };
         draw_text(dc, &label, p(br.0) + p(8), p(br.1) + p(4), fg, 11, 700, sc);
     }
+    if let Some((t, b)) = view(rows.len()).thumb() {
+        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * 0.25) as u8;
+        fill(dc, p(AW - 12), p(t), p(AW - 7), p(b), (mix(bg.0, txt.0), mix(bg.1, txt.1), mix(bg.2, txt.2)));
+    }
     // status line
     let n = match &ss(|s| s.list.clone()) { Some(Some(v)) => v.len(), Some(None) => 0, None => 0 };
     let loading = ss(|s| s.list.is_none());
     let noconn = ss(|s| matches!(s.list, Some(None)));
     let busy = ss(|s| s.busy);
     let status = ss(|s| s.status.clone());
-    let msg = if busy { t!("Установка…", "Installing…", ar: "جارٍ التثبيت…", ja: "インストール中…", pt: "Instalando…", zh: "安装中…", cs: "Instaluji…", es: "Instalando…", de: "Wird installiert…", fr: "Installation…", tr: "Yükleniyor…", tw: "安裝中…", ko: "설치 중…", uk: "Встановлення…", pl: "Instalowanie…").to_string() }
-             else if !status.is_empty() { status }
+    let msg = if !status.is_empty() { status }
+             else if busy { t!("Установка…", "Installing…", ar: "جارٍ التثبيت…", ja: "インストール中…", pt: "Instalando…", zh: "安装中…", cs: "Instaluji…", es: "Instalando…", de: "Wird installiert…", fr: "Installation…", tr: "Yükleniyor…", tw: "安裝中…", ko: "설치 중…", uk: "Встановлення…", pl: "Instalowanie…").to_string() }
              else if loading { t!("Загрузка…", "Loading…", ar: "جارٍ التحميل…", ja: "読み込み中…", pt: "Carregando…", zh: "加载中…", cs: "Načítání…", es: "Cargando…", de: "Wird geladen…", fr: "Chargement…", tr: "Yükleniyor…", tw: "載入中…", ko: "불러오는 중…", uk: "Завантаження…", pl: "Ładowanie…").to_string() }
              else if noconn { t!("Нет соединения", "No connection", ar: "لا يوجد اتصال", ja: "接続なし", pt: "Sem conexão", zh: "无连接", cs: "Žádné připojení", es: "Sin conexión", de: "Keine Verbindung", fr: "Aucune connexion", tr: "Bağlantı yok", tw: "無連線", ko: "연결 없음", uk: "Немає з’єднання", pl: "Brak połączenia").to_string() }
              else if n == 0 { t!("Пока нет одобренных проектов", "No approved projects yet", ar: "لا توجد مشاريع معتمدة بعد", ja: "承認済みプロジェクトはまだありません", pt: "Ainda não há projetos aprovados", zh: "暂无已批准的项目", cs: "Zatím žádné schválené projekty", es: "Aún no hay proyectos aprobados", de: "Noch keine freigegebenen Projekte", fr: "Aucun projet approuvé pour l’instant", tr: "Henüz onaylanmış proje yok", tw: "尚無已核准的專案", ko: "아직 승인된 프로젝트가 없습니다", uk: "Ще немає схвалених проєктів", pl: "Brak zatwierdzonych projektów").to_string() }
@@ -68,12 +74,11 @@ pub(super) unsafe fn paint(h: HWND) {
     draw_text(dc, &msg, p(SIDE), p(AH - FOOT_H - 24), dim, 11, 400, sc);
     // footer report link
     draw_text(dc, t!("Сообщить о проблеме", "Report an issue", ar: "الإبلاغ عن مشكلة", ja: "問題を報告", pt: "Reportar um problema", zh: "报告问题", cs: "Nahlásit problém", es: "Informar de un problema", de: "Problem melden", fr: "Signaler un problème", tr: "Sorun bildir", tw: "回報問題", ko: "문제 신고", uk: "Повідомити про проблему", pl: "Zgłoś problem"), p(SIDE), p(AH - FOOT_H + 12), acc, 11, 600, sc);
-    BitBlt(dc0, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
-    SelectObject(dc, old);
-    DeleteObject(bmp);
-    DeleteDC(dc);
+    FRAME.with(|f| f.show(dc0, &rc));
     EndPaint(h, &ps);
 }
+
+thread_local!(static FRAME: winrust_common::backbuf::BackBuffer = const { winrust_common::backbuf::BackBuffer::new() });
 
 fn draw_text(dc: HDC, s: &str, x: i32, y: i32, fg: Rgb, size: i32, weight: i32, sc: f32) {
     unsafe {

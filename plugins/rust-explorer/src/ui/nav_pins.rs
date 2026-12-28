@@ -207,6 +207,7 @@ pub fn set_onedrive_hidden(hide: bool) -> std::io::Result<()> {
 /// Update pins without rescanning the drives and portable devices.
 pub fn nav_refresh_pins() {
     if NAVWND.get() == 0 { return; }
+    nav_follow();
     if labels::reload() {
         nav_refresh();
         let tabs = ST.with_borrow(|st| st.tab);

@@ -104,7 +104,7 @@ pub fn perf_metrics(d: &Data, kind: PerfKind) -> PerfMetrics {
             PerfMetrics { layout: GLayout::Single, has_composition: true, stats_count: 6, stat_cols: 2, facts_count }
         }
         PerfKind::Disk(_) => PerfMetrics { layout: GLayout::Stack, has_composition: false, stats_count: 4, stat_cols: 2, facts_count: 5 },
-        PerfKind::Pool(p) => PerfMetrics { layout: GLayout::Stack, has_composition: false, stats_count: 4, stat_cols: 2, facts_count: 5 + super::perf_disk::pool_member_count(d, p) },
+        PerfKind::Pool(p) => PerfMetrics { layout: GLayout::Stack, has_composition: false, stats_count: 4, stat_cols: 2, facts_count: 4 + usize::from(d.pools.get(p).is_none_or(|pool| pool.layout.is_none())) + super::perf_disk::pool_member_count(d, p) },
         PerfKind::PoolMember(_, _) => PerfMetrics { layout: GLayout::Stack, has_composition: false, stats_count: 4, stat_cols: 2, facts_count: 6 },
         PerfKind::Nic(_) => PerfMetrics { layout: GLayout::Single, has_composition: false, stats_count: 2, stat_cols: 2, facts_count: 3 },
         PerfKind::Gpu(i) if d.gpus[i].adapter.npu => PerfMetrics { layout: GLayout::Stack, has_composition: false, stats_count: 2, stat_cols: 2, facts_count: 3 },

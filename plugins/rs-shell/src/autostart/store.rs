@@ -1,5 +1,5 @@
 //! Replay only the Store tasks Explorer missed before the desktop handoff.
-use super::{launch, same_session};
+use super::{Entry, launch, same_session};
 use crate::shell::log;
 use std::{path::Path, thread, time::Duration};
 use windows_sys::Win32::Foundation::REGDB_E_CLASSNOTREG;
@@ -82,22 +82,22 @@ fn start_task(t: &Task) -> bool {
     true
 }
 
-pub(crate) fn replay(commands: Vec<String>, pending: Vec<Task>) {
+pub(crate) fn replay(commands: Vec<Entry>, pending: Vec<Task>) {
     replay_with(commands, pending, |c| {
-        log(&format!("autostart fallback: {c}"));
+        log(&format!("autostart fallback: {}", c.cmd));
         launch(c)
     }, start_task, thread::sleep);
 }
 
-fn replay_with(mut commands: Vec<String>, mut pending: Vec<Task>, mut run: impl FnMut(&str) -> Option<(String, String)>,
+fn replay_with(mut commands: Vec<Entry>, mut pending: Vec<Task>, mut run: impl FnMut(Entry) -> Option<(String, String)>,
     mut start: impl FnMut(&Task) -> bool, mut wait: impl FnMut(Duration)) {
     // Start the wallpaper first, keeping Run order for the rest.
     commands.sort_by_key(|c| {
-        let low = c.to_lowercase();
+        let low = c.cmd.to_lowercase();
         !(low.contains("wallpaper32.exe") || low.contains("wallpaper64.exe"))
     });
     for c in commands {
-        if let Some((path, args)) = run(&c) {
+        if let Some((path, args)) = run(c) {
             pending.retain(|t| !covered(t, &path, &args));
         }
         wait(SPACING);
@@ -182,9 +182,9 @@ mod tests {
         let tasks = vec![task(None, "tray.exe", "--sync"), task(None, "tray.exe", "--notify"),
             task(Some("Family!A"), "app.exe", ""), task(Some("Family!A"), "app.exe", ""),
             task(Some("Family!B"), "app.exe", "")];
-        replay_with(commands.into(), tasks, |c| {
-            steps.borrow_mut().push(c.to_string());
-            (c == "first.lnk").then(|| ("tray.exe".into(), "--sync".into()))
+        replay_with(super::super::entries(commands.into(), vec![]), tasks, |c| {
+            steps.borrow_mut().push(c.cmd.clone());
+            (c.cmd == "first.lnk").then(|| ("tray.exe".into(), "--sync".into()))
         }, |t| {
             steps.borrow_mut().push(target(t));
             true

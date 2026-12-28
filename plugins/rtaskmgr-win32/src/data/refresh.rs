@@ -372,7 +372,7 @@ mod tests {
         let topo = hw::StorageTopology {
             formatted_by_disk: HashMap::from([(0, 4000u64 << 30), (1, 2000u64 << 30)]),
             pools: vec![hw::PoolTopology {
-                disk_number: Some(3),
+                layout: None, disk_number: Some(3),
                 model: "StableBit DrivePool".into(),
                 letters: "H:".into(),
                 capacity: 6000u64 << 30,

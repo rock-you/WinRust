@@ -82,81 +82,13 @@ pub(crate) fn solid_base_color(style_bg: u32, custom_bg: Option<u32>) -> u32 {
     custom_bg.filter(|&c| c != u32::MAX).unwrap_or(style_bg)
 }
 
-/// Converts a GDI COLORREF (0x00BBGGRR) to a 32-bit DIB pixel (0x00RRGGBB).
-fn colorref_to_rgb(c: u32) -> u32 {
-    (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255)
-}
-
-/// A soft spot of light: centre and radii as a share of the window, its tilt in radians, colour and strength.
-struct Glow {
-    at: (f32, f32),
-    r: (f32, f32),
-    tilt: f32,
-    color: u32,
-    a: f32,
-}
-
-const GLOWS: [Glow; 6] = [
-    Glow { at: (0.90, 0.16), r: (0.34, 0.26), tilt: -0.5, color: rgb(86, 186, 172), a: 0.50 },
-    Glow { at: (0.72, 0.84), r: (0.42, 0.16), tilt: -0.45, color: rgb(66, 158, 168), a: 0.42 },
-    Glow { at: (0.40, 0.56), r: (0.30, 0.22), tilt: -0.6, color: rgb(98, 140, 226), a: 0.46 },
-    Glow { at: (0.10, 0.82), r: (0.26, 0.24), tilt: 0.0, color: rgb(128, 96, 196), a: 0.34 },
-    Glow { at: (0.14, 0.12), r: (0.26, 0.26), tilt: 0.0, color: rgb(122, 124, 190), a: 0.30 },
-    Glow { at: (1.02, 0.98), r: (0.30, 0.30), tilt: 0.0, color: rgb(64, 96, 176), a: 0.28 },
-];
-
-const CELL: usize = 16;
-
-/// The aurora as 0x00RRGGBB pixels. The glows are computed on a coarse grid and blended between its points, with a dither
-/// of under one step so that the long dark gradients show no bands.
-fn aurora(w: usize, h: usize, base: u32, strength: f32, style: Style) -> Vec<u32> {
-    let ch = |c: u32| [(c & 255) as f32, (c >> 8 & 255) as f32, (c >> 16 & 255) as f32];
-    let (gw, gh) = (w / CELL + 2, h / CELL + 2);
-    let mut grid = vec![[0f32; 3]; gw * gh];
-    let tint = style.glows();
-    for gy in 0..gh {
-        for gx in 0..gw {
-            let (x, y) = ((gx * CELL) as f32 / w as f32, (gy * CELL) as f32 / h as f32);
-            let mut c = ch(base);
-            for (i, g) in GLOWS.iter().enumerate() {
-                let color = tint.map_or(g.color, |t| t[i % 3]);
-                let (dx, dy) = (x - g.at.0, y - g.at.1);
-                let (s, k) = g.tilt.sin_cos();
-                let (u, v) = ((dx * k + dy * s) / g.r.0, (dy * k - dx * s) / g.r.1);
-                let a = g.a * strength * (-(u * u + v * v)).exp();
-                for (c, t) in c.iter_mut().zip(ch(color)) {
-                    *c += (t - *c) * a;
-                }
-            }
-            grid[gy * gw + gx] = c;
-        }
-    }
-    const BAYER: [f32; 16] = [0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0];
-    let mut out = Vec::with_capacity(w * h);
-    let mut line = vec![[0f32; 3]; gw];
-    for y in 0..h {
-        let (gy, fy) = (y / CELL, (y % CELL) as f32 / CELL as f32);
-        for (gx, l) in line.iter_mut().enumerate() {
-            let (a, b) = (grid[gy * gw + gx], grid[(gy + 1) * gw + gx]);
-            *l = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * fy);
-        }
-        for x in 0..w {
-            let (a, b, fx) = (line[x / CELL], line[x / CELL + 1], (x % CELL) as f32 / CELL as f32);
-            let d = BAYER[(y & 3) * 4 + (x & 3)] / 16.0;
-            let c = |i: usize| (a[i] + (b[i] - a[i]) * fx + d) as u32;
-            out.push(c(0) << 16 | c(1) << 8 | c(2));
-        }
-    }
-    out
-}
-
 /// Fills `dst` (0x00RRGGBB pixels) with Aurora glows when active, or a clean uniform fill of `base` (COLORREF).
 pub(crate) fn write_backdrop_pixels(dst: &mut [u32], w: usize, h: usize, base: u32, strength: f32, style: Style, aurora_on: bool) {
     if use_aurora(style, aurora_on) {
-        let px = aurora(w, h, base, strength, style);
+        let px = style::aurora_pixels(w, h, base, strength, style.glows());
         dst.copy_from_slice(&px);
     } else {
-        dst.fill(colorref_to_rgb(base));
+        dst.fill(style::colorref_to_rgb(base));
     }
 }
 
@@ -272,7 +204,7 @@ mod tests {
     #[test]
     fn the_aurora_fills_the_window_smoothly() {
         for (w, h) in [(1, 1), (16, 16), (333, 17), (1020, 700), (1515, 1080)] {
-            let px = aurora(w, h, rgb(40, 48, 68), 1.0, Style::Normal);
+            let px = style::aurora_pixels(w, h, rgb(40, 48, 68), 1.0, Style::Normal.glows());
             assert_eq!(px.len(), w * h);
             if w < 1000 {
                 continue; // squeezed into a few pixels the light itself is steep
@@ -349,7 +281,7 @@ mod tests {
     fn solid_backdrop_fills_uniform_base_color_without_glow_wash() {
         let (w, h) = (64, 48);
         let base = rgb(22, 22, 24);
-        let want = colorref_to_rgb(base);
+        let want = style::colorref_to_rgb(base);
         for style in [Style::Normal, Style::Sakura, Style::Lagoon, Style::Win11Light, Style::Mac] {
             let mut buf = vec![0xFFFF_FFFF; w * h];
             write_backdrop_pixels(&mut buf, w, h, base, 1.0, style, false);

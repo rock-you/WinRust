@@ -31,7 +31,7 @@ pub(super) fn toggle(op: Op, hwnd: HWND) {
         // Our own displayed switches are read live from the file.
         unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
     } else {
-        crate::note(t!("Не удалось сохранить настройки меню «Пуск».", "Could not save the Start menu settings.", zh: "无法保存开始菜单设置。", tw: "無法儲存開始功能表設定。", pl: "Nie udało się zapisać ustawień menu Start.").to_string());
+        crate::note(t!("Не удалось сохранить настройки меню «Пуск».", "Could not save the Start menu settings.", zh: "无法保存开始菜单设置。", tw: "無法儲存開始功能表設定。", de: "Startmenü-Einstellungen konnten nicht gespeichert werden.", pl: "Nie udało się zapisać ustawień menu Start.").to_string());
     }
 }
 

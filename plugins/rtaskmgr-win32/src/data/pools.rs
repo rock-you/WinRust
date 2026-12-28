@@ -6,6 +6,7 @@ use super::push;
 /// One synthesized DrivePool pool volume on the Performance page.
 #[derive(Clone, Default, Debug)]
 pub struct PoolState {
+    pub layout: Option<crate::hw::drivepool::Layout>,
     pub disk_number: Option<u32>,
     pub model: String,
     pub letters: String,
@@ -19,6 +20,21 @@ pub struct PoolState {
     pub s_active: VecDeque<f32>,
     pub s_rd: VecDeque<f32>, // MB/s
     pub s_wr: VecDeque<f32>, // MB/s
+}
+
+impl PoolState {
+    /// "2 × WDC WD40EFRX" when the member disks are the same model, "A + B" when they are not.
+    pub fn member_models(&self, disks: &[super::DiskState]) -> String {
+        let models: Vec<_> = self.members.iter()
+            .filter_map(|n| disks.iter().find(|d| d.number == *n))
+            .map(|d| d.info.model.replace('_', " ").trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        match models.first() {
+            Some(first) if models.len() > 1 && models.iter().all(|s| s == first) => format!("{} × {first}", models.len()),
+            _ => models.join(" + "),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -65,6 +81,7 @@ pub(super) fn reconcile_pools(existing: &mut Vec<PoolState>, topo: &[PoolTopolog
     for t in topo {
         let mut st = old.iter().position(|p| same_pool(p, t)).map(|i| old.remove(i)).unwrap_or_default();
         st.disk_number = t.disk_number;
+        st.layout = t.layout;
         st.model = t.model.clone();
         st.letters = t.letters.clone();
         st.capacity = t.capacity;
@@ -129,6 +146,7 @@ mod tests {
             ..Default::default()
         }];
         let topo = vec![PoolTopology {
+            layout: None,
             disk_number: Some(4),
             model: "StableBit DrivePool".into(),
             letters: "H:".into(),

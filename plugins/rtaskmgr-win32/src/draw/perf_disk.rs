@@ -38,6 +38,19 @@ fn disk_stats(active: f32, ms: f32, rd: f64, wr: f64) -> Vec<(String, String)> {
     ]
 }
 
+fn group_title(pool: &PoolState) -> String {
+    use crate::hw::drivepool::Layout;
+    let letters = pool.letters.trim();
+    let name = match pool.layout {
+        None => return pool_title(letters),
+        Some(Layout::Raid0) => "RAID 0",
+        Some(Layout::Raid1) => "RAID 1",
+        Some(Layout::Raid5) => "RAID 5",
+        Some(Layout::Spanned) => t!("Составной том", "Spanned volume", ar: "وحدة تخزين ممتدة", ja: "スパン ボリューム", pt: "Volume estendido", zh: "跨区卷", cs: "Rozložený svazek", es: "Volumen distribuido", de: "Übergreifendes Volume", fr: "Volume fractionné", tr: "Dağıtılmış birim", tw: "跨距磁碟區", ko: "스팬 볼륨", uk: "Складений том"),
+    };
+    format!("{name} ({letters})")
+}
+
 pub(super) fn pool_member_count(d: &Data, p: usize) -> usize {
     d.pools.get(p).map_or(0, |pool| pool.members.iter().filter(|&&num| d.disks.iter().any(|dk| dk.number == num)).count())
 }
@@ -61,13 +74,13 @@ pub(super) fn disk_item<'a>(d: &'a Data, i: usize, pool_idx: Option<usize>, colo
             (t!("Ёмкость:", "Capacity:", ja: "容量:", pt: "Capacidade:", zh: "容量：", es: "Capacidad:", de: "Kapazität:", fr: "Capacité\u{00A0}:", tr: "Kapasite:", tw: "容量：", uk: "Ємність:", pl: "Pojemność:").into(), gb(info.capacity.max(dk.formatted))),
             (t!("Форматированный объём:", "Formatted:", ja: "フォーマット済み:", pt: "Formatada:", zh: "已格式化：", es: "Formateado:", de: "Formatiert:", fr: "Formaté\u{00A0}:", tr: "Biçimlendirilmiş:", tw: "已格式化：", uk: "Відформатований обсяг:", pl: "Sformatowano:").into(), gb(dk.formatted)),
             (t!("Системный диск:", "System disk:", ja: "システム ディスク:", pt: "Disco do sistema:", zh: "系统盘：", es: "Disco del sistema:", de: "Systemdatenträger:", fr: "Disque système\u{00A0}:", tr: "Sistem diski:", tw: "系統磁碟：", uk: "Системний диск:", pl: "Dysk systemowy:").into(), if system { t!("Да", "Yes", ja: "はい", pt: "Sim", zh: "是", es: "Sí", de: "Ja", fr: "Oui", tr: "Evet", tw: "是", uk: "Так", pl: "Tak") } else { t!("Нет", "No", ja: "いいえ", pt: "Não", zh: "否", es: "No", de: "Nein", fr: "Non", tr: "Hayır", tw: "否", uk: "Ні", pl: "Nie") }.into()),
-            (t!("Файл подкачки:", "Page file:", ja: "ページ ファイル:", pt: "Arquivo de paginação:", zh: "页面文件：", es: "Archivo de paginación:", de: "Auslagerungsdatei:", fr: "Fichier d’échange\u{00A0}:", tr: "Sayfalama dosyası:", tw: "分頁檔：", uk: "Файл підкачки:", pl: "Plik stronicowania:").into(), if crate::hw::has_page_file(&dk.letters) { t!("Да", "Yes", ja: "はい", pt: "Sim", zh: "是", es: "Sí", de: "Ja", fr: "Oui", tr: "Evet", tw: "是", uk: "Так", pl: "Tak") } else { t!("Нет", "No", ja: "いいえ", pt: "Não", zh: "否", es: "No", de: "Nein", fr: "Non", tr: "Hayır", tw: "否", uk: "Ні", pl: "Nie") }.into()),
+            (t!("Файл подкачки:", "Page file:", ja: "ページ ファイル:", pt: "Arquivo de paginação:", zh: "页面文件：", es: "Archivo de paginación:", de: "Auslagerungsdatei:", fr: "Fichier d’échange\u{00A0}:", tr: "Sayfalama dosyası:", tw: "分頁檔：", uk: "Файл підкачки:", pl: "Plik stronicowania:").into(), if crate::hw::has_page_file(&dk.letters) || pool_idx.is_some_and(|p| crate::hw::has_page_file(&d.pools[p].letters)) { t!("Да", "Yes", ja: "はい", pt: "Sim", zh: "是", es: "Sí", de: "Ja", fr: "Oui", tr: "Evet", tw: "是", uk: "Так", pl: "Tak") } else { t!("Нет", "No", ja: "いいえ", pt: "Não", zh: "否", es: "No", de: "Nein", fr: "Non", tr: "Hayır", tw: "否", uk: "Ні", pl: "Nie") }.into()),
             (t!("Тип:", "Type:", ja: "種類:", pt: "Tipo:", zh: "类型：", es: "Tipo:", de: "Typ:", fr: "Type\u{00A0}:", tr: "Tür:", tw: "類型：", uk: "Тип:", pl: "Typ:").into(), kind_txt.clone()),
         ]
     };
     if full {
         if let Some(p) = pool_idx {
-            let pt = d.pools.get(p).map_or_else(|| pool_title(""), |pool| pool_title(pool.letters.trim()));
+            let pt = d.pools.get(p).map_or_else(|| pool_title(""), group_title);
             facts.push((t!("Пул:", "Pool:", ja: "プール:", pt: "Pool:", zh: "存储池：", cs: "Fond:", es: "Grupo:", de: "Pool:", fr: "Pool\u{00A0}:", tr: "Havuz:", tw: "集區：", ko: "풀:", uk: "Пул:", pl: "Pula:").into(), pt));
         }
     }
@@ -92,8 +105,14 @@ pub(super) fn disk_item<'a>(d: &'a Data, i: usize, pool_idx: Option<usize>, colo
 
 pub(super) fn pool_item<'a>(d: &'a Data, p: usize, color: Rgb, full: bool) -> PerfItem<'a> {
     let pool = &d.pools[p];
-    let title = pool_title(pool.letters.trim());
-    let model = if pool.model.is_empty() { "StableBit DrivePool".to_string() } else { pool.model.clone() };
+    let title = group_title(pool);
+    let model = if pool.layout.is_some() {
+        pool.member_models(&d.disks)
+    } else if pool.model.is_empty() {
+        "StableBit DrivePool".into()
+    } else {
+        pool.model.clone()
+    };
     let facts = if !full {
         vec![]
     } else {
@@ -110,6 +129,9 @@ pub(super) fn pool_item<'a>(d: &'a Data, p: usize, color: Rgb, full: bool) -> Pe
             (t!("Тип:", "Type:", ja: "種類:", pt: "Tipo:", zh: "类型：", es: "Tipo:", de: "Typ:", fr: "Type\u{00A0}:", tr: "Tür:", tw: "類型：", uk: "Тип:", pl: "Typ:").into(), model.clone()),
             (t!("Диски в пуле:", "Member disks:", ja: "メンバー ディスク:", pt: "Discos membros:", zh: "成员磁盘：", cs: "Členské disky:", es: "Discos miembros:", de: "Mitgliedsdatenträger:", fr: "Disques membres\u{00A0}:", tr: "Üye diskler:", tw: "成員磁碟：", ko: "구성원 디스크:", uk: "Диски в пулі:", pl: "Dyski w puli:").into(), summary),
         ];
+        if pool.layout.is_some() {
+            f.remove(3); // The title already gives the volume type.
+        }
         for dk in members {
             let cap = dk.info.capacity.max(dk.formatted);
             let m = dk.info.model.replace('_', " ");
@@ -160,6 +182,30 @@ mod tests {
     }
 
     #[test]
+    fn raid_sidebar_and_detail_use_member_models() {
+        use crate::hw::drivepool::Layout;
+        let mut d = Data::new(crate::store::Settings::default());
+        let model = "WDC WD40EFRX-68N32N0";
+        d.disks = vec![mk_disk(4, "", model, 4000, 0.0), mk_disk(5, "", model, 4000, 0.0)];
+        d.pools = vec![PoolState { layout: Some(Layout::Raid0), letters: "Z:".into(), members: vec![4, 5], ..Default::default() }];
+        let items = perf_items_for(&d, None);
+        assert_eq!(perf_kinds(&d), [PerfKind::Cpu, PerfKind::Mem, PerfKind::Pool(0), PerfKind::PoolMember(0, 0), PerfKind::PoolMember(0, 1)]);
+        let p = &items[2];
+        assert_eq!(p.title, "RAID 0 (Z:)");
+        assert_eq!(p.big_title, p.title);
+        assert_eq!(p.device, format!("2 × {model}"));
+        assert_eq!(p.line1, p.device);
+        assert_eq!(p.facts.len(), 6);
+        assert_eq!(perf_metrics(&d, p.kind), p.metrics());
+        assert_eq!(items[3].facts.last().unwrap().1, p.title);
+        d.disks[1].info.model = "Other_Model".into();
+        d.pools[0].layout = Some(Layout::Spanned);
+        let items = perf_items_for(&d, None);
+        assert_eq!(items[2].title, "Составной том (Z:)");
+        assert_eq!(items[2].device, format!("{model} + Other Model"));
+    }
+
+    #[test]
     fn drivepool_sidebar_groups_letterless_members_and_keeps_lettered_member_standalone() {
         let mut d = Data::new(crate::store::Settings::default());
         d.disks = vec![
@@ -170,6 +216,7 @@ mod tests {
             mk_disk(4, "H:", "COVECUBE CoveFsDisk_____", 8000, 0.0), // virtual disk if PDH exposes it
         ];
         d.pools = vec![PoolState {
+            layout: None,
             disk_number: Some(4),
             model: "StableBit DrivePool".into(),
             letters: "H:".into(),

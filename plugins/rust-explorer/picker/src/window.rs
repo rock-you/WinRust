@@ -15,6 +15,16 @@ pub(crate) unsafe extern "system" fn wnd(h: HWND, msg: u32, wp: usize, lp: isize
         WM_NCDESTROY => { SetWindowLongPtrW(h, GWLP_USERDATA, 0); }
         WM_CLOSE => { PostMessageW(h, ACTION, IDCANCEL as _, 0); return 0; }
         WM_COMMAND => { PostMessageW(h, ACTION, wp, 0); return 0; }
+        WM_DPICHANGED if lp != 0 => {
+            let (dpi, r) = ((wp & 0xFFFF) as i32, &*(lp as *const RECT));
+            v.dpi.set(dpi);
+            let old = v.fonts.replace(fonts(dpi));
+            SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOZORDER|SWP_NOACTIVATE);
+            fit(h,v);
+            for f in old { DeleteObject(f); } // after the controls let go of them
+            InvalidateRect(h,null(),1);
+            return 0;
+        }
         WM_SIZE if wp != SIZE_MINIMIZED as usize => { layout(h, v); return 0; }
         WM_ERASEBKGND => {
             let mut r = RECT::default();
@@ -40,7 +50,7 @@ pub(crate) unsafe extern "system" fn wnd(h: HWND, msg: u32, wp: usize, lp: isize
 pub(crate) unsafe fn layout(h: HWND,v: &View) {
     let mut r = RECT::default();
     GetClientRect(h,&mut r);
-    let (width,height)=(r.right*96/v.dpi,r.bottom*96/v.dpi);
+    let (width,height)=(r.right*96/v.dpi.get(),r.bottom*96/v.dpi.get());
     let place = |id,x,y,w,hgt| {
         let c = GetDlgItem(h,id);
         if !c.is_null() { MoveWindow(c,v.px(x),v.px(y),v.px(w),v.px(hgt),1); }
@@ -59,11 +69,25 @@ pub(crate) unsafe fn layout(h: HWND,v: &View) {
     place(IDCANCEL,width-114,height-35,102,29);
 }
 
+/// What the controls take from the DPI: when they are made and when the window comes to a monitor of another scale.
+unsafe fn fit(h: HWND,v: &View) {
+    let mut c=GetWindow(h,GW_CHILD);
+    while !c.is_null() {
+        SendMessageW(c,WM_SETFONT,v.fonts.get()[0] as _,0);
+        c=GetWindow(c,GW_HWNDNEXT);
+    }
+    SendDlgItemMessageW(h,LIST,LB_SETITEMHEIGHT,0,v.px(30) as _);
+    for id in [NAME,QUERY,LOCATION] {
+        SendDlgItemMessageW(h,id,EM_SETMARGINS,(EC_LEFTMARGIN|EC_RIGHTMARGIN) as usize,(v.px(7)*0x10001) as _);
+    }
+    layout(h,v);
+}
+
 pub(crate) unsafe fn controls(h: HWND,v:&View, filters:&[(&str,&str)]) -> bool {
     let mut ok = true;
     let mut add = |id,class:&str,label:&str,flags:u32| {
         let c=CreateWindowExW(0,w(class).as_ptr(),w(label).as_ptr(),WS_CHILD|WS_VISIBLE|flags,0,0,1,1,h,id as usize as _,GetModuleHandleW(null()),null());
-        if c.is_null() { ok=false; } else { SendMessageW(c,WM_SETFONT,v.font as _,0); }
+        if c.is_null() { ok=false; }
         c
     };
     let button = WS_TABSTOP | BS_OWNERDRAW as u32;
@@ -82,8 +106,7 @@ pub(crate) unsafe fn controls(h: HWND,v:&View, filters:&[(&str,&str)]) -> bool {
         t!("Документы","Documents", ar: "المستندات",ja:"ドキュメント",pt:"Documentos",zh:"文档", es: "Documentos",tw:"文件", uk: "Документи", de: "Dokumente", pl: "Dokumenty"),
         t!("Изображения","Pictures", ar: "الصور",ja:"画像",pt:"Imagens",zh:"图片", es: "Imágenes",tw:"圖片", uk: "Зображення", de: "Bilder", pl: "Obrazy"),
     ].into_iter().enumerate() { add(PLACE+i as i32,"BUTTON",label,button); }
-    let list=add(LIST,"LISTBOX","",WS_TABSTOP|WS_VSCROLL|WS_BORDER|(LBS_NODATA|LBS_OWNERDRAWFIXED|LBS_NOINTEGRALHEIGHT|LBS_NOTIFY) as u32);
-    SendMessageW(list,LB_SETITEMHEIGHT,0,v.px(30) as _);
+    add(LIST,"LISTBOX","",WS_TABSTOP|WS_VSCROLL|WS_BORDER|(LBS_NODATA|LBS_OWNERDRAWFIXED|LBS_NOINTEGRALHEIGHT|LBS_NOTIFY) as u32);
     add(STATUS,"STATIC","",0);
     let name=add(NAME,"EDIT","",edit);
     SendMessageW(name,EM_SETCUEBANNER,1,w(filename).as_ptr() as _);
@@ -93,13 +116,10 @@ pub(crate) unsafe fn controls(h: HWND,v:&View, filters:&[(&str,&str)]) -> bool {
     add(IDOK,"BUTTON",t!("Открыть","Open", ar: "فتح",ja:"開く",pt:"Abrir",zh:"打开", es: "Abrir",tw:"開啟", uk: "Відкрити", de: "Öffnen", pl: "Otwórz"),button);
     add(IDCANCEL,"BUTTON",t!("Отмена","Cancel", ar: "إلغاء الأمر",ja:"キャンセル",pt:"Cancelar",zh:"取消", es: "Cancelar",tw:"取消", uk: "Скасувати", de: "Abbrechen", pl: "Anuluj"),button);
     add(NATIVE,"BUTTON",t!("Диалог Windows","Windows dialog", ar: "مربع حوار Windows",ja:"Windows ダイアログ",pt:"Diálogo do Windows",zh:"Windows 对话框", es: "Diálogo de Windows",tw:"Windows 對話方塊", uk: "Діалог Windows", de: "Windows-Dialog", pl: "Okno systemu Windows"),button);
-    for id in [NAME,QUERY,LOCATION] {
-        SendDlgItemMessageW(h,id,EM_SETMARGINS,(EC_LEFTMARGIN|EC_RIGHTMARGIN) as usize,(v.px(7)*0x10001) as _);
-    }
     if !style().light() {
         for id in [LIST, TYPES] { SetWindowTheme(GetDlgItem(h,id),windows_sys::core::w!("DarkMode_Explorer"),null()); }
     }
-    layout(h,v);
+    fit(h,v);
     ok
 }
 
@@ -180,3 +200,33 @@ pub(crate) fn picker_shortcut(table: &winrust_common::shortcuts::Table, vk: u32,
     None
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_scale_reaches_the_controls_their_fonts_and_the_rows() {
+        unsafe {
+            let (instance,class)=(GetModuleHandleW(null()),w("PickerScaleTest"));
+            RegisterClassW(&WNDCLASSW { lpfnWndProc:Some(wnd),hInstance:instance,lpszClassName:class.as_ptr(),..Default::default() });
+            let h=CreateWindowExW(0,class.as_ptr(),null(),WS_POPUP,0,0,860,570,null_mut(),null_mut(),instance,null());
+            let view=View { dpi:Cell::new(96),fonts:Cell::new(fonts(96)),surface:CreateSolidBrush(0),rows:RefCell::default(),visible:RefCell::default() };
+            SetWindowLongPtrW(h,GWLP_USERDATA,&view as *const _ as _);
+            assert!(controls(h,&view,&[("All","*.*")]));
+            // the list's left edge in the window, the height of its rows, and whether every control has the font in use
+            let state=|| {
+                let (mut own,mut list)=(RECT::default(),RECT::default());
+                GetWindowRect(h,&mut own);
+                GetWindowRect(GetDlgItem(h,LIST),&mut list);
+                let font=[BACK,LOCATION,QUERY,LIST,NAME,TYPES,IDOK].iter().all(|&id| SendDlgItemMessageW(h,id,WM_GETFONT,0,0)==view.fonts.get()[0] as isize);
+                (list.left-own.left,SendDlgItemMessageW(h,LIST,LB_GETITEMHEIGHT,0,0),font)
+            };
+            assert_eq!(state(),(164,30,true));
+            let to=RECT { left:5,top:6,right:5+1290,bottom:6+855 };
+            SendMessageW(h,WM_DPICHANGED,144|144<<16,&to as *const _ as _);
+            assert_eq!(state(),(246,45,true));
+            SetWindowLongPtrW(h,GWLP_USERDATA,0);
+            DestroyWindow(h);
+        }
+    }
+}

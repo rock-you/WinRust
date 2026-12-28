@@ -195,8 +195,7 @@ pub(in crate::fly) unsafe fn wifi_join(n: &Net, pass: &str, g: &windows_sys::cor
         format!("<authEncryption><authentication>{auth}</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption><sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>", esc(&key))
     };
     let name = esc(&n.ssid);
-    // the profile name is our label; the SSID itself must stay the exact bytes, so a non-UTF-8 one goes as hex
-    let ssid_xml = if std::str::from_utf8(&n.raw).is_ok() { format!("<name>{name}</name>") } else { format!("<hex>{}</hex>", ssid_hex(&n.raw)) };
+    let ssid_xml = profile_ssid(&n.raw);
     let xml = format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{name}</name><SSIDConfig><SSID>{ssid_xml}</SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security>{sec}</security></MSM></WLANProfile>");
     let x = wide(&xml);
     let mut reason = 0u32;

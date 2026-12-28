@@ -44,6 +44,9 @@ pub(crate) unsafe fn cleanup_inactive_style() {
 pub(crate) unsafe fn apply_style_change(hwnd: HWND) {
     let cur = (style(), i18n::style::glass_cfg().liquid);
     LAST_STYLE.set(Some(cur));
+    winrust_common::dwrite::invalidate_formats();
+    icon_contrast::clear_cache();
+    tray_grid::invalidate();
     cleanup_inactive_style();
     clear_clock_prefs();
     reload_icons();
@@ -51,6 +54,7 @@ pub(crate) unsafe fn apply_style_change(hwnd: HWND) {
     second::invalidate();
     crate::paint::atmosphere::refresh_popups();
     island::update();
+    notify_ui::on_theme_changed();
     if !hwnd.is_null() {
         InvalidateRect(hwnd, null(), 0);
     }
@@ -239,17 +243,18 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             second::follow_hidden(); // a display taken off or put back on the list in rust-settings
             outside_click::sweep(); // expire a swallowed outside-click whose button-up was lost
             fly::sweep_ghost(); // destroy any closing flyout whose fade timer stalled
+            hide_taskbar_if_shown();
             if bar_sliding() {
                 if should_defer_for_slide(true, bar_slide_overdue()) {
                     return;
                 }
                 bar_step(hwnd);
             }
-            hide_taskbar_if_shown();
             desk_icons::ensure();
             tray::appbar::prune_dead();
             if work_area_drifted() { if may_fix_drift() { fix_work_area_drift(hwnd); } } else { note_work_area_healthy(); }
             if wp == 1 { keep_maximized_clear_of_bar(GetForegroundWindow()); }
+            if !fly::any_open() { notify_ui::flush_pending(); }
             refresh_status();
             note_front();
             argus::poll(hwnd); // an Argus readings strip is taken over, followed, or given back here

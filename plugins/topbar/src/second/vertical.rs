@@ -169,13 +169,15 @@ pub(super) unsafe fn paint_vert(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]
                 fill(dc, r, mix(pal().bg, pal().accent, 0.4), rad);
             } else if act {
                 fill(dc, r, mix(pal().active, pal().accent, 0.12), rad);
-            } else if hot == i as i32 {
-                fill(dc, r, pal().hover, rad);
-            } else if titles && !away && !b.wins.is_empty() {
-                fill(dc, r, mix(pal().bg, pal().text, 0.05), rad);
+            } else {
+                let rest = if titles && !away && !b.wins.is_empty() { mix(pal().bg, pal().text, 0.05) } else { pal().bg };
+                if rest != pal().bg {
+                    fill(dc, r, rest, rad);
+                }
+                glow(dc, i as i32, hot == i as i32, r, rest, pal().hover, rad);
             }
             if i == 0 {
-                crate::paint::start_logo(dc, r, 0.0, 0.0);
+                crate::paint::start_logo(dc, r, hv(0, hot == 0), 0.0);
                 continue;
             }
             let ic = match b.pin {
@@ -222,10 +224,9 @@ pub(super) unsafe fn paint_vert(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]
             RECT { left: lft, top, right: rgt, bottom: top + side.cell }
         };
         let c0 = cell(0);
-        if hot == CHEV {
-            fill(dc, c0, tray::hover::color(), sc(8));
-        }
-        chevron(dc, cx, (c0.top + c0.bottom) / 2, icon_sc(5), if left { 90.0 } else { 270.0 }, pal().dim);
+        glow(dc, CHEV, hot == CHEV, c0, pal().bg, tray::hover::color(), sc(8));
+        let chev_s = crate::tray_grid::glyph_px_for_dpi(crate::display_scale(), (crate::tray_grid::metrics().glyph_box().1 / 2).max(5));
+        chevron(dc, cx, (c0.top + c0.bottom) / 2, chev_s, if left { 90.0 } else { 270.0 }, pal().dim);
         let size = sc(crate::tray::tray_px());
         TAPPS.with_borrow(|t| {
             for (k, &i) in kept.iter().enumerate() {
@@ -242,9 +243,7 @@ pub(super) unsafe fn paint_vert(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]
 
     if side.clock {
         let cb = crate::paint::side_clock_rect(cr.right, cr.bottom - side.clock_w, cr.bottom - sc(6), titles, sc(crate::paint::NARROW_PAD_X), sc(6));
-        if hot == CLOCK {
-            fill(dc, cb, tray::hover::color(), sc(8));
-        }
+        glow(dc, CLOCK, hot == CLOCK, cb, pal().bg, tray::hover::color(), sc(8));
         crate::paint::paint_vert_clock(dc, cb, f_bold, f_small);
     }
 }

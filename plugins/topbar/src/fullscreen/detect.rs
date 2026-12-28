@@ -1,6 +1,11 @@
 use super::*;
-use super::rules::{back_to_own_window, left_for_real};
+use super::rules::{back_to_own_window, cloaked_on_other_desktop, left_for_real};
 use windows_sys::Win32::Graphics::Dwm::DWMWA_CLOAKED;
+
+unsafe fn dwm_cloaked(w: HWND) -> u32 {
+    let mut cloaked = 0u32;
+    if DwmGetWindowAttribute(w, DWMWA_CLOAKED as u32, &mut cloaked as *mut _ as *mut _, 4) == 0 { cloaked } else { 0 }
+}
 
 /// How long `fg` has held the front, when it is an ordinary shown window of another program than `w`.
 unsafe fn front_of_another_program(w: HWND, fg: HWND) -> Option<u64> {
@@ -63,11 +68,9 @@ unsafe fn covered_on_monitor(w: HWND, bar: HWND, monitor: RECT) -> bool {
         if above == bar || second::is_bar(above) || IsWindowVisible(above) == 0 || IsIconic(above) != 0 {
             continue;
         }
-        let mut cloaked = 0u32;
-        DwmGetWindowAttribute(above, DWMWA_CLOAKED as u32, &mut cloaked as *mut _ as *mut _, 4);
         // Use the visible frame so a resize border on the next screen does not count.
         let mut overlap: RECT = zeroed();
-        if cloaked != 0 || IntersectRect(&mut overlap, &snap::frame(above), &monitor) == 0 {
+        if dwm_cloaked(above) != 0 || IntersectRect(&mut overlap, &snap::frame(above), &monitor) == 0 {
             continue;
         }
         let owned = GetWindow(above, GW_OWNER) == w || GetAncestor(above, GA_ROOTOWNER) == w;
@@ -94,17 +97,15 @@ pub(crate) unsafe fn fullscreen_monitors(bar: HWND) -> Vec<[i32; 4]> {
         }
         held.retain(|&h| {
             let w = h as HWND;
-            let mut cloaked = 0u32;
             if IsWindow(w) == 0 || IsWindowVisible(w) == 0 || IsIconic(w) != 0 {
                 return false;
             }
-            DwmGetWindowAttribute(w, DWMWA_CLOAKED as u32, &mut cloaked as *mut _ as *mut _, 4);
             let mon = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
             let mut mi: MONITORINFO = zeroed();
             mi.cbSize = size_of::<MONITORINFO>() as u32;
             if GetMonitorInfoW(mon, &mut mi) == 0 { return false; }
             let m = mi.rcMonitor;
-            let keep = cloaked == 0 && window_covers_monitor(w, m, GetWindowLongW(w, GWL_STYLE) as u32, IsZoomed(w) != 0)
+            let keep = dwm_cloaked(w) == 0 && window_covers_monitor(w, m, GetWindowLongW(w, GWL_STYLE) as u32, IsZoomed(w) != 0)
                 && keeps_fullscreen(w == fg, desktop, mon == fg_mon,
                     w != fg && (desktop || mon != fg_mon) && covered_on_monitor(w, bar, m));
             if keep {
@@ -131,7 +132,7 @@ fn is_capture_overlay(ex: u32) -> bool {
 /// The monitor the foreground window covers whole, if it covers one.
 pub(super) unsafe fn fg_covers(bar: HWND) -> Option<RECT> {
     let fg = GetForegroundWindow();
-    if fg.is_null() || fg == bar || IsWindowVisible(fg) == 0 {
+    if fg.is_null() || fg == bar || IsWindowVisible(fg) == 0 || dwm_cloaked(fg) != 0 {
         return None;
     }
     let mut mi: MONITORINFO = zeroed();
@@ -143,10 +144,13 @@ pub(super) unsafe fn fg_covers(bar: HWND) -> Option<RECT> {
     // while it comes back, and so does any Direct3D game Windows itself reports as fullscreen.
     let mut quns = 0;
     if windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut quns) >= 0 && quns == 3 {
+        if window_covers_monitor(fg, m, GetWindowLongW(fg, GWL_STYLE) as u32, IsZoomed(fg) != 0) { super::shrunk::note_fullscreen(fg); }
         return Some(m); // QUNS_RUNNING_D3D_FULL_SCREEN
     }
     if IsIconic(fg) != 0 {
-        return (fg as isize == FS_WND.get()).then_some(m);
+        // Not `m`: a minimized window is parked far off screen, so the monitor nearest to it is whichever lies that way.
+        // And not a window that has left full screen since: minimizing an ordinary app hid the bar for a second.
+        return if fg as isize == FS_WND.get() { FS_MON.get().map(second::rect) } else { None };
     }
     let mut cls = [0u16; 64];
     let n = GetClassNameW(fg, cls.as_mut_ptr(), 64).max(0) as usize;
@@ -166,11 +170,8 @@ pub(super) unsafe fn fg_covers(bar: HWND) -> Option<RECT> {
     let exe = if fs { exe_of(fg).to_lowercase() } else { String::new() };
     let file = exe.rsplit('\\').next().unwrap_or("");
     let capture = file.starts_with("sniplite")
-        || [
-            "snippingtool.exe", "screenclippinghost.exe", "snipaste.exe", "pixpin.exe", "fscapture.exe",
-            "greenshot.exe", "sharex.exe", "screentogif.exe", "flameshot.exe", "winshuncapture.exe",
-            "picpick.exe",
-        ].contains(&file);
+        || ["snippingtool.exe", "screenclippinghost.exe", "snipaste.exe", "pixpin.exe", "fscapture.exe", "greenshot.exe",
+            "sharex.exe", "screentogif.exe", "flameshot.exe", "winshuncapture.exe", "picpick.exe"].contains(&file);
     let exs = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
     // QQ's screenshot overlay and its layers: topmost, no taskbar button, styles change while selecting (#2566)
     let qq_shot = file == "qq.exe"
@@ -182,6 +183,10 @@ pub(super) unsafe fn fg_covers(bar: HWND) -> Option<RECT> {
     }
     if fs {
         FS_WND.set(fg as isize);
+        FS_MON.set(Some([m.left, m.top, m.right, m.bottom]));
+        super::shrunk::note_fullscreen(fg);
+    } else if fg as isize == FS_WND.get() && style & WS_CAPTION == WS_CAPTION {
+        FS_MON.set(None);
     }
     fs.then_some(m)
 }
@@ -206,6 +211,11 @@ pub(super) unsafe fn fs_settled(now_fs: bool) -> bool {
     let fg = GetForegroundWindow();
     if !w.is_null() && (IsWindow(w) == 0 || (fg == w && IsIconic(w) == 0 && !bare(GetWindowLongW(w, GWL_STYLE) as u32))) {
         FS_OFF.set(0);
+        return false;
+    }
+    // Switching to another virtual desktop cloaks the fullscreen window on the previous desktop (#3990): no wait.
+    if !w.is_null() && cloaked_on_other_desktop(dwm_cloaked(w)) {
+        FS_WND.set(0); FS_MON.set(None); FS_OFF.set(0);
         return false;
     }
     // minimized or hidden, and another program's window has held the front for a moment: the user left it, no waiting (a
@@ -250,7 +260,7 @@ pub(crate) fn bare(style: u32) -> bool {
 
 /// Does `w` cover whole the monitor it is on (a fullscreen game, video or viewer)?
 /// Fails closed (returns true) if monitor info cannot be queried during a display mode switch.
-unsafe fn covers_own_monitor(w: HWND) -> bool {
+pub(crate) unsafe fn covers_own_monitor(w: HWND) -> bool {
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
     if GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 { return true; }

@@ -55,7 +55,9 @@ pub(super) fn pin_of_other_exe(target: &str, args: &str, aumid: &str, exe: &str,
 /// The pin a window of `exe` (AppUserModelID `id`) joins when no pin is of `exe` itself: one of another exe of the same app,
 /// else, when the user asked for it (`Opt::JoinCopies`), one of another copy of the same program.
 pub(super) fn pin_for_other_exe(p: &[Pin], exe: &str, id: &str) -> Option<usize> {
-    let find = |of: &dyn Fn(&Pin) -> bool| (0..p.len()).find(|&i| !p[i].file_manager && of(&p[i]));
+    let find = |of: &dyn Fn(&Pin) -> bool| {
+        (0..p.len()).find(|&i| !p[i].file_manager && pinmatch::pin_document(&p[i].target, &p[i].args).is_none() && of(&p[i]))
+    };
     find(&|p| pin_of_other_exe(&p.target, &p.args, &p.aumid, exe, id)).or_else(|| {
         // two different app ids are two apps, whatever their files say
         let copy = |p: &Pin| (id.is_empty() || p.aumid.is_empty()) && pin_of_a_copy(&p.target, exe, |f| unsafe { crate::mac::app_name(f) });
@@ -178,10 +180,10 @@ pub(super) unsafe fn pin_exe(path: &str, args: &str) {
         is_lnk = false;
     }
     let exe = exe.as_str();
-    if exe.is_empty() || PINS.with_borrow(|p| p.iter().any(|p| p.target == exe && p.args == args)) {
+    if exe.is_empty() || PINS.with_borrow(|p| p.iter().any(|p| p.target == exe && p.args.eq_ignore_ascii_case(&args))) {
         return;
     }
-    let stem = std::path::Path::new(if is_lnk { path } else { exe }).file_stem().unwrap_or_default().to_string_lossy().to_string();
+    let stem = std::path::Path::new(if is_lnk || manager.is_none() { path } else { exe }).file_stem().unwrap_or_default().to_string_lossy().to_string();
     let name: String = stem.chars().enumerate().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect();
     let _ = std::fs::create_dir_all(pin_dir());
     let Some(file) = free_pin_file(&name) else { return };

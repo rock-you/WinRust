@@ -6,14 +6,20 @@ use windows_sys::Win32::{UI::Input::KeyboardAndMouse::{TRACKMOUSEEVENT, TME_LEAV
 /// The list row under the pointer (-1: none), kept by the list's subclass.
 pub fn row_hot() -> isize { ROWHOT.get() }
 
-/// Repaints one row (hover moved on or off it).
+/// Repaints one row (hover moved on or off it). Details rows span the full width; icon views invalidate only the item.
 pub(crate) unsafe fn redraw_row(list: HWND, i: isize) {
     if i < 0 { return; }
     let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
     if SendMessageW(list, LVM_GETITEMRECT, i as usize, &mut r as *mut _ as isize) != 0 {
         let mut cr: RECT = std::mem::zeroed();
         GetClientRect(list, &mut cr);
-        InvalidateRect(list, &rc(0, r.top, cr.right, r.bottom), 0);
+        if custom_rows(list) {
+            InvalidateRect(list, &rc(0, r.top, cr.right, r.bottom), 0);
+        } else {
+            let pad = sc(4);
+            let d = rc((r.left - pad).max(0), (r.top - pad).max(0), (r.right + pad).min(cr.right), (r.bottom + pad).min(cr.bottom));
+            if d.right > d.left && d.bottom > d.top { InvalidateRect(list, &d, 0); }
+        }
     }
 }
 
@@ -36,11 +42,20 @@ unsafe fn wheel_in_drag(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
 /// Column header, drawn by hand: bar colour, white / dim title, a sort arrow on the sorted column. The header reports its
 /// custom draw to its parent, the list, so the hook sits on the list.
 pub(crate) unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
-    if m == WM_PAINT && viewmode::compact_icon() { crate::listing::small_columns(h); } // a new size reset them some messages ago
+    if matches!(m, WM_SIZE | WM_VSCROLL | LVM_SCROLL | LVM_SETGROUPINFO | LVM_SETGROUPMETRICS | LVM_INSERTGROUP | LVM_REMOVEGROUP | LVM_REMOVEALLGROUPS | LVM_DELETEALLITEMS | LVM_SETVIEW) {
+        invalidate_heading_cache();
+    }
+    if m == WM_SIZE && viewmode::compact_icon() {
+        let result = DefSubclassProc(h, m, wp, lp);
+        crate::listing::small_columns(h);
+        return result;
+    }
     if matches!(m, LVM_SETITEMCOUNT | WM_NCHITTEST) && ST.with(|c| c.try_borrow().is_ok_and(|s| s.main_list == h || s.glist == h)) {
         if m == LVM_SETITEMCOUNT {
             smooth_scroll::cancel(h);
+            reset_hover();
             reset_empty_click();
+            invalidate_heading_cache();
             if marquee_active(h) { finish_margin_drag(h, true, None); }
         }
         let result = DefSubclassProc(h, m, wp, lp);
@@ -49,7 +64,7 @@ pub(crate) unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: L
             if SendMessageW(h, LVM_GETVIEW, 0, 0) == LV_VIEW_DETAILS as isize { fit_browser_columns(h); } // the new row count may have added or removed the scrollbar
         } else if result == HTCLIENT as isize {
             // Margins do not belong to a row: they pass through to the window, which starts the margin drag or opens
-            // the folder menu. The grouped icon view keeps the right margin only.
+            // the folder menu. Grouped headings span the full width (covering the native chevron); item rows keep the right margin.
             let mut pt = POINT { x: lp as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
             ScreenToClient(h, &mut pt);
             let mut cr: RECT = std::mem::zeroed();
@@ -58,7 +73,9 @@ pub(crate) unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: L
                 if !point_on_row(h, cr, pt) { return HTTRANSPARENT as isize; }
             } else if grid_view(h) {
                 if !point_on_grid(h, cr, pt) { return HTTRANSPARENT as isize; }
-            } else if pt.x >= grid_right(cr.right) { return HTTRANSPARENT as isize; }
+            } else if heading_at(h, pt.x, pt.y).is_none() && pt.x >= grid_right(cr.right) {
+                return HTTRANSPARENT as isize;
+            }
         }
         return result;
     }
@@ -143,9 +160,11 @@ pub(crate) unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: L
         }
         // date heading under the pointer in the grouped icon view (same soft highlight as the details headings)
         let hb = if ST.with(|c| c.try_borrow().is_ok_and(|st| st.grouped_icons && st.glist == h)) { heading_at(h, mx, my).map_or(-1, |b| b as isize) } else { -1 };
-        if HDRHOT.replace(hb) != hb {
+        let old_hb = HDRHOT.replace(hb);
+        if old_hb != hb {
             moved = true;
-            InvalidateRect(h, ptr::null(), 0);
+            invalidate_heading(h, old_hb);
+            invalidate_heading(h, hb);
         }
         if moved {
             let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
@@ -153,7 +172,8 @@ pub(crate) unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: L
         }
     } else if m == WM_MOUSELEAVE {
         redraw_row(h, ROWHOT.replace(-1));
-        if HDRHOT.replace(-1) != -1 { InvalidateRect(h, ptr::null(), 0); }
+        let old_hb = HDRHOT.replace(-1);
+        if old_hb != -1 { invalidate_heading(h, old_hb); }
     } else if m == WM_SETFOCUS || m == WM_KILLFOCUS {
         InvalidateRect(h, ptr::null(), 0); // the selection is accent-coloured only while the list has the focus
     }

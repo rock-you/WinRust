@@ -49,6 +49,15 @@ pub(super) fn taken_by_job(h: HWND, paths: &[PathBuf], open: bool) -> bool {
     true
 }
 
+/// A drag needs the files on disk before it starts, and taking much out of an archive froze the window (#3529): the job
+/// takes it out to the clipboard instead, and the user is told to paste.
+pub(crate) fn drag_taken_by_job(h: HWND, paths: &[PathBuf]) -> bool {
+    let busy = jobs::busy(); // then the job is refused with its own words
+    if !taken_by_job(h, paths, false) { return false; }
+    if !busy { warn(h, t!("Это слишком много, чтобы перетащить из архива сразу. Файлы распаковываются в буфер обмена: когда закончится, вставьте их (Ctrl+V).", "This is too much to drag out of the archive at once. It is being taken out to the clipboard: when that is done, paste it (Ctrl+V).", ar: "هذا أكبر من أن يُسحب من الأرشيف مباشرةً. يجري استخراجه إلى الحافظة: عند الانتهاء الصقه (Ctrl+V).", ja: "一度にドラッグして取り出すには大きすぎます。クリップボードに展開しています。完了したら貼り付けてください (Ctrl+V)。", pt: "É grande demais para arrastar do arquivo de uma vez. Está sendo extraído para a área de transferência: ao terminar, cole (Ctrl+V).", zh: "内容太大，无法直接从压缩包中拖出。正在解压到剪贴板：完成后请粘贴 (Ctrl+V)。", es: "Es demasiado para arrastrarlo del archivo de una vez. Se está extrayendo al portapapeles: cuando termine, péguelo (Ctrl+V).", tw: "內容太大，無法直接從壓縮檔中拖出。正在解壓縮到剪貼簿：完成後請貼上 (Ctrl+V)。", uk: "Це забагато, щоб перетягнути з архіву одразу. Файли розпаковуються в буфер обміну: коли завершиться, вставте їх (Ctrl+V).", fr: "C’est trop volumineux pour être glissé hors de l’archive d’un coup. L’extraction vers le presse-papiers est en cours : une fois terminée, collez (Ctrl+V).", de: "Das ist zu viel, um es direkt aus dem Archiv zu ziehen. Es wird in die Zwischenablage entpackt: danach einfügen (Strg+V).", tr: "Arşivden tek seferde sürüklemek için fazla büyük. Panoya çıkarılıyor: bitince yapıştırın (Ctrl+V).", pl: "To za dużo, by przeciągnąć z archiwum od razu. Trwa wypakowywanie do schowka: po zakończeniu wklej (Ctrl+V).", cs: "Na přetažení z archivu najednou je toho příliš. Rozbaluje se do schránky: po dokončení vložte (Ctrl+V).", ko: "압축 파일에서 한 번에 끌어내기에는 너무 큽니다. 클립보드로 압축을 푸는 중입니다. 끝나면 붙여넣으세요(Ctrl+V).")); }
+    true
+}
+
 /// Copy / Cut of `paths`, things in an archive too.
 pub(crate) fn copy_paths(h: HWND, paths: &[PathBuf], cut: bool) {
     if taken_by_job(h, paths, false) { return; }

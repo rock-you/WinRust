@@ -34,7 +34,7 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
             // the round icon badge: lit in the accent when on
             let badge = tile_badge_rect(tl, tt);
             fill(dc, badge, if on { pal().accent } else { mix(base, pal().text, 0.12) }, sc(34));
-            let ink = if on { on_accent() } else { pal().text };
+            let ink = if on { on_accent() } else { icon_ink() };
             if !crate::status::themes::tile(dc, i, q, badge, ink) {
                 if i == 0 {
                     // the same arcs as the bar: lit by the signal, a cross when not connected
@@ -57,14 +57,14 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
                     g(m, mr, base, mix(base, pal().text, 0.12), sc(28));
                 }
                 SelectObject(dc, f_gs);
-                crate::status::themes::control(dc, "\u{E76C}", mr, if over == Some(m) { pal().text } else { mix(pal().text, base, 0.45) }, DT_CENTER);
+                crate::status::themes::control(dc, "\u{E76C}", mr, if over == Some(m) { icon_ink() } else { mix(icon_ink(), base, 0.45) }, DT_CENTER);
             }
             if let Some((qr, qa)) = vpn_quit_rect(i as u8).filter(|_| lifted != Some(i)) {
                 if over == Some(qa) {
                     g(qa, qr, base, mix(base, pal().text, 0.12), sc(22));
                 }
                 SelectObject(dc, f_gs);
-                crate::status::themes::control(dc, "\u{E711}", qr, if over == Some(qa) { pal().text } else { mix(pal().text, base, 0.45) }, DT_CENTER);
+                crate::status::themes::control(dc, "\u{E711}", qr, if over == Some(qa) { icon_ink() } else { mix(icon_ink(), base, 0.45) }, DT_CENTER);
             }
             // Keep longer translated names readable with the monospaced face.
             let compact = theme.is_some() && label.chars().count() > 11;
@@ -85,7 +85,7 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
         let b = BRIGHT.get();
         if b >= 0 {
             SelectObject(dc, f_glyph);
-            crate::status::themes::control(dc, "\u{E706}", r(24, y, 60, y + 40), mix(pal().dim, pal().text, 0.5), DT_CENTER);
+            crate::status::themes::control(dc, "\u{E706}", r(24, y, 60, y + 40), mix(pal().dim, icon_ink(), 0.5), DT_CENTER);
             let brc = rs.iter().find(|(_, a)| *a == Act::BrightSlide).unwrap().0;
             track(dc, brc, b as f32 / 100.0);
             SelectObject(dc, f_semi);
@@ -94,7 +94,7 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
         }
         g(Act::Mute, r(24, y + 2, 60, y + 38), card, mix(card, pal().text, 0.08), sc(36));
         SelectObject(dc, f_glyph);
-        crate::status::themes::control(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, r(24, y, 60, y + 40), if muted { crate::paint::atmosphere::signal(BAD) } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
+        crate::status::themes::control(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, r(24, y, 60, y + 40), if muted { crate::paint::atmosphere::signal(BAD) } else { mix(pal().dim, icon_ink(), 0.5) }, DT_CENTER);
         let vrc = rs.iter().find(|(_, a)| *a == Act::VolSlide).unwrap().0;
         let vpct = crate::slider::shown_volume((vol, muted));
         track(dc, vrc, vpct as f32 / 100.0);
@@ -105,7 +105,7 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
             SelectObject(dc, f_glyph);
             // Windows 11's own Volume mixer icon (sliders and a speaker); Segoe MDL2 Assets has only the sliders
             let mixer = if winrust_common::style::icon_face() == "Segoe Fluent Icons" { "\u{F4C3}" } else { "\u{E9E9}" };
-            crate::status::themes::control(dc, mixer, mr, mix(pal().dim, pal().text, 0.5), DT_CENTER);
+            crate::status::themes::control(dc, mixer, mr, mix(pal().dim, icon_ink(), 0.5), DT_CENTER);
         }
         let row = rs.iter().find(|(_, a)| *a == Act::Outputs).unwrap().0;
         g(Act::Outputs, row, card, mix(card, pal().text, 0.08), sc(12));
@@ -149,7 +149,7 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
             let ink = match (m.is_some(), playing && j == 1) {
                 (false, _) => pal().dim,
                 (true, true) => on_accent(),
-                (true, false) => pal().text,
+                (true, false) => icon_ink(),
             };
             crate::status::themes::control(dc, glyph, *rc, ink, DT_CENTER);
         }
@@ -159,7 +159,7 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
             let pill = r(16, h - 48, 102, h - 12);
             panel(dc, pill, card, edge(card), sc(36));
             SelectObject(dc, f_glyph);
-            crate::status::themes::control(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, r(26, h - 48, 50, h - 12), crate::paint::atmosphere::signal(battery_color(pct, ac, SAVER.load(Relaxed), pal().text)), DT_CENTER);
+            crate::status::themes::control(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, r(26, h - 48, 50, h - 12), crate::paint::atmosphere::signal(battery_color(pct, ac, SAVER.load(Relaxed), icon_ink())), DT_CENTER);
             SelectObject(dc, f_semi);
             text(dc, &format!("{pct}%"), r(54, h - 48, 98, h - 12), pal().text, DT_LEFT);
         }
@@ -168,5 +168,5 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
         panel(dc, gear, card, edge(card), sc(40));
         g(Act::Settings("ms-settings:"), inset(gear, 1), card, if hg { mix(card, pal().accent, 0.18) } else { mix(card, pal().text, 0.08) }, sc(38));
         SelectObject(dc, f_glyph);
-        crate::status::themes::control(dc, "\u{E713}", gear, if hg { pal().accent } else { pal().text }, DT_CENTER);
+        crate::status::themes::control(dc, "\u{E713}", gear, if hg { pal().accent } else { icon_ink() }, DT_CENTER);
 }

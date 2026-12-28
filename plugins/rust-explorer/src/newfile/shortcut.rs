@@ -79,6 +79,11 @@ unsafe fn client(win: HWND) -> RECT {
     rc
 }
 
+unsafe fn lay_of(win: HWND) -> Lay {
+    let rc = client(win);
+    ui::at_dpi_of(win, || lay(rc.right, rc.bottom))
+}
+
 unsafe fn paint(win: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let dc = BeginPaint(win, &mut ps);
@@ -152,8 +157,7 @@ fn close() { DLG.with_borrow_mut(|d| if let Some(d) = d { d.done = true; }); }
 unsafe extern "system" fn proc(win: HWND, msg: u32, wp: usize, lp: isize) -> LRESULT {
     let hit = || {
         let (x, y) = (lp as i16 as i32, (lp >> 16) as i16 as i32);
-        let (rc, inside) = (client(win), |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom);
-        let l = lay(rc.right, rc.bottom);
+        let (l, inside) = (lay_of(win), |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom);
         [(l.cancel, CANCEL), (l.create, CREATE), (l.browse, BROWSE)].iter().find(|(r, _)| inside(r)).map_or(0, |b| b.1)
     };
     let hover = |now: usize, tracking: bool| {
@@ -162,8 +166,13 @@ unsafe extern "system" fn proc(win: HWND, msg: u32, wp: usize, lp: isize) -> LRE
         was.is_some_and(|w| w.1)
     };
     match msg {
-        WM_PAINT => { paint(win); 0 }
+        WM_PAINT => { ui::at_dpi_of(win, || paint(win)); 0 }
         WM_ERASEBKGND => 1,
+        WM_DPICHANGED => {
+            ui::take_dpi_rect(win, lp);
+            if let Some(edits) = DLG.with_borrow(|d| d.as_ref().map(|d| d.edits)) { ui::fit_pills(win, edits, lay_of(win).pills); }
+            0
+        }
         WM_CTLCOLOREDIT => {
             SetTextColor(wp as HDC, ui::pal().text);
             SetBkColor(wp as HDC, ui::pill());
@@ -221,16 +230,12 @@ pub(super) unsafe fn ask(h: HWND, dir: &Path) -> Option<PathBuf> {
     let (x, y) = appchooser::centred(owner, ww, wh);
     let win = CreateWindowExW(ex, class.as_ptr(), w(title()).as_ptr(), style, x, y, ww, wh, owner, ptr::null_mut(), inst, ptr::null());
     if win.is_null() { return None; }
-    let (font, rc) = (ui::font(14, 400, ui::ui_face()), client(win));
-    let mut id = ID_EDIT;
-    let edits = lay(rc.right, rc.bottom).pills.map(|p| {
-        let (dx, dy) = (ui::sc(10), ui::sc(5));
-        let e = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32, p.left + dx, p.top + dy, p.right - p.left - 2 * dx, p.bottom - p.top - 2 * dy, win, id as _, inst, ptr::null());
-        SendMessageW(e, WM_SETFONT, font as usize, 1);
+    let edits = [ID_EDIT, ID_EDIT + 1, ID_EDIT + 2].map(|id| {
+        let e = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32, 0, 0, 0, 0, win, id as _, inst, ptr::null());
         SetWindowSubclass(e, Some(dlg_edit_proc), id, 0);
-        id += 1;
         e
     });
+    ui::fit_pills(win, edits, lay_of(win).pills);
     DLG.set(Some(Dlg { win, edits, dir: dir.to_path_buf(), error: String::new(), busy: false, done: false, made: None, hot: 0, tracking: false, brush: CreateSolidBrush(ui::pill()) }));
     ui::dark_title(win);
     if !owner.is_null() { EnableWindow(owner, 0); }
@@ -246,7 +251,6 @@ pub(super) unsafe fn ask(h: HWND, dir: &Path) -> Option<PathBuf> {
     if !owner.is_null() { EnableWindow(owner, 1); }
     DestroyWindow(win);
     if !owner.is_null() { SetForegroundWindow(owner); }
-    DeleteObject(font as _);
     let d = DLG.take()?;
     DeleteObject(d.brush as _);
     d.made

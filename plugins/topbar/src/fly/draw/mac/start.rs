@@ -9,10 +9,11 @@ pub(in crate::fly::draw) unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn 
         // the search line
         let big = CreateFontW(-sc(20), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr());
         let gbig = CreateFontW(-sc(18), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(winrust_common::style::icon_face()).as_ptr());
+        let (mag, fld, _) = mac_search_rects(w, show_start_kbd());
         SelectObject(dc, gbig);
-        text(dc, "\u{E721}", r(18, 18, 50, 58), pal().dim, DT_CENTER);
+        text(dc, "\u{E721}", r(mag[0], mag[1], mag[2], mag[3]), pal().dim, DT_CENTER);
         SelectObject(dc, big);
-        let field = r(58, 18, w - 64, 58);
+        let field = r(fld[0], fld[1], fld[2], fld[3]);
         if !ime::paint(dc, &q, field) {
             text(dc, t!("Поиск приложений", "Search apps", ar: "البحث في التطبيقات", ja: "アプリを検索", pt: "Pesquisar apps", zh: "搜索应用", es: "Buscar aplicaciones", tw: "搜尋應用程式", uk: "Пошук програм", fr: "Rechercher des applications", de: "Apps suchen", tr: "Uygulama ara", pl: "Szukaj aplikacji"), field, mix(pal().dim, pal().bg, 0.2), DT_LEFT);
         }
@@ -20,9 +21,9 @@ pub(in crate::fly::draw) unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn 
         DeleteObject(big);
         DeleteObject(gbig);
         if let Some((kr, ka)) = rs.iter().copied().find(|(_, a)| *a == Act::Keyboard) {
-            crate::mac::wash(dc, kr, if hot(ka) { 0.1 } else { 0.0 }, sc(8));
+            crate::mac::wash(dc, kr, if hot(ka) { 0.1 } else { 0.0 }, (kr.bottom - kr.top) / 2);
             SelectObject(dc, f_gs);
-            text(dc, "\u{E765}", kr, if hot(ka) { pal().text } else { mix(pal().dim, pal().bg, 0.3) }, DT_CENTER);
+            text(dc, "\u{E765}", kr, if hot(ka) { icon_ink() } else { mix(pal().dim, pal().bg, 0.3) }, DT_CENTER);
         }
         fill(dc, r(0, 66 - 4, w, 66 - 4 + 1), line, 0);
     }
@@ -95,7 +96,7 @@ pub(in crate::fly::draw) unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn 
             let rc = RECT { top: rc.top + sc(1), bottom: rc.bottom - sc(1), ..*rc };
             crate::mac::wash(dc, rc, if hot(*a) { 0.08 } else { 0.0 }, sc(8));
             SelectObject(dc, f_link);
-            text(dc, glyph, RECT { left: rc.left + sc(6), right: rc.left + sc(28), ..rc }, if hot(*a) { pal().text } else { mix(pal().text, pal().dim, 0.6) }, DT_CENTER);
+            text(dc, glyph, RECT { left: rc.left + sc(6), right: rc.left + sc(28), ..rc }, if hot(*a) { icon_ink() } else { mix(icon_ink(), pal().dim, 0.6) }, DT_CENTER);
             SelectObject(dc, f_small);
             text(dc, winrust_common::tables::extra(en, t!(ru, en, ja: ja, pt: pt, zh: zh)), RECT { left: rc.left + sc(34), right: rc.right - sc(4), ..rc }, if hot(*a) { pal().text } else { mix(pal().text, pal().dim, 0.25) }, DT_LEFT | DT_END_ELLIPSIS);
         }
@@ -167,7 +168,7 @@ pub(in crate::fly::draw) unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn 
             crate::mac::wash(dc, *rc, if hot(*a) { 0.1 } else { 0.0 }, sc(10));
         }
         SelectObject(dc, f_glyph);
-        text(dc, power_face(p).0, *rc, if armed { white } else if hot(*a) { pal().text } else { pal().dim }, DT_CENTER);
+        text(dc, power_face(p).0, *rc, if armed { white } else if hot(*a) { icon_ink() } else { pal().dim }, DT_CENTER);
         if update && matches!(p, 2 | 3) && !armed {
             // a Windows update waits for this button: a dot in the accent at its corner
             let d = sc(6) as f32;
@@ -242,7 +243,7 @@ pub(in crate::fly::draw) unsafe fn mac_menu_rows(dc: HDC, rs: &[(RECT, Act)], ho
             let mut lx = rc.left + if checks { sc(26) } else { sc(12) };
             if it.on {
                 SelectObject(dc, f_gs);
-                text(dc, "\u{E73E}", RECT { left: rc.left + sc(6), right: rc.left + sc(24), ..rc }, ink(pal().text), DT_CENTER);
+                text(dc, "\u{E73E}", RECT { left: rc.left + sc(6), right: rc.left + sc(24), ..rc }, ink(icon_ink()), DT_CENTER);
             }
             if !it.icon.is_null() {
                 crate::mac::draw_icon(dc, it.icon, lx as f32, ((rc.top + rc.bottom) / 2 - sc(8)) as f32, sc(16) as f32, 0.0);

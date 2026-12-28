@@ -17,32 +17,24 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
         SelectObject(dc, f_glyph);
         text(dc, "\u{E721}", r(28, 20, 56, 56), pal().dim, DT_CENTER);
         SelectObject(dc, f_txt);
-        let field = r(64, 20, w - 64, 56);
+        let field = r(64, 20, if show_start_kbd() { w - 64 } else { w - 28 }, 56);
         if !ime::paint(dc, &q, field) {
-            text(dc, t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用", es: "Escribe para buscar aplicaciones", de: "Zum Suchen nach Apps tippen", fr: "Saisissez du texte pour rechercher des applications", tr: "Uygulama aramak için yazın", tw: "輸入以搜尋應用程式", uk: "Введіть для пошуку програм", ar: "اكتب للبحث في التطبيقات", pl: "Pisz, aby wyszukać aplikacje"), field, pal().dim, DT_LEFT);
+            text(dc, t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用", es: "Escribe para buscar aplicaciones", de: "Tippen, um Apps zu suchen", fr: "Saisissez du texte pour rechercher des applications", tr: "Uygulama aramak için yazın", tw: "輸入以搜尋應用程式", uk: "Введіть для пошуку програм", ar: "اكتب للبحث في التطبيقات", pl: "Pisz, aby wyszukać aplikacje"), field, pal().dim, DT_LEFT);
         }
-        let (kr, ka) = (r(w - 58, 24, w - 26, 52), Act::Keyboard);
-        g(ka, kr, card, mix(card, pal().text, 0.1), sc(14));
-        SelectObject(dc, f_glyph);
-        text(dc, "\u{E765}", kr, if hot(ka) { pal().text } else { pal().dim }, DT_CENTER);
-        SelectObject(dc, f_txt);
+        if show_start_kbd() {
+            let (kr, ka) = (r(w - 58, 24, w - 26, 52), Act::Keyboard);
+            g(ka, kr, card, mix(card, pal().text, 0.1), sc(14));
+            SelectObject(dc, f_glyph);
+            text(dc, "\u{E765}", kr, if hot(ka) { icon_ink() } else { pal().dim }, DT_CENTER);
+            SelectObject(dc, f_txt);
+        }
     }
     // Optional mod store banner
     if store_on() { draw_store_banner(dc, w, card, hot(Act::Store), f_glyph, f_txt, f_small); }
-
-
-    let active_drag = PIN_DRAG.get().filter(|d| d.active);
-    let drag_on = active_drag.is_some();
-    let sy = SCROLL_Y.get();
-    let layout = start_layout(w);
     let vp_top = list_y();
     let vp_bot = start_vp_bottom();
     let hov = subtle_hover();
-    let f = &layout.filtered;
-    let pin_items = lock_pins().items.clone();
-    let drop_preview = active_drag.and_then(|d| pin_drop_preview(w, d));
-    warm_pin_names(&pin_items);
-    let apps = lock_apps();
+    // Before APPS is locked: paint_start_letters lays out the list and acquires APPS.
     if start_letters_active() {
         let saved = SaveDC(dc);
         IntersectClipRect(dc, 0, sc(vp_top), sc(w), sc(vp_bot));
@@ -51,6 +43,16 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
         if RectVisible(dc, &r(0, vp_bot, w, h)) != 0 { draw_start_footer(dc, w, h, f_glyph, f_small, over); }
         return;
     }
+
+    let active_drag = PIN_DRAG.get().filter(|d| d.active);
+    let drag_on = active_drag.is_some();
+    let sy = SCROLL_Y.get();
+    let layout = start_layout(w);
+    let f = &layout.filtered;
+    let pin_items = lock_pins().items.clone();
+    let drop_preview = active_drag.and_then(|d| pin_drop_preview(w, d));
+    warm_pin_names(&pin_items);
+    let apps = lock_apps();
     let chosen = CHOSEN.get();
     let saved = SaveDC(dc);
     IntersectClipRect(dc, 0, sc(vp_top), sc(w), sc(vp_bot));
@@ -173,7 +175,7 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
     }
 
     RestoreDC(dc, saved);
-    draw_start_letter_rail(dc, &layout, sy, vp_top, vp_bot, card, f_txt, f_semi, f_small, over);
+    draw_start_letter_rail(dc, w, &layout, sy, vp_top, vp_bot, card, f_txt, f_semi, f_small, over);
     if RectVisible(dc, &r(0, vp_bot, w, h)) != 0 {
         draw_start_footer(dc, w, h, f_glyph, f_small, over);
     }
@@ -182,6 +184,176 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
         paint_open_group(dc, w, h, &apps, card, f_small, f_txt, f_title, icons.pin, active_drag);
         if let Some(d) = active_drag {
             draw_drag_ghost(dc, d, &pin_items, &apps, card, f_small, f_txt, icons.pin);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::io::{ErrorKind, Read};
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    struct TempDirGuard(PathBuf);
+    impl TempDirGuard {
+        fn create(prefix: &str) -> Self {
+            let pid = std::process::id();
+            for attempt in 0..100u32 {
+                let path = std::env::temp_dir().join(format!("{prefix}-{pid}-{attempt}"));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+                    Err(err) => panic!("failed to create temp dir {}: {err}", path.display()),
+                }
+            }
+            panic!("exhausted temp dir attempts for prefix {prefix}");
+        }
+    }
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct MemoryDc {
+        dc: HDC,
+        bmp: HBITMAP,
+        old_bmp: HGDIOBJ,
+        old_font: HGDIOBJ,
+        font: HFONT,
+    }
+    impl MemoryDc {
+        unsafe fn new(w: i32, h: i32) -> Self {
+            let screen = GetDC(null_mut());
+            assert!(!screen.is_null(), "GetDC(NULL) returned null");
+            let dc = CreateCompatibleDC(screen);
+            let bmp = CreateCompatibleBitmap(screen, w, h);
+            ReleaseDC(null_mut(), screen);
+            assert!(!dc.is_null() && !bmp.is_null(), "failed to create memory DC/bitmap");
+            let old_bmp = SelectObject(dc, bmp as _);
+            assert!(!old_bmp.is_null(), "SelectObject(bitmap) failed");
+            let font = GetStockObject(DEFAULT_GUI_FONT) as HFONT;
+            assert!(!font.is_null(), "GetStockObject(DEFAULT_GUI_FONT) returned null");
+            let old_font = SelectObject(dc, font as _);
+            assert!(!old_font.is_null(), "SelectObject(font) failed");
+            Self { dc, bmp, old_bmp, old_font, font }
+        }
+    }
+    impl Drop for MemoryDc {
+        fn drop(&mut self) {
+            unsafe {
+                SelectObject(self.dc, self.old_font);
+                SelectObject(self.dc, self.old_bmp);
+                DeleteObject(self.bmp as _);
+                DeleteDC(self.dc);
+            }
+        }
+    }
+
+    #[test]
+    fn paint_start_with_active_letter_grid_does_not_deadlock() {
+        const CHILD: &str = "WINRUST_LETTER_GRID_PAINT_TEST_CHILD";
+        if std::env::var_os(CHILD).as_deref() != Some(OsStr::new("1")) {
+            let profile = TempDirGuard::create("winrust-letter-grid-paint");
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "fly::draw::pages::start::tests::paint_start_with_active_letter_grid_does_not_deadlock",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("APPDATA", &profile.0)
+                .env("WINRUST_STYLE", "win11-light")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+
+            let mut out_pipe = child.stdout.take().unwrap();
+            let mut err_pipe = child.stderr.take().unwrap();
+            let out_reader = std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = out_pipe.read_to_end(&mut buf);
+                buf
+            });
+            let err_reader = std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = err_pipe.read_to_end(&mut buf);
+                buf
+            });
+
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let mut status = None;
+            while Instant::now() < deadline {
+                if let Some(exit) = child.try_wait().unwrap() {
+                    status = Some(exit);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            let timed_out = status.is_none();
+            if timed_out {
+                if let Err(err) = child.kill() {
+                    if child.try_wait().unwrap().is_none() {
+                        panic!("failed to terminate timed-out child test: {err}");
+                    }
+                }
+            }
+            let status = status.unwrap_or_else(|| child.wait().unwrap());
+            let stdout = String::from_utf8_lossy(&out_reader.join().unwrap()).into_owned();
+            let stderr = String::from_utf8_lossy(&err_reader.join().unwrap()).into_owned();
+            assert!(!timed_out, "child test timed out after 30s\n{stdout}\n{stderr}");
+            assert!(
+                status.success() && stdout.contains("1 passed"),
+                "child test failed ({status})\n{stdout}\n{stderr}",
+            );
+            return;
+        }
+
+        assert!(
+            !crate::mac() && style() != i18n::style::Style::Win7,
+            "isolated child must use default Windows style"
+        );
+        let prefs = crate::start_prefs::current();
+        assert!(
+            prefs.group_by_initial,
+            "isolated child must use default grouped Start preferences"
+        );
+
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || unsafe {
+            let mut token = 0;
+            let mut startup: GdiplusStartupInput = zeroed();
+            startup.GdiplusVersion = 1;
+            assert_eq!(GdiplusStartup(&mut token, &startup, null_mut()), 0);
+
+            SCALE.set(1.0);
+            BAR_ROOM.set(640);
+            QUERY.set(String::new());
+            QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
+            OPEN_PIN_GROUP.set(None);
+            FILTER_CACHE.set(None);
+            toggle_start_letters();
+            assert!(start_letters_active(), "letter grid must be active to exercise paint_start_letters");
+
+            let surface = MemoryDc::new(560, 640);
+            let f = surface.font;
+            paint_start(surface.dc, Kind::Start, 560, 640, f, f, f, f, f, f);
+            close_start_letters();
+            let _ = tx.send(());
+        });
+
+        match rx.recv_timeout(Duration::from_secs(15)) {
+            Ok(()) => worker.join().unwrap(),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                eprintln!("paint_start timed out while painting active letter grid (possible re-entrant APPS lock)");
+                std::process::exit(2);
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => worker.join().unwrap(),
         }
     }
 }

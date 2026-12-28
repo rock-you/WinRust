@@ -6,12 +6,15 @@ use std::{path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering
 use winrust_common::{t, tf};
 use crate::undo::{UndoAction, copies::CopyRecord};
 
+fn delete_title() -> String {
+    t!("Удаление", "Deleting", ar: "جارٍ الحذف", ja: "削除中", pt: "Excluindo", zh: "正在删除", es: "Eliminando", de: "Löschen", fr: "Suppression", tr: "Siliniyor", tw: "正在刪除", ko: "삭제 중", uk: "Видалення", pl: "Usuwanie").to_string()
+}
+
 /// Deletes files and folders on the background thread instead of blocking the UI on a huge tree. Files are removed
 /// on several threads, then the empty folders are removed deepest-first. Folder links are removed
 /// as links, never followed. Used for permanent deletes of large trees.
 pub fn delete(h: isize, from: Vec<PathBuf>) -> bool {
-    let what = t!("Удаление", "Deleting", ar: "جارٍ الحذف", ja: "削除中", pt: "Excluindo", zh: "正在删除", es: "Eliminando", de: "Löschen", fr: "Suppression", tr: "Siliniyor", tw: "正在刪除", uk: "Видалення", pl: "Usuwanie").to_string();
-    spawn(h, what, move |p| {
+    spawn(h, delete_title(), move |p| {
         let from = outermost(&from); // else what is inside a chosen folder is listed twice and reported as not deleted
         let mut entries = vec![];
         for src in &from {
@@ -72,7 +75,7 @@ pub fn delete(h: isize, from: Vec<PathBuf>) -> bool {
         }
         let errors = errors.into_inner().unwrap_or_else(|e| e.into_inner());
         if !errors.is_empty() {
-            return Err(JobError { message: tf!("Не удалено: {}", "Could not delete: {}", ar: "تعذر الحذف: {}", ja: "削除できませんでした: {}", pt: "Não foi possível excluir: {}", zh: "无法删除：{}", es: "No se pudo eliminar: {}", de: "Konnte nicht löschen: {}", fr: "Impossible de supprimer : {}", tr: "Silinemedi: {}", tw: "無法刪除：{}", uk: "Не видалено: {}", pl: "Nie udało się usunąć: {}", errors[..errors.len().min(5)].join("\n")), invalidate_undo: true });
+            return Err(JobError { message: tf!("Не удалено: {}", "Could not delete: {}", ar: "تعذر الحذف: {}", ja: "削除できませんでした: {}", pt: "Não foi possível excluir: {}", zh: "无法删除：{}", es: "No se pudo eliminar: {}", de: "Konnte nicht gelöscht werden: {}", fr: "Impossible de supprimer : {}", tr: "Silinemedi: {}", tw: "無法刪除：{}", uk: "Не видалено: {}", pl: "Nie udało się usunąć: {}", errors[..errors.len().min(5)].join("\n")), invalidate_undo: true });
         }
         Ok(JobProduct::Invalidate)
     })
@@ -94,14 +97,42 @@ impl Recycled {
     }
 }
 
+struct OleGuard;
+impl OleGuard {
+    fn init() -> Result<Self, String> {
+        unsafe { windows::Win32::System::Ole::OleInitialize(None) }
+            .map(|()| Self)
+            .map_err(|e| crate::sh::error_text(&e))
+    }
+}
+impl Drop for OleGuard {
+    fn drop(&mut self) { unsafe { windows::Win32::System::Ole::OleUninitialize() }; }
+}
+
 // Retry only the failed input, retaining the actual bin entries even on a later
 // cancellation. A skipped item is not a successful MOVE for an OLE drag source.
 fn recycle_queue(h: isize, from: &[PathBuf], asked: bool, p: &Arc<Progress>) -> Recycled {
-    crate::sh::init();
+    let _ole = match OleGuard::init() {
+        Ok(g) => g,
+        Err(e) => return Recycled::empty(crate::sh::Outcome::Failed(e)),
+    };
     recycle_with(from, p, |src| crate::sh::delete_recycle(h as *mut _, src, asked, p.clone()))
 }
 
-pub(super) fn recycle_with(from: &[PathBuf], p: &Progress, mut delete: impl FnMut(&PathBuf) -> crate::sh::DeleteResult) -> Recycled {
+fn permanent_queue(h: isize, from: &[PathBuf], pidls: Vec<(PathBuf, crate::sh::PortablePidl)>, p: &Arc<Progress>) -> Recycled {
+    let _ole = match OleGuard::init() {
+        Ok(g) => g,
+        Err(e) => return Recycled::empty(crate::sh::Outcome::Failed(e)),
+    };
+    let _portable = crate::sh::enter_portable(pidls);
+    delete_queue_with(from, p, false, |src| crate::sh::delete_permanent(h as *mut _, src, p.clone()))
+}
+
+pub(super) fn recycle_with(from: &[PathBuf], p: &Progress, delete: impl FnMut(&PathBuf) -> crate::sh::DeleteResult) -> Recycled {
+    delete_queue_with(from, p, true, delete)
+}
+
+fn delete_queue_with(from: &[PathBuf], p: &Progress, track_bin: bool, mut delete: impl FnMut(&PathBuf) -> crate::sh::DeleteResult) -> Recycled {
     use crate::sh::Outcome;
     let from = outermost(from); // the shell no longer finds an item that went with its folder, and that would end the queue
     p.total_files.store(from.len() as u64, Relaxed);
@@ -112,9 +143,11 @@ pub(super) fn recycle_with(from: &[PathBuf], p: &Progress, mut delete: impl FnMu
         loop {
             if !p.wait() { break 'queue; }
             let r = delete(src);
-            let before = result.fresh.len();
-            result.fresh.extend(r.new_paths.iter().filter_map(|path| crate::recycle::item_for_data(path)));
-            if result.fresh.len() == before { missing.extend(r.deleted.iter().cloned()); }
+            if track_bin {
+                let before = result.fresh.len();
+                result.fresh.extend(r.new_paths.iter().filter_map(|path| crate::recycle::item_for_data(path)));
+                if result.fresh.len() == before { missing.extend(r.deleted.iter().cloned()); }
+            }
             result.deleted.extend(r.deleted);
             if p.cancelled() { break 'queue; }
             if let Some(path) = r.locked {
@@ -137,7 +170,7 @@ pub(super) fn recycle_with(from: &[PathBuf], p: &Progress, mut delete: impl FnMu
             break;
         }
     }
-    if !missing.is_empty() { result.fresh.extend(crate::recycle::list_for(&missing)); }
+    if track_bin && !missing.is_empty() { result.fresh.extend(crate::recycle::list_for(&missing)); }
     if p.cancelled() { result.outcome = Outcome::Cancelled; }
     result
 }
@@ -158,14 +191,37 @@ pub fn recycle_delete(h: isize, from: Vec<PathBuf>, asked: bool) -> bool {
     })
 }
 
+/// Permanently deletes shell items (such as portable/MTP files that have no Recycle Bin) on a background STA thread.
+pub fn delete_permanent(h: isize, from: Vec<PathBuf>) -> bool {
+    let pidls = crate::sh::marshal_portable(&from, &PathBuf::new());
+    spawn(h, delete_title(), move |p| {
+        foreground_io();
+        let r = permanent_queue(h, &from, pidls, p);
+        let changed = !r.deleted.is_empty() || matches!(r.outcome, crate::sh::Outcome::Done);
+        match r.outcome {
+            crate::sh::Outcome::Failed(message) => Err(JobError { message, invalidate_undo: changed }),
+            _ if changed => Ok(JobProduct::Invalidate),
+            _ => Ok(JobProduct::None),
+        }
+    })
+}
+
 pub(crate) fn recycle_modal(h: isize, from: &[PathBuf], asked: bool) -> Recycled {
-    modal(h, |p| recycle_queue(h, from, asked, p))
+    modal(h, recycle_title(), |p| recycle_queue(h, from, asked, p))
+}
+
+pub(crate) fn delete_permanent_modal(h: isize, from: &[PathBuf]) -> Recycled {
+    let pidls = crate::sh::marshal_portable(from, &PathBuf::new());
+    modal(h, delete_title(), |p| permanent_queue(h, from, pidls, p))
 }
 
 pub(crate) fn undo_copies(h: isize, items: &[CopyRecord]) -> (Recycled, std::collections::HashSet<PathBuf>) {
     let mut skipped = std::collections::HashSet::new();
-    let result = modal(h, |p| {
-        crate::sh::init();
+    let result = modal(h, recycle_title(), |p| {
+        let _ole = match OleGuard::init() {
+            Ok(g) => g,
+            Err(e) => return Recycled::empty(crate::sh::Outcome::Failed(e)),
+        };
         recycle_copies(items, p, &mut skipped, |src| crate::sh::delete_recycle(h as _, src, false, p.clone()))
     });
     (result, skipped)
@@ -208,8 +264,8 @@ fn recycle_copies(items: &[CopyRecord], p: &Progress, retired: &mut std::collect
     result
 }
 
-fn modal(h: isize, work: impl FnOnce(&Arc<Progress>) -> Recycled + Send) -> Recycled {
-    let Some(p) = begin(h, recycle_title()) else { return Recycled::empty(crate::sh::Outcome::Cancelled) };
+fn modal(h: isize, title: String, work: impl FnOnce(&Arc<Progress>) -> Recycled + Send) -> Recycled {
+    let Some(p) = begin(h, title) else { return Recycled::empty(crate::sh::Outcome::Cancelled) };
     let result = std::thread::scope(|s| {
         let worker = s.spawn(|| work(&p));
         crate::progress::wait_for_result(|| worker.is_finished());
@@ -341,5 +397,16 @@ mod copy_tests {
         let new = copies::capture(vec![pair], || true);
         assert!(new[0].unchanged(|| true));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recycle_failure_includes_hex_hresult_when_windows_message_is_empty() {
+        let path = PathBuf::from(r"E:\Downloads\sample.mp4");
+        let hr = windows::core::HRESULT(0x8027_0035u32 as i32);
+        let err = crate::sh::error_text(&windows::core::Error::from_hresult(hr));
+        let result = recycle_with(std::slice::from_ref(&path), &Progress::new(String::new()), |_| {
+            DeleteResult { outcome: Outcome::Failed(err.clone()), new_paths: vec![], deleted: vec![], locked: None }
+        });
+        assert!(matches!(result.outcome, Outcome::Failed(ref s) if s.contains("sample.mp4") && s.contains("0x80270035")), "{:?}", result.outcome);
     }
 }

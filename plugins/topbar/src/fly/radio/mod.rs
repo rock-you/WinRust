@@ -33,6 +33,11 @@ fn ssid_hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02X}")).collect()
 }
 
+// Windows can encode <name> with the system code page even for a UTF-8 SSID (#3694).
+fn profile_ssid(raw: &[u8]) -> String {
+    format!("<hex>{}</hex>", ssid_hex(raw))
+}
+
 /// The row label and profile key of an SSID. Plain UTF-8 normally; an SSID that is not valid UTF-8 carries its bytes
 /// in brackets, so two different networks that both decode to the same replacement character never share one row or
 /// one profile name (#1338).
@@ -71,6 +76,13 @@ mod tests {
         assert!(a.contains("41FE") && b.contains("41FF"), "{a} {b}");
         assert_eq!(ssid_hex(&[0x41, 0xFE]), "41FE");
         assert_eq!(ssid_label(b""), "");
+    }
+
+    #[test]
+    fn profile_preserves_ssid_bytes_across_code_pages() {
+        assert_eq!(profile_ssid("中文".as_bytes()), "<hex>E4B8ADE69687</hex>");
+        assert_eq!(profile_ssid(b"Home"), "<hex>486F6D65</hex>");
+        assert_eq!(profile_ssid(&[0x41, 0xFE]), "<hex>41FE</hex>");
     }
 
     #[test]

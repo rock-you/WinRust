@@ -25,7 +25,7 @@ impl App {
                 {
                     let mut ui = self.ui.borrow_mut();
                     if let Some(lay) = &ui.lay {
-                        let w0 = (lay.col_x[i] - lay.col_x[i - 1]) as f64 / self.scale;
+                        let w0 = lay.col_w[i - 1] as f64 / self.scale; // its own width: part of it may be scrolled out of sight
                         ui.col_drag = Some((i, x, w0));
                     }
                 }
@@ -64,6 +64,11 @@ impl App {
             Hit::VBar => {
                 let mut ui = self.ui.borrow_mut();
                 ui.drag = Some((y, ui.scroll));
+                unsafe { SetCapture(hwnd) };
+            }
+            Hit::HBar => {
+                let mut ui = self.ui.borrow_mut();
+                ui.hdrag = Some((x, ui.hscroll));
                 unsafe { SetCapture(hwnd) };
             }
             Hit::PerfItem(i) => {
@@ -109,7 +114,7 @@ impl App {
         let mut ui = self.ui.borrow_mut();
         let resized = ui.col_drag.take().is_some();
         let head = ui.head_drag.take();
-        let captured = ui.drag.take().is_some() || resized || head.is_some();
+        let captured = ui.drag.take().is_some() | ui.hdrag.take().is_some() || resized || head.is_some();
         drop(ui); // letting go of the mouse sends WM_CAPTURECHANGED at once
         if captured {
             unsafe { ReleaseCapture() };

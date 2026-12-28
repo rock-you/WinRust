@@ -4,12 +4,12 @@ use super::capture::{window_shot};
 use super::notice::{notice, notice_as};
 
 /// What the last upload gave: the picture's address, or what went wrong.
-static UPLOADED: std::sync::Mutex<Option<Result<String, String>>> = std::sync::Mutex::new(None);
+pub(super) static UPLOADED: std::sync::Mutex<Option<Result<String, String>>> = std::sync::Mutex::new(None);
 
 /// Uploads with Windows' own curl.exe on its own thread; `upload_notice` says how it went.
-pub(super) fn send(c: shotcfg::Cfg, name: String, mime: &'static str, bytes: Vec<u8>) {
+pub(super) fn send(expiry: shotup::Expiry, name: String, mime: &'static str, bytes: Vec<u8>) {
     let run = move || {
-        let result = curl(&c, &name, mime, &bytes);
+        let result = curl(expiry, &name, mime, bytes);
         if let Ok(mut u) = UPLOADED.lock() {
             *u = Some(result);
         }
@@ -22,15 +22,15 @@ pub(super) fn send(c: shotcfg::Cfg, name: String, mime: &'static str, bytes: Vec
     }
 }
 
-fn curl(c: &shotcfg::Cfg, name: &str, mime: &str, bytes: &[u8]) -> Result<String, String> {
+fn curl(expiry: shotup::Expiry, name: &str, mime: &str, input: Vec<u8>) -> Result<String, String> {
     use std::{io::Write, os::windows::process::CommandExt, process::{Command, Stdio}};
-    let (args, input) = shotcfg::upload(c, name, mime, bytes).map_err(|what| format!("topbar-shot.txt: {what}"))?;
+    let args = shotup::curl_args(expiry, name, mime);
     let mut dir = [0u16; 260];
     let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(dir.as_mut_ptr(), 260) } as usize;
     let exe = PathBuf::from(String::from_utf16_lossy(&dir[..n.min(260)])).join("curl.exe"); // not by PATH: the bar runs elevated
     let mut child = Command::new(exe).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(0x0800_0000).spawn().map_err(|e| e.to_string())?;
-    let mut pipe = child.stdin.take();
-    let writer = std::thread::spawn(move || pipe.take().map(|mut p| p.write_all(&input)));
+    let pipe = child.stdin.take();
+    let writer = std::thread::spawn(move || pipe.map(|mut p| p.write_all(&input)));
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     let _ = writer.join();
     let body = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -38,21 +38,14 @@ fn curl(c: &shotcfg::Cfg, name: &str, mime: &str, bytes: &[u8]) -> Result<String
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("{} {}", err.trim(), body).chars().take(200).collect());
     }
-    let link = if c.link.is_empty() { Some(body.clone()) } else { json_at(&body, &c.link) };
-    link.filter(|l| l.starts_with("http") && !l.contains(char::is_whitespace)).ok_or_else(|| body.chars().take(200).collect())
+    shotup::parse_response(&body).map_err(|body| {
+        if body.is_empty() { t!("пустой ответ сервера", "empty answer from the server", ar: "رد فارغ من الخادم", tw: "伺服器回應為空", de: "Leere Antwort vom Server").to_string() } else { body.chars().take(200).collect() }
+    })
 }
 
-/// The string at `path` ("attachments.0.url") of a JSON answer.
-fn json_at(body: &str, path: &str) -> Option<String> {
-    use windows::{Data::Json::JsonValue, core::HSTRING};
-    let mut v = JsonValue::Parse(&HSTRING::from(body)).ok()?;
-    for key in path.split('.') {
-        v = match key.parse::<u32>() {
-            Ok(i) => windows::core::Interface::cast(&v.GetArray().ok()?.GetAt(i).ok()?).ok()?,
-            Err(_) => windows::core::Interface::cast(&v.GetObject().ok()?.GetNamedValue(&HSTRING::from(key)).ok()?).ok()?,
-        };
-    }
-    Some(v.GetString().ok()?.to_string())
+/// The upload is going; the bar says so until the link or the error comes.
+pub(crate) unsafe fn uploading_notice(bar: HWND) {
+    say(bar, t!("Загрузка скриншота…", "Uploading the screenshot…", ar: "جارٍ رفع لقطة الشاشة…", tw: "正在上傳截圖…", de: "Bildschirmfoto wird hochgeladen…").to_string());
 }
 
 /// The upload is over: the address goes to the clipboard, and either way the bar says so.
@@ -63,7 +56,7 @@ pub(crate) unsafe fn upload_notice(bar: HWND) {
             hist::set_text(bar, &link);
             tf!("Загружено, ссылка в буфере обмена:\n{link}", "Uploaded, the link is on the clipboard:\n{link}", ar: "رُفع، الرابط على الحافظة:\n{link}", tw: "已上傳，連結已複製到剪貼簿：\n{link}", zh: "上传成功，链接已复制到剪贴板：\n{link}", es: "Subido, el enlace está en el portapapeles:\n{link}", uk: "Завантажено, посилання в буфері обміну:\n{link}", fr: "Envoyée, le lien est dans le presse-papiers :\n{link}", de: "Hochgeladen, der Link ist in der Zwischenablage:\n{link}", tr: "Yüklendi, bağlantı panoda:\n{link}", pl: "Przesłano, link jest w schowku:\n{link}")
         }
-        Err(e) => tf!("Не удалось загрузить скриншот:\n{e}", "Could not upload the screenshot:\n{e}", ar: "تعذّر رفع لقطة الشاشة:\n{e}", tw: "無法上傳截圖：\n{e}", zh: "截图上传失败：\n{e}", es: "No se pudo subir la captura:\n{e}", uk: "Не вдалося завантажити знімок екрана:\n{e}", fr: "Impossible d’envoyer la capture d’écran :\n{e}", de: "Bildschirmfoto konnte nicht hochgeladen werden:\n{e}", tr: "Ekran görüntüsü yüklenemedi:\n{e}", pl: "Nie udało się przesłać zrzutu ekranu:\n{e}"),
+        Err(e) => tf!("Не удалось загрузить скриншот:\n{e}", "Could not upload the screenshot:\n{e}", ar: "تعذّر رفع لقطة الشاشة:\n{e}", tw: "無法上傳截圖：\n{e}", zh: "截图上传失败：\n{e}", es: "No se pudo subir la captura:\n{e}", uk: "Не вдалося завантажити знімок екрана:\n{e}", fr: "Impossible d’envoyer la capture d’écran :\n{e}", de: "Screenshot konnte nicht hochgeladen werden:\n{e}", tr: "Ekran görüntüsü yüklenemedi:\n{e}", pl: "Nie udało się przesłać zrzutu ekranu:\n{e}"),
     };
     say(bar, msg);
 }
@@ -77,7 +70,7 @@ pub(crate) unsafe fn clip_notice(bar: HWND) {
 fn saved_text(path: &str) -> String {
     let n = std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy();
     if n.is_empty() {
-        t!("Скриншот сделан", "Screenshot taken", ar: "التُقطت لقطة الشاشة", tw: "已擷取螢幕畫面", zh: "已截图", es: "Captura realizada", uk: "Знімок екрана зроблено", fr: "Capture d’écran effectuée", de: "Bildschirmfoto aufgenommen", tr: "Ekran görüntüsü alındı", pl: "Zrobiono zrzut ekranu").to_string()
+        t!("Скриншот сделан", "Screenshot taken", ar: "التُقطت لقطة الشاشة", tw: "已擷取螢幕畫面", zh: "已截图", es: "Captura realizada", uk: "Знімок екрана зроблено", fr: "Capture d’écran effectuée", de: "Screenshot aufgenommen", tr: "Ekran görüntüsü alındı", pl: "Zrobiono zrzut ekranu").to_string()
     } else {
         tf!("Скриншот сохранён: {n}", "Screenshot saved: {n}", ar: "حُفظت لقطة الشاشة: {n}", ja: "スクリーンショットを保存しました: {n}", pt: "Captura de tela salva: {n}", zh: "截图已保存：{n}", es: "Captura guardada: {n}", de: "Screenshot gespeichert: {n}", fr: "Capture d’écran enregistrée : {n}", tr: "Ekran görüntüsü kaydedildi: {n}", tw: "截圖已儲存：{n}", uk: "Знімок екрана збережено: {n}", pl: "Zapisano zrzut ekranu: {n}")
     }
@@ -105,7 +98,7 @@ pub(crate) unsafe fn rec_notice(bar: HWND) {
             };
             let text = match why {
                 // it ended by itself: the file holds only what was recorded until then
-                Some(e) => tf!("Запись прервалась: {e}", "The recording broke off: {e}", ar: "انقطع التسجيل: {e}", ja: "録画が中断されました: {e}", pt: "A gravação foi interrompida: {e}", zh: "录制中断：{e}", cs: "Nahrávání se přerušilo: {e}", es: "La grabación se interrumpió: {e}", de: "Die Aufnahme brach ab: {e}", fr: "L’enregistrement s’est interrompu : {e}", tr: "Kayıt yarıda kesildi: {e}", tw: "錄影中斷：{e}", ko: "녹화가 중단됨: {e}", uk: "Запис перервався: {e}", pl: "Nagrywanie zostało przerwane: {e}") + "\n" + &saved,
+                Some(e) => tf!("Запись прервалась: {e}", "The recording broke off: {e}", ar: "انقطع التسجيل: {e}", ja: "録画が中断されました: {e}", pt: "A gravação foi interrompida: {e}", zh: "录制中断：{e}", cs: "Nahrávání se přerušilo: {e}", es: "La grabación se interrumpió: {e}", de: "Die Aufnahme ist abgebrochen: {e}", fr: "L’enregistrement s’est interrompu : {e}", tr: "Kayıt yarıda kesildi: {e}", tw: "錄影中斷：{e}", ko: "녹화가 중단됨: {e}", uk: "Запис перервався: {e}", pl: "Nagrywanie zostało przerwane: {e}") + "\n" + &saved,
                 None => saved,
             };
             notice_as(bar, &path, text, true);

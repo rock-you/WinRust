@@ -165,6 +165,12 @@ pub fn run_task(cmd: &str) -> bool {
             CloseHandle(pi.hThread);
             return true;
         }
+        // ERROR_ELEVATION_REQUIRED: ask once, never retry a cancelled prompt.
+        if GetLastError() == 740 {
+            let (file, args) = elevation_args(cmd);
+            let (verb, file, args) = (wide("runas"), wide(file), wide(args));
+            return winapi::um::shellapi::ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), args.as_ptr(), std::ptr::null(), 1) as usize > 32;
+        }
         let open = |file: &str, args: &str| {
             let (op, file, args) = (wide("open"), wide(file), wide(args));
             winapi::um::shellapi::ShellExecuteW(null_mut(), op.as_ptr(), file.as_ptr(), args.as_ptr(), std::ptr::null(), 1) as usize > 32
@@ -175,6 +181,22 @@ pub fn run_task(cmd: &str) -> bool {
 }
 
 /// The program and its arguments, when there are any.
+fn elevation_args(cmd: &str) -> (&str, &str) {
+    if let Some(rest) = cmd.strip_prefix('"')
+        && let Some((file, args)) = rest.split_once('"') {
+        return (file, args.trim_start());
+    }
+    if std::path::Path::new(cmd).is_file() { return (cmd, ""); }
+    cmd.split_once(char::is_whitespace).map_or((cmd, ""), |(file, args)| (file, args.trim_start()))
+}
+
+#[test]
+fn elevation_preserves_quoted_paths_and_arguments() {
+    assert_eq!(elevation_args(r#""C:\My Apps\setup.exe""#), (r"C:\My Apps\setup.exe", ""));
+    assert_eq!(elevation_args(r#""C:\My Apps\setup.exe" /x "a b""#), (r"C:\My Apps\setup.exe", r#"/x "a b""#));
+    assert_eq!(elevation_args("setup.exe /q"), ("setup.exe", "/q"));
+}
+
 fn split_args(cmd: &str) -> Option<(&str, &str)> {
     let (file, args) = match cmd.strip_prefix('"') {
         Some(rest) => rest.split_once('"')?,

@@ -12,7 +12,7 @@ pub(crate) fn refresh_buttons() {
         false
     }));
     progress::forget_closed();
-    unsafe { crate::tiler::sync(&wins); }
+    unsafe { crate::tiler::sync(&wins); crate::always_on_top::prune(); }
     BTNS.set(build_buttons(wins));
     unsafe { snap_group::refresh(); }
 }
@@ -26,14 +26,16 @@ thread_local! {
 /// button carries its name even before it runs.
 unsafe fn win7_label(pin: Option<usize>, w: HWND) -> String {
     if let Some(p) = pin {
-        let (target, aumid) = PINS.with_borrow(|pins| pins.get(p).map(|p| (p.target.clone(), p.aumid.clone())).unwrap_or_default());
-        if !target.is_empty() {
-            return mac::app_name(&target);
-        }
+        let (target, aumid, doc_stem) = PINS.with_borrow(|pins| pins.get(p).map(|p| {
+            let stem = if !p.file_manager && pinmatch::pin_document(&p.target, &p.args).is_some() {
+                std::path::Path::new(&wstr_of(&p.lnk)).file_stem().unwrap_or_default().to_string_lossy().into_owned()
+            } else { String::new() };
+            (p.target.clone(), p.aumid.clone(), stem)
+        }).unwrap_or_default());
+        if !doc_stem.is_empty() { return doc_stem; }
+        if !target.is_empty() { return mac::app_name(&target); }
         let name = mac::real_name("", null_mut(), &aumid);
-        if !name.is_empty() {
-            return name;
-        }
+        if !name.is_empty() { return name; }
     }
     if w.is_null() {
         return String::new();
@@ -79,6 +81,7 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
     let mut claimed: Vec<(usize, String)> = Vec::new();
     let explorer = file_explorer_exe();
     let explorer_pinned = !active && PINS.with_borrow(|p| p.iter().any(|p| p.target == explorer));
+    let has_doc_pins = PINS.with_borrow(|p| p.iter().any(|p| !p.file_manager && pinmatch::pin_document(&p.target, &p.args).is_some()));
     for w in ordered {
         let exe = unsafe { exe_of(w) };
         if active && unsafe { file_manager::window(w, &exe) } {
@@ -90,15 +93,17 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
             continue;
         }
         let exe = as_pinned_exe(&exe, &explorer, explorer_pinned);
-        // pins of one exe (two browser profiles, #132) tell their windows apart by AppUserModelID; a pin without one
-        // stands for a single web app, never for all of them (#508)
+        // pins of one exe (#132, #508) tell windows apart by AppUserModelID; document pins match by target document title (#3711)
         let pin = PINS.with_borrow(|p| {
             let id = unsafe { win_meta(w).0 };
-            let keys = pinmatch::candidates(p.iter().enumerate().filter(|(_, p)| !p.file_manager).map(|(i, p)| (p.target.as_str(), (i, p.aumid.as_str()))), &exe, &id);
-            if keys.is_empty() {
-                return pin_for_other_exe(p, &exe, &id);
+            if has_doc_pins {
+                let title = unsafe { win_title(w) };
+                let docs = p.iter().enumerate().filter(|(_, p)| !p.file_manager).map(|(i, p)| (i, p.target.as_str(), p.args.as_str(), p.aumid.as_str()));
+                if let Some(i) = pinmatch::pick_doc_pin(docs, &exe, &id, &title) { return Some(i); }
             }
-            pinmatch::pick_pin(&keys, &mut claimed, &id)
+            let app_pins = p.iter().enumerate().filter(|(_, p)| !p.file_manager && (!has_doc_pins || pinmatch::pin_document(&p.target, &p.args).is_none()));
+            let keys = pinmatch::candidates(app_pins.map(|(i, p)| (p.target.as_str(), (i, p.aumid.as_str()))), &exe, &id);
+            if keys.is_empty() { pin_for_other_exe(p, &exe, &id) } else { pinmatch::pick_pin(&keys, &mut claimed, &id) }
         });
         match pin {
             Some(i) if !split || btns[1 + i].wins.is_empty() => {

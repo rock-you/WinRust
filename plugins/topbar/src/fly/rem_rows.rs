@@ -36,7 +36,7 @@ pub(super) fn in_view(day: (i32, i32, i32)) -> (Vec<Rem>, usize, usize) {
 pub(super) unsafe fn wheel(hw: HWND, mut pt: POINT, delta: i16) -> bool {
     let cm = cal_metrics();
     if !cm.show_rem || ScreenToClient(hw, &mut pt) == 0 || pt.x < 0 || pt.x >= sc(CAL_W)
-        || pt.y < sc(cm.rem_y) || pt.y >= sc(cm.rem_y + REM_H - 2) {
+        || pt.y < sc(cm.rem_y) || pt.y >= sc(cm.rem_y + cm.rem_h - 2) {
         return false;
     }
     let mut acc = WHEEL.get();

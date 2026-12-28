@@ -4,6 +4,21 @@ use crate::ui;
 
 // ---------- Native Icon Font & Per-Item Cached Shadowed Labels ----------
 
+thread_local! {
+    /// Last (custom UI face, primary-monitor DPI, label size) used for the desktop label font.
+    /// A change to any of these invalidates the cached label bitmaps; the per-item monitor DPI is
+    /// already part of `LabelKey` and must not clear the whole cache on every monitor switch.
+    static FONT_KEY: RefCell<(String, u32, u32)> = const { RefCell::new((String::new(), 0, 0)) };
+}
+
+/// The cache key above: the face, the primary-monitor DPI the base font was normalised at
+/// (`query_dpi`, the same value `SYS_FONT` is keyed on) and the user's label size. Deliberately not
+/// the global DPI generation (#3837): a new window on a differently scaled monitor bumps that
+/// generation without the desktop font changing, which used to clear every label bitmap.
+fn font_key(face: &str, query_dpi: u32, label: u32) -> (String, u32, u32) {
+    (face.to_string(), query_dpi, label)
+}
+
 /// Writes `face` into `lf.lfFaceName`, truncated to LOGFONT's 32-unit limit.
 fn set_logfont_face(lf: &mut LOGFONTW, face: &str) {
     lf.lfFaceName = [0; 32];
@@ -11,13 +26,17 @@ fn set_logfont_face(lf: &mut LOGFONTW, face: &str) {
     lf.lfFaceName[..u.len()].copy_from_slice(&u);
 }
 
-/// The shell's icon title LOGFONT (`SPI_GETICONTITLELOGFONT`): height (unless the user chose another label size) and
-/// quality stay as the system reports them, so GDI hints the glyphs on the pixel grid and follows the ClearType
-/// setting like Explorer's desktop labels. Forcing a quality or shrinking the height makes the
-/// labels look loose and blurry.
-pub(super) unsafe fn desktop_logfont() -> LOGFONTW {
+/// The shell's icon title LOGFONT (`SPI_GETICONTITLELOGFONT`), normalised once to 96 DPI and then
+/// scaled by the monitor's effective DPI and the user's label size. Keeping the system face, weight
+/// and quality makes GDI hint the glyphs like Explorer's desktop labels; the DPI-derived height
+/// keeps labels proportional to the icons on 100% / 200% / 250% screens (and across monitors with
+/// different scaling) and preserves the display-scaled bounds in `desk_metrics::label_font_px`.
+pub(crate) unsafe fn desktop_logfont_for_dpi(dpi: u32) -> LOGFONTW {
+    let query_dpi = ui::dpi_default();
     let (mut lf, base_face) = SYS_FONT.with_borrow_mut(|slot| {
-        if let Some((face, _, lf)) = &*slot { return (*lf, face.clone()); }
+        if let Some((cached_dpi, face, lf)) = &*slot {
+            if *cached_dpi == query_dpi { return (*lf, face.clone()); }
+        }
         let mut lf: LOGFONTW = std::mem::zeroed();
         let got = SystemParametersInfoW(SPI_GETICONTITLELOGFONT, size_of::<LOGFONTW>() as u32, &mut lf as *mut _ as _, 0) != 0
             && lf.lfFaceName[0] != 0;
@@ -32,18 +51,13 @@ pub(super) unsafe fn desktop_logfont() -> LOGFONTW {
         } else {
             String::new()
         };
-        let face = if face.is_empty() {
-            lf = std::mem::zeroed();
-            lf.lfHeight = -ui::sc(12).max(11);
-            ui::ui_face().to_string()
-        } else {
-            face
-        };
-        let h = lf.lfHeight.abs().clamp(11, 36);
-        lf.lfHeight = -h; // negative = character height, the sign the shell uses for LOGFONT
+        let face = if face.is_empty() { ui::ui_face().to_string() } else { face };
+        let q = query_dpi as i32;
+        let base_h = if got { (lf.lfHeight.abs() * 96 + q / 2) / q } else { 12 };
+        lf.lfHeight = -base_h.clamp(9, 36); // 96-DPI character height, negative = the shell's sign
         if lf.lfWeight == 0 { lf.lfWeight = 400; }
         set_logfont_face(&mut lf, &face);
-        *slot = Some((face.clone(), h, lf));
+        *slot = Some((query_dpi, face.clone(), lf));
         (lf, face)
     });
     let face = match winrust_common::style::custom_ui_font() {
@@ -53,35 +67,27 @@ pub(super) unsafe fn desktop_logfont() -> LOGFONTW {
         }
         _ => base_face,
     };
-    thread_local! {
-        static LAST_FACE: RefCell<String> = const { RefCell::new(String::new()) };
-    }
-    let changed = LAST_FACE.with_borrow_mut(|prev| {
-        if *prev == face {
-            false
-        } else {
-            prev.clear();
-            prev.push_str(&face);
-            true
-        }
-    });
-    if changed {
-        LABELS.with_borrow_mut(|m| m.clear());
-    }
-    lf.lfHeight = -crate::desk_metrics::scaled_label_px(lf.lfHeight.abs(), crate::desktop_label_size());
+    let label = crate::desktop_label_size();
+    let scale = dpi.max(96) as f32 / 96.0;
+    let physical = (lf.lfHeight.abs() as f32 * scale).round() as i32;
+    let h = crate::desk_metrics::label_font_px(physical, scale).round() as i32;
+    lf.lfHeight = -crate::desk_metrics::scaled_label_px(h, label).clamp(9, 96);
+    let key = font_key(&face, query_dpi, label);
+    let changed = FONT_KEY.with_borrow_mut(|prev| { if *prev == key { false } else { *prev = key; true } });
+    if changed { LABELS.with_borrow_mut(|m| m.clear()); }
     lf
 }
 
-unsafe fn desktop_icon_font() -> (String, i32) {
-    let lf = desktop_logfont();
-    let end = lf.lfFaceName.iter().position(|&c| c == 0).unwrap_or(lf.lfFaceName.len());
-    (String::from_utf16_lossy(&lf.lfFaceName[..end]), lf.lfHeight.abs())
+pub(super) unsafe fn desktop_logfont() -> LOGFONTW { desktop_logfont_for_dpi(ui::dpi_default()) }
+
+pub(crate) unsafe fn clear_font_cache() {
+    FONT_KEY.with_borrow_mut(|prev| *prev = (String::new(), 0, 0));
 }
 
-pub(crate) unsafe fn label_font_px() -> f32 {
-    let (_, base_h) = desktop_icon_font();
-    crate::desk_metrics::label_font_px(base_h, crate::ui::scale())
-}
+/// Physical label font height at the primary monitor's DPI (shared with the fences).
+pub(crate) unsafe fn label_font_px() -> f32 { desktop_logfont().lfHeight.abs() as f32 }
+/// Physical label font height for a monitor at `dpi` (used per desktop item).
+pub(crate) unsafe fn label_font_px_for_dpi(dpi: u32) -> f32 { desktop_logfont_for_dpi(dpi).lfHeight.abs() as f32 }
 
 /// Builds fallback family names for GDI+ when Windows' `ChooseFontW` returns a subfamily name
 /// (e.g. `"Segoe UI Variable Text"` -> `["Segoe UI Variable Text", "Segoe UI Variable"]`).
@@ -271,9 +277,60 @@ pub(crate) fn wrap_label(text: &str, max_w: i32, max_lines: usize, measure: &dyn
 
 /// Usable label width inside the desktop's square-proportioned icon tile. Other icon surfaces (the fences on the
 /// desktop) use this same rule so their wrapping breaks at the same words as the desktop labels.
-pub(crate) fn label_max_width(icon_px: i32, cell_w: i32) -> i32 {
+pub(crate) fn label_max_width(icon_px: i32, cell_w: i32) -> i32 { label_width(icon_px, cell_w, ui::sc(10), ui::sc(4)) }
+
+/// `label_max_width` with the rim of the cell and the side padding of the tile in px: they follow the monitor's scale.
+pub(super) fn label_width(icon_px: i32, cell_w: i32, rim: i32, pad_x: i32) -> i32 {
     let max_w = (icon_px + (icon_px * 11) / 10).max(icon_px + 34);
     let min_w = icon_px + 26;
-    let tile_w = (cell_w - ui::sc(10)).min(max_w).max(min_w).min(cell_w.max(min_w));
-    (tile_w - ui::sc(4) * 2).max(24)
+    let tile_w = (cell_w - rim).min(max_w).max(min_w).min(cell_w.max(min_w));
+    (tile_w - pad_x * 2).max(24)
+}
+
+#[cfg(test)]
+mod dpi_tests {
+    use super::*;
+
+    fn stored_font_key() -> (String, u32, u32) {
+        FONT_KEY.with_borrow(|k| k.clone())
+    }
+
+    #[test]
+    fn label_font_scales_with_monitor_dpi_and_invalidates_cache() {
+        unsafe {
+            super::super::label::clear_label_cache();
+            assert!(SYS_FONT.with_borrow(|s| s.is_none()), "clearing the cache must drop the system font");
+            let h96 = desktop_logfont_for_dpi(96).lfHeight.abs();
+            let key = stored_font_key();
+            assert_eq!(key.1, crate::ui::dpi_default(), "the key holds the primary-monitor DPI the base font was normalised at");
+            let h192 = desktop_logfont_for_dpi(192).lfHeight.abs();
+            let h240 = desktop_logfont_for_dpi(240).lfHeight.abs();
+            assert_eq!(stored_font_key(), key, "per-item monitor DPI must not thrash the global label cache");
+            assert!((h192 - h96 * 2).abs() <= 1, "200% must double the 100% label height: {h96} -> {h192}");
+            assert!((h240 - h96 * 5 / 2).abs() <= 1, "250% must be 2.5x the 100% label height: {h96} -> {h240}");
+            clear_font_cache();
+            assert_eq!(stored_font_key().0, "");
+            assert!(SYS_FONT.with_borrow(|s| s.is_some()), "base font stays valid until clear_label_cache");
+        }
+    }
+
+    #[test]
+    fn font_key_depends_on_face_query_dpi_and_label_only() {
+        let key = font_key("Segoe UI", 96, 2);
+        assert_eq!(key, font_key("Segoe UI", 96, 2));
+        assert_ne!(key, font_key("Consolas", 96, 2), "another face must invalidate");
+        assert_ne!(key, font_key("Segoe UI", 192, 2), "a primary-monitor DPI change must invalidate");
+        assert_ne!(key, font_key("Segoe UI", 96, 3), "another label size must invalidate");
+    }
+
+    #[test]
+    fn set_dpi_bumps_generation_only_when_dpi_changes() {
+        crate::ui::set_dpi(192);
+        let before = crate::ui::dpi_gen();
+        crate::ui::set_dpi(192);
+        assert_eq!(crate::ui::dpi_gen(), before, "same DPI again (a new window on the same monitor) must not bump");
+        crate::ui::set_dpi(96);
+        assert_eq!(crate::ui::dpi_gen(), before + 1, "a real DPI change must bump");
+        crate::ui::set_dpi(192); // back where this thread started, as far as the scale goes
+    }
 }

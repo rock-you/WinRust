@@ -24,21 +24,21 @@ pub(super) fn export(h: HWND) {
         file.set_extension("reg");
     }
     if !reg_exe(&["export".as_ref(), path.as_ref(), file.as_os_str(), "/y".as_ref()]) {
-        info(h, t!("Не удалось экспортировать", "Export failed", ar: "فشل التصدير", tw: "匯出失敗", uk: "Не вдалося експортувати", es: "Error al exportar", fr: "Échec de l’exportation", de: "Export fehlgeschlagen", tr: "Dışa aktarılamadı", pl: "Eksport nie powiódł się"));
+        info(h, t!("Не удалось экспортировать", "Export failed", ar: "فشل التصدير", zh: "导出失败", tw: "匯出失敗", uk: "Не вдалося експортувати", es: "Error al exportar", fr: "Échec de l’exportation", de: "Export fehlgeschlagen", tr: "Dışa aktarılamadı", pl: "Eksport nie powiódł się"));
     }
 }
 
 pub(super) fn import(h: HWND) {
     let Some(file) = open_file(h, "*.reg|*.reg|") else { return };
-    let ask = tf!("Добавить в реестр содержимое файла? Он может изменить что угодно.\n{}", "Add this file to the registry? It can change anything.\n{}", ar: "هل تريد إضافة هذا الملف إلى السجل؟ يمكنه تغيير أي شيء.\n{}", tw: "要將此檔案的內容新增至登錄檔嗎？它可能會變更系統中的任何設定。\n{}", uk: "Додати до реєстру вміст файлу? Він може змінити будь-що.\n{}", es: "¿Añadir este archivo al Registro? Puede cambiarlo todo.\n{}", fr: "Ajouter ce fichier au Registre ? Il peut modifier n’importe quoi.\n{}", de: "Diese Datei zur Registrierung hinzufügen? Sie kann alles ändern.\n{}", tr: "Bu dosya kayıt defterine eklensin mi? Her şeyi değiştirebilir.\n{}", pl: "Dodać ten plik do rejestru? Może zmienić cokolwiek.\n{}", file.display());
+    let ask = tf!("Добавить в реестр содержимое файла? Он может изменить что угодно.\n{}", "Add this file to the registry? It can change anything.\n{}", ar: "هل تريد إضافة هذا الملف إلى السجل؟ يمكنه تغيير أي شيء.\n{}", zh: "要将此文件添加到注册表吗？它可能会更改任何设置。\n{}", tw: "要將此檔案的內容新增至登錄檔嗎？它可能會變更系統中的任何設定。\n{}", uk: "Додати до реєстру вміст файлу? Він може змінити будь-що.\n{}", es: "¿Añadir este archivo al Registro? Puede cambiarlo todo.\n{}", fr: "Ajouter ce fichier au Registre ? Il peut modifier n’importe quoi.\n{}", de: "Diese Datei zur Registrierung hinzufügen? Sie kann alles ändern.\n{}", tr: "Bu dosya kayıt defterine eklensin mi? Her şeyi değiştirebilir.\n{}", pl: "Dodać ten plik do rejestru? Może zmienić cokolwiek.\n{}", file.display());
     if !confirm(h, &ask) {
         return;
     }
     if reg_exe(&["import".as_ref(), file.as_os_str()]) {
-        info(h, t!("Импортировано", "Imported", ar: "تم الاستيراد", tw: "已匯入", uk: "Імпортовано", es: "Importado", fr: "Importé", de: "Importiert", tr: "İçe aktarıldı", pl: "Zaimportowano"));
+        info(h, t!("Импортировано", "Imported", ar: "تم الاستيراد", zh: "已导入", tw: "已匯入", uk: "Імпортовано", es: "Importado", fr: "Importé", de: "Importiert", tr: "İçe aktarıldı", pl: "Zaimportowano"));
         show_values();
     } else {
-        info(h, t!("Не удалось импортировать (для HKLM нужен администратор)", "Import failed (HKLM needs administrator)", ar: "فشل الاستيراد (يتطلب HKLM صلاحيات المسؤول)", tw: "匯入失敗 (HKLM 需要系統管理員權限)", uk: "Не вдалося імпортувати (для HKLM потрібні права адміністратора)", es: "Error al importar (HKLM necesita administrador)", fr: "Échec de l’importation (HKLM demande un administrateur)", de: "Import fehlgeschlagen (HKLM erfordert Administratorrechte)", tr: "İçe aktarılamadı (HKLM için yönetici gerekir)", pl: "Import nie powiódł się (HKLM wymaga administratora)"));
+        info(h, t!("Не удалось импортировать (для HKLM нужен администратор)", "Import failed (HKLM needs administrator)", ar: "فشل الاستيراد (يتطلب HKLM صلاحيات المسؤول)", zh: "导入失败 (HKLM 需要管理员权限)", tw: "匯入失敗 (HKLM 需要系統管理員權限)", uk: "Не вдалося імпортувати (для HKLM потрібні права адміністратора)", es: "Error al importar (HKLM necesita administrador)", fr: "Échec de l’importation (HKLM demande un administrateur)", de: "Import fehlgeschlagen (HKLM erfordert Administratorrechte)", tr: "İçe aktarılamadı (HKLM için yönetici gerekir)", pl: "Import nie powiódł się (HKLM wymaga administratora)"));
     }
 }
 
@@ -54,9 +54,9 @@ pub(super) fn rename(h: HWND) {
     }
     if unsafe { GetFocus() } == list_h() {
         let Some((old, ty, data)) = selected(list_h()).and_then(|i| SHOWN.with_borrow(|v| v.get(i).filter(|v| v.1 != UNSET).cloned())) else { return };
-        let Some(new) = prompt(h, t!("Новое имя значения", "New value name", ar: "اسم القيمة الجديدة", tw: "新值名稱", uk: "Нова назва значення", es: "Nombre del nuevo valor", fr: "Nouveau nom de la valeur", de: "Neuer Name des Werts", tr: "Değerin yeni adı", pl: "Nowa nazwa wartości"), &old).filter(|n| !n.eq_ignore_ascii_case(&old)) else { return };
+        let Some(new) = prompt(h, t!("Новое имя значения", "New value name", ar: "اسم القيمة الجديدة", zh: "新值名称", tw: "新值名稱", uk: "Нова назва значення", es: "Nombre del nuevo valor", fr: "Nouveau nom de la valeur", de: "Neuer Name des Werts", tr: "Değerin yeni adı", pl: "Nowa nazwa wartości"), &old).filter(|n| !n.eq_ignore_ascii_case(&old)) else { return };
         if taken(&new) {
-            return info(h, t!("Такое значение уже есть", "That value already exists", ar: "هذه القيمة موجودة بالفعل", tw: "該值已存在", uk: "Таке значення вже існує", es: "Ese valor ya existe", fr: "Cette valeur existe déjà", de: "Diesen Wert gibt es bereits", tr: "Bu değer zaten var", pl: "Ta wartość już istnieje"));
+            return info(h, t!("Такое значение уже есть", "That value already exists", ar: "هذه القيمة موجودة بالفعل", zh: "该值已存在", tw: "該值已存在", uk: "Таке значення вже існує", es: "Ese valor ya existe", fr: "Cette valeur existe déjà", de: "Diesen Wert gibt es bereits", tr: "Bu değer zaten var", pl: "Ta wartość już istnieje"));
         }
         if !backup(h, &path) {
             return;
@@ -78,9 +78,9 @@ pub(super) fn rename(h: HWND) {
         return;
     }
     let Some((parent, old)) = path.rsplit_once('\\').filter(|_| path.matches('\\').count() >= 2) else {
-        return info(h, t!("Этот раздел переименовывать нельзя", "This key cannot be renamed", ar: "لا يمكن إعادة تسمية هذا المفتاح", tw: "無法重新命名此機碼", uk: "Цей розділ не можна перейменовувати", es: "Esta clave no se puede cambiar de nombre", fr: "Cette clé ne peut pas être renommée", de: "Dieser Schlüssel kann nicht umbenannt werden", tr: "Bu anahtar yeniden adlandırılamaz", pl: "Nie można zmienić nazwy tego klucza"));
+        return info(h, t!("Этот раздел переименовывать нельзя", "This key cannot be renamed", ar: "لا يمكن إعادة تسمية هذا المفتاح", zh: "无法重命名此项", tw: "無法重新命名此機碼", uk: "Цей розділ не можна перейменовувати", es: "Esta clave no se puede cambiar de nombre", fr: "Cette clé ne peut pas être renommée", de: "Dieser Schlüssel kann nicht umbenannt werden", tr: "Bu anahtar yeniden adlandırılamaz", pl: "Nie można zmienić nazwy tego klucza"));
     };
-    let Some(new) = prompt(h, t!("Новое имя раздела", "New key name", ar: "اسم المفتاح الجديد", tw: "新機碼名稱", uk: "Нова назва розділу", es: "Nuevo nombre de clave", fr: "Nouveau nom de la clé", de: "Neuer Name des Schlüssels", tr: "Anahtarın yeni adı", pl: "Nowa nazwa klucza"), old).filter(|n| !n.is_empty() && !n.contains('\\') && n != old) else { return };
+    let Some(new) = prompt(h, t!("Новое имя раздела", "New key name", ar: "اسم المفتاح الجديد", zh: "新项名称", tw: "新機碼名稱", uk: "Нова назва розділу", es: "Nuevo nombre de clave", fr: "Nouveau nom de la clé", de: "Neuer Name des Schlüssels", tr: "Anahtarın yeni adı", pl: "Nowa nazwa klucza"), old).filter(|n| !n.is_empty() && !n.contains('\\') && n != old) else { return };
     if !backup(h, &path) {
         return;
     }
@@ -127,7 +127,7 @@ pub(super) fn edit_value(h: HWND) {
     }
     match parse(ty, &s) {
         Some(d) => set_value(h, &path, &name, ty, &d),
-        None => info(h, t!("Не похоже на значение этого типа", "That is not a value of this type", ar: "هذه ليست قيمة من هذا النوع", tw: "此內容不符合該類型的格式", uk: "Не схоже на значення цього типу", es: "Ese no es un valor de este tipo", fr: "Ce n’est pas une valeur de ce type", de: "Das ist kein Wert dieses Typs", tr: "Bu türde bir değer değil", pl: "To nie jest wartość tego typu")),
+        None => info(h, t!("Не похоже на значение этого типа", "That is not a value of this type", ar: "هذه ليست قيمة من هذا النوع", zh: "内容不符合此类型的格式", tw: "此內容不符合該類型的格式", uk: "Не схоже на значення цього типу", es: "Ese no es un valor de este tipo", fr: "Ce n’est pas une valeur de ce type", de: "Das ist kein Wert dieses Typs", tr: "Bu türde bir değer değil", pl: "To nie jest wartość tego typu")),
     }
 }
 
@@ -136,10 +136,10 @@ pub(super) fn new_value(h: HWND, ty: u32) {
     if item == 0 {
         return;
     }
-    let Some(name) = prompt(h, t!("Имя нового значения", "New value name", ar: "اسم القيمة الجديدة", tw: "新值名稱", uk: "Назва нового значення", es: "Nombre del nuevo valor", fr: "Nom de la nouvelle valeur", de: "Name des neuen Werts", tr: "Yeni değerin adı", pl: "Nazwa nowej wartości"), "") else { return };
+    let Some(name) = prompt(h, t!("Имя нового значения", "New value name", ar: "اسم القيمة الجديدة", zh: "新值名称", tw: "新值名稱", uk: "Назва нового значення", es: "Nombre del nuevo valor", fr: "Nom de la nouvelle valeur", de: "Name des neuen Werts", tr: "Yeni değerin adı", pl: "Nazwa nowej wartości"), "") else { return };
     // never overwrite by accident
     if taken(&name) {
-        return info(h, t!("Такое значение уже есть", "That value already exists", ar: "هذه القيمة موجودة بالفعل", tw: "該值已存在", uk: "Таке значення вже існує", es: "Ese valor ya existe", fr: "Cette valeur existe déjà", de: "Diesen Wert gibt es bereits", tr: "Bu değer zaten var", pl: "Ta wartość już istnieje"));
+        return info(h, t!("Такое значение уже есть", "That value already exists", ar: "هذه القيمة موجودة بالفعل", zh: "该值已存在", tw: "該值已存在", uk: "Таке значення вже існує", es: "Ese valor ya existe", fr: "Cette valeur existe déjà", de: "Diesen Wert gibt es bereits", tr: "Bu değer zaten var", pl: "Ta wartość już istnieje"));
     }
     let empty = match ty {
         4 => vec![0; 4],
@@ -158,7 +158,7 @@ pub(super) fn backup(h: HWND, path: &str) -> bool {
     let ok = std::fs::create_dir_all(&dir).is_ok()
         && reg_exe(&["export".as_ref(), path.as_ref(), file.as_os_str(), "/y".as_ref()]);
     if !ok {
-        info(h, t!("Не удалось сохранить копию, ничего не удалено", "Could not save a backup, nothing was deleted", ar: "تعذر حفظ نسخة احتياطية، فلم يُحذف شيء", tw: "無法儲存備份，未刪除任何項目", uk: "Не вдалося зберегти копію, нічого не видалено", es: "No se pudo guardar una copia de seguridad, no se eliminó nada", fr: "Impossible d’enregistrer une sauvegarde, rien n’a été supprimé", de: "Es konnte keine Sicherung gespeichert werden, nichts wurde gelöscht", tr: "Yedek kaydedilemedi, hiçbir şey silinmedi", pl: "Nie udało się zapisać kopii zapasowej, nic nie usunięto"));
+        info(h, t!("Не удалось сохранить копию, ничего не удалено", "Could not save a backup, nothing was deleted", ar: "تعذر حفظ نسخة احتياطية، فلم يُحذف شيء", zh: "无法保存备份，未删除任何内容", tw: "無法儲存備份，未刪除任何項目", uk: "Не вдалося зберегти копію, нічого не видалено", es: "No se pudo guardar una copia de seguridad, no se eliminó nada", fr: "Impossible d’enregistrer une sauvegarde, rien n’a été supprimé", de: "Es konnte keine Sicherung gespeichert werden, nichts wurde gelöscht", tr: "Yedek kaydedilemedi, hiçbir şey silinmedi", pl: "Nie udało się zapisać kopii zapasowej, nic nie usunięto"));
     }
     ok
 }
@@ -170,7 +170,7 @@ pub(super) fn delete(h: HWND) {
     }
     if unsafe { GetFocus() } == list_h() {
         let Some(name) = selected(list_h()).and_then(|i| SHOWN.with_borrow(|v| v.get(i).filter(|v| v.1 != UNSET).map(|v| v.0.clone()))) else { return };
-        if confirm(h, &tf!("Удалить значение «{name}»?", "Delete the value '{name}'?", ar: "هل تريد حذف القيمة '{name}'؟", tw: "要刪除值「{name}」嗎？", uk: "Видалити значення «{name}»?", es: "¿Eliminar el valor «{name}»?", fr: "Supprimer la valeur « {name} » ?", de: "Den Wert „{name}“ löschen?", tr: "\"{name}\" değeri silinsin mi?", pl: "Usunąć wartość „{name}”?")) && backup(h, &path) {
+        if confirm(h, &tf!("Удалить значение «{name}»?", "Delete the value '{name}'?", ar: "هل تريد حذف القيمة '{name}'؟", zh: "要删除值“{name}”吗？", tw: "要刪除值「{name}」嗎？", uk: "Видалити значення «{name}»?", es: "¿Eliminar el valor «{name}»?", fr: "Supprimer la valeur « {name} » ?", de: "Den Wert „{name}“ löschen?", tr: "\"{name}\" değeri silinsin mi?", pl: "Usunąć wartość „{name}”?")) && backup(h, &path) {
             match open(&path, KEY_SET_VALUE).map(|k| unsafe { RegDeleteValueW(k.0, w(&name).as_ptr()) }) {
                 Ok(0) => show_values(),
                 Ok(e) | Err(e) => os_error(h, &path, e),
@@ -180,9 +180,9 @@ pub(super) fn delete(h: HWND) {
     }
     // roots and their first level (SOFTWARE, SYSTEM...) are never deleted
     if path.matches('\\').count() < 2 {
-        return info(h, t!("Этот раздел удалять нельзя", "This key cannot be deleted", ar: "لا يمكن حذف هذا المفتاح", tw: "無法刪除此機碼", uk: "Цей розділ не можна видаляти", es: "Esta clave no se puede eliminar", fr: "Cette clé ne peut pas être supprimée", de: "Dieser Schlüssel kann nicht gelöscht werden", tr: "Bu anahtar silinemez", pl: "Nie można usunąć tego klucza"));
+        return info(h, t!("Этот раздел удалять нельзя", "This key cannot be deleted", ar: "لا يمكن حذف هذا المفتاح", zh: "无法删除此项", tw: "無法刪除此機碼", uk: "Цей розділ не можна видаляти", es: "Esta clave no se puede eliminar", fr: "Cette clé ne peut pas être supprimée", de: "Dieser Schlüssel kann nicht gelöscht werden", tr: "Bu anahtar silinemez", pl: "Nie można usunąć tego klucza"));
     }
-    if confirm(h, &tf!("Удалить раздел со всем содержимым?\n{path}", "Delete the key and everything in it?\n{path}", ar: "هل تريد حذف المفتاح وكل ما فيه؟\n{path}", tw: "要刪除此機碼及其所有內容嗎？\n{path}", uk: "Видалити розділ з усім вмістом?\n{path}", es: "¿Eliminar la clave y todo lo que contiene?\n{path}", fr: "Supprimer la clé et tout son contenu ?\n{path}", de: "Den Schlüssel mit seinem gesamten Inhalt löschen?\n{path}", tr: "Anahtar ve içindeki her şey silinsin mi?\n{path}", pl: "Usunąć klucz i całą jego zawartość?\n{path}")) && backup(h, &path) {
+    if confirm(h, &tf!("Удалить раздел со всем содержимым?\n{path}", "Delete the key and everything in it?\n{path}", ar: "هل تريد حذف المفتاح وكل ما فيه؟\n{path}", zh: "要删除此项及其所有内容吗？\n{path}", tw: "要刪除此機碼及其所有內容嗎？\n{path}", uk: "Видалити розділ з усім вмістом?\n{path}", es: "¿Eliminar la clave y todo lo que contiene?\n{path}", fr: "Supprimer la clé et tout son contenu ?\n{path}", de: "Den Schlüssel mit seinem gesamten Inhalt löschen?\n{path}", tr: "Anahtar ve içindeki her şey silinsin mi?\n{path}", pl: "Usunąć klucz i całą jego zawartość?\n{path}")) && backup(h, &path) {
         let Some((root, sub)) = split(&path) else { return };
         match unsafe { RegDeleteTreeW(root, sub.as_ptr()) } {
             // RegDeleteTreeW leaves the key itself on some builds
@@ -200,7 +200,7 @@ pub(super) fn new_key(h: HWND) {
     if item == 0 {
         return;
     }
-    let Some(name) = prompt(h, t!("Имя нового раздела", "New key name", ar: "اسم المفتاح الجديد", tw: "新機碼名稱", uk: "Назва нового розділу", es: "Nuevo nombre de clave", fr: "Nom de la nouvelle clé", de: "Name des neuen Schlüssels", tr: "Yeni anahtarın adı", pl: "Nazwa nowego klucza"), "") else { return };
+    let Some(name) = prompt(h, t!("Имя нового раздела", "New key name", ar: "اسم المفتاح الجديد", zh: "新项名称", tw: "新機碼名稱", uk: "Назва нового розділу", es: "Nuevo nombre de clave", fr: "Nom de la nouvelle clé", de: "Name des neuen Schlüssels", tr: "Yeni anahtarın adı", pl: "Nazwa nowego klucza"), "") else { return };
     if name.is_empty() || name.contains('\\') {
         return;
     }
@@ -226,7 +226,7 @@ pub(super) fn new_key(h: HWND) {
                 expand(tree_h(), item);
             }
         }
-        Ok(false) => info(h, t!("Такой раздел уже есть", "That key already exists", ar: "هذا المفتاح موجود بالفعل", tw: "該機碼已存在", uk: "Такий розділ уже існує", es: "Esa clave ya existe", fr: "Cette clé existe déjà", de: "Diesen Schlüssel gibt es bereits", tr: "Bu anahtar zaten var", pl: "Ten klucz już istnieje")),
+        Ok(false) => info(h, t!("Такой раздел уже есть", "That key already exists", ar: "هذا المفتاح موجود بالفعل", zh: "该项已存在", tw: "該機碼已存在", uk: "Такий розділ уже існує", es: "Esa clave ya existe", fr: "Cette clé existe déjà", de: "Diesen Schlüssel gibt es bereits", tr: "Bu anahtar zaten var", pl: "Ten klucz już istnieje")),
         Err(e) => os_error(h, &path, e),
     }
 }

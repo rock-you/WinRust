@@ -13,7 +13,7 @@ pub(crate) fn title() -> &'static str {
 }
 
 pub(crate) fn subtitle() -> String {
-    let what = t!("Управление системой", "System controls", ar: "عناصر التحكم في النظام", ja: "システムの操作", pt: "Controles do sistema", zh: "系统控制", cs: "Ovládání systému", es: "Controles del sistema", de: "Systemsteuerung", fr: "Commandes du système", tr: "Sistem denetimleri", tw: "系統控制", ko: "시스템 제어", uk: "Керування системою", pl: "Sterowanie systemem");
+    let what = t!("Управление системой", "System controls", ar: "عناصر التحكم في النظام", ja: "システムの操作", pt: "Controles do sistema", zh: "系统控制", cs: "Ovládání systému", es: "Controles del sistema", de: "Systemfunktionen", fr: "Commandes du système", tr: "Sistem denetimleri", tw: "系統控制", ko: "시스템 제어", uk: "Керування системою", pl: "Sterowanie systemem");
     DISP.with_borrow(|d| if d.name.is_empty() { what.into() } else { format!("{what} • {}", d.name) })
 }
 

@@ -2,7 +2,7 @@
 
 use super::{BUSY, PIN_SHOWN, refresh, with};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use winrust_common::bt::{format_mac, matches_bt_endpoint};
+use winrust_common::bt::{ConnectOutcome, format_mac, toggle_audio_connection};
 use windows::{
     Devices::{
         Bluetooth::BluetoothDevice,
@@ -74,75 +74,43 @@ pub fn pair(id: String, done: impl FnOnce() + Send + 'static) {
     });
 }
 
-/// Asks the Bluetooth audio driver to connect or disconnect a paired headset or speaker (#768):
-/// matches every endpoint whose topology ID carries `mac` or whose friendly name contains `name`.
-/// Returns how many accepted; 0 for a device without audio (a mouse, a keyboard: those connect by themselves).
-unsafe fn audio_ks(mac: &str, name: &str, connect: bool) -> windows::core::Result<u32> {
-    use windows::{
-        Win32::{
-            Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
-            Media::{Audio::*, KernelStreaming::*},
-            System::Com::*,
-        },
-        core::{GUID, Interface},
-    };
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let ends = all.EnumAudioEndpoints(eAll, DEVICE_STATE(DEVICE_STATEMASK_ALL))?;
-        let mut done = 0;
-        for i in 0..ends.GetCount()? {
-            let one = (|| -> windows::core::Result<()> {
-                let end = ends.Item(i)?;
-                let label = end.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName)?.to_string();
-                let topology: IDeviceTopology = end.Activate(CLSCTX_ALL, None)?;
-                let filter: IPart = topology.GetConnector(0)?.GetConnectedTo()?.cast()?;
-                let id_pwstr = filter.GetTopologyObject()?.GetDeviceId()?;
-                let dev_id = id_pwstr.to_string().unwrap_or_default();
-                if !matches_bt_endpoint(&dev_id, &label, mac, name) {
-                    CoTaskMemFree(Some(id_pwstr.0 as _));
-                    return Err(windows::core::Error::empty());
-                }
-                let driver = all.GetDevice(id_pwstr);
-                CoTaskMemFree(Some(id_pwstr.0 as _));
-                let control: IKsControl = driver?.Activate(CLSCTX_ALL, None)?;
-                let mut property = KSIDENTIFIER::default();
-                property.Anonymous.Anonymous = KSIDENTIFIER_0_0 {
-                    Set: GUID::from_u128(0x7fa06c40_b8f6_4c7e_8556_e8c33a12e54d), // KSPROPSETID_BtAudio
-                    Id: if connect { 0 } else { 1 }, // KSPROPERTY_ONESHOT_RECONNECT / DISCONNECT
-                    Flags: 1,                        // KSPROPERTY_TYPE_GET
-                };
-                let mut got = 0;
-                control.KsProperty(&property, size_of::<KSIDENTIFIER>() as u32, std::ptr::null_mut(), 0, &mut got)
-            })();
-            done += one.is_ok() as u32;
-        }
-        Ok(done)
+fn cached_identity(id: &str) -> (String, Option<u128>) {
+    let from_state = with(|s| s.paired.iter().find(|d| d.id == id).map(|d| (d.mac.clone(), d.container_id))).flatten();
+    let cid = from_state.as_ref().and_then(|(_, cid)| *cid);
+    if let Some((mac, cid)) = from_state && (!mac.is_empty() || cid.is_some()) {
+        return (mac, cid);
     }
+    let mac = BluetoothDevice::FromIdAsync(&HSTRING::from(id))
+        .and_then(|a| a.join())
+        .and_then(|b| b.BluetoothAddress())
+        .map(format_mac)
+        .unwrap_or_default();
+    (mac, cid)
 }
 
 fn toggle_connection(id: String, name: String, connect: bool, done: impl FnOnce() + Send + 'static) {
     std::thread::spawn(move || {
-        let mac = BluetoothDevice::FromIdAsync(&HSTRING::from(&id))
-            .and_then(|a| a.join())
-            .and_then(|b| b.BluetoothAddress())
-            .map(format_mac)
-            .unwrap_or_default();
-        // by address first: the name alone also fits a second headset of the same model
-        let accepted = [(mac.as_str(), ""), ("", name.as_str())].iter().any(|(mac, name)| unsafe { audio_ks(mac, name, connect) }.unwrap_or(0) > 0);
-        let msg = if accepted {
-            if connect {
+        let (mac, container_id) = cached_identity(&id);
+        let outcome = toggle_audio_connection(&mac, &name, container_id, connect);
+        let msg = match outcome {
+            ConnectOutcome::Initiated if connect => {
                 tf!("Подключаю «{}»…", "Connecting \"{}\"…", ar: "جارٍ الاتصال بـ\"{}\"…", ja: "「{}」に接続しています…", pt: "Conectando \"{}\"…", zh: "正在连接“{}”…", es: "Conectando «{}»…", de: "„{}“ wird verbunden …", fr: "Connexion de « {} »…", tr: "\"{}\" bağlanıyor…", tw: "正在連線「{}」…", uk: "Підключаю «{}»…", pl: "Łączenie z „{}”…", name)
-            } else {
+            }
+            ConnectOutcome::Initiated => {
                 tf!("Отключаю «{}»…", "Disconnecting \"{}\"…", ar: "جارٍ قطع اتصال \"{}\"…", ja: "「{}」を切断しています…", pt: "Desconectando \"{}\"…", zh: "正在断开“{}”…", es: "Desconectando «{}»…", de: "„{}“ wird getrennt …", fr: "Déconnexion de « {} »…", tr: "\"{}\" bağlantısı kesiliyor…", tw: "正在中斷「{}」的連線…", uk: "Відключаю «{}»…", pl: "Rozłączanie „{}”…", name)
             }
-        } else if connect {
-            tf!("«{}» подключается сам, когда включён", "\"{}\" connects by itself when it is on", ar: "يتصل \"{}\" تلقائيًا عند تشغيله", ja: "「{}」は電源が入っていると自動で接続されます", pt: "\"{}\" conecta sozinho quando está ligado", zh: "“{}”开启后会自行连接", es: "«{}» se conecta solo cuando está encendido", de: "„{}“ verbindet sich selbst, wenn eingeschaltet", fr: "« {} » se connecte seul lorsqu’il est allumé", tr: "\"{}\" açıkken kendisi bağlanır", tw: "「{}」開啟後會自行連線", uk: "«{}» підключається автоматично, коли увімкнено", pl: "„{}” łączy się samo, gdy jest włączone", name)
-        } else {
-            tf!("Не удалось отключить «{}»", "Could not disconnect \"{}\"", ar: "تعذر قطع اتصال \"{}\"", ja: "「{}」を切断できませんでした", pt: "Não foi possível desconectar \"{}\"", zh: "无法断开“{}”", es: "No se pudo desconectar «{}»", de: "„{}“ konnte nicht getrennt werden", fr: "Impossible de déconnecter « {} »", tr: "\"{}\" bağlantısı kesilemedi", tw: "無法中斷「{}」的連線", uk: "Не вдалося від'єднати «{}»", pl: "Nie udało się rozłączyć „{}”", name)
+            ConnectOutcome::NotAudio if connect => {
+                tf!("«{}» подключается сам, когда включён", "\"{}\" connects by itself when it is on", ar: "يتصل \"{}\" تلقائيًا عند تشغيله", ja: "「{}」は電源が入っていると自動で接続されます", pt: "\"{}\" conecta sozinho quando está ligado", zh: "“{}”开启后会自行连接", es: "«{}» se conecta solo cuando está encendido", de: "„{}“ verbindet sich selbst, wenn eingeschaltet", fr: "« {} » se connecte seul lorsqu’il est allumé", tr: "\"{}\" açıkken kendisi bağlanır", tw: "「{}」開啟後會自行連線", uk: "«{}» підключається автоматично, коли увімкнено", pl: "„{}” łączy się samo, gdy jest włączone", name)
+            }
+            ConnectOutcome::Failed if connect => {
+                tf!("Не удалось подключить «{}»", "Could not connect \"{}\"", ar: "تعذر الاتصال بـ\"{}\"", ja: "「{}」に接続できませんでした", pt: "Não foi possível conectar \"{}\"", zh: "无法连接“{}”", es: "No se pudo conectar «{}»", de: "„{}“ konnte nicht verbunden werden", fr: "Impossible de connecter « {} »", tr: "\"{}\" bağlanamadı", tw: "無法連線至「{}」", uk: "Не вдалося підключити «{}»", pl: "Nie udało się połączyć z „{}”", name)
+            }
+            ConnectOutcome::NotAudio | ConnectOutcome::Failed => {
+                tf!("Не удалось отключить «{}»", "Could not disconnect \"{}\"", ar: "تعذر قطع اتصال \"{}\"", ja: "「{}」を切断できませんでした", pt: "Não foi possível desconectar \"{}\"", zh: "无法断开“{}”", es: "No se pudo desconectar «{}»", de: "„{}“ konnte nicht getrennt werden", fr: "Impossible de déconnecter « {} »", tr: "\"{}\" bağlantısı kesilemedi", tw: "無法中斷「{}」的連線", uk: "Не вдалося від'єднати «{}»", pl: "Nie udało się rozłączyć „{}”", name)
+            }
         };
         with(|s| s.note = msg);
-        if accepted {
+        if outcome == ConnectOutcome::Initiated {
             std::thread::sleep(std::time::Duration::from_secs(2)); // the link takes a moment: then the list updates
         }
         BUSY.store(false, Relaxed);

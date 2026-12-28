@@ -5,13 +5,16 @@
 //! the allocation automatically if `PostMessageW` fails, and unboxes with the matching type on receipt.
 
 use std::{
+    collections::{HashMap, HashSet},
+    hash::Hash,
     marker::PhantomData,
     path::PathBuf,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{Condvar, Mutex, OnceLock, atomic::{AtomicU32, Ordering}},
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::HWND,
-    UI::WindowsAndMessaging::{PostMessageW, WM_APP},
+    UI::WindowsAndMessaging::{IsWindow, PostMessageW, WM_APP},
 };
 
 pub(crate) const WM_GO: u32 = WM_APP + 1; // address bar: Enter (wp 13) / Esc (wp 27)
@@ -136,12 +139,141 @@ impl Epoch {
     }
 }
 
+const RETRY_DELAYS_MS: [u64; 4] = [20, 50, 100, 200];
+
+struct RetryJob {
+    hwnd: isize,
+    msg: u32,
+    is_pending: fn() -> bool,
+    on_give_up: fn(bool),
+    step: usize,
+    due: Instant,
+}
+
+struct RetryQueue {
+    jobs: Mutex<Vec<RetryJob>>,
+    wake: Condvar,
+}
+
+fn retry_queue() -> Option<&'static RetryQueue> {
+    static RETRY: OnceLock<Option<&'static RetryQueue>> = OnceLock::new();
+    *RETRY.get_or_init(|| {
+        let q: &'static RetryQueue = Box::leak(Box::new(RetryQueue { jobs: Mutex::new(Vec::new()), wake: Condvar::new() }));
+        std::thread::Builder::new().spawn(move || loop {
+            let mut ready = Vec::new();
+            {
+                let mut g = q.jobs.lock().unwrap_or_else(|e| e.into_inner());
+                while g.is_empty() { g = q.wake.wait(g).unwrap_or_else(|e| e.into_inner()); }
+                let now = Instant::now();
+                let next_due = g.iter().map(|j| j.due).min().unwrap_or(now);
+                if next_due > now {
+                    let _ = q.wake.wait_timeout(g, next_due - now);
+                    continue;
+                }
+                let mut i = 0;
+                while i < g.len() {
+                    if g[i].due <= now { ready.push(g.swap_remove(i)); } else { i += 1; }
+                }
+            }
+            let mut requeue = Vec::new();
+            for mut job in ready {
+                if !(job.is_pending)() { continue; }
+                if unsafe { IsWindow(job.hwnd as HWND) } == 0 { (job.on_give_up)(true); continue; }
+                if unsafe { PostMessageW(job.hwnd as HWND, job.msg, 0, 0) } != 0 { continue; }
+                job.step += 1;
+                if let Some(&ms) = RETRY_DELAYS_MS.get(job.step) {
+                    job.due = Instant::now() + Duration::from_millis(ms);
+                    requeue.push(job);
+                } else {
+                    (job.on_give_up)(unsafe { IsWindow(job.hwnd as HWND) } == 0);
+                }
+            }
+            if !requeue.is_empty() {
+                q.jobs.lock().unwrap_or_else(|e| e.into_inner()).extend(requeue);
+            }
+        }).ok().map(|_| q)
+    })
+}
+
+/// Posts a coalesced wakeup message `msg` to `hwnd`. On transient failure for a live window, schedules retries on a
+/// single shared background worker while `is_pending()` stays true; calls `on_give_up(dead_window)` if it cannot deliver.
+pub(crate) fn wake_or_retry(hwnd: isize, msg: u32, is_pending: fn() -> bool, on_give_up: fn(bool)) {
+    if hwnd == 0 || unsafe { PostMessageW(hwnd as HWND, msg, 0, 0) } != 0 { return; }
+    if unsafe { IsWindow(hwnd as HWND) } == 0 { on_give_up(true); return; }
+    let Some(q) = retry_queue() else { on_give_up(false); return; };
+    let job = RetryJob { hwnd, msg, is_pending, on_give_up, step: 0, due: Instant::now() + Duration::from_millis(RETRY_DELAYS_MS[0]) };
+    q.jobs.lock().unwrap_or_else(|e| e.into_inner()).push(job);
+    q.wake.notify_one();
+}
+
+/// Shared cap on individually tracked waiting rows per key (`rowicons` & `thumbicons`); above this, collapses to `All`.
+pub(crate) const MAX_TRACKED_WAITERS: usize = 64;
+
+enum WaiterSet {
+    Rows(HashSet<usize>),
+    All,
+}
+
+pub(crate) enum TakenWaiters {
+    Rows(Vec<usize>),
+    All,
+}
+
+/// Maps an icon key (`String` extension or `i32` system icon) -> bounded waiting rows (`Rows` up to 64, else `All`).
+pub(crate) struct WaiterMap<K>(HashMap<K, WaiterSet>);
+
+impl<K> Default for WaiterMap<K> {
+    fn default() -> Self { Self(HashMap::new()) }
+}
+
+impl<K: Eq + Hash> WaiterMap<K> {
+    pub(crate) fn note(&mut self, key: K, row: usize) {
+        let entry = self.0.entry(key).or_insert_with(|| WaiterSet::Rows(HashSet::new()));
+        match entry {
+            WaiterSet::Rows(set) if set.len() >= MAX_TRACKED_WAITERS && !set.contains(&row) => *entry = WaiterSet::All,
+            WaiterSet::Rows(set) => { set.insert(row); }
+            WaiterSet::All => {}
+        }
+    }
+
+    pub(crate) fn remove(&mut self, key: &K) -> Option<TakenWaiters> {
+        self.0.remove(key).map(|w| match w {
+            WaiterSet::All => TakenWaiters::All,
+            WaiterSet::Rows(rows) => TakenWaiters::Rows(rows.into_iter().collect()),
+        })
+    }
+
+    pub(crate) fn take_many(&mut self, keys: &HashSet<K>) -> TakenWaiters {
+        let mut out = Vec::new();
+        let mut all = false;
+        for key in keys {
+            match self.0.remove(key) {
+                Some(WaiterSet::All) => { all = true; }
+                Some(WaiterSet::Rows(rows)) if !all => {
+                    if out.len().saturating_add(rows.len()) > MAX_TRACKED_WAITERS * 2 {
+                        all = true;
+                        out.clear();
+                    } else {
+                        out.extend(rows);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if all { TakenWaiters::All } else { TakenWaiters::Rows(out) }
+    }
+
+    pub(crate) fn clear(&mut self) { self.0.clear(); }
+}
+
 /// Active folder listing epoch; bumped on every new listing or window destroy so stale workers drop their results.
 pub(crate) static LISTING: Epoch = Epoch::new();
 /// Independent of thumbnail refresh: only a navigation supersedes a folder still being opened.
 pub(crate) static NETWORK_NAV: Epoch = Epoch::new();
 #[cfg(test)]
 pub(crate) static LISTING_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[cfg(test)]
+pub(crate) static NAV_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -245,5 +377,19 @@ mod tests {
         assert_ne!(e0, e1);
         assert!(!epoch.is_live(e0));
         assert!(epoch.is_live(e1));
+    }
+
+    #[test]
+    fn waiter_map_collapses_large_scrolled_sets_to_all_and_keeps_small_sets_exact() {
+        let mut wm = WaiterMap::<i32>::default();
+        for i in 0..5_000 { wm.note(7, i); }
+        assert!(matches!(wm.take_many(&[7].into()), TakenWaiters::All));
+        wm.note(9, 1);
+        wm.note(9, 2);
+        let TakenWaiters::Rows(mut rows) = wm.take_many(&[9].into()) else { panic!("expected Rows") };
+        rows.sort_unstable();
+        assert_eq!(rows, [1, 2]);
+        wm.note(11, 4);
+        assert!(matches!(wm.remove(&11), Some(TakenWaiters::Rows(r)) if r == [4]));
     }
 }

@@ -6,11 +6,13 @@ use std::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, RegisterWindowMessageW};
 
+mod aurora;
 mod backdrop;
 pub mod atmos;
 mod bar;
 mod cache;
 mod corners;
+mod font_probe;
 mod fonts;
 mod glass;
 mod menus;
@@ -23,6 +25,7 @@ mod windows_looks;
 mod classic;
 pub use classic::finish;
 
+pub use aurora::{argb, argb_u8, aurora_pixels, colorref_to_rgb};
 pub use backdrop::{backdrop, set_glass};
 pub use bar::{
     AUTOHIDES, AutoHide, BAR_SIZES, ICON_SIZES, OPACITIES, SIDES, Side, align_left,
@@ -33,9 +36,10 @@ pub use bar::{
     try_set_icon_size, try_set_side, try_set_start_left,
 };
 pub use corners::{CORNERS, Corners, corners, try_set_corners};
+pub use font_probe::icon_face_for;
 pub use fonts::{
-    custom_ui_font, icon_face, load_private_fonts, mac_face, sans_face, set_custom_ui_font,
-    system_font_substitute, ui_face,
+    custom_ui_font, icon_face, load_private_fonts, mac_face, sans_face,
+    set_custom_ui_font, system_font_substitute, ui_face, ui_face_for,
 };
 pub use glass::{
     DOCK_HEIGHTS, DOCK_ICONS, GLASS_DEFAULT, GlassCfg, START_LINKS, START_LINKS_DEFAULT,
@@ -43,10 +47,14 @@ pub use glass::{
     nearest_size, parse_glass, save_glass, set_dock_apps, set_dock_seen, start_links, welcome_due,
     welcome_due_of, welcome_file, welcome_seen,
 };
-pub use menus::{high_contrast, menus, set_menu_theme, uxtheme_mode};
+pub use menus::{
+    MENU_CORNER_D, MENU_GLYPH_PX, MENU_HOVER_R, MENU_ICON_PX, MENU_ICON_SLOT, MENU_INNER_PAD,
+    MENU_OUTER_MARGIN, MENU_RIGHT_SLOT, MENU_ROW_H, MENU_SEP_H, MENU_SEP_INSET, MenuMetrics,
+    high_contrast, menu_metrics, menu_metrics_for, menus, set_menu_theme, uxtheme_mode,
+};
 pub use own::{OwnStyle, set_own_style, tools_style, try_set_tools_style};
 pub use palette::{
-    BAD, COLOR_NAMES, GOOD, MAC_LIGHT, PALS, Pal, WARN, card, custom_colors, mix, on_accent, pal,
+    BAD, COLOR_NAMES, GOOD, MAC_LIGHT, PALS, Pal, WARN, card, custom_colors, icon_ink, mix, on_accent, pal,
     reset_custom, rgb, set_custom_color, try_reset_custom, try_set_custom_color,
 };
 pub use screens::{Parts, ScreenDock, bar_screens, lend, save_screen_dock, screen_dock, screen_docks, shared_cfg, shared_parts};
@@ -259,6 +267,14 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn icons_have_a_colour_of_their_own() {
+        let c = parse_colors("text=FF0000;icon=00FF00");
+        assert_eq!((c[5], c[7]), (rgb(255, 0, 0), rgb(0, 255, 0)));
+        assert_eq!(colors_text(&c, ";"), "text=FF0000;icon=00FF00;");
+        assert_eq!(parse_colors("text=FF0000")[7], u32::MAX); // a look saved before this: its icons still follow the text
+    }
+
+    #[test]
     fn starts_links_and_recent_apps_are_kept_in_the_settings_file() {
         let on: Vec<&str> = start_links(GLASS_DEFAULT.links).into_iter().map(|i| START_LINKS[i].2).collect();
         assert_eq!(on, ["File Explorer", "Downloads", "Documents", "Settings", "Microsoft Store", "Installed apps", "Terminal", "Task Manager"]);
@@ -276,6 +292,9 @@ mod tests {
         assert_eq!(parse_glass(&glass_text(&GlassCfg { look: 5, ..GLASS_DEFAULT })).look, 5);
         // the most opened apps fill Start's grid unless switched off
         assert!(old.mostused && !parse_glass(&glass_text(&GlassCfg { mostused: false, ..GLASS_DEFAULT })).mostused);
+        // the on-screen keyboard button defaults to Auto (0) and clamps out-of-range values to Never (2)
+        assert_eq!((old.kbd, parse_glass("kbd=1\n").kbd, parse_glass("kbd=99\n").kbd), (0, 1, 2));
+        assert_eq!(parse_glass(&glass_text(&GlassCfg { kbd: 2, ..GLASS_DEFAULT })).kbd, 2);
     }
 
 
@@ -333,7 +352,7 @@ mod tests {
 
     #[test]
     fn theme_line_round_trips() {
-        let mut c = [u32::MAX; 7];
+        let mut c = [u32::MAX; 8];
         c[0] = rgb(1, 2, 3);
         c[4] = rgb(250, 128, 0);
         let t = Theme { name: "Ночь\tтест".into(), style: Style::Ruby, colors: c, opacity: 70 };
@@ -342,18 +361,18 @@ mod tests {
         assert_eq!((back.style, back.colors, back.opacity), (Style::Ruby, c, 70));
         assert_eq!(Theme::parse("a\tnormal\t150\t").unwrap().opacity, 100);
         assert!(Theme::parse("").is_none() && Theme::parse("x\tnormal").is_none());
-        let mut one = [u32::MAX; 7];
+        let mut one = [u32::MAX; 8];
         one[0] = rgb(1, 2, 3);
         assert_eq!(parse_colors("bg=010203\nzz=1;text=GG"), one);
     }
 
     #[test]
     fn a_file_of_looks_round_trips_through_text() {
-        let mut c = [u32::MAX; 7];
+        let mut c = [u32::MAX; 8];
         c[4] = rgb(250, 128, 0);
         let looks = vec![
             Theme { name: "Ночь".into(), style: Style::Ruby, colors: c, opacity: 70 },
-            Theme { name: "Day".into(), style: Style::Win11Light, colors: [u32::MAX; 7], opacity: 100 },
+            Theme { name: "Day".into(), style: Style::Win11Light, colors: [u32::MAX; 8], opacity: 100 },
         ];
         let text = themes_text(&looks);
         assert_eq!(themes_from_text(&text), looks);
@@ -365,7 +384,7 @@ mod tests {
 
     #[test]
     fn theme_share_code_round_trips() {
-        let mut c = [u32::MAX; 7];
+        let mut c = [u32::MAX; 8];
         c[0] = rgb(1, 2, 3);
         c[6] = rgb(200, 100, 50);
         let t = Theme { name: "Ночь 🌙".into(), style: Style::Mac, colors: c, opacity: 70 };

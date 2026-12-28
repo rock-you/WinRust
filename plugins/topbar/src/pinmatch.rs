@@ -35,6 +35,155 @@ pub(crate) fn pick_pin(pins: &[PinKey], claimed: &mut Vec<(usize, String)>, id: 
     Some(free)
 }
 
+const NON_DOC_EXTS: &[&str] = &[
+    "exe", "com", "bat", "cmd", "msc", "lnk", "dll", "sys", "ocx", "cpl", "scr",
+    "msi", "msix", "appx", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "py",
+    "pyw", "jar", "ahk", "hta", "lua", "rb", "pl", "sh", "url",
+];
+
+fn is_doc_path(s: &str) -> bool {
+    let s = s.trim();
+    if s.is_empty() || s.contains("://") || s.ends_with(['\\', '/']) {
+        return false;
+    }
+    let name = s.rsplit(['\\', '/']).next().unwrap_or(s);
+    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
+    if stem.is_empty() || ext.is_empty() || ext.len() > 8 || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) || ext.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    !NON_DOC_EXTS.contains(&ext.to_ascii_lowercase().as_str())
+}
+
+/// The document path a pin points to, if it is a document pin: either a direct document target (`C:\Path\FileA.xlsx`)
+/// or an executable shortcut whose arguments name a document (`EXCEL.EXE "C:\Path\FileA.xlsx"`).
+pub(crate) fn pin_document<'a>(target: &'a str, args: &'a str) -> Option<&'a str> {
+    if is_doc_path(target) {
+        return Some(target);
+    }
+    let trimmed = args.trim();
+    if target.is_empty() || trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.starts_with(['-', '/', '"']) && !trimmed.contains('"') && is_doc_path(trimmed) {
+        return Some(trimmed);
+    }
+    let bytes = args.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let tok = if bytes[i] == b'"' {
+            i += 1;
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
+            }
+            let slice = &args[start..i];
+            if i < bytes.len() {
+                i += 1;
+            }
+            slice
+        } else {
+            let start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            &args[start..i]
+        };
+        if !tok.starts_with(['-', '/']) && is_doc_path(tok) {
+            return Some(tok);
+        }
+    }
+    None
+}
+
+fn unversioned_parts(p: &str) -> impl Iterator<Item = &str> {
+    p.split('\\').filter(|s| !s.strip_prefix("app-").or_else(|| s.strip_prefix("phoenix-")).is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit())))
+}
+
+fn same_exe(target: &str, exe: &str) -> bool {
+    target == exe || (!target.is_empty() && !exe.is_empty() && unversioned_parts(target).eq(unversioned_parts(exe)))
+}
+
+fn is_boundary(rest: &str) -> bool {
+    rest.starts_with([' ', '-', '[', '(', '|', ':', '*', ',', '\u{2013}', '\u{2014}'])
+}
+
+fn has_title_token(title: &str, needle: &str) -> bool {
+    if title.strip_prefix(needle).is_some_and(|rest| rest.is_empty() || is_boundary(rest)) {
+        return true;
+    }
+    for sep in [" - ", " | ", " \u{2013} ", " \u{2014} "] {
+        let mut s = title;
+        while let Some((_, after)) = s.split_once(sep) {
+            if after.strip_prefix(needle).is_some_and(|rest| rest.is_empty() || is_boundary(rest)) {
+                return true;
+            }
+            s = after;
+        }
+    }
+    false
+}
+
+/// How well a window `title` matches `doc_path`. Full filename beats bare stem; bare stem is skipped when the title
+/// already carries the file extension (so `FileA - Copy.xlsx` never matches `FileA.xlsx`).
+pub(crate) fn doc_match_score(title: &str, doc_path: &str, direct: bool) -> Option<usize> {
+    let name = doc_path.rsplit(['\\', '/']).next().unwrap_or(doc_path).to_lowercase();
+    let dot = name.rfind('.')?;
+    let (stem, ext) = (&name[..dot], &name[dot..]);
+    if stem.is_empty() {
+        return None;
+    }
+    let t = title.trim().trim_start_matches(['*', '\u{25cf}', '\u{2022}', ' ', '\t']).to_lowercase();
+    if t.is_empty() {
+        return None;
+    }
+    if has_title_token(&t, &name) {
+        return Some(10_000 + name.len());
+    }
+    if !t.contains(ext) {
+        if direct && ![" - ", " | ", " \u{2013} ", " \u{2014} "].iter().any(|sep| t.contains(sep)) {
+            return None;
+        }
+        if has_title_token(&t, stem) {
+            return Some(stem.len());
+        }
+    }
+    None
+}
+
+/// The document pin a window of `exe` with app id `id` and `title` belongs to, if any.
+/// `pins` yields `(index, target, args, aumid)` with `target` and `aumid` lower-case.
+pub(crate) fn pick_doc_pin<'a>(
+    pins: impl Iterator<Item = (usize, &'a str, &'a str, &'a str)>,
+    exe: &str,
+    id: &str,
+    title: &str,
+) -> Option<usize> {
+    let mut best: Option<(usize, bool, usize)> = None;
+    for (i, target, args, aumid) in pins {
+        let Some(doc) = pin_document(target, args) else { continue };
+        let direct = is_doc_path(target);
+        if direct {
+            if exe.ends_with(r"\explorer.exe") || exe.ends_with(r"\rust-explorer.exe") {
+                continue;
+            }
+        } else if !same_exe(target, exe) {
+            continue;
+        }
+        let Some(score) = doc_match_score(title, doc, direct) else { continue };
+        let exact_id = !id.is_empty() && aumid == id;
+        if best.is_none_or(|(bs, bid, _)| (score, exact_id) > (bs, bid)) {
+            best = Some((score, exact_id, i));
+        }
+    }
+    best.map(|(_, _, i)| i)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,5 +279,66 @@ mod tests {
         let pins = [(0, "other")];
         let mut claimed = Vec::new();
         assert_eq!(pick_pin(&pins, &mut claimed, "mine"), None);
+    }
+
+    #[test]
+    fn pin_document_extracts_excel_shortcuts_and_ignores_non_documents() {
+        const EXCEL: &str = r"c:\program files\microsoft office\root\office16\excel.exe";
+        assert_eq!(pin_document(EXCEL, r#""C:\Path\FileA.xlsx""#), Some(r"C:\Path\FileA.xlsx"));
+        assert_eq!(pin_document(EXCEL, r#"/x /r "C:\My Docs\Budget 2026.xlsx""#), Some(r"C:\My Docs\Budget 2026.xlsx"));
+        assert_eq!(pin_document(EXCEL, r"C:\My Docs\File B.xlsx"), Some(r"C:\My Docs\File B.xlsx"));
+        assert_eq!(pin_document(r"c:\path\filea.xlsx", ""), Some(r"c:\path\filea.xlsx"));
+
+        assert_eq!(pin_document(EXCEL, ""), None);
+        assert_eq!(pin_document(EXCEL, "/x"), None);
+        assert_eq!(pin_document(r"c:\chrome\chrome.exe", r#"--profile-directory="Profile 1""#), None);
+        assert_eq!(pin_document(r"c:\chrome\chrome.exe", "https://example.com/report.pdf"), None);
+        assert_eq!(pin_document(r"c:\discord\update.exe", "--processStart Discord.exe"), None);
+        assert_eq!(pin_document(r"c:\python\python.exe", r"C:\scripts\run.py"), None);
+        assert_eq!(pin_document(r"c:\release\v1.0", ""), None);
+    }
+
+    #[test]
+    fn separate_excel_document_pins_match_their_own_workbooks_only() {
+        const EXCEL: &str = r"c:\office\excel.exe";
+        let pins = [
+            (0, EXCEL, r#""C:\Path\FileA.xlsx""#, "microsoft.office.excel.exe.15"),
+            (1, EXCEL, r#""C:\Path\FileB.xlsx""#, "microsoft.office.excel.exe.15"),
+            (2, EXCEL, "", "microsoft.office.excel.exe.15"),
+        ];
+        let pick = |title| pick_doc_pin(pins.into_iter(), EXCEL, "microsoft.office.excel.exe.15", title);
+        assert_eq!(pick("FileA.xlsx - Excel"), Some(0));
+        assert_eq!(pick("FileB.xlsx - Excel"), Some(1));
+        assert_eq!(pick("FileA [Read-Only] - Excel"), Some(0));
+        assert_eq!(pick("Microsoft Excel - FileB.xlsx"), Some(1));
+        assert_eq!(pick("FileC.xlsx - Excel"), None);
+        assert_eq!(pick("FileA - Copy.xlsx - Excel"), None);
+        assert_eq!(pick("FileA2.xlsx - Excel"), None);
+    }
+
+    #[test]
+    fn direct_document_pins_match_host_windows_but_not_file_explorer() {
+        const EXCEL: &str = r"c:\office\excel.exe";
+        const EXPLORER: &str = r"c:\windows\explorer.exe";
+        let pins = [
+            (0, r"c:\path\budget.xlsx", "", ""),
+            (1, r"c:\path\budget - q2.xlsx", "", ""),
+        ];
+        assert_eq!(pick_doc_pin(pins.into_iter(), EXCEL, "", "Budget.xlsx - Excel"), Some(0));
+        assert_eq!(pick_doc_pin(pins.into_iter(), EXCEL, "", "Budget - Q2 - Excel"), Some(1));
+        assert_eq!(pick_doc_pin(pins.into_iter(), EXCEL, "", "*Budget.xlsx - Excel"), Some(0));
+        assert_eq!(pick_doc_pin(pins.into_iter(), EXPLORER, "", "Budget - File Explorer"), None);
+        assert_eq!(pick_doc_pin(pins.into_iter(), EXCEL, "", "Budget"), None);
+    }
+
+    #[test]
+    fn duplicate_document_names_use_custom_aumid_as_tiebreaker() {
+        const EXCEL: &str = r"c:\office\excel.exe";
+        let pins = [
+            (0, EXCEL, r#""C:\A\Report.xlsx""#, "custom.excel.a"),
+            (1, EXCEL, r#""C:\B\Report.xlsx""#, "custom.excel.b"),
+        ];
+        assert_eq!(pick_doc_pin(pins.into_iter(), EXCEL, "custom.excel.b", "Report.xlsx - Excel"), Some(1));
+        assert_eq!(pick_doc_pin(pins.into_iter(), EXCEL, "custom.excel.a", "Report.xlsx - Excel"), Some(0));
     }
 }

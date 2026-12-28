@@ -40,6 +40,27 @@ fn answers_for_language(
     lang: winrust_common::Lang,
     windows: impl FnOnce() -> Vec<(usize, String)>,
 ) -> Vec<String> {
+    // A query typed in the opposite keyboard layout (EN/RU) is retried with the letters flipped (#3868).
+    let mut procs = Some(procs);
+    let mut windows = Some(windows);
+    let direct = answers_direct(q, mods, &mut procs, lang, &mut windows);
+    if !direct.is_empty() {
+        return direct;
+    }
+    let flipped = winrust_common::search::flip_layout(q);
+    if flipped == q {
+        return direct;
+    }
+    answers_direct(&flipped, mods, &mut procs, lang, &mut windows)
+}
+
+fn answers_direct<F: FnOnce() -> Vec<(u32, String)>, W: FnOnce() -> Vec<(usize, String)>>(
+    q: &str,
+    mods: &[Mod],
+    procs: &mut Option<F>,
+    lang: winrust_common::Lang,
+    windows: &mut Option<W>,
+) -> Vec<String> {
     let q = q.trim();
     let ql = q.to_lowercase();
     let mut v = vec![];
@@ -50,7 +71,7 @@ fn answers_for_language(
         return v;
     }
     if let Some(name) = ql.strip_prefix("kill ").map(str::trim).filter(|n| !n.is_empty()) {
-        let mut p: Vec<(u32, String)> = procs().into_iter().filter(|(pid, n)| *pid > 4 && n.to_lowercase().contains(name)).collect();
+        let mut p: Vec<(u32, String)> = procs.take().map(|f| f()).unwrap_or_default().into_iter().filter(|(pid, n)| *pid > 4 && n.to_lowercase().contains(name)).collect();
         p.sort_by_key(|a| a.1.to_lowercase());
         for (pid, n) in p.into_iter().take(6) {
             v.push(row(&tf!("Завершить {n}", "End {n}", ar: "إنهاء {n}", ja: "{n} を終了", pt: "Encerrar {n}", zh: "结束 {n}", es: "Finalizar {n}", de: "{n} beenden", fr: "Fin {n}", tr: "{n} işlemini sonlandır", tw: "結束 {n}", uk: "Завершити {n}", pl: "Zakończ {n}"), &format!("PID {pid}"), "\u{E711}", &format!("kill:{pid}")));
@@ -58,7 +79,7 @@ fn answers_for_language(
         return v;
     }
     if let Some(rest) = ql.strip_prefix("w ").or_else(|| ql.strip_prefix("win ")).map(str::trim) {
-        let mut wins: Vec<(usize, String)> = windows()
+        let mut wins: Vec<(usize, String)> = windows.take().map(|f| f()).unwrap_or_default()
             .into_iter()
             .filter(|(_, title)| rest.is_empty() || title.to_lowercase().contains(rest))
             .collect();
@@ -682,5 +703,16 @@ mod tests {
         assert!(!acts("modem").contains(&"store".to_string()), "only the whole word opens the store");
         assert_eq!(store_act("moddel:v:a.rhai"), Some((false, true, "a.rhai")));
         assert_eq!(store_act("run:x"), None);
+    }
+
+    #[test]
+    fn wrong_layout_matches_store_kill_and_tools() {
+        let acts = |q: &str| answers_for_language(q, &[], || vec![(42, "firefox.exe".into())], winrust_common::Lang::En, Vec::new)
+            .into_iter()
+            .filter_map(|r| split(&r).map(|x| x.3.to_string()))
+            .collect::<Vec<_>>();
+        assert_eq!(acts("ьщвы").first().map(String::as_str), Some("store"));
+        assert_eq!(acts("лшдд ашкуа"), vec!["kill:42".to_string()]);
+        assert!(acts("сфдс").contains(&"run:calc".to_string()));
     }
 }

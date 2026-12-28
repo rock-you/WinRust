@@ -348,6 +348,18 @@ mod tests {
     }
 
     #[test]
+    fn resource_monitor_uses_language_neutral_memory_label() {
+        let (s, _) = run(include_str!("../../../mods/resource-monitor.rhai"));
+        let s = s.unwrap();
+        assert_eq!(s.widgets.len(), 1);
+        assert_eq!(s.widgets[0].0, "Resource monitor");
+        assert_eq!(s.widgets[0].1, 5.0);
+        let text = widget_line(s.call(&s.widgets[0].2, ()).unwrap());
+        println!("rendered widget: {text}");
+        assert_eq!(text, "CPU 42% · RAM 61%");
+    }
+
+    #[test]
     fn rewrites_blocks_keeping_lines() {
         let src = "hotkey \"Win+D\" {\n  copy(\"{\")\n}\nevery 5.min { x() }\non window_opened(w) { w.focus() }\nwidget \"CPU\" { cpu() }\nsearch q { [q] }\nhotkey(\"A+B\", || 1);\nlet command = 3;";
         let out = pre(src).unwrap();

@@ -8,13 +8,14 @@ pub(crate) unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
     let nav = NAVWND.get() as HWND;
     let (top, status) = (chrome_height(cw), sc(STATUS_H));
     let (mut nc_w, mut rest, mut old_client_w) = (0, 0, 0);
+    let main_details = !main_list.is_null() && SendMessageW(main_list, LVM_GETVIEW, 0, 0) == LV_VIEW_DETAILS as isize;
     if !main_list.is_null() {
         let mut wr: RECT = std::mem::zeroed();
         let mut lr: RECT = std::mem::zeroed();
         GetWindowRect(main_list, &mut wr);
         GetClientRect(main_list, &mut lr);
         nc_w = ((wr.right - wr.left) - lr.right).max(0);
-        rest = (1..4).map(|k| SendMessageW(main_list, LVM_GETCOLUMNWIDTH, k, 0) as i32).sum();
+        if main_details { rest = (1..4).map(|k| SendMessageW(main_list, LVM_GETCOLUMNWIDTH, k, 0) as i32).sum(); }
         old_client_w = lr.right;
     }
     let mut nw = if cw > sc(760) { sc(clamp_nav_w(nav_w_vis().round() as i32, cw, SCALE.get())) } else { 0 };
@@ -29,18 +30,23 @@ pub(crate) unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
     let new_list_w = (cw - lx - dw).max(0);
     let new_client_w = (new_list_w - nc_w).max(0);
     let live = NAV_DRAG.get().is_some() || NAV_ANIM_ON.get() || crate::details::dragging();
-    let (prev_nw, prev_dw) = (NAV_LAST_NW.get(), NAV_LAST_DW.get());
-    if live && prev_nw == nw && prev_dw == dw {
+    thread_local! { static LAST_SIZE: Cell<(i32, i32)> = const { Cell::new((-1, -1)) }; }
+    let (prev_nw, prev_dw, prev_sz) = (NAV_LAST_NW.get(), NAV_LAST_DW.get(), LAST_SIZE.get());
+    if live && prev_nw == nw && prev_dw == dw && prev_sz == (cw, ch) {
         return;
     }
     NAV_LAST_NW.set(nw);
     NAV_LAST_DW.set(dw);
+    LAST_SIZE.set((cw, ch));
+    let _gm = overlays::layout_guard(main_list);
+    let _gg = overlays::layout_guard(glist);
     // Live resize (drag / animation): the list moves sideways by the same amount its Name column changes, so Date, Type and
     // Size stay put on screen. Two blits used to break that: SetWindowPos copied the old picture to the new origin (the
     // columns jumped by the move) and LVM_SETCOLUMNWIDTH scrolled them back. Freeze the list, move it without copying its
     // bits, fix the column, then paint it once.
     if live && !active_list.is_null() { SendMessageW(active_list, WM_SETREDRAW, 0, 0); }
-    if !main_list.is_null() && new_client_w < old_client_w { fit_browser_columns_w(main_list, new_client_w); }
+    let main_suppressed = live && active_list == main_list;
+    if main_details && new_client_w < old_client_w { fit_browser_columns_opt(main_list, new_client_w, main_suppressed); }
     let list_flags = SWP_NOZORDER | SWP_NOACTIVATE | if live { SWP_NOCOPYBITS } else { 0 };
     let count = 1 + (!main_list.is_null() as i32) + (!glist.is_null() as i32) + (!side.is_null() as i32);
     let mut hdwp = BeginDeferWindowPos(count);
@@ -62,12 +68,21 @@ pub(crate) unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
         if !main_list.is_null() { MoveWindow(main_list, lx, top, new_list_w, h, 1); }
         if !glist.is_null() { MoveWindow(glist, lx, top, new_list_w, h, 1); }
     }
-    // A height change or a pane can add/remove the scrollbar. Refit to
-    // the actual client, even if the predicted width did not change.
-    if !main_list.is_null() { fit_browser_columns(main_list); }
+    // A height change or a pane can add/remove the scrollbar. Refit Details columns only in Details view,
+    // and preserve Small Icons / List column spacing after resizing (#3611).
+    if main_details {
+        let mut cr: RECT = std::mem::zeroed();
+        GetClientRect(main_list, &mut cr);
+        if cr.right > 0 { fit_browser_columns_opt(main_list, cr.right, main_suppressed); }
+    } else if !active_list.is_null() {
+        crate::listing::small_columns(active_list);
+    }
+    invalidate_heading_cache();
+    if live && !active_list.is_null() { SendMessageW(active_list, WM_SETREDRAW, 1, 0); }
+    drop(_gg);
+    drop(_gm);
     if live {
         if !active_list.is_null() {
-            SendMessageW(active_list, WM_SETREDRAW, 1, 0);
             RedrawWindow(active_list, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW);
         }
         // repaint only what moved, in the same frame as the list: the navigation pane stays put during a details pane drag,

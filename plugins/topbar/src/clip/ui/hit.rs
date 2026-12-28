@@ -1,4 +1,5 @@
 use super::*;
+use crate::shotup::Expiry;
 pub(crate) fn hit_top_bar(layout: &TopBarLayout, pt: (i32, i32)) -> Option<TopAction> {
     layout.items.iter().find(|(_, r)| r.contains(pt)).map(|(a, _)| *a)
 }
@@ -26,6 +27,14 @@ pub(crate) fn sel_tool_indicator_rect(layout: &SelBarLayout, tool: Tool, scale: 
     } else {
         Some(r)
     }
+}
+
+pub(crate) fn sel_action_rect(layout: &SelBarLayout, action: SelAction) -> Option<Rect> {
+    layout.items.iter().find(|(a, _)| *a == action).map(|(_, r)| *r)
+}
+
+pub(crate) fn hit_upload_menu(layout: &UploadMenuLayout, pt: (i32, i32)) -> Option<Expiry> {
+    layout.items.iter().find(|(_, r)| r.contains(pt)).map(|(e, _)| *e)
 }
 
 /// Hit-tests the 4 corners and 4 edges of `sel` within `radius` pixels.

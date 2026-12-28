@@ -106,7 +106,7 @@ pub(super) unsafe fn paint(dc: HDC, glyph: HFONT, label: HFONT) {
     let active = open() || hot(None);
     fill(dc, button(), if active { accent } else { mix(base, pal().text, 0.06) }, sc(10));
     SelectObject(dc, glyph);
-    text(dc, "\u{E823}", button(), if enabled() { pal().text } else { pal().dim }, DT_CENTER);
+    text(dc, "\u{E823}", button(), if enabled() { icon_ink() } else { pal().dim }, DT_CENTER);
     if !open() { return; }
     // The grid text batch has already been flushed, so its numbers stay under this surface.
     draw::surface(dc, r(CAL_W - 217, top() - 6, CAL_W - 66, cal_metrics().rem_y + 34), base, sc(12));

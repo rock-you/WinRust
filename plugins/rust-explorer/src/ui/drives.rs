@@ -187,7 +187,7 @@ pub const FAVORITES: &str = "::favorites";
 /// Rows below "Favorites"; no other row has this glyph.
 pub(crate) const FAVORITE_GLYPH: &str = "\u{E735}";
 /// A row of the pane that is no folder: nothing can be dropped on it and it has no menu.
-pub fn command_row(p: &Path) -> bool { p.as_os_str() == MAPDRIVE || p.as_os_str() == RECENT || p.as_os_str() == FAVORITES }
+pub fn command_row(p: &Path) -> bool { p.as_os_str() == MAPDRIVE || p.as_os_str() == SAVENET || p.as_os_str() == RECENT || p.as_os_str() == FAVORITES }
 
 /// Whether a left-pane row can be opened in a new tab (middle click): section headings, command rows and Recycle Bin cannot.
 pub(crate) fn can_open_nav_in_tab(p: &Path) -> bool {
@@ -263,6 +263,7 @@ mod nav_tab_tests {
             r"\\wsl.localhost\Ubuntu\",
             r"\\server\share",
             crate::THIS_PC,
+            crate::HOME,
             crate::sh::PORTABLE,
         ] {
             assert!(can_open_nav_in_tab(Path::new(p)), "expected tab-openable: {p}");

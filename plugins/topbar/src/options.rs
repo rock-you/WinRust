@@ -156,6 +156,7 @@ pub(crate) fn set_opt(o: Opt, v: u32) {
     }
     let f = appdata_file(OPTS[o as usize].1);
     let _ = if v == 0 { std::fs::remove_file(f) } else { std::fs::write(f, v.to_string()) };
+    sync_glass_opt(o, v);
     if matches!(o, Opt::NoDeviceBattery) { devbat::on_opt_change(v != 0); }
     if matches!(o, Opt::StartProgram) { start_program::forget(); }
     // The global reset uses the same setting path as the explicit Off choice.

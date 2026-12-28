@@ -142,7 +142,8 @@ pub fn set_efficiency(pid: u32, on: bool) -> bool {
     }
     // приоритет до включения режима: его и возвращаем
     static BEFORE: std::sync::Mutex<Vec<(u32, u32)>> = std::sync::Mutex::new(Vec::new());
-    with_proc(pid, PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, |h| unsafe {
+    // Querying the old priority is optional. Sandboxed processes may grant only SET.
+    let apply = |h| unsafe {
         // control = 0 при выключении: троттлинг снова решает Windows (control = 1, state = 0 запретил бы его)
         let t = Throttle { version: 1, control: on as u32 /*EXECUTION_SPEED*/, state: on as u32 };
         let a = SetProcessInformation(h, 4 /*ProcessPowerThrottling*/, &t as *const _ as *const _, std::mem::size_of::<Throttle>() as u32) != 0;
@@ -158,8 +159,10 @@ pub fn set_efficiency(pid: u32, on: bool) -> bool {
         };
         let b = SetPriorityClass(h, class) != 0;
         a || b
-    })
-    .unwrap_or(false)
+    };
+    with_proc(pid, PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, apply)
+        .or_else(|| with_proc(pid, PROCESS_SET_INFORMATION, apply))
+        .unwrap_or(false)
 }
 
 

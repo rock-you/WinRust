@@ -101,7 +101,7 @@ pub(crate) unsafe fn keep_maximized_clear_of_bar(w: HWND) {
 pub(super) unsafe extern "system" fn fit_maximized(h: HWND, lp: isize) -> i32 {
     let wf = &*(lp as *const WorkFit);
     // the work area belongs to one monitor: a window maximized on another one would be cut to a sliver
-    if IsWindowVisible(h) == 0 || IsZoomed(h) == 0 || IsHungAppWindow(h) != 0 || MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) != wf.mon {
+    if IsWindowVisible(h) == 0 || IsZoomed(h) == 0 || IsHungAppWindow(h) != 0 || MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != wf.mon {
         return 1;
     }
     let mut r: RECT = zeroed();
@@ -151,9 +151,11 @@ pub(crate) unsafe fn fit_normal(w: HWND) {
     if IsWindowVisible(w) == 0 || IsIconic(w) != 0 || IsZoomed(w) == 0 || IsHungAppWindow(w) != 0 {
         return;
     }
+    // Coming back from minimized, a window is maximized already but still parked at -32000 for a moment. The monitor nearest
+    // to that spot is whichever lies that way, and the window would be sent there: only a window on a monitor counts.
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
-    if GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
+    if GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONULL), &mut mi) == 0 {
         return;
     }
     let mut wp: WINDOWPLACEMENT = zeroed();
@@ -195,3 +197,33 @@ pub(crate) unsafe fn fit_restored(w: HWND) {
     SetWindowPos(w, null_mut(), work.left, work.top, work.right - work.left, work.bottom - work.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
 }
 
+#[cfg(test)]
+mod parked_tests {
+    use super::*;
+
+    #[test]
+    fn a_maximized_window_still_parked_off_screen_keeps_its_place() {
+        unsafe {
+            let w = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wide("STATIC").as_ptr(), null(), WS_OVERLAPPEDWINDOW, 0, 0, 300, 200, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            assert!(!w.is_null());
+            let mut wp: WINDOWPLACEMENT = zeroed();
+            wp.length = size_of::<WINDOWPLACEMENT>() as u32;
+            // a restore rectangle no monitor's work area holds whole: the clamp would move it on any of them
+            wp.rcNormalPosition = RECT { left: -50, top: 60, right: 90_000, bottom: 400 };
+            wp.showCmd = 3;
+            SetWindowPlacement(w, &wp);
+            SetWindowPos(w, null_mut(), -32000, -32000, 237, 39, SWP_NOZORDER | SWP_NOACTIVATE);
+            let place = || { let mut p: WINDOWPLACEMENT = zeroed(); p.length = size_of::<WINDOWPLACEMENT>() as u32; GetWindowPlacement(w, &mut p); let r = p.rcNormalPosition; (r.left, r.top, r.right, r.bottom) };
+            let before = place();
+            assert!(IsZoomed(w) != 0 && IsWindowVisible(w) != 0 && MonitorFromWindow(w, MONITOR_DEFAULTTONULL).is_null());
+            fit_normal(w);
+            let parked = place();
+            SetWindowPos(w, null_mut(), 0, 0, 800, 600, SWP_NOZORDER | SWP_NOACTIVATE);
+            fit_normal(w);
+            let shown = place();
+            DestroyWindow(w);
+            assert_eq!(parked, before);
+            assert_ne!(shown, before); // on a monitor it is still clamped (#268)
+        }
+    }
+}

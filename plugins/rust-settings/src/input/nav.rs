@@ -71,6 +71,7 @@ pub(crate) unsafe fn goto(hwnd: HWND, i: usize) {
             (a.pick, a.armed, a.found) = (None, None, None);
             (a.page, a.scroll, a.hover, a.home) = (i, 0, None, false);
             a.app_query.clear();
+            a.app_query_auto = false;
             if i == APPS_PAGE {
                 a.apps = None; // read the programs again
             }
@@ -161,6 +162,7 @@ pub(crate) unsafe fn go_home(hwnd: HWND) {
             (a.pick, a.armed) = (None, None);
             (a.scroll, a.hover, a.home) = (0, None, true);
             a.app_query.clear();
+            a.app_query_auto = false;
         });
         overview::read_display();
         overview::refresh();
@@ -194,4 +196,14 @@ pub(crate) unsafe fn clamp_scroll(hwnd: HWND, by: i32) {
             a.nav_scroll = a.nav_scroll.clamp(0, sidebar::max_scroll(sidebar::entries(&a.pages, &a.nav_query).len(), rc.bottom * 96 / a.dpi.max(1)));
         });
     }
+}
+
+/// Is this WM_APPCOMMAND the back button? The bits above 12 tell the device it comes from.
+pub(crate) fn goes_back(lp: LPARAM) -> bool { (lp >> 16) & 0xFFF == 1 /* APPCOMMAND_BROWSER_BACKWARD */ }
+
+#[test]
+fn only_the_back_button_goes_back() {
+    assert!(goes_back(0x8001_0040)); // a mouse, its button still held
+    assert!(goes_back(0x0001_0000)); // a keyboard
+    assert!(!goes_back(0x8002_0000)); // forward
 }

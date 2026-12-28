@@ -16,7 +16,7 @@ fn the_slide_stays_inside_its_area_and_comes_back() {
 
 #[test]
 fn look_names_are_clean_and_unique() {
-    let list = vec![i18n::style::Theme { name: "Night".into(), style: i18n::style::Style::Normal, colors: [u32::MAX; 7], opacity: 100 }];
+    let list = vec![i18n::style::Theme { name: "Night".into(), style: i18n::style::Style::Normal, colors: [u32::MAX; 8], opacity: 100 }];
     assert_eq!(clean_name("  a\tb\n "), "a b");
     assert_eq!(clean_name(""), "");
     assert_eq!(unique_look_name(&list, "Day"), "Day");
@@ -26,7 +26,7 @@ fn look_names_are_clean_and_unique() {
 #[test]
 fn a_look_stays_on_over_another_base_theme() {
     use i18n::style::{Style, Theme};
-    let mut colors = [u32::MAX; 7];
+    let mut colors = [u32::MAX; 8];
     colors[0] = 0x112233;
     let look = Theme { name: "Mine".into(), style: Style::Normal, colors, opacity: 100 };
     let mut other = Theme { style: Style::Mac, ..look.clone() };
@@ -34,7 +34,7 @@ fn a_look_stays_on_over_another_base_theme() {
     assert!(look_is_on(&look, &other)); // same colors, Oxid base
     other.colors[0] = 0x445566;
     assert!(!look_is_on(&look, &other));
-    let theme_only = Theme { name: "Oxid".into(), style: Style::Mac, colors: [u32::MAX; 7], opacity: 100 };
+    let theme_only = Theme { name: "Oxid".into(), style: Style::Mac, colors: [u32::MAX; 8], opacity: 100 };
     assert!(!look_is_on(&theme_only, &look.clone()));
     assert!(look_is_on(&theme_only, &Theme { style: Style::Mac, ..theme_only.clone() }));
 }
@@ -44,7 +44,7 @@ fn a_sections_reset_covers_the_options_its_rows_set() {
     let reset = include_str!("reset.rs");
     // one section's arm of `reset_section`: from its number to the next one's
     let arm = |n: usize| reset.split(&format!("\n        {n} => ")).nth(1).unwrap().split(&format!("\n        {} => ", n + 1)).next().unwrap();
-    let missed: Vec<&str> = [(0, "FlatBar"), (2, "NavigationIconPx"), (3, "NoStartSearch"), (3, "StartWin7"), (3, "StartRecent"), (3, "HideStartPower"), (3, "NoBarHibernate"), (3, "NoDeviceBattery"), (4, "DragCancel"), (4, "NoEmoji"), (4, "NoVolKeys"), (4, "NoWinNum"), (4, "WheelVolIcon"), (4, "WheelBright"), (5, "IslandRest"), (6, "RecNoSound"), (2, "HideSlide"), (2, "StartLogo"), (3, "ClassicFlyouts"), (10, "CalClock"), (10, "CalNoReminders"), (10, "CalNoNotifs"), (5, "IslandOpacity")]
+    let missed: Vec<&str> = [(0, "FlatBar"), (2, "NavigationIconPx"), (3, "NoStartSearch"), (3, "StartWin7"), (3, "StartRecent"), (3, "HideStartPower"), (3, "NoBarHibernate"), (3, "NoBatteryPct"), (3, "VramWidget"), (3, "NoDeviceBattery"), (4, "DragCancel"), (4, "NoEmoji"), (4, "NoVolKeys"), (4, "NoWinNum"), (4, "WheelVolIcon"), (4, "WheelBright"), (4, "NoAlwaysOnTopBorder"), (5, "IslandRest"), (6, "RecNoSound"), (2, "HideSlide"), (2, "StartLogo"), (3, "ClassicFlyouts"), (10, "CalClock"), (10, "CalNoReminders"), (10, "CalNoNotifs"), (5, "IslandOpacity")]
         .into_iter()
         .filter(|&(s, o)| !arm(s).contains(&format!("Opt::{o}")))
         .map(|(_, o)| o)

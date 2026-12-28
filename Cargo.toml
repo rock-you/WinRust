@@ -62,6 +62,10 @@ name = "install-sweep"
 path = "src/install/sweep.rs"
 
 [[test]]
+name = "update-channel"
+path = "src/update/channel_logic.rs"
+
+[[test]]
 name = "install-put"
 path = "src/install/put.rs"
 

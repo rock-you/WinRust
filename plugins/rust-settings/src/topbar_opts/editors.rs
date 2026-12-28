@@ -30,7 +30,24 @@ pub(super) fn island_opacity_index(raw: u32) -> Option<usize> {
         Some(pct) => st::OPACITIES.iter().position(|&v| v == pct).map(|i| i + 1),
     }
 }
-const SHOT_TEMPLATE: &str = "# WinRust screenshots.\r\n# folder = D:\\Screenshots\r\nname = Screenshot %Y-%m-%d %H-%M-%S\r\n# Upload:\r\n# url = https://catbox.moe/user/api.php\r\n# file_field = fileToUpload\r\n# field.reqtype = fileupload\r\n";
+/// The GDI name of the display with the main bar (topbar's barmon.rs); no file = always the main monitor.
+const BAR_MONITOR_FILE: &str = "topbar-bar-monitor.txt";
+
+fn display_devices() -> Vec<String> {
+    display::attached().iter().map(|d| display::name_text(&d.0)).collect()
+}
+
+/// The entry for `stored` in the list of "Main monitor" and then `devices`. A display that is gone counts as the main
+/// one, as on the bar.
+pub(super) fn bar_monitor_index(stored: &str, devices: &[String]) -> usize {
+    devices.iter().position(|d| d == stored.trim()).map_or(0, |i| i + 1)
+}
+
+/// The file's text for entry `i` of that list; None = no file.
+pub(super) fn bar_monitor_text(i: usize, devices: &[String]) -> Option<&String> {
+    devices.get(i.checked_sub(1)?)
+}
+const SHOT_TEMPLATE: &str = "# WinRust screenshots.\r\n# folder = D:\\Screenshots\r\nname = Screenshot %Y-%m-%d %H-%M-%S\r\n";
 const HIDE_TRAY_TEMPLATE: &str = "# Tray icons to hide, one per line: exe name (steam.exe) or 32-hex-digit GUID.\r\n# Restart topbar to apply.\r\n";
 
 pub(super) fn with_kv_line(text: &str, key: &str, val: &str) -> String {
@@ -116,6 +133,12 @@ pub(super) fn extra_choices(id: u8) -> Option<(Vec<String>, Option<usize>)> {
             labels.extend(st::OPACITIES.iter().map(|v| format!("{v} %")));
             Some((labels, island_opacity_index(read_opt(ISLAND_OPACITY_FILE))))
         }
+        33 => {
+            let mut labels = vec![t!("Основной монитор", "Main monitor", ar: "الشاشة الرئيسية", ja: "メイン モニター", pt: "Monitor principal", zh: "主显示器", cs: "Hlavní monitor", es: "Monitor principal", de: "Hauptmonitor", fr: "Écran principal", tr: "Ana ekran", tw: "主要顯示器", ko: "주 모니터", uk: "Основний монітор", pl: "Główny monitor").into()];
+            labels.extend(display::monitor_names());
+            let stored = appdata_dir().and_then(|d| std::fs::read_to_string(d.join(BAR_MONITOR_FILE)).ok()).unwrap_or_default();
+            Some((labels, Some(bar_monitor_index(&stored, &display_devices()))))
+        }
         _ => None,
     }
 }
@@ -126,6 +149,12 @@ pub(super) fn extra_choose(id: u8, i: usize) -> bool {
         27 => if let Some(&v) = DIM_DELAYS.get(i) { write_opt("topbar-dim-delay.txt", v, 0); },
         28 => write_opt("topbar-widget-network.txt", i.min(3) as u32, 0),
         31 => if i == 0 { write_opt(ISLAND_OPACITY_FILE, 0, 0); } else if let Some(&v) = st::OPACITIES.get(i - 1) { write_opt(ISLAND_OPACITY_FILE, encode_island_opacity(Some(v)), 0); },
+        33 => {
+            if let Some(f) = appdata_dir().map(|d| d.join(BAR_MONITOR_FILE)) {
+                let _ = match bar_monitor_text(i, &display_devices()) { Some(d) => std::fs::write(f, d), None => std::fs::remove_file(f) };
+            }
+            reload_topbar(0);
+        }
         _ => return false,
     }
     true
@@ -174,7 +203,7 @@ pub(crate) fn run_action(hwnd: HWND, id: u8) -> Option<String> {
                     "topbar-dim-delay.txt", "topbar-no-power.txt", "topbar-primary-only.txt", "topbar-stick.txt",
                     "topbar-second-no-widgets.txt", "topbar-island-all-screens.txt", "topbar-alttab-pointer.txt",
                     "topbar-record-mic.txt", "topbar-start-program.txt", "topbar-flat.txt", "topbar-hide-start-power.txt", "topbar-start-icon.txt",
-                    "topbar-island-no-open.txt",
+                    "topbar-island-no-open.txt", BAR_MONITOR_FILE, "topbar-notify-side.txt",
                 ] {
                     let _ = std::fs::remove_file(d.join(f));
                 }

@@ -156,6 +156,7 @@ pub(crate) static THUMBS: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 pub(crate) const MENU_ZIP: u32 = 0x9001;
 pub(crate) const MENU_EXTRACT: u32 = 0x9002;
 pub(crate) const MENU_PIN: u32 = 0x9003;
+pub(crate) const MENU_START_PIN: u32 = 0x903A;
 pub(crate) const MENU_RENAME: u32 = 0x9004;
 pub(crate) const MENU_CMD: u32 = 0x9005;
 pub(crate) const MENU_TERM: u32 = 0x9006;

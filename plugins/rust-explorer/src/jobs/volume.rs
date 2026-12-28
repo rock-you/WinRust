@@ -23,7 +23,7 @@ fn open_volume(slot: usize) -> Option<windows_sys::Win32::Foundation::HANDLE> {
     }
 }
 
-pub(super) fn drive_slot(p: &Path) -> Option<usize> {
+pub(crate) fn drive_slot(p: &Path) -> Option<usize> {
     use std::path::{Component, Prefix};
     let b = match p.components().next()? {
         Component::Prefix(pre) => match pre.kind() {

@@ -30,9 +30,11 @@ pub(crate) fn thumb_cell_w() -> i32 { (thumb() + sc(24)).max(sc(88)) }
 
 /// Thumbnail cells of the grouped icon view: thumb() px for the picture plus `GROUP_HEAD_PAD` blank pixels above it
 /// for the date heading, and room for two lines of the list's current font, at any DPI.
-/// Labels are built on demand by `thumb_label` and cut to two lines, so the list never draws a selected item's
-/// label over the row below.
+/// Only mutates `LVM_SETICONSPACING` when the list's native view is `LV_VIEW_ICON` (Small icons and List use column
+/// width instead) and preserves cached labels while wrap width and font metrics are unchanged.
 pub(crate) unsafe fn thumb_spacing(list: HWND) {
+    if SendMessageW(list, LVM_GETVIEW, 0, 0) as u32 != LV_VIEW_ICON { return; }
+    let _g = overlays::layout_guard(list);
     // the plain thumbnail grid gets a gap between its cells; labels keep their own wrap width
     let grid = ST.with(|c| c.try_borrow().is_ok_and(|st| st.thumbs && st.main_list == list && st.glist != list));
     let spacing = compact::cur();
@@ -45,19 +47,18 @@ pub(crate) unsafe fn thumb_spacing(list: HWND) {
     ReleaseDC(list, dc);
     let line_h = (tm.tmHeight + tm.tmExternalLeading).max(1);
     if drive_tiles::on(list) { return drive_tiles::lay_out(list, line_h); }
-    ST.with(|c| {
-        if let Ok(mut st) = c.try_borrow_mut() {
-            // labels are refilled lazily when the list asks for a visible item; empty = not built yet
-            let n = st.rows.len();
-            st.labels.clear();
-            st.labels.resize(n, String::new());
-        }
-    });
+    let label_key = (thumb_cell_w(), line_h);
+    if LABEL_KEY.replace(label_key) != label_key {
+        ST.with(|c| if let Ok(mut st) = c.try_borrow_mut() { st.labels.clear(); });
+    }
     // the grouped icon view's pictures carry extra top padding for its date heading rows
     let pad = if ST.with(|c| c.try_borrow().is_ok_and(|st| st.glist == list)) { sc(GROUP_HEAD_PAD) } else { 0 };
     let cy = thumb() + pad + line_h * 2 + sc(spacing.label_gap) + if grid { sc(spacing.grid_gap_y) } else { 0 };
     let want = ((cy as isize) << 16) | cx as isize;
-    if put(list, LVM_GETITEMSPACING, 0, 0) != want { put(list, LVM_SETICONSPACING, 0, want); }
+    if put(list, LVM_GETITEMSPACING, 0, 0) != want {
+        put(list, LVM_SETICONSPACING, 0, want);
+        invalidate_heading_cache();
+    }
 }
 
 /// Label under a thumbnail: `name` wrapped to at most two lines of the list font, with a trailing ellipsis when it
@@ -140,9 +141,16 @@ thread_local! {
     pub(crate) static ROWHOT: Cell<isize> = const { Cell::new(-1) }; // list row under the pointer
     pub(crate) static HDRHOT: Cell<isize> = const { Cell::new(-1) }; // date heading under the pointer in the grouped icon view
     pub(crate) static HDR_H: Cell<i32> = const { Cell::new(0) }; // height of a system group heading band, learned from the layout
+    pub(crate) static LABEL_KEY: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // (thumb_cell_w, line_h) of cached labels
     pub(crate) static FONTS: Cell<(isize, isize)> = const { Cell::new((0, 0)) }; // (name, details) fonts of the list rows
     pub(crate) static EDIT_ROW: Cell<isize> = const { Cell::new(-1) }; // row currently being renamed inline
     pub(crate) static EDIT_RECT: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }) }; // clamped rect for the rename EDIT control
+}
+
+/// Clears shared row and group-heading hover state when rows or views change.
+pub(crate) fn reset_hover() {
+    ROWHOT.set(-1);
+    HDRHOT.set(-1);
 }
 
 /// UTF-16 code-unit length of the stem to pre-select on rename (keeps file extensions unselected).

@@ -3,8 +3,8 @@ use super::*;
 pub(super) fn labels() -> [&'static str; 3] {
     [
         t!("Выход","Exit",ar:"خروج",ja:"終了",pt:"Sair",zh:"退出",es:"Salir",de:"Beenden",fr:"Quitter",tr:"Çıkış",tw:"離開",ko:"종료",uk:"Вийти"),
-        t!("Все настройки","All settings",ar:"كل الإعدادات",ja:"すべての設定",pt:"Configurações",zh:"所有设置",es:"Configuración",de:"Einstellungen",fr:"Paramètres",tr:"Ayarlar",tw:"所有設定",ko:"모든 설정",uk:"Усі параметри"),
-        t!("Показывать кнопку «Все настройки»","Show “All settings” button",ar:"إظهار زر «كل الإعدادات»",ja:"「すべての設定」ボタンを表示",pt:"Mostrar botão Configurações",zh:"显示所有设置按钮",es:"Mostrar botón Configuración",de:"Schaltfläche „Einstellungen“ anzeigen",fr:"Afficher le bouton Paramètres",tr:"Ayarlar düğmesini göster",tw:"顯示所有設定按鈕",ko:"모든 설정 버튼 표시",uk:"Показувати кнопку «Усі параметри»"),
+        t!("Все настройки","All settings",ar:"كل الإعدادات",ja:"すべての設定",pt:"Configurações",zh:"所有设置",es:"Configuración",de:"Alle Einstellungen",fr:"Paramètres",tr:"Ayarlar",tw:"所有設定",ko:"모든 설정",uk:"Усі параметри"),
+        t!("Показывать кнопку «Все настройки»","Show “All settings” button",ar:"إظهار زر «كل الإعدادات»",ja:"「すべての設定」ボタンを表示",pt:"Mostrar botão Configurações",zh:"显示所有设置按钮",es:"Mostrar botón Configuración",de:"Schaltfläche „Alle Einstellungen“ anzeigen",fr:"Afficher le bouton Paramètres",tr:"Ayarlar düğmesini göster",tw:"顯示所有設定按鈕",ko:"모든 설정 버튼 표시",uk:"Показувати кнопку «Усі параметри»"),
     ]
 }
 

@@ -47,8 +47,16 @@ unsafe fn window_can_snap_now(w: HWND, resizable: bool) -> bool {
 
 /// Fast-path preview target on a timer tick: checks cached monitor margins in memory first and only
 /// queries `w`'s geometry/state when the cursor actually lies in an active snap edge band.
+fn drag_snap_disabled(no_drag_snap: u32, win_snap: u32) -> bool {
+    no_drag_snap != 0 || win_snap != 0
+}
+
+fn drag_snap_off() -> bool {
+    drag_snap_disabled(crate::opt(crate::Opt::NoDragSnap), crate::opt(crate::Opt::WinSnap))
+}
+
 unsafe fn hover_target(w: HWND) -> Option<(Edge, RECT)> {
-    if crate::opt(crate::Opt::NoDragSnap) != 0 || !RESIZABLE.get() {
+    if drag_snap_off() || !RESIZABLE.get() {
         return None;
     }
     let _pm = Pmv2::enter();
@@ -62,7 +70,7 @@ unsafe fn hover_target(w: HWND) -> Option<(Edge, RECT)> {
 
 /// Where a drop of window `w` now would put it, in physical pixels (None: no snap).
 pub(crate) unsafe fn edge_target(w: HWND) -> Option<(Edge, RECT)> {
-    if crate::opt(crate::Opt::NoDragSnap) != 0 {
+    if drag_snap_off() {
         return None;
     }
     let _pm = Pmv2::enter();
@@ -105,7 +113,7 @@ pub(crate) unsafe fn start(w: HWND) {
     DWELL.set(Dwell::default());
     let resizable = GetWindowLongW(w, GWL_STYLE) as u32 & WS_THICKFRAME != 0;
     RESIZABLE.set(resizable);
-    let drag_snap = crate::opt(crate::Opt::NoDragSnap) == 0 && resizable;
+    let drag_snap = !drag_snap_off() && resizable;
     {
         let _pm = Pmv2::enter();
         let mut r: RECT = zeroed();
@@ -192,4 +200,13 @@ pub(super) unsafe fn on_tick() {
         PreviewAction::Show(_) => show_at(w, r.unwrap()),
         PreviewAction::Hide => hide(PREVIEW.get()),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn win_snap_suspends_topbar_drag_snapping() {
+    assert!(!drag_snap_disabled(0, 0));
+    assert!(drag_snap_disabled(1, 0));
+    assert!(drag_snap_disabled(0, 1));
+    assert!(drag_snap_disabled(1, 1));
 }

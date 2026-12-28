@@ -3,7 +3,7 @@ use super::*;
 pub(crate) const MAX_ICON_LABEL_LINES: usize = 2;
 
 thread_local! {
-    static FENCE_TEXT_FONT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    static FENCE_TEXT_FONT: std::cell::RefCell<(u32, i32, String, isize)> = const { std::cell::RefCell::new((u32::MAX, 0, String::new(), 0)) };
     static FENCE_LINE_H: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
     static WRAPPED_ICON_LABELS: std::cell::RefCell<std::collections::HashMap<(String, i32, usize), Vec<String>>> = std::cell::RefCell::new(std::collections::HashMap::new());
 }
@@ -45,14 +45,21 @@ pub(crate) unsafe fn wrapped_icon_label(dc: HDC, label: &str, max_w: i32, max_li
 /// GDI HFONT only supplies family/size/weight to the shared DirectWrite renderer. Regular 400 matches the clock's
 /// date line and the fence's previous GDI+ FontStyleRegular; weight is not synthesized by a dark halo.
 pub(crate) unsafe fn fence_text_font() -> HFONT {
-    FENCE_TEXT_FONT.with(|slot| {
-        let mut font = slot.get();
-        if font == 0 {
-            let px = (unsafe { desk_alpha::label_font_px() } / ui::scale()).round().max(9.0) as i32;
-            font = ui::font(px, 400, ui_face());
-            slot.set(font);
+    // desktop label_font_px() is a physical height at the primary monitor's DPI; convert it back to
+    // DIP before ui::font() scales it for this window, so fences match the desktop labels at 100/200/250%.
+    let dpi = ui::dpi_default().max(96);
+    let dip = (unsafe { desk_alpha::label_font_px() } * 96.0 / dpi as f32).round().max(9.0) as i32;
+    let face = winrust_common::style::custom_ui_font().unwrap_or_else(|| ui_face().to_string());
+    let key = (ui::dpi_gen(), dip, face);
+    FENCE_TEXT_FONT.with_borrow_mut(|slot| {
+        if slot.3 != 0 && slot.0 == key.0 && slot.1 == key.1 && slot.2 == key.2 {
+            return slot.3 as HFONT;
         }
-        font as HFONT
+        FENCE_LINE_H.with(|h| h.set(0));
+        WRAPPED_ICON_LABELS.with_borrow_mut(|m| m.clear());
+        let font = ui::font(key.1, 400, &key.2) as HFONT;
+        *slot = (key.0, key.1, key.2, font as isize);
+        font
     })
 }
 

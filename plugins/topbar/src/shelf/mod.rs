@@ -326,6 +326,13 @@ mod tests {
         assert_eq!((no_lang.lang, no_lang.pill, s.w - no_lang.w), (0, 0, s.pill));
         let no_net = crate::mac::status_layout_devs(3.0, 45, Some(66), &[], [true, false]);
         assert_eq!((no_net.vol - no_net.pill, no_net.cuts.0, s.w - no_net.w), (pad, 0, 51 + pad));
+        // Battery icon without percentage text keeps the battery slot and drops the text offset.
+        let icon_only = crate::mac::status_layout_devs(3.0, 45, Some(0), &[], [true; 2]);
+        assert_eq!((icon_only.bat.0, icon_only.pct), (s.bat.0, -1));
+        assert!(icon_only.w < s.w && icon_only.w > none.w);
+        let icon_only_dev = crate::mac::status_layout_devs(3.0, 45, Some(0), &[54], [true; 2]);
+        assert_eq!((icon_only_dev.bat.0, icon_only_dev.pct, icon_only_dev.dev_n), (s.bat.0, -1, 1));
+        assert!(icon_only_dev.dev_cut > icon_only_dev.bat.0 + icon_only_dev.bat.1);
     }
 
     #[test]

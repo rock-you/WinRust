@@ -111,6 +111,13 @@ pub(crate) fn start_fileop(
     true
 }
 
+fn outcome_error(outcome: &sh::Outcome) -> Option<String> {
+    match outcome {
+        sh::Outcome::Failed(e) => Some(e.clone()),
+        sh::Outcome::Done | sh::Outcome::Cancelled => None,
+    }
+}
+
 fn run_fileop_worker(
     id: u64,
     hw: isize,
@@ -132,7 +139,7 @@ fn run_fileop_worker(
     };
     unsafe { OleUninitialize() };
     let (done, undo, invalidate_undo) = undo::classify_shell_outcome(&outcome, cut, paths.len(), plan, &tracker);
-    ShellTransferDone { id, done, undo, invalidate_undo, error: None }
+    ShellTransferDone { id, done, undo, invalidate_undo, error: outcome_error(&outcome) }
 }
 
 /// Runs `sh::paste_items` (portable MTP items or virtual RDP clipboard files) on a background STA worker.
@@ -323,5 +330,12 @@ mod tests {
         assert!(!res.invalidate_undo);
         assert_eq!(std::fs::read(dst_dir.join("payload.bin")).unwrap().len(), 256 * 1024);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn outcome_error_propagates_failure_only() {
+        assert_eq!(outcome_error(&sh::Outcome::Failed("boom".into())), Some("boom".into()));
+        assert_eq!(outcome_error(&sh::Outcome::Done), None);
+        assert_eq!(outcome_error(&sh::Outcome::Cancelled), None);
     }
 }

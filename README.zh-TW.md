@@ -106,7 +106,7 @@ Windows 搜尋是可選項：在精簡過的 Windows 上（例如已移除 Windo
 
 **自動更新：** 首次安裝後，排程工作 `WinRust-update`（以 SYSTEM 執行，不彈 UAC）會在開機時及連線後每小時檢查最新版本（並在背景觸發 `rs-du` 的 30 天隔離區清理）。它下載新的 `WinRust.exe`（以及版本單獨附帶的程式），以專案金鑰簽署的清單逐一驗證檔案（遭竄改或未簽署的版本會被拒絕）；然後新的 `WinRust.exe` 會替換與其內建版本不同的已安裝程式。只替換已經安裝過的檔案。正在執行的程式會在下次啟動（重新登入或重新開機）時更新至新版本。日誌：`%ProgramData%\plugin-launcher\install.log`（`autoupdate:` 開頭的行）。若要停用，請在「工作排程器」裡停用 `WinRust-update` 任務；**全部移除**會刪除這個任務。
 
-**最新合併組建：** 每次推送至 `main` 都會在 **Actions → `build`** 上傳 **`WinRust`**（x64）與 **`WinRust-arm64`** 產物，方便在正式版前測試已合併的修正。
+**最新合併組建：** 每次推送至 `main` 都會在 **Actions → `build`** 上傳 **`WinRust`**（x64）與 **`WinRust-arm64`** 產物，方便在正式版前測試已合併的修正。您也可以在 **WinRust 設定 → WinRust 更新** 或 **WinRust Updater** 中開啟 **接收開發者建置**（預設關閉）：背景檢查維持匿名並僅提供通知，下載會於一般權限的設定中透過 Git for Windows / Git Credential Manager 執行並驗證 SHA-256（CI 建置具備發行者簽章前需手動安裝），關閉時可選擇還原已簽章的穩定版或等待下一個穩定版發行。
 
 **手動更新：** 從 releases 頁面下載新的 `WinRust.exe`，以系統管理員身分執行，選要更新或安裝的元件。更新時已安裝的 `rust-explorer` 預設保持勾選。你的設定和儲存下來的 Windows 原始設定值都會保留。
 

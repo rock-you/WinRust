@@ -14,35 +14,44 @@ thread_local! { static LOOKING: std::cell::Cell<Option<usize>> = const { std::ce
 thread_local! { static TYPED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) }; } // the last letter of a name typed in the list
 
 /// A row drawn without its picture: the rows on screen are looked up once this drawing is over.
-fn look_soon(list: HWND, row: usize) {
+pub(crate) fn look_soon(list: HWND, row: usize) {
     if LOOKING.replace(Some(row)).is_none() && unsafe { PostMessageW(GetParent(list), WM_LOOK, 0, 0) } == 0 { LOOKING.set(None); }
 }
 
-/// WM_LOOK: the pictures of the rows on screen (the one drawn last is among them) are made first; their neighbours' come after
-/// them, so that they are there when the list is scrolled. Rows far from the screen wait (thumbq.rs), unless it is not certain
-/// which rows are on it.
-pub(super) unsafe fn look() {
-    let Some(row) = LOOKING.take() else { return };
+/// WM_LOOK: prioritizes on-screen thumbnails and their neighbours; checks group visibility in O(groups) (#3040).
+pub(crate) unsafe fn look(h: HWND) {
+    if let Some(row) = LOOKING.take() { look_at_row(h, row); }
+}
+
+pub(crate) unsafe fn look_at_row(h: HWND, row: usize) {
     if icons_only::on() { return; }
-    let (list, n, grouped) = ST.with_borrow(|st| (st.list, st.rows.len(), st.grouped_icons));
+    let (list, n, grouped, group_count) = ST.with_borrow(|st| (st.list, st.rows.len(), st.grouped_icons, st.groups.len()));
     let on_screen = |i: usize| i < n && put(list, LVM_ISITEMVISIBLE, i, 0) != 0;
     if !on_screen(row) { return thumbq::THUMBS.look_anywhere(); }
     let first = (0..row).rev().take_while(|&i| on_screen(i)).last().unwrap_or(row);
     let last = (row + 1..n).take_while(|&i| on_screen(i)).last().unwrap_or(row);
-    // a folded group between two open ones: the rows on screen are not in one piece
-    let apart = grouped && (0..first).chain(last + 1..n).any(on_screen);
+    // A keyboard fold updates the native groups before sync_group_state copies them into State.
+    let apart = grouped && listing::has_visible_group_outside(list, n, group_count, first, last);
     thumbq::THUMBS.look_at(first, last, apart);
     ST.with_borrow_mut(|st| if st.thumbs && !viewmode::compact_icon() {
         let State { dir, rows, .. } = st;
-        for i in thumbq::neighbours(first, last, n) { ask_picture(dir, &mut rows[i], i); }
+        for i in thumbq::neighbours(first, last, n) { ask_picture(h, dir, &mut rows[i], i); }
     });
 }
 
-/// Has the picture of row `i` made, unless it was asked for already.
-fn ask_picture(dir: &Path, r: &mut Row, i: usize) {
+/// Has the picture of row `i` made, unless it was asked for already or answered by cross-navigation caches (#3040).
+fn ask_picture(h: HWND, dir: &Path, r: &mut Row, i: usize) {
     if icons_only::on() || r.thumb != -2 || r.hdr { return; }
-    r.thumb = -1;
-    thumbq::THUMBS.push(thumbq::Ask { era: wm::LISTING.current(), row: i, path: crate::exact::row_path(dir, &r.name), make: false });
+    let (era, cgen) = (wm::LISTING.current(), listing::pictures::cache_gen());
+    let path = crate::exact::row_path(dir, &r.name);
+    match listing::pictures::check_caches(h, era, i, &path, r.time, r.size) {
+        listing::pictures::CacheOutcome::WarmQueued => { r.thumb = -1; }
+        listing::pictures::CacheOutcome::NegativeHit => { r.thumb = listing::pictures::NO_THUMB; }
+        listing::pictures::CacheOutcome::Miss => {
+            r.thumb = -1;
+            thumbq::THUMBS.push(thumbq::Ask { era, cgen, row: i, path, make: false, time: r.time, size: r.size }, || wm::LISTING.current());
+        }
+    }
 }
 
 thread_local! { static RETRY: std::cell::RefCell<Option<(usize, String, String)>> = const { std::cell::RefCell::new(None) }; } // a rename refused for bad characters: (row, name it was for, typed text) to reopen the editor on (#683)
@@ -50,7 +59,7 @@ thread_local! { static RETRY: std::cell::RefCell<Option<(usize, String, String)>
 pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
         ui::set_dpi(GetDpiForWindow(h));
         let inst = GetModuleHandleW(ptr::null());
-        labels::reload(); // before the pane and the tabs are painted
+        labels::reload(); desk_arrow::allow_broadcast(h); // before the pane and the tabs are painted
         // desktop mode has no tab bar / address bar: the null handles are harmless to every SendMessage below
         let (mut tab, mut edit) = (0 as HWND, 0 as HWND);
         if !desk() {
@@ -93,14 +102,14 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             VIEW_SIZE.store(size, Relaxed);
             THUMB_PX.store(ui::sc(size), Relaxed);
             viewmode::size_set(size);
-            let himl = ImageList_Create(thumb(), thumb(), ILC_COLOR32, 64, 64);
-            put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, himl as isize);
+            let himl = listing::pictures::create_imagelist(thumb(), thumb());
+            put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, himl);
             sh::start_thumbs(h as isize);
             THUMBS.store(thumbs, Relaxed);
             compact::set(compact_marker().exists());
             ui::checks::load();
             load_show_hidden();
-            ST.with_borrow_mut(|st| { st.himl = himl as isize; st.thumbs = thumbs; });
+            ST.with_borrow_mut(|st| { st.himl = himl; st.thumbs = thumbs; });
             // the same columns, in the same order, as Explorer's details view
             col(list, 0, t!("Имя", "Name", ar: "الاسم", ja: "名前", pt: "Nome", zh: "名称", es: "Nombre", fr: "Nom", tr: "Ad", tw: "名稱", ko: "이름", uk: "Ім'я", de: "Name", pl: "Nazwa"), ui::sc(360));
             col(list, 1, t!("Дата изменения", "Date modified", ar: "تاريخ التعديل", ja: "更新日時", pt: "Data de modificação", zh: "修改日期", es: "Fecha de modificación", de: "Änderungsdatum", fr: "Date de modification", tr: "Değiştirilme tarihi", tw: "修改日期", uk: "Дата змінення", pl: "Data modyfikacji"), ui::sc(160));
@@ -114,9 +123,9 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             glist = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | LVS_ICON | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
             put(glist, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize);
             // own image list with `GROUP_HEAD_PAD` blank pixels above each picture (see pad_group)
-            let gl = ImageList_Create(thumb(), thumb() + ui::sc(GROUP_HEAD_PAD), ILC_COLOR32, 64, 64);
-            ghiml = gl as isize;
-            put(glist, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, gl as isize);
+            let gl = listing::pictures::create_imagelist(thumb(), thumb() + ui::sc(GROUP_HEAD_PAD));
+            ghiml = gl;
+            put(glist, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, gl);
             put(glist, LVM_SETIMAGELIST, LVSIL_SMALL as usize, ui::small_icons()); // the system's own list, for "Small icons"
             ui::style_browser_list(glist, edit);
             if single_click() { put(glist, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_ONECLICKACTIVATE as usize, LVS_EX_ONECLICKACTIVATE as isize); }
@@ -151,11 +160,11 @@ pub(super) unsafe fn on_ui(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
         match wp {
             1 => { let n = ST.with_borrow(|st| st.tabs.len()); if (lp as usize) < n { tab_select(h, lp as usize); } }
             2 => tab_close_at(h, lp as usize),
-            3 => { tab_new(); reload(h); }
+            3 => tab_new(h),
             4 => nav(h, true),
             5 => nav(h, false),
             6 => { if let Some(p) = up_target(&cur_dir()) { go(h, p) } }
-            7 => { clear_shares(); forget_sizes(); rowicons::refresh_types(); thumbicons::clear_cache(); ui::nav_refresh(); if ui::recent() { show_recent(h) } else { reload_kept(h) } }
+            7 => { clear_shares(); forget_sizes(); rowicons::refresh_types(); thumbicons::clear_cache(); listing::pictures::clear_caches(); ui::nav_refresh(); if ui::recent() { show_recent(h) } else { reload_kept(h) } }
             8 => viewmode::drop_down(h),
             9 => search_focus(),
             10..=14 => {
@@ -164,7 +173,7 @@ pub(super) unsafe fn on_ui(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     10 | 11 if !paths.is_empty() => copy_paths(h, &paths, wp == 10),
                     12 if !no_folder(&dir) => paste_here(h, &dir),
                     13 if !no_folder(&dir) && !in_zip() => batch_rename::start(h),
-                    14 if !paths.is_empty() && !in_zip() => { delete_in_background(h, &paths); }
+                    14 if !paths.is_empty() && !in_zip() => if lp != 0 { delete_permanently(h, &paths); } else { delete_in_background(h, &paths); }
                     _ => {}
                 }
             }
@@ -180,6 +189,7 @@ pub(super) unsafe fn on_ui(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     unsafe { PostMessageW(hw as HWND, wm::WM_UI, 7, 0) };
                 });
             }
+            20 if ui::nav_path(lp as usize).is_some_and(|p| p.as_os_str() == ui::SAVENET) => { if let Some(p) = ui::place_to_save() { edit_pin(h, &p, pins::Action::Pin); } }
             20 if ui::nav_path(lp as usize).is_some_and(|p| p.as_os_str() == ui::RECENT) => show_recent(h),
             20 if ui::nav_path(lp as usize).is_some_and(|p| p.as_os_str() == ui::FAVORITES) => labels::flip_folded(),
             20 => { if let Some(p) = ui::nav_path(lp as usize) { if is_bin(&p) { activate(h, p, true); } else { open_path(h, p); } } } // a folder in the left pane
@@ -237,11 +247,16 @@ unsafe fn renamed(h: HWND, old: &str, from: &Path, new: &str, dir: &Path, is_dir
         let r = st.rows.get_mut(i)?;
         r.name = stored.clone();
         r.icon = -1; // another extension is another file type: ask for its icon again
-        if retype || r.thumb == -1 { r.thumb = -2; } // a picture asked for under the old path has to be asked for again
+        let freed = if retype || r.thumb == -1 || r.thumb == listing::pictures::NO_THUMB {
+            let old_slot = std::mem::replace(&mut r.thumb, -2);
+            (old_slot >= 0).then_some(old_slot)
+        } else { None };
         if let Some(l) = st.labels.get_mut(i) { l.clear(); }
-        Some((r.time, r.size))
+        Some((r.time, r.size, freed))
     });
-    let Some((time, size)) = known_size else { return };
+    let Some((time, size, freed)) = known_size else { return };
+    if let Some(slot) = freed { listing::pictures::release(vec![slot]); }
+    listing::pictures::forget_paths(&[from.to_path_buf(), crate::exact::row_path(dir, &stored)]);
     SEEN_CHANGE.set(changed_at(dir)); // the folder's own change is this rename: do not reload and re-sort for it
     ABSORB_POLLS.set(2); // the folder's write time can land after the rename returns: take it late without a reload
     if is_dir && size != SIZE_UNKNOWN { remember_size(&dir.join(&stored), time, size); }
@@ -283,15 +298,20 @@ fn utf16_prefix_len(s: &str, limit: usize) -> usize {
     n
 }
 
-#[test]
-fn a_rename_lands_on_its_own_row_when_the_rows_moved_meanwhile() {
-    let dir = Path::new(r"C:\folder");
-    let row = |name: &str| Row { display_date: None, name: name.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: 0 };
-    ST.with_borrow_mut(|st| { st.dir = dir.into(); st.rows = ["b.txt", "c.txt"].map(row).into(); }); // a.txt above them was deleted while the question was open
-    let names = || ST.with_borrow(|st| st.rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>());
-    unsafe { renamed(ptr::null_mut(), "b.txt", &dir.join("b.txt"), "c (2).txt", dir, false) };
-    assert_eq!(names(), ["c (2).txt", "c.txt"]);
-    let left = Path::new(r"C:\left"); // the window went on to another folder that has a c.txt too
-    unsafe { renamed(ptr::null_mut(), "c.txt", &left.join("c.txt"), "d.txt", left, false) };
-    assert_eq!(names(), ["c (2).txt", "c.txt"]);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rename_lands_on_its_own_row_when_the_rows_moved_meanwhile() {
+        let dir = Path::new(r"C:\folder");
+        let row = |name: &str| Row { display_date: None, name: name.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: 0 };
+        ST.with_borrow_mut(|st| { st.dir = dir.into(); st.rows = ["b.txt", "c.txt"].map(row).into(); }); // a.txt above them was deleted while the question was open
+        let names = || ST.with_borrow(|st| st.rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>());
+        unsafe { renamed(ptr::null_mut(), "b.txt", &dir.join("b.txt"), "c (2).txt", dir, false) };
+        assert_eq!(names(), ["c (2).txt", "c.txt"]);
+        let left = Path::new(r"C:\left"); // the window went on to another folder that has a c.txt too
+        unsafe { renamed(ptr::null_mut(), "c.txt", &left.join("c.txt"), "d.txt", left, false) };
+        assert_eq!(names(), ["c (2).txt", "c.txt"]);
+    }
 }

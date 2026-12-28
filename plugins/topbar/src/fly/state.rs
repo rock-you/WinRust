@@ -38,7 +38,7 @@ thread_local! {
     pub(super) static SEL: Cell<usize> = const { Cell::new(0) }; // Start: the row Enter opens (arrow keys move it)
     pub(super) static CHOSEN: Cell<bool> = const { Cell::new(false) }; // Start: an arrow explicitly chose SEL; otherwise favourites lead
     pub(super) static OVER: Cell<Option<Act>> = const { Cell::new(None) };
-    pub(super) static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider
+    pub(super) static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider, 3 app volume slider
     pub(super) static MENU_X: Cell<i32> = const { Cell::new(0) };
     pub(super) static CAL_MINI: Cell<bool> = const { Cell::new(false) }; // the calendar shows the month alone (opened from the island's date)
     pub(super) static CONFIRM: Cell<i32> = const { Cell::new(-1) }; // 0..5 (the power index) while Start asks "really?", else -1
@@ -74,6 +74,36 @@ pub(crate) fn active_hwnd() -> HWND {
     FLY_HW.load(Acquire) as HWND
 }
 pub(super) static LOOSE_WORK: OnceLock<(Mutex<Option<(u64, String, isize)>>, Condvar)> = OnceLock::new();
+
+pub(super) struct Net {
+    pub(super) ssid: String, // the label shown: unique per SSID, see ssid_label
+    pub(super) raw: Vec<u8>, // the SSID bytes themselves: identity, and what a new profile's SSID block needs
+    pub(super) q: i32,
+    pub(super) secure: bool,
+    pub(super) profile: Option<String>,
+    pub(super) connected: bool,
+    pub(super) auth: i32,
+    pub(super) g: windows_sys::core::GUID, // the adapter that sees it
+    pub(super) adapter: String, // connected and several adapters: the name of the one in use (#1572)
+    pub(super) ways: Vec<Way>, // the adapters that see it and are not connected to it
+    pub(super) conn: Option<Conn>,
+}
+
+/// The adapter to disconnect for the Disconnect action on network `i`: only that network's adapter,
+/// never every Wi-Fi adapter (a second adapter may carry another connection, #1335).
+pub(super) fn disconnect_target(nets: &[Net], i: usize) -> Option<windows_sys::core::GUID> {
+    nets.get(i).map(|n| n.g)
+}
+
+pub(super) struct Conn {
+    pub(super) ssid: String,
+    pub(super) raw: Vec<u8>,
+    pub(super) auth: i32,
+    pub(super) q: i32,
+    pub(super) rx: u32, // Mbps
+    pub(super) tx: u32,
+    pub(super) phy: &'static str,
+}
 
 pub(super) struct NetworkSnapshot {
     pub(super) nets: Vec<Net>,
@@ -139,12 +169,15 @@ thread_local! {
     pub(super) static MITEMS: RefCell<Vec<MItem>> = const { RefCell::new(Vec::new()) };
     pub(super) static MHEAD: RefCell<Option<(HICON, &'static str, String, String)>> = const { RefCell::new(None) }; // icon (or a glyph when null), title, subtitle
     pub(super) static MHEAD_ACT: RefCell<Option<Action>> = const { RefCell::new(None) }; // runs when the menu's header is clicked (#713)
+    pub(super) static MBACK: RefCell<Option<Action>> = const { RefCell::new(None) }; // runs when the menu's back button is clicked
+    pub(super) static MBACK_NEXT: RefCell<Option<Action>> = const { RefCell::new(None) }; // queued for the next menu() before its first paint
+    pub(super) static PICK_BAR: Cell<Option<HWND>> = const { Cell::new(None) }; // secondary bar hosting the menu being picked from
     pub(super) static MPICK: RefCell<Option<Pick>> = const { RefCell::new(None) };
     pub(super) static MCLOSE: RefCell<Option<Pick>> = const { RefCell::new(None) }; // gets the index of a closable row whose × was clicked
     pub(super) static MKEYS: RefCell<(String, Vec<&'static str>)> = const { RefCell::new((String::new(), Vec::new())) };
 }
 const MW: i32 = 272; // menu width
-const MROW: i32 = 38;
+const MROW: i32 = winrust_common::style::MENU_ROW_H;
 pub(super) const MSUB: i32 = 14; // how much taller a row of two lines is
 pub(super) const MHEAD_H: i32 = 58;
 
@@ -203,6 +236,7 @@ pub(super) unsafe fn query_changed(hw: HWND) {
     QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
     SCROLL.set(0);
     SCROLL_Y.set(0);
+    reset_rail_scroll();
     reset_start_wheel();
     SEL.set(0);
     find_loose_exes(hw);

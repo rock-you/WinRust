@@ -177,6 +177,11 @@ pub(crate) unsafe fn own_foreground() -> bool {
     pid == std::process::id()
 }
 
+/// What Win+Space says while the bar is hidden: the language, or its keyboard or IME when the language has several.
+pub(super) fn switch_label(several: bool, language: String, method: impl FnOnce() -> String) -> String {
+    if several { Some(method()).filter(|m| !m.is_empty()).unwrap_or(language) } else { language }
+}
+
 /// The next layout (or the previous one with `back`, Win+Shift+Space) for the app in front.
 pub(crate) unsafe fn next_lang(bar: HWND, back: bool) {
     let own = own_foreground(); // our Start in front: switch this thread (app_window() is the app behind it)
@@ -187,6 +192,11 @@ pub(crate) unsafe fn next_lang(bar: HWND, back: bool) {
     let i = l.iter().position(|&k| k == cur);
     let n = l.len();
     let (next, tip) = l[match (i, back) { (Some(i), false) => (i + 1) % n, (Some(i), true) => (i + n - 1) % n, (None, _) => 0 }];
+    if BAR_P.get() <= 0.0 && crate::shelf::top().is_none() { // the dock's notch names the language itself
+        let several = l.iter().filter(|o| o.0 as u16 == next as u16).count() > 1;
+        let method = || tip.map_or_else(|| layout_names(next).0, |t| t.name());
+        crate::island::language(switch_label(several, language_name(next as u16), method));
+    }
     if let Some(tip) = tip {
         KillTimer(bar, 7);
         if !own && next != cur.0 {

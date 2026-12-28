@@ -8,6 +8,7 @@ pub(in crate::fly::draw) unsafe fn paint_menu(dc: HDC, k: Kind, w: i32, f_txt: H
     let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
         // header: the app's icon on an accent-tinted tile, its name, and what is open
         MHEAD.with_borrow(|hd| {
+            let has_back = MBACK.with_borrow(|a| a.is_some());
             if let Some((ic, glyph, title, sub)) = hd.as_ref().filter(|_| crate::mac()) {
                 if MHEAD_ACT.with_borrow(|a| a.is_some()) {
                     g(Act::MenuHead, menu_head_rect(w), pal().bg, pal().hover, sc(8));
@@ -19,10 +20,23 @@ pub(in crate::fly::draw) unsafe fn paint_menu(dc: HDC, k: Kind, w: i32, f_txt: H
                     SelectObject(dc, f_glyph);
                     text(dc, glyph, r(14, 9, 46, 41), pal().accent, DT_CENTER);
                 }
+                let tr = if has_back { w - 48 } else { w - 14 };
                 SelectObject(dc, f_semi);
-                text(dc, title, r(56, 8, w - 14, 27), pal().text, DT_LEFT);
-                SelectObject(dc, f_small);
-                text(dc, sub, r(56, 26, w - 14, 43), pal().dim, DT_LEFT);
+                if sub.is_empty() {
+                    text(dc, title, r(56, 9, tr, 41), pal().text, DT_LEFT);
+                } else {
+                    text(dc, title, r(56, 8, tr, 27), pal().text, DT_LEFT);
+                    SelectObject(dc, f_small);
+                    text(dc, sub, r(56, 26, tr, 43), pal().dim, DT_LEFT);
+                }
+                if has_back {
+                    let br = menu_back_rect(w);
+                    if hot(Act::MenuBack) {
+                        crate::mac::wash(dc, br, 0.16, sc(15));
+                    }
+                    SelectObject(dc, f_glyph);
+                    text(dc, "\u{E72B}", br, if hot(Act::MenuBack) { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
+                }
                 fill(dc, r(12, mhead_h() + 4, w - 12, mhead_h() + 5), crate::mac::hair(), 0);
             } else if let Some((ic, glyph, title, sub)) = hd {
                 if MHEAD_ACT.with_borrow(|a| a.is_some()) {
@@ -36,10 +50,21 @@ pub(in crate::fly::draw) unsafe fn paint_menu(dc: HDC, k: Kind, w: i32, f_txt: H
                     SelectObject(dc, f_glyph); // no app icon (Style, Language): the menu's own symbol
                     text(dc, glyph, tile, pal().accent, DT_CENTER);
                 }
+                let tr = if has_back { w - 52 } else { w - 14 };
                 SelectObject(dc, f_title);
-                text(dc, title, r(60, 10, w - 14, 32), pal().text, DT_LEFT);
-                SelectObject(dc, f_small);
-                text(dc, sub, r(60, 30, w - 14, 48), pal().dim, DT_LEFT);
+                if sub.is_empty() {
+                    text(dc, title, r(60, 12, tr, 46), pal().text, DT_LEFT);
+                } else {
+                    text(dc, title, r(60, 10, tr, 32), pal().text, DT_LEFT);
+                    SelectObject(dc, f_small);
+                    text(dc, sub, r(60, 30, tr, 48), pal().dim, DT_LEFT);
+                }
+                if has_back {
+                    let br = menu_back_rect(w);
+                    g(Act::MenuBack, br, pal().bg, mix(pal().bg, pal().text, 0.08), sc(32));
+                    SelectObject(dc, f_glyph);
+                    text(dc, "\u{E72B}", br, if hot(Act::MenuBack) { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
+                }
                 fill(dc, r(12, mhead_h() + 4, w - 12, mhead_h() + 5), pal().line, 0);
             }
         });
@@ -72,14 +97,15 @@ pub(in crate::fly::draw) unsafe fn paint_menu(dc: HDC, k: Kind, w: i32, f_txt: H
                 }
                 // the row stays lit while the pointer is on its ×
                 let lit = hot(*a) || hot(Act::MenuClose(i));
-                glow(dc, rc.top * 4096 + rc.left + 1_000_000, lit, *rc, pal().bg, if it.danger { mix(pal().bg, BAD, 0.22) } else { pal().hover }, sc(8));
+                let mm = winrust_common::style::menu_metrics((display_scale() * 96.0).round() as u32);
+                glow(dc, rc.top * 4096 + rc.left + 1_000_000, lit, *rc, pal().bg, if it.danger { mix(pal().bg, BAD, 0.22) } else { pal().hover }, mm.hover_radius);
                 // plain text rows: a window's own icon is the only picture; the current choice gets an accent dot
-                let mut lx = rc.left + sc(14);
+                let mut lx = rc.left + mm.inner_pad;
                 if !it.icon.is_null() {
-                    DrawIconEx(dc, lx, (rc.top + rc.bottom) / 2 - sc(8), it.icon, sc(16), sc(16), 0, null_mut(), DI_NORMAL);
-                    lx += sc(26);
+                    DrawIconEx(dc, lx, (rc.top + rc.bottom - mm.icon_px) / 2, it.icon, mm.icon_px, mm.icon_px, 0, null_mut(), DI_NORMAL);
+                    lx += mm.icon_slot;
                 }
-                let mut rx = rc.right - sc(14);
+                let mut rx = rc.right - mm.inner_pad;
                 if let Some(&(xr, xa)) = rs.iter().find(|(_, b)| *b == Act::MenuClose(i)) {
                     if lit {
                         g(xa, xr, pal().hover, mix(pal().hover, BAD, 0.3), sc(6));

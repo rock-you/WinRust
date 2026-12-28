@@ -1,14 +1,12 @@
 use super::*;
 use std::result::Result::Ok;
-use super::font::{label_font_px};
-use super::label::{draw_crisp_marquee, ensure_label, request_render, surface_extent};
+use super::label::{draw_crisp_marquee, ensure_label, label_height, request_render, surface_extent};
 use super::edit_box::draw_edit_text;
 use super::rename::{blink_on, blink_start, blink_stop, box_for_text};
 use std::{mem::size_of, ptr};
 use crate::{ST, WALL, desk, put, shown_name, ui, desk_icons::{self, PX_PARGB, argb, draw_rounded_rect}};
 
 // ---------- Dirty-Rect Compositor ----------
-
 struct RenderGuard;
 impl Drop for RenderGuard { fn drop(&mut self) { RENDERING.set(false); } }
 
@@ -42,15 +40,15 @@ unsafe fn refresh_layout(list: HWND, cw: i32, ch: i32) {
         });
         if drifted { RERENDER.set(true); }
     }
-    let font_px = label_font_px();
-    let icon_px = ui::sc(crate::desk_metrics::desktop_metrics(crate::desktop_scale()).0).max(1);
-    let sp = put(list, LVM_GETITEMSPACING, 0, 0) as u32;
-    let cell_w = ((sp & 0xFFFF) as i32).max(icon_px + ui::sc(28));
+    let base = Metrics::of(list);
+    let icon_px = base.icon_px;
     let count = (put(list, LVM_GETITEMCOUNT, 0, 0).max(0) as usize).min(rows_snap.len());
-    let (pad_top, gap, pad_bot) = (ui::sc(6), ui::sc(5), ui::sc(6));
+    let scales = desk::icon_scales(list, count);
 
     let mut items = Vec::with_capacity(count);
-    for i in 0..count {
+    for (i, &scale) in scales.iter().enumerate() {
+        let m = base.scaled(scale);
+        // the list's own icon box: a smaller or bigger icon has the same top and the same middle across (desk::cell_inset)
         let mut ri = RECT { left: LVIR_ICON as i32, ..std::mem::zeroed() };
         let (cx, iy) = if SendMessageW(list, LVM_GETITEMRECT, i, &mut ri as *mut _ as isize) != 0 && ri.right > ri.left {
             ((ri.left + ri.right) / 2, (ri.top + ri.bottom - icon_px) / 2)
@@ -61,15 +59,17 @@ unsafe fn refresh_layout(list: HWND, cw: i32, ch: i32) {
         };
         let st_bits = SendMessageW(list, LVM_GETITEMSTATE, i, (LVIS_SELECTED | LVIS_DROPHILITED) as isize) as u32;
         let (sel, drop_lit) = ((st_bits & LVIS_SELECTED) != 0, (st_bits & LVIS_DROPHILITED) != 0);
-        let max_lbl_w = label_max_width(icon_px, cell_w);
+        let max_lbl_w = m.label_w();
         let (ref raw, ref name, is_dir, hdr, sys_idx) = rows_snap[i];
         let link = crate::desk_arrow::is_shortcut_name(raw); let clip = if hdr || !crate::clipcue::any() { crate::clipcue::NONE } else { crate::clipcue::state(&dir.join(raw.as_str())) };
-        let text_h = ensure_label(name, max_lbl_w, font_px, label_lines(sel)).map_or((font_px * 1.4).ceil() as i32, |v| v.3);
-        let (tile, _, lbl_top) = compute_tile_rect(cx, iy, icon_px, cell_w, text_h, pad_top, gap, pad_bot, cw, ch);
+        let (tile, _, lbl_top) = m.tile(cx, iy, label_height(name, max_lbl_w, &m, sel), cw, ch);
         let thumb_path = crate::desk_thumbs::thumb_path(&dir, raw, is_dir, hdr);
-        items.push(ItemLayout { idx: i, name: name.clone(), sys_idx, link, thumb_path, cx, iy, lbl_top, max_lbl_w, tile, sel, drop_lit, clip });
+        items.push(ItemLayout { idx: i, name: name.clone(), sys_idx, link, thumb_path, cx, iy, lbl_top, max_lbl_w, tile, sel, drop_lit, clip, m });
     }
-    STATE.with_borrow_mut(|s| { s.items = Rc::new(items); s.icon_px = icon_px; s.font_px = font_px; s.cw = cw; s.ch = ch; });
+    let sizes: Vec<i32> = items.iter().map(|it| it.m.icon_px).chain([icon_px]).collect();
+    desk_icons::keep_sizes(&sizes);
+    let scaled = items.iter().any(|it| it.m != base);
+    STATE.with_borrow_mut(|s| { s.items = Rc::new(items); s.scaled = scaled; s.icon_px = icon_px; s.cw = cw; s.ch = ch; s.dpi_gen = ui::dpi_gen(); });
 }
 
 unsafe fn fill_bg_dirty(surf: &mut Surface, dirty: RECT, live: bool, cutouts: &[RECT]) {
@@ -136,7 +136,7 @@ pub(super) unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: 
     if cw <= 0 || ch <= 0 { return; }
     let lv_count = put(list, LVM_GETITEMCOUNT, 0, 0).max(0) as usize;
     let items_stale = STATE.with_borrow(|s| s.items.len() != lv_count);
-    let need_full = dirty_opt.is_none() || SURFACE_DIRTY.get() || items_stale || !SURFACE.with(|s| s.try_borrow().is_ok_and(|s| s.ready && s.w == cw && s.h == ch)) || STATE.with_borrow(|s| s.cw != cw || s.ch != ch);
+    let need_full = dirty_opt.is_none() || SURFACE_DIRTY.get() || items_stale || !SURFACE.with(|s| s.try_borrow().is_ok_and(|s| s.ready && s.w == cw && s.h == ch)) || STATE.with_borrow(|s| s.cw != cw || s.ch != ch || s.dpi_gen != ui::dpi_gen());
     if need_full { refresh_layout(list, cw, ch); }
 
     let edit_hwnd = if live { SendMessageW(list, LVM_GETEDITCONTROL, 0, 0) as HWND } else { ptr::null_mut() };
@@ -171,9 +171,9 @@ pub(super) unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: 
         Some((br, txt, s0 as usize, s1 as usize))
     }).flatten();
 
-    let (items, cutouts, hot, marquee, drag_ghost, icon_px, font_px) = STATE.with_borrow_mut(|s| {
+    let (items, cutouts, hot, marquee, drag_ghost) = STATE.with_borrow_mut(|s| {
         if need_full { s.pending = false; }
-        (Rc::clone(&s.items), s.cutouts.clone(), s.hot, s.marquee, s.drag_ghost.clone(), s.icon_px.max(1), s.font_px.max(10.0))
+        (Rc::clone(&s.items), s.cutouts.clone(), s.hot, s.marquee, s.drag_ghost.clone())
     });
     let full = RECT { left: 0, top: 0, right: cw, bottom: ch };
     let dirty = if need_full || SURFACE_DIRTY.get() { full } else { rect_clamp(dirty_opt.unwrap_or(full), cw, ch) };
@@ -182,6 +182,7 @@ pub(super) unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: 
     // Files with a thumbnail are asked for it here; the system icon stays as fallback until it arrives (#1109).
     for it in items.iter() {
         if rects_intersect(rect_inflate(it.tile, 6), dirty) {
+            let icon_px = it.m.icon_px;
             let thumb = it.thumb_path.as_ref().map_or(ptr::null_mut(), |p| crate::desk_thumbs::get(p, icon_px));
             if thumb.is_null() { let _ = desk_icons::ensure_cached(it.sys_idx, icon_px); }
             if it.link { let _ = crate::desk_arrow::ensure(icon_px); }
@@ -190,9 +191,9 @@ pub(super) unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: 
     }
     if let Some(ghost) = &drag_ghost {
         for icon in &ghost.icons {
-            let _ = desk_icons::ensure_cached(icon.sys_idx, icon_px);
+            let _ = desk_icons::ensure_cached(icon.sys_idx, icon.px);
+            if icon.link { let _ = crate::desk_arrow::ensure(icon.px); }
         }
-        if ghost.icons.iter().any(|i| i.link) { let _ = crate::desk_arrow::ensure(icon_px); }
     }
 
     let pre_dirty = SURFACE_DIRTY.replace(false);
@@ -203,8 +204,8 @@ pub(super) unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: 
         if !surf.ensure(cw, ch) { return; }
         let was_ready = surf.ready && !pre_dirty;
         let eff = if !was_ready { full } else { dirty };
+        surf.ready = false; // if GDI+ setup fails, keep the last frame on screen and repaint in full next time
         fill_bg_dirty(surf, eff, live, &cutouts);
-
         let mut gpbmp: *mut GpBitmap = ptr::null_mut();
         if GdipCreateBitmapFromScan0(cw, ch, cw * 4, PX_PARGB, surf.bits as *mut u8, &mut gpbmp) == 0 && !gpbmp.is_null() {
             let mut g: *mut GpGraphics = ptr::null_mut();
@@ -223,6 +224,7 @@ pub(super) unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: 
                     else if it.sel { draw_rounded_rect(g, it.tile, rad, 0x3DFF_FFFF, Some((0x7AFF_FFFF, 1.0))); }
                     else if is_hot { draw_rounded_rect(g, it.tile, rad, 0x24FF_FFFF, Some((0x3DFF_FFFF, 1.0))); }
 
+                    let icon_px = it.m.icon_px;
                     let (ix, iy) = (it.cx - icon_px / 2, it.iy);
                     let gp_thumb = it.thumb_path.as_ref().map_or(ptr::null_mut(), |p| crate::desk_thumbs::get(p, icon_px));
                     let gp_icon = if gp_thumb.is_null() { desk_icons::get_cached(it.sys_idx, icon_px) } else { gp_thumb };
@@ -236,7 +238,7 @@ pub(super) unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: 
                     }
                     if it.clip == crate::clipcue::COPY { draw_rounded_rect(g, it.tile, rad, 0, Some((argb(150, accent), 1.0))); } // copied: a thin accent outline
                     if !(edit_snap.is_some() && it.sel) {
-                        if let Some((lbl, lw, lh, _, pad)) = ensure_label(&it.name, it.max_lbl_w, font_px, label_lines(it.sel)) {
+                        if let Some((lbl, lw, lh, _, pad)) = ensure_label(&it.name, it.max_lbl_w, super::font::label_font_px_for_dpi(it.m.dpi), label_lines(it.sel), it.m.dpi) {
                             GdipDrawImageRectI(g, lbl as *mut GpImage, it.cx - lw / 2, it.lbl_top - pad, lw, lh);
                         }
                     }
@@ -251,15 +253,9 @@ pub(super) unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: 
                         let cm = ColorMatrix { m: [1.0,0.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0,0.0, 0.0,0.0,1.0,0.0,0.0, 0.0,0.0,0.0,0.72,0.0, 0.0,0.0,0.0,0.0,1.0] };
                         GdipSetImageAttributesColorMatrix(ia, ColorAdjustTypeBitmap, 1, &cm, ptr::null(), ColorMatrixFlagsDefault);
                         for icon in ghost.icons.iter().rev() {
-                            let gp = desk_icons::get_cached(icon.sys_idx, icon_px);
-                            if !gp.is_null() {
-                                GdipDrawImageRectRectI(g, gp as *mut GpImage, icon.x, icon.y, icon_px, icon_px, 0, 0, icon_px, icon_px, UnitPixel, ia, 0, ptr::null_mut());
-                            }
-                            if icon.link {
-                                let arrow = crate::desk_arrow::get(icon_px);
-                                if !arrow.is_null() {
-                                    GdipDrawImageRectRectI(g, arrow as *mut GpImage, icon.x, icon.y, icon_px, icon_px, 0, 0, icon_px, icon_px, UnitPixel, ia, 0, ptr::null_mut());
-                                }
+                            let arrow = if icon.link { crate::desk_arrow::get(icon.px) } else { ptr::null_mut() };
+                            for gp in [desk_icons::get_cached(icon.sys_idx, icon.px), arrow].into_iter().filter(|gp| !gp.is_null()) {
+                                GdipDrawImageRectRectI(g, gp as *mut GpImage, icon.x, icon.y, icon.px, icon.px, 0, 0, icon.px, icon.px, UnitPixel, ia, 0, ptr::null_mut());
                             }
                         }
                         GdipDisposeImageAttributes(ia);
@@ -271,10 +267,11 @@ pub(super) unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: 
                     draw_edit_text(g, txt, br, s0, s1, accent, blink_on());
                 }
                 GdipResetClip(g); GdipDeleteGraphics(g);
+                surf.ready = true;
             }
             GdipDisposeImage(gpbmp as *mut GpImage);
         }
-        surf.ready = true;
+        if !surf.ready { return; }
 
         if live {
             let (scr, pt0, sz) = (GetDC(ptr::null_mut()), POINT { x: 0, y: 0 }, SIZE { cx: cw, cy: ch });

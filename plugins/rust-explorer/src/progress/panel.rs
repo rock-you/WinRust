@@ -24,7 +24,7 @@ fn resized_normal_rect(mut rc: RECT, height: i32) -> RECT {
 }
 
 pub(super) unsafe fn resize(hw: HWND, expanded: bool) {
-    let height = ui::sc(if expanded { 420 } else { 236 });
+    let height = ui::at_dpi_of(hw, || ui::sc(if expanded { 420 } else { 236 }));
     let was_iconic = IsIconic(hw) != 0;
     if was_iconic {
         if !expanded {

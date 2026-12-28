@@ -137,7 +137,7 @@ unsafe fn transform(h: HWND, op: usize) {
 pub(super) unsafe fn menu(h: HWND) {
     let menu = CreatePopupMenu();
     let thumb = (*(GetWindowLongPtrW(h, GWLP_USERDATA) as *const PinState)).full.is_some();
-    AppendMenuW(menu, MF_STRING, 17, wide(t!("Аннотации\tSpace", "Annotate\tSpace", ar: "التعليق التوضيحي\tSpace", zh: "标注\tSpace", tw: "標註\tSpace", ja: "注釈\tSpace", pt: "Anotar\tSpace", cs: "Anotovat\tSpace", es: "Anotar\tSpace", de: "Markieren\tSpace", fr: "Annoter\tSpace", tr: "Açıklama ekle\tSpace", ko: "주석 달기\tSpace", uk: "Анотувати\tSpace", pl: "Adnotacje\tSpacja")).as_ptr());
+    AppendMenuW(menu, MF_STRING, 17, wide(t!("Аннотации\tSpace", "Annotate\tSpace", ar: "التعليق التوضيحي\tSpace", zh: "标注\tSpace", tw: "標註\tSpace", ja: "注釈\tSpace", pt: "Anotar\tSpace", cs: "Anotovat\tSpace", es: "Anotar\tSpace", de: "Anmerkungen\tSpace", fr: "Annoter\tSpace", tr: "Açıklama ekle\tSpace", ko: "주석 달기\tSpace", uk: "Анотувати\tSpace", pl: "Adnotacje\tSpacja")).as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     let lines = [
         t!("Копировать", "Copy image", ar: "نسخ الصورة", ja: "画像をコピー", pt: "Copiar imagem", zh: "复制图片", cs: "Kopírovat obrázek", es: "Copiar imagen", de: "Bild kopieren", fr: "Copier l’image", tr: "Görüntüyü kopyala", tw: "複製圖片", ko: "이미지 복사", pl: "Kopiuj obraz"),

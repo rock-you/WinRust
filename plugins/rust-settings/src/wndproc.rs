@@ -89,18 +89,14 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             WM_SIZE | WM_SETTINGCHANGE => {
                 APP.with_borrow_mut(|a| a.pick = None);
                 clamp_scroll(hwnd, 0);
-                let (ed, dpi) = APP.with_borrow(|a| (a.edit, a.dpi));
-                let search = GetDlgItem(hwnd, APP_SEARCH);
-                if ed != 0 || !search.is_null() {
-                    let mut rc: RECT = std::mem::zeroed();
-                    GetClientRect(hwnd, &mut rc);
-                    let (field, e) = if ed != 0 { (ed as HWND, bar(rc.right, rc.bottom, dpi).1) } else { (search, search_rect(rc.right, dpi).1) };
-                    MoveWindow(field, e.left, e.top, e.right - e.left, e.bottom - e.top, 1);
-                }
+                place_edits(hwnd, APP.with_borrow(|a| a.dpi));
                 InvalidateRect(hwnd, null(), 0); // a changed theme repaints in it
                 0
             }
             WM_COMMAND if wp & 0xffff == APP_SEARCH as usize && wp >> 16 == EN_CHANGE as usize && lp != 0 && GetDlgItem(hwnd, APP_SEARCH) == lp as HWND => {
+                if fields::setting_app_search() {
+                    return 0;
+                }
                 let text = edit_text(lp);
                 APP.with_borrow_mut(|a| filter_apps(a, &text));
                 refresh_page(hwnd);
@@ -272,7 +268,13 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 1
             }
             WM_CHAR => { pick_keys::letter(hwnd, wp); 0 }
+            WM_DPICHANGED => display::dpi_changed(hwnd, wp, lp),
+            WM_ASK_DIALOG => {
+                rows::handle_ask_dialog(hwnd);
+                0
+            }
             WM_DESTROY => {
+                rows::drain_ask_dialogs();
                 winrust_common::window_memory::save(hwnd, "settings");
                 frame::shutdown();
                 KillTimer(hwnd, 4);
@@ -287,14 +289,4 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
-}
-
-/// Is this WM_APPCOMMAND the back button? The bits above 12 tell the device it comes from.
-fn goes_back(lp: LPARAM) -> bool { (lp >> 16) & 0xFFF == 1 /* APPCOMMAND_BROWSER_BACKWARD */ }
-
-#[test]
-fn only_the_back_button_goes_back() {
-    assert!(goes_back(0x8001_0040)); // a mouse, its button still held
-    assert!(goes_back(0x0001_0000)); // a keyboard
-    assert!(!goes_back(0x8002_0000)); // forward
 }

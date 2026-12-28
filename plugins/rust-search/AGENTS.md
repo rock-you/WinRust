@@ -46,6 +46,8 @@ parts sit in the tree as references only — they are not declared anywhere and 
 `render`, `render_purge`; the twin `main.rs` is dropped), `mods_rt/dispatch.rs`, `store_win/{wnd,paint}.rs`. Do not add a `mod.rs` / `main.rs` next to the fork's
 flat file of the same name (Rust reports E0761 for two candidates).
 
+Not reached from the crate root (27 reached): the 12 files at the top of `src/` (`apps_win.rs`, `coverage.rs`, `index.rs`, `install.rs`, `io_prio.rs`, `issue_win.rs`, `launcher_edit.rs`, `links.rs`, `ntfs.rs`, `repair.rs`, `search.rs`, `store_scroll.rs`); `apps_win/` (`actions`, `paint`); `bin/rs-launcher/` (`drives`, `format`, `hotkeys`, `ime`, `input`, `launch`, `lifecycle`, `menu`, `menu_anim`, `mods`, `purge`, `render`, `render_purge`, `state`, `wndproc`); `bin/rs-launcher/drives/` (`elevate`, `labels`); `index/` (`snapshot`); `mods_rt/` (`dispatch`); `refs/` (`mod`, `tracker`, `walk`, `watch`); `repair/` (`tests`); `store_win/` (`paint`, `wnd`).
+
 Upstream changes in those parts that the fork has not ported: the typed-folder rows of Run (`C:\Us` lists `C:\Users\`, read off the
 card's thread), `on search_opened` / `on search_closed` mod events (#2165), the hotkey that opens the card on its first press (#2161),
 Enter right after typing opening the typed text's result (#2043), copying the highlighted path with Ctrl+Shift+C (#1908), the
@@ -56,7 +58,7 @@ linked file in the index, the hardened `may_open` allowlist and URL permission c
 guards (#2860 — its `search_rows_enforces_may_open_for` test came along and was removed again), and the COM STA
 uninitialization on worker exit (#2891). The fifth merge left unported: the input method's unfinished text drawn inside the search field (#3236/#3250). The sixth merge ported Polish (`Lang::Pl` in `count_text` and strings, #3404) and Spanish (#3409), and left Win+G / immediate Start dismiss (#3292) in the unwired `bin/rs-launcher/`. Ported in the v0.8.9 merge: the pipe
 watchdog, the timer pacing and `at` keying, a leading `*` that anchors a name suffix (#1387), the calculator's full-width digits,
-percent terms and precedence, the Ukrainian count forms, and the gone recent files.
+percent terms and precedence, the Ukrainian count forms, and the gone recent files. The seventh merge (156 commits past c0e43e7e, 2026-12-28) ported the opposite keyboard layout retry into `quick.rs` (`common::search::flip_layout`, EN/RU queries, #3868, with its test) and left unported: drive coverage and the repair task (`coverage.rs`, `repair/`, the `--add-index` CLI), very-low I/O priority background scans and sequential snapshot I/O (`io_prio.rs` and the unwired `ntfs.rs`, #3951), showing unindexed local drives and adding one from search (#3811), the store window's retry button and scrollbar (`store_win/{wnd,paint}.rs`, `store_scroll.rs`), Start search keys skipped for names with no pinyin reading (#4045), and DeskGrid joining the store index (`common` carries the catalog line; the fork's store window shows it).
 
 ## Mods
 

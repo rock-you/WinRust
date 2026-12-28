@@ -5,8 +5,8 @@ use windows::{
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Media::Audio::{
-            AudioSessionStateActive, DEVICE_STATE_ACTIVE, EDataFlow, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
-            MMDeviceEnumerator, eAll, eCapture, eCommunications, eConsole, eMultimedia, eRender,
+            AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE, EDataFlow, IAudioSessionControl2, IAudioSessionManager2, IMMDevice,
+            IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eAll, eCapture, eCommunications, eConsole, eMultimedia, eRender,
         },
         System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, STGM_READ},
     },
@@ -55,6 +55,59 @@ pub fn devices(mic: bool) -> Vec<Dev> {
 /// The default device's name ("—" without one).
 pub fn default_name(mic: bool) -> String {
     default_device(mic).map_or("—".into(), |d| dev_name(&d))
+}
+
+/// Audio sessions on a single endpoint (caller initializes COM).
+pub fn sessions_of(dev: Option<IMMDevice>) -> Vec<IAudioSessionControl2> {
+    unsafe {
+        let Some(mgr) = dev.and_then(|d| d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None).ok()) else { return vec![] };
+        let Ok(list) = mgr.GetSessionEnumerator() else { return vec![] };
+        (0..list.GetCount().unwrap_or(0))
+            .filter_map(|i| list.GetSession(i).ok())
+            .filter_map(|s| s.cast::<IAudioSessionControl2>().ok())
+            .collect()
+    }
+}
+
+/// Active render endpoints' sessions, default playback device first, tagged with whether each belongs to `default`.
+pub fn render_sessions(default: Option<IMMDevice>) -> Vec<(bool, IAudioSessionControl2)> {
+    let used = default.as_ref().and_then(dev_id);
+    let mut out: Vec<(bool, IAudioSessionControl2)> = sessions_of(default).into_iter().map(|s| (true, s)).collect();
+    let Some(en) = enumerator() else { return out };
+    let Ok(all) = (unsafe { en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }) else { return out };
+    for i in 0..unsafe { all.GetCount() }.unwrap_or(0) {
+        let Ok(dev) = (unsafe { all.Item(i) }) else { continue };
+        if dev_id(&dev) != used {
+            out.extend(sessions_of(Some(dev)).into_iter().map(|s| (false, s)));
+        }
+    }
+    out
+}
+
+/// Live (non-expired) `ISimpleAudioVolume` handles in `sessions` matching `pids` (`0` = System sounds on the default device).
+pub fn filter_app_volumes(sessions: &[(bool, IAudioSessionControl2)], pids: &[u32]) -> Vec<ISimpleAudioVolume> {
+    let wants_sys = pids.contains(&0);
+    sessions
+        .iter()
+        .filter(|(on_default, s)| {
+            if unsafe { s.GetState() }.ok() == Some(AudioSessionStateExpired) {
+                return false;
+            }
+            let sys = unsafe { s.IsSystemSoundsSession() }.0 == 0;
+            if sys { wants_sys && *on_default } else { unsafe { s.GetProcessId() }.ok().is_some_and(|p| pids.contains(&p)) }
+        })
+        .filter_map(|(_, s)| s.cast::<ISimpleAudioVolume>().ok())
+        .collect()
+}
+
+/// Live (non-expired) `ISimpleAudioVolume` handles for `pids` (`0` = System sounds on the default playback device).
+pub fn app_volumes(pids: &[u32]) -> Vec<ISimpleAudioVolume> {
+    let list: Vec<(bool, IAudioSessionControl2)> = if pids == [0] {
+        sessions_of(default_device(false)).into_iter().map(|s| (true, s)).collect()
+    } else {
+        render_sessions(default_device(false))
+    };
+    filter_app_volumes(&list, pids)
 }
 
 /// The processes that play or record sound now, on any device. None: Windows did not say. For a thread of its own: it initializes COM.

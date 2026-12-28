@@ -3,7 +3,7 @@ use super::*;
 use super::upload::{is_video};
 
 /// Puts a picture file on the clipboard as a bitmap (which the clipboard then owns).
-pub(super) unsafe fn copy_image(file: &std::path::Path) -> bool {
+pub(crate) unsafe fn copy_image(file: &std::path::Path) -> bool {
     use windows_sys::Win32::Graphics::GdiPlus::{GdipCreateBitmapFromFile, GdipCreateHBITMAPFromBitmap, GdipDisposeImage, GpBitmap};
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, SetClipboardData};
     let mut bm: *mut GpBitmap = null_mut();
@@ -29,26 +29,19 @@ pub(super) unsafe fn copy_image(file: &std::path::Path) -> bool {
 }
 
 /// Opens a saved screenshot in the user's session via `--edit` (falls back to direct `edit`).
-pub(crate) unsafe fn open_editor(file: &std::path::Path) {
-    // The notice window has WS_EX_NOACTIVATE, so grant foreground permission before launching the editor.
+pub(crate) unsafe fn open_editor(file: &std::path::Path) -> bool {
     AllowSetForegroundWindow(u32::MAX);
-    // An elevated bar with a non-elevated session token hands opening to a short-lived `topbar --edit` helper running
-    // with the desktop user's token (Store apps cannot activate properly under an elevated or runas basic-user token).
     if winrust_common::proc::elevated() && winrust_common::launch::has_session_user_token() {
         let own = std::env::current_exe()
             .map(|exe| winrust_common::launch::executable_args(&exe, &["--edit", &file.to_string_lossy()]))
             .unwrap_or(false);
-        if own {
-            return;
-        }
+        if own { return true; }
     }
     if BAR.load(Relaxed) != 0 {
         let owned = file.to_path_buf();
-        if shared::spawn(move || { unsafe { edit(&owned); } }) {
-            return;
-        }
+        if shared::spawn(move || { unsafe { edit(&owned); } }) { return true; }
     }
-    edit(file);
+    edit(file)
 }
 
 /// Opens a picture for editing: in Snipping Tool (its window is made for marking a screenshot up, copying and sharing

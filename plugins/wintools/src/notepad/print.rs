@@ -84,6 +84,10 @@ mod tests {
     /// "Prints" onto a white picture in memory: no printer, and the edit belongs to no visible window.
     #[test]
     fn a_dark_style_prints_dark_text_on_white_paper() {
+        // rich edit prints nothing now and then while other threads use rich edits too
+        if !crate::alone("notepad::print::tests::a_dark_style_prints_dark_text_on_white_paper", &[]) {
+            return;
+        }
         const LIGHT: u32 = 0x00E8_E6E6;
         const SIDE: i32 = 200;
         unsafe {
@@ -132,6 +136,10 @@ mod tests {
 
     #[test]
     fn printing_keeps_the_scroll_position_and_a_hidden_edit_hidden() {
+        // rich edit prints nothing now and then while other threads use rich edits too
+        if !crate::alone("notepad::print::tests::printing_keeps_the_scroll_position_and_a_hidden_edit_hidden", &[]) {
+            return;
+        }
         unsafe {
             LoadLibraryW(w("Msftedit.dll").as_ptr());
             let e = ctl(HWND_MESSAGE, "RICHEDIT50W", "", WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_NOHIDESEL) as u32, 0, 1);

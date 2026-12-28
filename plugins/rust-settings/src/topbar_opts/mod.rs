@@ -45,8 +45,10 @@ const FLAGS: &[(usize, &str, bool)] = &[
     (26, "topbar-no-menu-hints.txt", true),
     (27, "topbar-widget-memory.txt", false),
     (28, "topbar-widget-gpu.txt", false),
+    (107, "topbar-widget-vram.txt", false),
     (30, "topbar-compact-stats.txt", false),
     (31, "topbar-no-drag-snap.txt", true),
+    (105, "topbar-win-snap.txt", false),
     (32, "topbar-own-monitor.txt", false),
     (33, "topbar-second-no-start.txt", true),
     (101, "topbar-second-no-search.txt", true),
@@ -65,12 +67,12 @@ const FLAGS: &[(usize, &str, bool)] = &[
     (46, "topbar-shot-always.txt", false),
     (48, "topbar-prtsc-windows.txt", false),
     (51, "topbar-record-no-sound.txt", true),
-    (52, "topbar-shot-upload.txt", false),
     (58, "topbar-no-sound.txt", true),
     (59, "topbar-no-clock.txt", true),
     (78, "topbar-no-emoji.txt", true),
     (85, "topbar-no-volume-keys.txt", true),
     (100, "topbar-no-win-num.txt", true),
+    (106, "topbar-no-battery-pct.txt", true),
     (79, "topbar-no-device-battery.txt", true),
     (86, "topbar-wheel-volume-icon.txt", false), (104, "topbar-wheel-brightness.txt", false),
     (87, "topbar-no-power-confirm.txt", true),
@@ -81,7 +83,7 @@ const FLAGS: &[(usize, &str, bool)] = &[
     (89, "topbar-shot-autocopy.txt", false),
     (98, "topbar-no-bar-hibernate.txt", true),
     (99, "topbar-join-copies.txt", false), // 90..=96 are the Start power buttons, 97 the tiler
-    (102, "topbar-cal-jump.txt", true), // on: the months glide
+    (102, "topbar-cal-jump.txt", true), (108, "topbar-no-aot-border.txt", true), // on: the months glide; accent border on always-on-top windows
 ];
 fn appdata_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(PathBuf::from)
@@ -545,6 +547,17 @@ mod tests {
     }
 
     #[test]
+    fn bar_monitor_follows_the_main_one_until_a_display_is_picked() {
+        let devices = [r"\\.\DISPLAY1".to_string(), r"\\.\DISPLAY2".to_string()];
+        let index = |stored| editors::bar_monitor_index(stored, &devices);
+        assert_eq!([index(""), index(r"\\.\DISPLAY9"), index("\\\\.\\DISPLAY2\r\n")], [0, 0, 2]); // none, unplugged, picked
+        assert_eq!(editors::bar_monitor_text(0, &devices), None); // "Main monitor" keeps no file
+        assert_eq!(editors::bar_monitor_text(2, &devices), Some(&devices[1]));
+        assert_eq!(choices(33).0[0], "Основной монитор");
+        assert!(sections::rows_for(cards::TopbarView::Windows).iter().any(|r| matches!(r, Row::Cycle(_, _, Op::BarOpt(33)))));
+    }
+
+    #[test]
     fn wheel_brightness_flag_is_unique_defaults_off_persists_and_resets() {
         let mut seen = std::collections::HashSet::new();
         for &(id, _, _) in FLAGS {
@@ -568,5 +581,41 @@ mod tests {
         assert!(windows.iter().any(|r| matches!(r, Row::Hint(inner, _) if matches!(inner.as_ref(), Row::Switch(_, _, Op::BarFlag(104))))));
         // Reset action 6 iterates FLAGS to remove every flag file.
         assert!(include_str!("editors.rs").contains("for &(_, f, _) in FLAGS"));
+    }
+
+    #[test]
+    fn win_snap_flag_is_unique_defaults_off_and_in_windows_section() {
+        assert_eq!(FLAGS.iter().filter(|f| f.0 == 105).count(), 1);
+        assert_eq!(FLAGS.iter().filter(|f| f.1 == "topbar-win-snap.txt").count(), 1);
+        assert!(FLAGS.contains(&(105, "topbar-win-snap.txt", false)));
+        assert!(!(START_POWER_FLAG_BASE..=96).contains(&105));
+        assert_ne!(105, tiler::FLAG);
+        assert!(editors::extra_flag_state(105).is_none());
+        let windows = sections::rows_for(cards::TopbarView::Windows);
+        assert!(windows.iter().any(|r| matches!(r, Row::Switch(_, _, Op::BarFlag(105)))));
+    }
+
+    #[test]
+    fn vram_widget_flag_is_unique_defaults_off_persists_and_resets() {
+        let mut seen = std::collections::HashSet::new();
+        for &(id, _, _) in FLAGS {
+            assert!(seen.insert(id), "duplicate flag id {id}");
+        }
+        assert!(FLAGS.contains(&(107, "topbar-widget-vram.txt", false)));
+        assert!(!(START_POWER_FLAG_BASE..=96).contains(&107));
+        assert_ne!(107, tiler::FLAG);
+        assert!(editors::extra_flag_state(107).is_none());
+        let buttons = sections::rows_for(cards::TopbarView::Buttons);
+        assert!(buttons.iter().any(|r| matches!(r, Row::Switch(_, _, Op::BarFlag(107)))));
+        let dir = std::env::temp_dir().join(format!("wr_vram_opt_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(read_opt_in(&dir, "topbar-widget-vram.txt"), None);
+        write_opt_in(&dir, "topbar-widget-vram.txt", 1);
+        assert_eq!(read_opt_in(&dir, "topbar-widget-vram.txt"), Some(1));
+        write_opt_in(&dir, "topbar-widget-vram.txt", 0);
+        assert_eq!(read_opt_in(&dir, "topbar-widget-vram.txt"), None);
+        assert!(!dir.join("topbar-widget-vram.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

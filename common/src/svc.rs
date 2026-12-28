@@ -1,5 +1,5 @@
 //! Services through the Service Control Manager, no sc.exe process. Start modes are spelled as `sc config` spells them.
-use windows_sys::Win32::System::Services::*;
+use windows_sys::Win32::{Foundation::{ERROR_INVALID_PARAMETER, GetLastError}, System::Services::*};
 
 fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -51,24 +51,49 @@ pub fn start_mode(name: &str) -> Option<&'static str> {
     .flatten()
 }
 
-/// Sets the start mode (`start_mode`'s words). true on success.
-pub fn set_start(name: &str, mode: &str) -> bool {
+/// Sets the start mode (`start_mode`'s words). Returns the Win32 error code on failure.
+pub fn set_start_err(name: &str, mode: &str) -> Result<(), u32> {
     let (ty, delayed) = match mode {
         "auto" => (SERVICE_AUTO_START, Some(false)),
         "delayed-auto" => (SERVICE_AUTO_START, Some(true)),
         "demand" => (SERVICE_DEMAND_START, None),
         "disabled" => (SERVICE_DISABLED, None),
-        _ => return false,
+        _ => return Err(ERROR_INVALID_PARAMETER),
     };
-    with(name, SERVICE_CHANGE_CONFIG, |s| unsafe {
+    unsafe {
+        let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+        if scm.is_null() {
+            return Err(GetLastError());
+        }
+        let s = OpenServiceW(scm, w(name).as_ptr(), SERVICE_CHANGE_CONFIG);
+        if s.is_null() {
+            let err = GetLastError();
+            CloseServiceHandle(scm);
+            return Err(err);
+        }
         let n = std::ptr::null();
         let ok = ChangeServiceConfigW(s, SERVICE_NO_CHANGE, ty, SERVICE_NO_CHANGE, n, n, std::ptr::null_mut(), n, n, n, n) != 0;
-        ok && delayed.is_none_or(|d| {
+        let res = if !ok {
+            Err(GetLastError())
+        } else if let Some(d) = delayed {
             let mut i = SERVICE_DELAYED_AUTO_START_INFO { fDelayedAutostart: d as i32 };
-            ChangeServiceConfig2W(s, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, (&mut i as *mut SERVICE_DELAYED_AUTO_START_INFO).cast()) != 0
-        })
-    })
-    .unwrap_or(false)
+            if ChangeServiceConfig2W(s, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, (&mut i as *mut SERVICE_DELAYED_AUTO_START_INFO).cast()) != 0 {
+                Ok(())
+            } else {
+                Err(GetLastError())
+            }
+        } else {
+            Ok(())
+        };
+        CloseServiceHandle(s);
+        CloseServiceHandle(scm);
+        res
+    }
+}
+
+/// Sets the start mode (`start_mode`'s words). true on success.
+pub fn set_start(name: &str, mode: &str) -> bool {
+    set_start_err(name, mode).is_ok()
 }
 
 /// Asks a running service to stop and does not wait. true when the request was accepted.
@@ -107,5 +132,10 @@ mod tests {
         assert!(!super::set_start("RpcEptMapper", "sometimes"), "unknown mode is refused before anything is opened");
         assert!(!super::start("no-such-service-winrust"));
         assert!(!super::continue_svc("no-such-service-winrust"));
+    }
+
+    #[test]
+    fn set_start_err_rejects_invalid_mode() {
+        assert_eq!(super::set_start_err("RpcEptMapper", "sometimes"), Err(super::ERROR_INVALID_PARAMETER));
     }
 }

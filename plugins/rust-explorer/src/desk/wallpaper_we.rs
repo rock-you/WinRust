@@ -198,22 +198,7 @@ pub(super) unsafe fn layout_wpe_wall(h: HWND, list: HWND) {
     if tl.x != 0 || tl.y != 0 || (wr.right - wr.left) != cw || (wr.bottom - wr.top) != ch {
         SetWindowPos(wall, ptr::null_mut(), 0, 0, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    // WE's wallpaper renderer child (WPEVideoWallpaper / WPEDesktopCEFWindow ...) fills its host
-    GetWindowRect(wall, &mut wr);
-    let prefix: Vec<u16> = "WPE".encode_utf16().collect();
-    let mut c = GetWindow(wall, GW_CHILD);
-    while !c.is_null() {
-        let mut cls = [0u16; 32];
-        let n = GetClassNameW(c, cls.as_mut_ptr(), 32) as usize;
-        if IsWindowVisible(c) != 0 && cls[..n].starts_with(&prefix) {
-            let mut cr: RECT = std::mem::zeroed();
-            GetWindowRect(c, &mut cr);
-            if (cr.right - cr.left) != cw || (cr.bottom - cr.top) != ch || cr.left != wr.left || cr.top != wr.top {
-                SetWindowPos(c, ptr::null_mut(), 0, 0, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE);
-            }
-        }
-        c = GetWindow(c, GW_HWNDNEXT);
-    }
+    // The windows inside are WE's to place, one per monitor: stretching them over the wall offset every monitor but the first.
 }
 
 /// WndProc of the stand-in SHELLDLL_DefView child under `rs-desktop`. It exists only to catch mouse input over a live
@@ -239,4 +224,27 @@ pub unsafe extern "system" fn defview_proc(h: HWND, m: u32, wp: WPARAM, lp: LPAR
         _ => {}
     }
     DefWindowProcW(h, m, wp, lp)
+}
+
+#[test]
+fn layout_keeps_each_monitors_wallpaper_where_wallpaper_engine_put_it() {
+    unsafe {
+        let inst = GetModuleHandleW(ptr::null());
+        let cls = w("WPETestView");
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: inst, lpszClassName: cls.as_ptr(), ..std::mem::zeroed() });
+        let make = |style, x, y, cx, cy, parent| CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE_U, cls.as_ptr(), ptr::null(), style | WS_VISIBLE, x, y, cx, cy, parent, ptr::null_mut(), inst, ptr::null());
+        // off screen, but visible: the layout looks at visible windows only
+        let desktop = make(WS_POPUP, -32000, -32000, 800, 300, ptr::null_mut());
+        let wall = make(WS_CHILD, 0, 0, 64, 64, desktop);
+        let second = make(WS_CHILD, 400, 50, 200, 100, wall); // the wallpaper of a second monitor
+        assert!(!second.is_null());
+        WPE_ADOPTED.set(wall as isize);
+        layout_wpe_wall(desktop, ptr::null_mut());
+        WPE_ADOPTED.set(0);
+        let rect = |c| { let mut r: RECT = std::mem::zeroed(); GetWindowRect(c, &mut r); (r.left + 32000, r.top + 32000, r.right - r.left, r.bottom - r.top) };
+        let (host, view) = (rect(wall), rect(second));
+        DestroyWindow(desktop);
+        assert_eq!(host, (0, 0, 800, 300)); // the host still covers the desktop
+        assert_eq!(view, (400, 50, 200, 100));
+    }
 }

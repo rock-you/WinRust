@@ -17,7 +17,7 @@ pub(super) fn not_opened() -> String {
 }
 
 fn stopped() -> String {
-    t!("Загрузка прервалась", "The download stopped", ar: "توقّف التنزيل", ja: "ダウンロードが中断しました", pt: "O download foi interrompido", zh: "下载已中断", es: "La descarga se interrumpió", de: "Der Download wurde abgebrochen", fr: "Le téléchargement s’est interrompu", tr: "İndirme yarıda kesildi", tw: "下載已中斷", ko: "다운로드가 중단되었습니다", uk: "Завантаження перервалося", pl: "Pobieranie zostało przerwane").into()
+    t!("Загрузка прервалась", "The download stopped", ar: "توقّف التنزيل", ja: "ダウンロードが中断しました", pt: "O download foi interrompido", zh: "下载已中断", es: "La descarga se interrumpió", de: "Der Download wurde unterbrochen", fr: "Le téléchargement s’est interrompu", tr: "İndirme yarıda kesildi", tw: "下載已中斷", ko: "다운로드가 중단되었습니다", uk: "Завантаження перервалося", pl: "Pobieranie zostało przerwane").into()
 }
 
 fn too_large() -> String {

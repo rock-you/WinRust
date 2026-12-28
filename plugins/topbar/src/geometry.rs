@@ -157,11 +157,6 @@ pub(super) fn icon_sc(v: i32) -> i32 {
     sc((v as f32 * i18n::style::icon_size() as f32 / 100.0).round() as i32).max(1)
 }
 
-/// Network, volume, battery and the tray arrow: the size of the tray icons they stand next to (`v` is for 16 px).
-pub(super) fn status_sc(v: i32) -> i32 {
-    sc((v as f32 * tray::tray_px() as f32 / 16.0).round() as i32).max(1)
-}
-
 pub(super) fn bar_h() -> i32 {
     if mac_dock() {
         return mac::bar_height();
@@ -175,29 +170,45 @@ pub(super) fn lang_slot() -> i32 {
     if opt(Opt::NoLang) != 0 {
         return 0;
     }
-    // A single CJK layout indicator needs less room than a three-letter tag.
-    if !vert() && !has_icon() && LANG_LABEL.with_borrow(|s| s.chars().count() == 1) { 28 } else { SYS_LANG }
+    tray_grid::metrics().lang
 }
 
 /// The network icon's slot, 0 when it is hidden (topbar-no-network.txt).
 pub(super) fn net_slot() -> i32 {
-    if opt(Opt::NoNet) != 0 { 0 } else { SYS_WIFI }
+    if opt(Opt::NoNet) != 0 { 0 } else { tray_grid::metrics().wifi }
 }
 
 /// The sound icon's slot, 0 when it is hidden (topbar-no-sound.txt).
 pub(super) fn vol_slot() -> i32 {
-    if opt(Opt::NoSound) != 0 { 0 } else { SYS_VOL }
+    if opt(Opt::NoSound) != 0 { 0 } else { tray_grid::metrics().vol }
+}
+
+/// The PC battery slot (icon + percentage), 0 when no battery is present.
+pub(super) fn bat_slot() -> i32 {
+    if BAT.get().0 >= 0 { tray_grid::metrics().bat } else { 0 }
+}
+
+/// One connected device's battery slot (icon + percentage).
+pub(super) fn dev_slot() -> i32 {
+    tray_grid::metrics().dev
 }
 
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
 /// volume icon and the clock (and a click on empty space opened the battery panel).
 pub(super) fn sys_w() -> i32 {
-    if mac_dock() {
+    if !tray_grid::active() {
         return unsafe { mac::status().0.w }; // the Oxid dock lays the group out by its symbols' ink
     }
-    let devs = if vert() { 0 } else { SYS_DEV * devbat::list().len() as i32 }; // the side bar is too narrow for them
-    let pill = net_slot() + vol_slot() + devs + if BAT.get().0 >= 0 { SYS_BAT } else { 0 };
-    sc(lang_slot() + if pill > 0 { pill + SYS_END } else { 0 })
+    let g = tray_grid::metrics();
+    let total = g.sys_logical_width(
+        opt(Opt::NoLang) == 0,
+        opt(Opt::NoNet) == 0,
+        opt(Opt::NoSound) == 0,
+        BAT.get().0 >= 0,
+        devbat::list().len(),
+        vert(),
+    );
+    sc(total)
 }
 
 /// Width and height of `s` in the font `f` of `dc`.

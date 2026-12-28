@@ -3,13 +3,17 @@
 use crate::*;
 
 pub(crate) fn list_view(list: HWND, drives: bool) {
+    let _g = ui::layout_guard(list);
     unsafe { ui::margin_dirty(list) };
     let list_mode = viewmode::list() && !drives;
     let icons = if list_mode { LV_VIEW_LIST } else if viewmode::small() && !drives { LV_VIEW_SMALLICON } else { LV_VIEW_ICON };
     if ST.with_borrow(|st| st.grouped_icons) {
-        if put(list, LVM_GETVIEW, 0, 0) != icons as isize { put(list, LVM_SETVIEW, icons as usize, 0); }
+        if put(list, LVM_GETVIEW, 0, 0) != icons as isize {
+            put(list, LVM_SETVIEW, icons as usize, 0);
+            ui::invalidate_heading_cache();
+        }
         small_columns(list);
-        unsafe { ui::thumb_spacing(list); }
+        if icons == LV_VIEW_ICON { unsafe { ui::thumb_spacing(list); } }
         return;
     }
     ui::drive_columns(list, drives);
@@ -21,11 +25,10 @@ pub(crate) fn list_view(list: HWND, drives: bool) {
         put(list, LVM_SETVIEW, mode as usize, 0);
     }
     if thumbs { small_columns(list); }
-    if thumbs && !list_mode { unsafe { ui::thumb_spacing(list) }; } // labels and cell height follow this folder's names
+    if thumbs && mode == LV_VIEW_ICON { unsafe { ui::thumb_spacing(list) }; } // labels and cell height follow this folder's names
 }
 
-/// "Small icons" and "List" stand in columns as wide as Explorer's. The list view goes back to its own guess, which cuts every name after a
-/// few letters, when it gets a new size or row count: `list_sub` calls this again before it paints.
+/// "Small icons" and "List" stand in columns as wide as Explorer's. Re-applied on view switches, resizes, and item-count changes.
 pub(crate) fn small_columns(list: HWND) {
     const LVSICF_NOSCROLL: isize = 2;
     thread_local!(static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
@@ -36,12 +39,18 @@ pub(crate) fn small_columns(list: HWND) {
     let before = put(list, LVM_GETITEMSPACING, 1, 0) & 0xFFFF;
     if (view != LV_VIEW_SMALLICON && view != LV_VIEW_LIST) || !(1..=0xFFFF).contains(&wide) || before == wide || BUSY.replace(true) { return; }
     let _reset = Reset;
-    put(list, LVM_SETCOLUMNWIDTH, usize::MAX, wide); // -1: the columns of this view
+    let _g = ui::layout_guard(list);
+    // ComCtl32 v6: LV_VIEW_LIST reads column 0 width, while LV_VIEW_SMALLICON uses column -1 (usize::MAX).
+    let col_idx = if view == LV_VIEW_LIST { 0 } else { usize::MAX };
+    put(list, LVM_SETCOLUMNWIDTH, col_idx, wide);
     let flags = if view == LV_VIEW_LIST { LVSICF_NOSCROLL } else { 0 };
     if ST.with(|c| c.try_borrow().is_ok_and(|st| st.main_list == list)) {
         put(list, LVM_SETITEMCOUNT, put(list, LVM_GETITEMCOUNT, 0, 0) as usize, flags);
     }
-    if put(list, LVM_GETITEMSPACING, 1, 0) & 0xFFFF != before { unsafe { InvalidateRect(list, ptr::null(), 0) }; }
+    if put(list, LVM_GETITEMSPACING, 1, 0) & 0xFFFF != before {
+        ui::invalidate_heading_cache();
+        unsafe { InvalidateRect(list, ptr::null(), 0) };
+    }
 }
 
 /// (list, current dir, full paths of the selected rows)
@@ -129,7 +138,9 @@ fn restoring_selection_uses_row_order_and_ignores_headers_and_missing_paths() {
 /// A refresh leaves the chosen files chosen, whatever came before them; so it does for the drives of This PC.
 #[test]
 fn a_refresh_keeps_the_selection() {
-    // Loading or closing this test window cancels folder walks across the process.
+    // Loading or closing this test window bumps LISTING/NETWORK_NAV and cancels folder walks across the process.
+    let _list_lock = wm::LISTING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _nav_lock = wm::NAV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _exclusive = finding::SIZE_TEST.lock().unwrap_or_else(|e| e.into_inner());
     use windows_sys::Win32::UI::Controls::{ICC_LISTVIEW_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx};
     let d = env::temp_dir().join(format!("rx-kept-{}", std::process::id()));

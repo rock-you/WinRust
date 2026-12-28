@@ -1,7 +1,7 @@
 //! Background Start menu shortcut and UWP app discovery.
 
 use super::*;
-use super::catalog::{Shown, replaced_by_wintools, shown_like_windows, windows_tools};
+use super::catalog::{Shown, replaced_by_wintools, shown_like_windows, url_starts_app, windows_tools};
 use super::layout::has_exe_suffix;
 use super::catalog::catalog;
 use super::layout::BORN;
@@ -32,23 +32,93 @@ fn read_links(entries: &[&[u16]], next: &std::sync::atomic::AtomicUsize) -> Vec<
     links
 }
 
+const WATCH_SUBTREE: i32 = 1;
+const DRAIN_LIMIT: usize = 64;
+static START_WATCH: Mutex<[Option<isize>; 2]> = Mutex::new([None; 2]);
+
+fn start_program_dir_slots() -> [Option<PathBuf>; 2] {
+    let dir = |var| std::env::var_os(var).map(|b| PathBuf::from(b).join(r"Microsoft\Windows\Start Menu\Programs"));
+    [dir("ProgramData"), dir("APPDATA")]
+}
+
+fn start_program_dirs() -> impl Iterator<Item = PathBuf> {
+    start_program_dir_slots().into_iter().flatten()
+}
+
+/// Arms subtree change notifications per Start Menu Programs folder and drains pending signals before scanning.
+/// Failed handles are closed and cleared so the next scan re-arms them.
+fn arm_start_watch() {
+    use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+        FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
+    };
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    const MASK: u32 = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE;
+    let Ok(mut watch) = START_WATCH.lock() else { return };
+    for (slot, dir) in watch.iter_mut().zip(start_program_dir_slots()) {
+        if let Some(h) = *slot {
+            for _ in 0..DRAIN_LIMIT {
+                if unsafe { WaitForSingleObject(h as HANDLE, 0) } != WAIT_OBJECT_0 {
+                    break;
+                }
+                if unsafe { FindNextChangeNotification(h as HANDLE) } == 0 {
+                    unsafe { FindCloseChangeNotification(h as HANDLE) };
+                    *slot = None;
+                    break;
+                }
+            }
+        }
+        if slot.is_none()
+            && let Some(dir) = dir
+        {
+            let path = wide(&dir.to_string_lossy());
+            let h = unsafe { FindFirstChangeNotificationW(path.as_ptr(), WATCH_SUBTREE, MASK) };
+            if !h.is_null() && h != INVALID_HANDLE_VALUE {
+                *slot = Some(h as isize);
+            }
+        }
+    }
+}
+
+/// Non-blocking check for whether either Start Menu Programs folder changed since the last scan.
+pub(in crate::fly) fn start_dirs_changed() -> bool {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    let Ok(watch) = START_WATCH.try_lock() else { return false };
+    watch.iter().flatten().any(|&h| unsafe { WaitForSingleObject(h as HANDLE, 0) } == WAIT_OBJECT_0)
+}
+
+struct LoadingGuard;
+impl Drop for LoadingGuard {
+    fn drop(&mut self) {
+        APPS_LOADING.store(false, Release);
+    }
+}
+
 /// Background: collects the Start menu shortcuts and precomputes search keys.
 pub fn load_apps() {
     if APPS_LOADING.swap(true, Acquire) {
         return;
     }
+    let _loading = LoadingGuard;
+    arm_start_watch();
     fn walk(dir: &std::path::Path, depth: u8, out: &mut Vec<AppEntry>, born: &mut std::collections::HashMap<String, u64>) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
             if depth < 4 && e.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && p.is_dir())) {
                 walk(&p, depth + 1, out, born);
-            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk") || x.eq_ignore_ascii_case("appref-ms")) {
-                // .appref-ms: a ClickOnce app's Start entry (it has no .lnk, and the Apps folder ids below skip it)
+                continue;
+            }
+            let is = |ext: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext));
+            // .appref-ms: a ClickOnce app's Start entry (it has no .lnk, and the Apps folder ids below skip it)
+            // .url: a game of Steam or Epic has no other shortcut
+            if is("lnk") || is("appref-ms") || (is("url") && std::fs::read(&p).is_ok_and(|b| url_starts_app(&String::from_utf8_lossy(&b)))) {
                 let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
                 let entry = AppEntry::new(winrust_common::tables::start_name(&name).to_owned(), wide(&p.to_string_lossy()), false);
                 if !winrust_common::apps::is_uninstall_entry(&entry.lower) {
                     // On Windows the directory enumeration already returned these timestamps.
-                    if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
+                    if !is("appref-ms")
                         && let Some(time) = e.metadata().and_then(|m| m.created()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
                         born.insert(entry.path_str.clone(), time.as_secs());
                     }
@@ -60,10 +130,8 @@ pub fn load_apps() {
     let folder_worker = std::thread::Builder::new().spawn(catalog);
     let mut born = std::collections::HashMap::new();
     let mut v = Vec::new();
-    for (var, sub) in [("ProgramData", r"Microsoft\Windows\Start Menu\Programs"), ("APPDATA", r"Microsoft\Windows\Start Menu\Programs")] {
-        if let Some(b) = std::env::var_os(var) {
-            walk(&PathBuf::from(b).join(sub), 0, &mut v, &mut born);
-        }
+    for dir in start_program_dirs() {
+        walk(&dir, 0, &mut v, &mut born);
     }
     let like = crate::opt(crate::Opt::StartAll) == 0;
     // like Windows' Start: a shortcut the Apps folder also lists (by its target) is one entry, under the Apps folder's name
@@ -91,9 +159,9 @@ pub fn load_apps() {
         for job in jobs { links.extend(job.join().unwrap()); }
         folder
     });
-    if like {
-        // the shortcut of an uninstalled program (#2092). `links` has the targets in lower case, which is not always the same name
-        // for the disk ("İ"): ask again with the name as written
+    {
+        // drop shortcuts of uninstalled programs in both Start modes (#2092, #3965). `links` has lower-case targets,
+        // which may not match on disk ("İ"): ask again with the name as written.
         let _com = Apartment::new();
         v.retain(|a| !is_gone(&links[&a.path].0) || !is_gone(&unsafe { crate::lnk_path(&a.path) }));
     }
@@ -115,6 +183,7 @@ pub fn load_apps() {
         let ids = folder.iter().map(|(name, id, _, _)| (id.to_lowercase(), name.clone())).collect();
         *APP_NAMES.lock().unwrap() = Some((exes.into_iter().map(|(k, v)| (k, v.1)).collect(), ids));
     }
+    let folder_ids: HashSet<String> = folder.iter().map(|(_, id, _, _)| id.to_lowercase()).collect();
     // Store apps (Settings, Calculator, Terminal, Photos...) have no .lnk: the shell's Apps folder lists them
     let have: HashSet<String> = v.iter().map(|a| a.lower.clone()).collect();
     for (name, id, target, time) in folder {
@@ -126,7 +195,7 @@ pub fn load_apps() {
             }
             continue;
         }
-        if like && program_path(&id).is_some_and(|p| is_gone(&p)) {
+        if program_path(&id).is_some_and(|p| is_gone(&p)) {
             continue;
         }
         if ok && !uninstall::gone(&id) {
@@ -156,7 +225,8 @@ pub fn load_apps() {
     if like {
         let windir = std::env::var("SystemRoot").unwrap_or_default().to_lowercase();
         v.retain_mut(|a| {
-            let shortcut = a.path_str.to_lowercase().ends_with(".lnk");
+            // a .url was looked into when it was found: only one that starts a program is here
+            let shortcut = [".lnk", ".url"].iter().any(|ext| a.path_str.to_lowercase().ends_with(ext));
             let target = if let Some(id) = a.path_str.strip_prefix(r"shell:AppsFolder\") {
                 id.to_lowercase()
             } else if shortcut {
@@ -196,9 +266,10 @@ pub fn load_apps() {
         APPS_GEN.fetch_add(1, Release);
     }
     drop(apps);
+    let pins_changed = super::pins_io::prune_gone_pins(&folder_ids);
     LAST_APPS_LOAD.store(unsafe { now_ms() }, Relaxed);
-    APPS_LOADING.store(false, Release);
-    if same {
+    drop(_loading);
+    if same && !pins_changed {
         return;
     }
     for path in warm {
@@ -206,6 +277,7 @@ pub fn load_apps() {
     }
     let hw = START_HW.load(Relaxed);
     if hw != 0 {
-        unsafe { PostMessageW(hw as HWND, WM_APP_APPS, 0, 0) };
+        // wp == 1 signals that pins were pruned so fly/wnd.rs reloads pins before repainting.
+        unsafe { PostMessageW(hw as HWND, WM_APP_APPS, usize::from(pins_changed), 0) };
     }
 }

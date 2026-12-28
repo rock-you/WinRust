@@ -12,6 +12,7 @@ pub(super) unsafe fn paint(hw: HWND) {
     let old_back = SelectObject(hdc, back);
     SetWindowOrgEx(hdc, p.left, p.top, null_mut());
 
+    ST.with(|slot| if let Ok(mut slot) = slot.try_borrow_mut() && let Some(s) = slot.as_mut() { super::capture::follow_monitor(s); });
     ST.with_borrow(|slot| {
         let Some(s) = slot.as_ref() else { return };
         let pal = pal();
@@ -21,8 +22,7 @@ pub(super) unsafe fn paint(hw: HWND) {
         BitBlt(hdc, p.left, p.top, pw, ph, mem, p.left, p.top, SRCCOPY);
 
         let top_bar = current_top_bar(s);
-        let active_rect = s.sel.or(if s.mode == Mode::Window { s.hover_win } else { None });
-        if let Some(r) = active_rect
+        if let Some(r) = super::capture::active_rect(s.sel, s.mode, s.hover_win)
             && r.w() > 2
             && r.h() > 2
         {
@@ -73,14 +73,15 @@ pub(super) unsafe fn paint(hw: HWND) {
         SelectObject(mem, old);
         DeleteDC(mem);
 
-        let bar_rad = (14.0 * s.scale).round() as i32;
-        let btn_rad = 10.0 * s.scale;
+        let radii = |scale: f32| ((14.0 * scale).round() as i32, 10.0 * scale); // of a bar and of its buttons
 
         // Top segmented capture bar (Photo | Video, Region | Window | Full, Close)
         if top_bar.bar.intersects(paint_r) {
+            let (scale, [f_ui, f_ico, _]) = (s.top_scale, s.top_fonts);
+            let (bar_rad, btn_rad) = radii(scale);
             draw_bar_frame(hdc, top_bar.bar, pal.bg, pal.line, bar_rad);
             for sx in top_bar.seps {
-                draw_divider(hdc, sx, top_bar.bar, pal.line, s.scale);
+                draw_divider(hdc, sx, top_bar.bar, pal.line, scale);
             }
             let mode_t = s.mode_anim.map_or(1.0, |(_, at)| (at.elapsed().as_secs_f32() * 1000.0 / MODE_ANIM_MS).clamp(0.0, 1.0));
             let mode_from = s.mode_anim.and_then(|(m, _)| ui::top_rect(&top_bar, TopAction::Mode(m)));
@@ -104,10 +105,10 @@ pub(super) unsafe fn paint(hw: HWND) {
                 } else {
                     BtnStyle { fg: pal.dim, bg: None }
                 };
-                draw_btn(hdc, r, glyph, label, s.f_ico, s.f_ui, st, s.scale);
+                draw_btn(hdc, r, glyph, label, f_ico, f_ui, st, scale);
             }
             let press = press_width_scale(s.top_press_anim);
-            for ind in [ui::indicator_rect(video_from, video_to, video_t, 1.0, s.scale), ui::indicator_rect(mode_from.or(mode_to), mode_to, mode_t, press, s.scale)].into_iter().flatten() {
+            for ind in [ui::indicator_rect(video_from, video_to, video_t, 1.0, scale), ui::indicator_rect(mode_from.or(mode_to), mode_to, mode_t, press, scale)].into_iter().flatten() {
                 draw_rrect_f(hdc, ind, pal.accent, None, ind.h());
             }
         }
@@ -117,6 +118,7 @@ pub(super) unsafe fn paint(hw: HWND) {
         if let Some(sb) = &sel_bar
             && sb.bar.intersects(paint_r)
         {
+            let (bar_rad, btn_rad) = radii(s.scale);
             draw_bar_frame(hdc, sb.bar, pal.bg, pal.line, bar_rad);
             for sx in sb.seps {
                 if sx > 0 {
@@ -151,10 +153,13 @@ pub(super) unsafe fn paint(hw: HWND) {
                 let label = if s.video { label } else { "" };
                 let is_primary = matches!(act, SelAction::Copy | SelAction::Record);
                 let is_active = matches!(act, SelAction::Tool(t) if s.tool == Some(t));
+                let is_menu = act == SelAction::Upload && s.upload_menu;
                 let st = if is_primary {
                     BtnStyle { fg: on_accent(), bg: Some(pal.accent) }
                 } else if is_active {
                     BtnStyle { fg: pal.text, bg: None }
+                } else if is_menu {
+                    BtnStyle { fg: pal.text, bg: Some(pal.active) }
                 } else if is_hover {
                     BtnStyle { fg: pal.text, bg: Some(pal.hover) }
                 } else {
@@ -183,6 +188,34 @@ pub(super) unsafe fn paint(hw: HWND) {
             }
         }
         lens::paint(hdc, s);
+
+        // Upload expiry menu (matches ToolMenu styling from menu.rs)
+        if let Some(um) = current_upload_menu(s)
+            && um.menu.intersects(paint_r)
+        {
+            let rad = (12.0 * s.scale).round() as i32;
+            let row_rad = (8.0 * s.scale).round() as i32;
+            draw_bar_frame(hdc, um.menu, pal.bg, pal.line, rad);
+            SetBkMode(hdc, TRANSPARENT as i32);
+            SetTextColor(hdc, pal.text);
+            let px = |v: i32| ((v as f32) * s.scale.max(1.0)).round() as i32;
+            let (ico_x, ico_w, lbl_x, pad_r) = (px(10), px(20), px(34), px(10));
+            let clock = crate::wide("\u{E823}");
+            let old_f = SelectObject(hdc, s.f_ico);
+            for (e, r) in um.items {
+                if s.hover_expiry == Some(e) {
+                    draw_rrect(hdc, r, pal.hover, None, row_rad);
+                }
+                SelectObject(hdc, s.f_ico);
+                let mut ir = RECT { left: r.left + ico_x, top: r.top, right: r.left + ico_x + ico_w, bottom: r.bottom };
+                DrawTextW(hdc, clock.as_ptr(), -1, &mut ir, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                SelectObject(hdc, s.f_ui);
+                let txt = crate::wide(expiry_label(e));
+                let mut lr = RECT { left: r.left + lbl_x, top: r.top, right: r.right - pad_r, bottom: r.bottom };
+                DrawTextW(hdc, txt.as_ptr(), -1, &mut lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            }
+            SelectObject(hdc, old_f);
+        }
         if let (Some(message), Some(sel)) = (s.scroll_hint, s.sel) {
             let width = (410.0 * s.scale) as i32;
             let (cx, cy) = ((sel.left + sel.right) / 2, (sel.top + sel.bottom) / 2);

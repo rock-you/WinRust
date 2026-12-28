@@ -22,12 +22,14 @@ pub(super) struct AppEntry {
 /// Empty when the name has no Han characters at all, so other names keep matching by their own letters only.
 fn pinyin_keys(name: &str) -> Vec<(String, String)> {
     use pinyin::ToPinyinMulti;
+    // Names without a pinyin reading have nothing to index. Skip building keys we would discard.
+    if name.is_ascii() || !name.chars().any(|c| c.to_pinyin_multi().is_some()) {
+        return Vec::new();
+    }
     const MAX: usize = 32; // readings multiply: a sane ceiling for names with many polyphonic characters
-    let mut han = false;
     let mut keys: Vec<(String, String)> = vec![(String::new(), String::new())];
     for c in name.chars() {
         let parts: Vec<(String, String)> = if let Some(multi) = c.to_pinyin_multi() {
-            han = true;
             let mut v: Vec<(String, String)> = Vec::new();
             for p in multi {
                 let plain = p.plain();
@@ -55,7 +57,7 @@ fn pinyin_keys(name: &str) -> Vec<(String, String)> {
         }
         keys = next;
     }
-    if han { keys } else { Vec::new() }
+    keys
 }
 
 impl AppEntry {
@@ -133,14 +135,15 @@ mod start_tests;
 
 pub use catalog::apps_folder;
 pub use loader::load_apps;
+pub(in crate::fly) use loader::start_dirs_changed;
 pub use pins_io::{start_pin, start_pinned, start_toggle};
 pub(in crate::fly) use favorites::{FAV_H, FAV_N, FAV_ROW, fav_on, favorites, favs_lead};
 pub(in crate::fly) use filter::{EnterHover, EnterTarget, arrow_row, clear_windows_recent, enter_choice, filtered, note_windows_recent_launch};
-pub(in crate::fly) use layout::{FOLDER_HALF_ICON, LINK_H, LINK_PAD, SIDE_W, Seg, app_rect, cap_h, fav_h, fav_y, foot, grid, is_open_folder_child, link_go, links, links_on, list_right, list_y, scroll_max, show_start_search, start_h, start_rows, start_step, start_top, start_w, store_on, win7_links};
+pub(in crate::fly) use layout::{FOLDER_HALF_ICON, LINK_H, LINK_PAD, SIDE_W, Seg, app_rect, cap_h, fav_h, fav_y, foot, grid, is_open_folder_child, link_go, links, links_on, list_right, list_y, mac_search_rects, refresh_phys_kbd, scroll_max, show_start_kbd, show_start_search, start_h, start_kbd_rect, start_rows, start_step, start_top, start_w, store_on, win7_links};
 pub(in crate::fly) use pins_io::{find_loose_exes, on_files, pinned_load, save_pins};
 #[cfg(test)]
 pub(in crate::fly) use pins_io::score;
 #[cfg(test)]
 pub(in crate::fly) use catalog::{Shown, apps_folder_target, group_of, grouped, shown_like_windows};
 #[cfg(test)]
-pub(in crate::fly) use layout::{has_exe_suffix, pick_recent, rows_in};
+pub(in crate::fly) use layout::{has_exe_suffix, is_physical_kbd_name, kbd_button_visible, pick_recent, rows_in};

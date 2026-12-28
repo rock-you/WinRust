@@ -179,7 +179,14 @@ fn again(h: HWND, a: Again) {
     if a.request != RELOADS.get() { return; } // a newer one is on its way, it runs what follows this one too
     if a.read.dir != folder_path::normalize(cur_dir()) || a.search != ui::searching() { RELOADED.take(); return; }
     let Read { dir, seen, sort, rows, .. } = a.read;
-    if let Ok(rows) = rows { load_read(h, dir, seen, sort, rows); }
+    if let Ok(rows) = rows {
+        load_read(h, dir, seen, sort, rows);
+    } else {
+        super::pictures::reset_pending();
+        rowicons::forget_asked();
+        let list = ST.with_borrow(|st| st.list);
+        if !list.is_null() { unsafe { InvalidateRect(list, ptr::null(), 0); } }
+    }
     reloaded();
 }
 
@@ -253,47 +260,88 @@ fn opened(h: HWND, o: Opened) {
     then_of(o.request)();
 }
 
-#[test]
-fn an_answer_reaches_the_waiting_window_or_is_posted_late_never_both_or_none() {
-    use std::{sync::mpsc::channel, thread, time::Duration};
-    let run = |takes: u64, waits: u64| {
-        let ((tx, rx), (post, posted)) = (sync_channel(0), channel());
-        let t = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(takes));
-            hand_over(tx, 7, |v| post.send(v).unwrap());
-        });
-        let got = soon(rx, Duration::from_millis(waits)).unwrap();
-        t.join().unwrap();
-        (got, posted.try_recv().ok())
-    };
-    assert_eq!(run(0, 5000), (Some(7), None));
-    assert_eq!(run(200, 1), (None, Some(7)));
-    let (tx, rx) = sync_channel::<i32>(0);
-    drop(tx);
-    assert!(soon(rx, Duration::from_millis(1)).is_err());
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[test]
-fn an_empty_list_takes_its_own_late_folder_only_and_a_gone_one_leads_up() {
-    // show_loading changes the directory and cancels in-flight size walks.
-    let _exclusive = finding::SIZE_TEST.lock().unwrap_or_else(|e| e.into_inner());
-    let root = env::temp_dir().join(format!("rx-front-{}", std::process::id()));
-    fs::create_dir_all(&root).unwrap();
-    let h = ptr::null_mut();
-    let answer = |request, dir: &Path, rows| Opened { request, to: To::Front, read: Read { dir: dir.into(), seen: None, sort: (0, true), rows, gone: false } };
-    ST.with_borrow_mut(|st| { st.tabs = vec![Tab::new(root.clone())]; st.active = 0; });
-    let asked = wm::NETWORK_NAV.bump();
-    show_loading(h, root.clone());
-    LOADING.set(Some(asked));
-    assert!(loading() && cur_dir() == root);
-    wm::NETWORK_NAV.bump(); // the user already asked for another folder, which is not there yet either
-    opened(h, answer(asked.wrapping_sub(1), Path::new(r"C:\"), Ok(vec![])));
-    assert!(loading() && cur_dir() == root, "an answer to something else");
-    opened(h, answer(asked, &root, Ok(vec![])));
-    assert!(!loading() && cur_dir() == root);
-    assert_eq!(above(&root.join("gone")), root);
-    assert_eq!(above(Path::new(r"\\server")), PathBuf::from(NETWORK));
-    assert_eq!(above(Path::new(r"C:\")), PathBuf::from(THIS_PC));
-    ST.with_borrow_mut(|st| { st.tabs.clear(); st.dir = PathBuf::new(); });
-    fs::remove_dir_all(&root).unwrap();
+    #[test]
+    fn an_answer_reaches_the_waiting_window_or_is_posted_late_never_both_or_none() {
+        use std::{sync::mpsc::channel, thread, time::Duration};
+        let run = |takes: u64, waits: u64| {
+            let ((tx, rx), (post, posted)) = (sync_channel(0), channel());
+            let t = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(takes));
+                hand_over(tx, 7, |v| post.send(v).unwrap());
+            });
+            let got = soon(rx, Duration::from_millis(waits)).unwrap();
+            t.join().unwrap();
+            (got, posted.try_recv().ok())
+        };
+        assert_eq!(run(0, 5000), (Some(7), None));
+        assert_eq!(run(200, 1), (None, Some(7)));
+        let (tx, rx) = sync_channel::<i32>(0);
+        drop(tx);
+        assert!(soon(rx, Duration::from_millis(1)).is_err());
+    }
+
+    #[test]
+    fn an_empty_list_takes_its_own_late_folder_only_and_a_gone_one_leads_up() {
+        // show_loading changes the directory, bumps LISTING, and cancels in-flight size walks.
+        let _list_lock = wm::LISTING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _nav_lock = wm::NAV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _exclusive = finding::SIZE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let root = env::temp_dir().join(format!("rx-front-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let h = ptr::null_mut();
+        let answer = |request, dir: &Path, rows| Opened { request, to: To::Front, read: Read { dir: dir.into(), seen: None, sort: (0, true), rows, gone: false } };
+        ST.with_borrow_mut(|st| { st.tabs = vec![Tab::new(root.clone())]; st.active = 0; });
+        let asked = wm::NETWORK_NAV.bump();
+        show_loading(h, root.clone());
+        LOADING.set(Some(asked));
+        assert!(loading() && cur_dir() == root);
+        wm::NETWORK_NAV.bump(); // the user already asked for another folder, which is not there yet either
+        opened(h, answer(asked.wrapping_sub(1), Path::new(r"C:\"), Ok(vec![])));
+        assert!(loading() && cur_dir() == root, "an answer to something else");
+        opened(h, answer(asked, &root, Ok(vec![])));
+        assert!(!loading() && cur_dir() == root);
+        assert_eq!(above(&root.join("gone")), root);
+        assert_eq!(above(Path::new(r"\\server")), PathBuf::from(NETWORK));
+        assert_eq!(above(Path::new(r"C:\")), PathBuf::from(THIS_PC));
+        ST.with_borrow_mut(|st| { st.tabs.clear(); st.dir = PathBuf::new(); });
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn failed_refresh_after_cache_clear_unstrands_pending_thumbnails_and_icons() {
+        let _list_lock = wm::LISTING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = PathBuf::from(r"C:\FailedRefresh");
+        let row = |name: &str, thumb: i32, icon: i32| Row { display_date: None, name: name.into(), dir: false, size: 1, time: 1, icon, thumb, hdr: false, grp: -1 };
+        let prev = ST.with_borrow_mut(|st| {
+            let old = (st.dir.clone(), std::mem::take(&mut st.rows), st.list);
+            st.dir = dir.clone();
+            st.list = ptr::null_mut();
+            st.rows = vec![
+                row("pending.png", -1, rowicons::ICON_ASKED),
+                row("nothumb.txt", super::pictures::NO_THUMB, -1),
+                row("ready.png", 3, 5),
+            ];
+            old
+        });
+        rowicons::refresh_types();
+        super::pictures::clear_caches();
+        let req = RELOADS.get().wrapping_add(1);
+        RELOADS.set(req);
+        again(ptr::null_mut(), Again {
+            request: req,
+            search: false,
+            read: Read { dir: folder_path::normalize(dir), seen: None, sort: (0, true), rows: Err(Some(5)), gone: false },
+        });
+        ST.with_borrow(|st| {
+            assert_eq!(st.rows[0].thumb, -2, "pending row must not remain stranded at -1");
+            assert_eq!(st.rows[0].icon, -1, "in-flight icon must not remain stranded at ICON_ASKED");
+            assert_eq!(st.rows[1].thumb, -2, "cleared negative row resets to -2 for re-evaluation");
+            assert_eq!(st.rows[2].thumb, 3, "already-installed thumbnail stays intact");
+        });
+        ST.with_borrow_mut(|st| { st.dir = prev.0; st.rows = prev.1; st.list = prev.2; });
+    }
 }

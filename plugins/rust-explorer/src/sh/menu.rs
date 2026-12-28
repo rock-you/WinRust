@@ -1,6 +1,7 @@
+use super::ole_pump::pump_ole_messages;
 use std::{ffi::c_void, path::{Path, PathBuf}};
 use windows::{core::*, Win32::{Foundation::*, System::Ole::*, UI::{Shell::*, WindowsAndMessaging::*}}};
-use super::{is_portable, bg_menu::folder_bg_context_menu, clip::selection_ui, menu_util::{CMIC_MASK_ASYNCOK, CMIC_MASK_NOASYNC, QUERY_TIMEOUT_MS, MenuMessages, SHELL_MENU_BUSY, MENU_HOST_REG, MenuMessagesGuard, strip_system_zip, hide_shell_pins, insert_extra_items, MenuChoice, command_verb, shell_verb_is_read_only, invoke_shell_verb, menu_host_proc, query_shell_menu}};
+use super::{is_portable, bg_menu::folder_bg_context_menu, clip::selection_ui, menu_util::{CMIC_MASK_ASYNCOK, CMIC_MASK_NOASYNC, QUERY_TIMEOUT_MS, MenuMessages, SHELL_MENU_BUSY, MENU_HOST_REG, MenuMessagesGuard, strip_system_zip, hide_shell_pins, hide_shell_start_pins, insert_extra_items, MenuChoice, command_verb, shell_verb_is_read_only, invoke_shell_verb, menu_host_proc, query_shell_menu}};
 #[cfg(test)]
 use super::{clip::ui, menu_util::{is_plain_command, query_populated}};
 
@@ -27,6 +28,21 @@ impl MenuTarget {
     fn intercept_properties(&self) -> bool {
         match self { Self::Selection(paths) => !paths.is_empty(), Self::FolderBg(_) => true }
     }
+    fn intercept_open_with(&self) -> bool {
+        matches!(self, Self::Selection(paths) if paths.len() == 1 && paths[0].is_file())
+    }
+    fn intercept_verb(&self, verb: Option<&str>, undoable: bool, explorer_ready: bool) -> Option<MenuChoice> {
+        match verb {
+            // the shell's "properties" verb fails from this host (#1106, #2625): ours opens it
+            Some("properties") if self.intercept_properties() => Some(MenuChoice::Custom(crate::MENU_PROPERTIES)),
+            // without Explorer as the shell, Windows' "openas" spawns an invisible OpenWith.exe (#3559, #3710): use ours
+            Some("openas") if !explorer_ready && self.intercept_open_with() => Some(MenuChoice::Custom(crate::MENU_OPEN_WITH)),
+            Some("delete") if undoable => Some(MenuChoice::Delete),
+            Some("rename") if undoable => Some(MenuChoice::Rename),
+            Some("paste") if undoable => Some(MenuChoice::Paste),
+            _ => None,
+        }
+    }
     fn invoke_dir(&self) -> Option<&Path> {
         match self { Self::Selection(_) => None, Self::FolderBg(dir) => Some(dir.as_path()) }
     }
@@ -41,6 +57,7 @@ unsafe fn show_inline(hwnd: HWND, target: &MenuTarget, extra: &[(u32, &str)], pt
         query_shell_menu(&cm, menu, target.query_flags(shift))?;
         strip_system_zip(menu);
         if extra.iter().any(|&(id, _)| id == crate::MENU_PIN) { hide_shell_pins(&cm, menu); }
+        hide_shell_start_pins(&cm, menu);
         insert_extra_items(menu, extra, target.extra_at_bottom());
         if themed { popup.apply_shell_theme(); }
         let msg = if crate::menu::themed_shell_active() { cm.cast::<IContextMenu3>().ok().map(MenuMessages::Themed) } else { None };
@@ -53,15 +70,9 @@ unsafe fn show_inline(hwnd: HWND, target: &MenuTarget, extra: &[(u32, &str)], pt
             return Ok(if id == 0 { MenuChoice::Dismissed } else { MenuChoice::Custom(id as u32) });
         }
         if id > 0 {
-            if target.intercept_properties() && command_verb(&cm, id).as_deref() == Some("properties") {
-                return Ok(MenuChoice::Custom(crate::MENU_PROPERTIES));
-            }
-            let verb = if undoable { command_verb(&cm, id) } else { None };
-            match verb.as_deref() {
-                Some("delete") => return Ok(MenuChoice::Delete),
-                Some("rename") => return Ok(MenuChoice::Rename),
-                Some("paste") => return Ok(MenuChoice::Paste),
-                _ => {}
+            let verb = command_verb(&cm, id);
+            if let Some(choice) = target.intercept_verb(verb.as_deref(), undoable, winrust_common::settings::explorer_ready()) {
+                return Ok(choice);
             }
             invoke_shell_verb(&cm, hwnd, id, pt, CMIC_MASK_ASYNCOK, target.invoke_dir())?;
             let mutates = undoable && !verb.as_deref().is_some_and(shell_verb_is_read_only);
@@ -75,7 +86,11 @@ fn wait_menu_event(done_ev: windows_sys::Win32::Foundation::HANDLE, ready: &std:
     use std::sync::atomic::Ordering::Relaxed;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     let started = std::time::Instant::now();
+    let mut ole_hwnd: windows_sys::Win32::Foundation::HWND = std::ptr::null_mut();
     loop {
+        // Service cross-STA COM calls (e.g. shell extensions querying an IDataObject we put on the clipboard)
+        // without pumping unrelated mouse or app messages.
+        unsafe { pump_ole_messages(&mut ole_hwnd); }
         let is_ready = ready.load(Relaxed);
         let wait_ms = if is_ready {
             100u32
@@ -87,11 +102,12 @@ fn wait_menu_event(done_ev: windows_sys::Win32::Foundation::HANDLE, ready: &std:
             }
             (timeout_ms - elapsed).min(50) as u32
         };
-        let r = unsafe { MsgWaitForMultipleObjects(1, &done_ev, 0, wait_ms, QS_PAINT | QS_TIMER | QS_SENDMESSAGE | QS_KEY) };
+        let r = unsafe { MsgWaitForMultipleObjects(1, &done_ev, 0, wait_ms, QS_PAINT | QS_TIMER | QS_SENDMESSAGE | QS_POSTMESSAGE | QS_KEY) };
         if r == 0 { return true; } // WAIT_OBJECT_0: worker finished
         unsafe {
             let mut msg: MSG = std::mem::zeroed();
-            // Keep the main window painting and responsive to DWM/SendMessage while QueryContextMenu runs off-thread.
+            // Keep the main window painting and responsive to DWM/SendMessage/COM while QueryContextMenu runs off-thread.
+            pump_ole_messages(&mut ole_hwnd);
             while PeekMessageW(&mut msg, std::ptr::null_mut(), WM_PAINT, WM_PAINT, PM_REMOVE) != 0 { DispatchMessageW(&msg); }
             while PeekMessageW(&mut msg, std::ptr::null_mut(), WM_TIMER, WM_TIMER, PM_REMOVE) != 0 { DispatchMessageW(&msg); }
             while PeekMessageW(&mut msg, std::ptr::null_mut(), WM_KEYFIRST, WM_KEYLAST, PM_REMOVE) != 0 {
@@ -204,6 +220,7 @@ pub(super) fn show_target(h: *mut c_void, target: MenuTarget, extra: &[(u32, &st
 
             strip_system_zip(menu);
             if extra_owned.iter().any(|&(id, _)| id == crate::MENU_PIN) { hide_shell_pins(&cm, menu); }
+            hide_shell_start_pins(&cm, menu);
             insert_extra_items(menu, &extra_owned, target.extra_at_bottom());
             if themed { popup.apply_shell_theme(); }
             let msg = if crate::menu::themed_shell_active() { cm.cast::<IContextMenu3>().ok().map(MenuMessages::Themed) } else { None };
@@ -222,19 +239,8 @@ pub(super) fn show_target(h: *mut c_void, target: MenuTarget, extra: &[(u32, &st
                 signal(Ok(if id == 0 { MenuChoice::Dismissed } else { MenuChoice::Custom(id as u32) }));
                 return;
             }
-            // the shell's "properties" verb fails from this host (the bin #1106, the desktop, folder windows #2625): ours opens it
-            if target.intercept_properties() && command_verb(&cm, id).as_deref() == Some("properties") {
-                signal(Ok(MenuChoice::Custom(crate::MENU_PROPERTIES)));
-                return;
-            }
-            let verb = if undoable { command_verb(&cm, id) } else { None };
-            let intercepted = match verb.as_deref() {
-                Some("delete") => Some(MenuChoice::Delete),
-                Some("rename") => Some(MenuChoice::Rename),
-                Some("paste") => Some(MenuChoice::Paste),
-                _ => None,
-            };
-            if let Some(choice) = intercepted {
+            let verb = command_verb(&cm, id);
+            if let Some(choice) = target.intercept_verb(verb.as_deref(), undoable, winrust_common::settings::explorer_ready()) {
                 if !desktop && GetForegroundWindow() == host {
                     let _ = SetForegroundWindow(HWND(main_raw as *mut c_void));
                 }
@@ -339,6 +345,23 @@ mod menu_hang_tests {
     }
 
     #[test]
+    fn open_with_interception_only_applies_to_single_files() {
+        let dir = std::env::temp_dir().join(format!("rx-openwith-target-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("clip.mp4");
+        std::fs::write(&file, b"video").unwrap();
+        let single = MenuTarget::Selection(vec![file.clone()]);
+        assert!(matches!(single.intercept_verb(Some("openas"), true, false), Some(MenuChoice::Custom(id)) if id == crate::MENU_OPEN_WITH));
+        assert!(single.intercept_verb(Some("openas"), true, true).is_none());
+        assert!(MenuTarget::Selection(vec![file.clone(), file.clone()]).intercept_verb(Some("openas"), true, false).is_none());
+        assert!(MenuTarget::Selection(vec![dir.clone()]).intercept_verb(Some("openas"), true, false).is_none());
+        assert!(MenuTarget::Selection(vec![]).intercept_verb(Some("openas"), true, false).is_none());
+        assert!(MenuTarget::FolderBg(dir.clone()).intercept_verb(Some("openas"), true, false).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn strip_menu_name_removes_matching_entry_case_insensitively() {
         unsafe {
             let m = CreatePopupMenu().unwrap();
@@ -365,6 +388,151 @@ mod menu_hang_tests {
             assert!(!wait_menu_event(ev, &ready, &cancelled, 60));
             assert!(cancelled.load(Relaxed));
             windows_sys::Win32::Foundation::CloseHandle(ev);
+        }
+    }
+
+    #[test]
+    fn wait_menu_event_services_cross_sta_com_calls_to_waiting_thread() {
+        use std::sync::mpsc;
+        use windows::Win32::System::Com::{DATADIR_GET, IDataObject};
+        use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
+
+        #[link(name = "ole32")]
+        unsafe extern "system" {
+            fn CoMarshalInterThreadInterfaceInStream(
+                riid: *const GUID,
+                punk: *mut c_void,
+                ppstm: *mut *mut c_void,
+            ) -> HRESULT;
+            fn CoGetInterfaceAndReleaseStream(
+                pstm: *mut c_void,
+                riid: *const GUID,
+                ppv: *mut *mut c_void,
+            ) -> HRESULT;
+        }
+
+        let root = std::env::temp_dir().join(format!("rx-com-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("sample.txt");
+        std::fs::write(&file, b"clipboard data").unwrap();
+
+        unsafe {
+            let ole_ok = OleInitialize(None).is_ok();
+            let data: IDataObject = selection_ui(HWND::default(), std::slice::from_ref(&file), false).unwrap();
+            let mut stream_ptr: *mut c_void = std::ptr::null_mut();
+            CoMarshalInterThreadInterfaceInStream(&IDataObject::IID, data.as_raw(), &mut stream_ptr).ok().unwrap();
+            let stream_raw = stream_ptr as usize;
+
+            let ev = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
+            let ev_raw = ev as usize;
+            let ready = Arc::new(AtomicBool::new(false));
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let (tx, rx) = mpsc::channel();
+
+            let worker = std::thread::spawn(move || {
+                let w_ole = OleInitialize(None).is_ok();
+                let mut proxy_ptr: *mut c_void = std::ptr::null_mut();
+                let hr = CoGetInterfaceAndReleaseStream(
+                    stream_raw as *mut c_void,
+                    &IDataObject::IID,
+                    &mut proxy_ptr,
+                );
+                let res = hr.ok().and_then(|()| {
+                    let proxy = IDataObject::from_raw(proxy_ptr);
+                    proxy.EnumFormatEtc(DATADIR_GET.0 as u32).map(|_| ())
+                });
+                let _ = tx.send(res);
+                SetEvent(ev_raw as windows_sys::Win32::Foundation::HANDLE);
+                if w_ole {
+                    OleUninitialize();
+                }
+            });
+
+            let finished = wait_menu_event(ev, &ready, &cancelled, 600);
+            if !finished {
+                // Drain OLE messages so the worker thread can unwind before join.
+                let mut msg: windows_sys::Win32::UI::WindowsAndMessaging::MSG = std::mem::zeroed();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while rx.try_recv().is_err() && std::time::Instant::now() < deadline {
+                    while windows_sys::Win32::UI::WindowsAndMessaging::PeekMessageW(
+                        &mut msg,
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                        windows_sys::Win32::UI::WindowsAndMessaging::PM_REMOVE,
+                    ) != 0
+                    {
+                        windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            let call_res = rx.try_recv();
+            let _ = worker.join();
+            windows_sys::Win32::Foundation::CloseHandle(ev);
+            drop(data);
+            if ole_ok {
+                OleUninitialize();
+            }
+            let _ = std::fs::remove_dir_all(&root);
+
+            assert!(finished, "wait_menu_event timed out while servicing cross-STA COM call");
+            assert!(!cancelled.load(Relaxed));
+            assert!(matches!(call_res, Ok(Ok(()))), "cross-STA COM call failed: {call_res:?}");
+        }
+    }
+
+    #[test]
+    fn wait_menu_event_leaves_non_ole_posted_messages_untouched() {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+        unsafe {
+            let inst = GetModuleHandleW(std::ptr::null());
+            let cls = crate::w("RxWaitNonOleTest");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(DefWindowProcW),
+                hInstance: inst,
+                lpszClassName: cls.as_ptr(),
+                ..std::mem::zeroed()
+            };
+            let _ = RegisterClassW(&wc);
+            let dummy = CreateWindowExW(
+                0,
+                cls.as_ptr(),
+                std::ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                std::ptr::null_mut(),
+                inst,
+                std::ptr::null(),
+            );
+            assert!(!dummy.is_null());
+
+            let custom_msg = WM_USER + 42;
+            assert_ne!(PostMessageW(dummy, custom_msg, 123, 456), 0);
+
+            let ev = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
+            let ready = Arc::new(AtomicBool::new(false));
+            let cancelled = Arc::new(AtomicBool::new(false));
+
+            assert!(!wait_menu_event(ev, &ready, &cancelled, 60));
+            assert!(cancelled.load(Relaxed));
+
+            let mut msg: MSG = std::mem::zeroed();
+            let still_queued = PeekMessageW(&mut msg, dummy, custom_msg, custom_msg, PM_REMOVE) != 0;
+            windows_sys::Win32::Foundation::CloseHandle(ev);
+            let _ = DestroyWindow(dummy);
+
+            assert!(still_queued, "wait_menu_event should not dispatch non-OLE posted messages");
+            assert_eq!(msg.wParam, 123);
+            assert_eq!(msg.lParam, 456);
         }
     }
 

@@ -22,7 +22,8 @@ fn detach_active() -> HWND {
     draw::release_canvas();
     match FLY.replace(None) {
         Some(Kind::Start) => start_changed(),
-        Some(Kind::Menu) => { MPICK.take(); } // release a pin's shell context menu even on dismissal
+        Some(Kind::Menu) => { MPICK.take(); MBACK.take(); } // release a pin's shell context menu even on dismissal
+        Some(Kind::Mixer) => unsafe { mixer::on_close(); },
         _ => {}
     }
     START_HW.store(0, Release);
@@ -34,6 +35,7 @@ fn detach_active() -> HWND {
 
 pub(super) fn close_with(glass: bool, motion_enabled: bool) {
     let h = detach_active();
+    if FLY.get().is_none() { unsafe { crate::notify_ui::flush_pending(); } }
     let fade = should_fade_out(glass, motion_enabled);
     if h.is_null() {
         if !fade { unsafe { kill_ghost() }; }
@@ -296,4 +298,3 @@ pub(super) unsafe fn start_region(w: i32, h: i32) -> HRGN {
     DeleteObject(square);
     out
 }
-

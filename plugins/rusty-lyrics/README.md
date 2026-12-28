@@ -34,7 +34,7 @@ The file is `%APPDATA%\WinRust\mods\settings\rusty-lyrics.ini`. The menu and the
 
 ## What it sends
 
-The song comes from Windows' media controls, no Spotify account is involved. While it is on, the artist, title and length of each new song go to [LRCLIB](https://lrclib.net). While it is off, it does not run.
+The song comes from Windows' media controls, no Spotify account is involved. Besides Spotify it follows [Mystify](https://github.com/Angelydapeely56/Mystify), another Spotify player; if both are open, the one that plays. While it is on, the artist, title and length of each new song go to [LRCLIB](https://lrclib.net). While it is off, it does not run.
 
 ## Good to know
 

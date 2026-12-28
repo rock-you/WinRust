@@ -5,12 +5,40 @@
 use super::display;
 use std::sync::{
     Mutex,
-    atomic::{AtomicI32, Ordering::Relaxed},
+    atomic::{AtomicI32, AtomicU8, Ordering, Ordering::Relaxed},
 };
 use windows_sys::Win32::{Devices::Display::*, Graphics::Gdi::HMONITOR};
 use winrust_common::brightness;
 
 static LEVEL: AtomicI32 = AtomicI32::new(-1); // percent; -1: this display has no brightness to set
+static SENSOR: AtomicU8 = AtomicU8::new(0); // 0: unknown, 1: absent, 2: present, 3: probing
+
+/// Cached ambient light sensor presence: `Some(true)` present, `Some(false)` absent, `None` while probing.
+pub fn has_light_sensor() -> Option<bool> {
+    match SENSOR.load(Ordering::Acquire) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+/// Probes `Windows.Devices.Sensors.LightSensor::GetDefault()` once on a background thread and calls `done` when finished.
+pub fn probe_light_sensor(done: impl FnOnce() + Send + 'static) {
+    if SENSOR.compare_exchange(0, 3, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return;
+    }
+    std::thread::spawn(move || {
+        use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+        if unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_err() {
+            SENSOR.store(0, Ordering::Release);
+            return;
+        }
+        let present = windows::Devices::Sensors::LightSensor::GetDefault().is_ok();
+        unsafe { RoUninitialize() };
+        SENSOR.store(if present { 2 } else { 1 }, Ordering::Release);
+        done();
+    });
+}
 /// (the writer is running, the level it has to write next)
 static NEXT: Mutex<(bool, Option<(Screen, u8)>)> = Mutex::new((false, None));
 

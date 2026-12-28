@@ -10,6 +10,7 @@ pub(super) unsafe fn on_lbutton_down(hw: HWND, lp: LPARAM) -> LRESULT {
         InvalidateRect(hw, null(), 0);
     }
     let pt = ((lp & 0xffff) as i16 as i32, ((lp >> 16) & 0xffff) as i16 as i32);
+    if super::wnd::click_upload_menu(hw, pt) { return 0; }
     let (in_top, top_hit) = ST.with_borrow(|slot| {
         slot.as_ref().map_or((false, None), |s| {
             let tb = current_top_bar(s);
@@ -204,15 +205,18 @@ pub(super) unsafe fn on_mouse_move(hw: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT 
         }
         let tb = current_top_bar(s);
         let in_top = tb.bar.contains(pt);
-        let ht = if in_top { ui::hit_top_bar(&tb, pt) } else { None };
+        let up_menu = current_upload_menu(s);
+        let in_up_menu = up_menu.as_ref().is_some_and(|m| m.menu.contains(pt));
+        let ht = if in_top && !in_up_menu { ui::hit_top_bar(&tb, pt) } else { None };
         let (in_sel, hs) = current_sel_bar(s).map_or((false, None), |sb| {
-            let inside = sb.bar.contains(pt);
+            let inside = sb.bar.contains(pt) && !in_up_menu;
             (inside, if inside { ui::hit_sel_bar(&sb, pt) } else { None })
         });
-        let (in_menu, hm) = menu::current(s).map_or((false, None), |m| (m.rect.contains(pt), m.hit(pt)));
-        let hi = ink::palette(s).and_then(|p| p.hit(pt));
-        let over_ui = in_top || in_sel || in_menu || hi.is_some();
-        if ht.is_some() || hs.is_some() || hm.is_some() || hi.is_some() {
+        let (in_menu, hm) = menu::current(s).filter(|_| !in_up_menu).map_or((false, None), |m| (m.rect.contains(pt), m.hit(pt)));
+        let hi = if in_up_menu { None } else { ink::palette(s).and_then(|p| p.hit(pt)) };
+        let he = if in_up_menu { up_menu.as_ref().and_then(|m| ui::hit_upload_menu(m, pt)) } else { None };
+        let over_ui = in_top || in_sel || in_menu || in_up_menu || hi.is_some();
+        if ht.is_some() || hs.is_some() || hm.is_some() || hi.is_some() || he.is_some() {
             cursor = IDC_HAND;
         } else if over_ui {
             cursor = IDC_ARROW;
@@ -227,11 +231,12 @@ pub(super) unsafe fn on_mouse_move(hw: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT 
             }
         }
         s.cursor = cursor;
-        if ht != s.hover_top || hs != s.hover_sel || hm != s.hover_menu || hi != s.hover_ink {
+        if ht != s.hover_top || hs != s.hover_sel || hm != s.hover_menu || hi != s.hover_ink || he != s.hover_expiry {
             s.hover_top = ht;
             s.hover_sel = hs;
             s.hover_menu = hm;
             s.hover_ink = hi;
+            s.hover_expiry = he;
             changed = true;
         }
         if s.mode == Mode::Window && s.sel.is_none() {

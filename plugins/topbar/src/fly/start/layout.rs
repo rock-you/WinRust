@@ -16,10 +16,93 @@ pub(in crate::fly) fn show_start_search() -> bool {
     search_visible(opt(Opt::NoStartSearch) != 0, QUERY.with_borrow(|s| s.is_empty()), ime::composing())
 }
 
+thread_local! {
+    static PHYS_KBD: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Whether a raw-input keyboard device path looks like a physical keyboard rather than a virtual/TabTip device.
+pub(in crate::fly) fn is_physical_kbd_name(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    !low.is_empty() && !low.contains("tabtip") && !low.contains("virtual")
+}
+
+/// Whether Start's on-screen keyboard button is shown for `mode` (0=Auto, 1=Always, 2=Never) and `phys_kbd`.
+pub(in crate::fly) fn kbd_button_visible(mode: u8, phys_kbd: bool) -> bool {
+    match mode { 1 => true, 2 => false, _ => !phys_kbd }
+}
+
+/// Evaluates whether a physical keyboard is attached (called when Start opens, not per paint).
+pub(in crate::fly) fn refresh_phys_kbd() {
+    PHYS_KBD.set(unsafe { has_physical_keyboard() });
+}
+
+unsafe fn has_physical_keyboard() -> bool {
+    use windows_sys::Win32::UI::Input::{GetRawInputDeviceInfoW, GetRawInputDeviceList, RAWINPUTDEVICELIST, RIDI_DEVICENAME, RIM_TYPEKEYBOARD};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CONVERTIBLESLATEMODE};
+    if GetSystemMetrics(SM_CONVERTIBLESLATEMODE) == 0 {
+        return false; // 2-in-1 in tablet/slate mode
+    }
+    let sz = std::mem::size_of::<RAWINPUTDEVICELIST>() as u32;
+    let mut count = 0u32;
+    if GetRawInputDeviceList(null_mut(), &mut count, sz) == u32::MAX || count == 0 {
+        return false;
+    }
+    let mut list = vec![RAWINPUTDEVICELIST { hDevice: null_mut(), dwType: 0 }; count as usize];
+    if GetRawInputDeviceList(list.as_mut_ptr(), &mut count, sz) == u32::MAX {
+        return false;
+    }
+    for d in &list[..count as usize] {
+        if d.dwType != RIM_TYPEKEYBOARD {
+            continue;
+        }
+        let mut chars = 0u32;
+        if GetRawInputDeviceInfoW(d.hDevice, RIDI_DEVICENAME, null_mut(), &mut chars) == u32::MAX || chars == 0 {
+            return true;
+        }
+        let mut buf = vec![0u16; chars as usize];
+        if GetRawInputDeviceInfoW(d.hDevice, RIDI_DEVICENAME, buf.as_mut_ptr().cast(), &mut chars) == u32::MAX {
+            return true;
+        }
+        let name = String::from_utf16_lossy(&buf[..chars as usize]).trim_end_matches('\0').to_string();
+        if is_physical_kbd_name(&name) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(in crate::fly) fn show_start_kbd() -> bool {
+    show_start_search() && kbd_button_visible(i18n::style::glass_cfg().kbd, PHYS_KBD.get())
+}
+
+/// Symmetrical Oxid Start search row geometry in logical px: (magnifier, text field, optional keyboard button).
+pub(in crate::fly) fn mac_search_rects(w: i32, show_kbd: bool) -> ([i32; 4], [i32; 4], Option<[i32; 4]>) {
+    const INSET: i32 = 18;
+    const GAP: i32 = 8;
+    const MAG_W: i32 = 32;
+    const KBD_W: i32 = 36;
+    let mag = [INSET, 18, INSET + MAG_W, 58];
+    if show_kbd {
+        let kbd = [w - INSET - KBD_W, 20, w - INSET, 56];
+        ([mag[0], mag[1], mag[2], mag[3]], [mag[2] + GAP, 18, kbd[0] - GAP, 58], Some(kbd))
+    } else {
+        (mag, [mag[2] + GAP, 18, w - INSET, 58], None)
+    }
+}
+
+pub(in crate::fly) fn start_kbd_rect(w: i32) -> RECT {
+    if crate::mac() {
+        let [l, t, ri, b] = mac_search_rects(w, true).2.unwrap();
+        r(l, t, ri, b)
+    } else {
+        r(w - 58, 24, w - 26, 52)
+    }
+}
+
 pub(in crate::fly) fn start_top() -> i32 { if show_start_search() { 66 } else { 14 } }
 
 pub(in crate::fly) fn store_on() -> bool {
-    if crate::mac() { i18n::style::glass_cfg().store } else { crate::opt(crate::Opt::NoStore) == 0 }
+    crate::store_shown()
 }
 /// Height of Start's favourites row in the macOS style (0 when it is off, a search is typed, or nothing qualifies).
 pub(in crate::fly) fn fav_h() -> i32 { if fav_on() { fav_full() } else { 0 } }

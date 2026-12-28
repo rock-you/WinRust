@@ -177,7 +177,7 @@ unsafe fn bring_ex(w: HWND, fast: bool, epoch: u64) {
         }
         nudge_repaint(w);
         if GetForegroundWindow() != w && latest() {
-            force_fg(w);
+            ensure_foreground(w, latest);
         }
     } else if was_iconic {
         if fast {
@@ -187,7 +187,15 @@ unsafe fn bring_ex(w: HWND, fast: bool, epoch: u64) {
         }
         nudge_repaint(w);
     } else if GetForegroundWindow() != w && latest() {
-        force_fg(w);
+        ensure_foreground(w, latest);
+    }
+}
+
+/// Try `force_fg` first, then best-effort `SwitchToThisWindow` if foreground lock kept another window on top.
+unsafe fn ensure_foreground(w: HWND, latest: impl Fn() -> bool) {
+    force_fg(w);
+    if GetForegroundWindow() != w && latest() && IsWindow(w) != 0 && IsIconic(w) == 0 {
+        SwitchToThisWindow(w, 1);
     }
 }
 

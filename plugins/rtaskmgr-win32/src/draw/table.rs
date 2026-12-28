@@ -82,9 +82,14 @@ impl App {
 
         // шапка
         let sort = ui.sort_of(page);
-        for (i, &n) in lay.cols.iter().enumerate() {
+        // the first column last and over the others: they slide under it (see `app::hscroll`)
+        g.clip(R::new(lay.pin, lay.header.t, lay.header.r, lay.header.b));
+        for (i, &n) in lay.cols.iter().enumerate().skip(1).chain(lay.cols.iter().enumerate().take(1)) {
+            if i == 0 {
+                g.unclip();
+            }
             let c = &cols[n];
-            let cell = R::new(xs[i], lay.header.t, xs[i + 1], lay.header.b);
+            let cell = R::new(xs[i], lay.header.t, if i == 0 { lay.pin } else { xs[i + 1] }, lay.header.b);
             if !g.shown(cell) {
                 continue;
             }
@@ -128,10 +133,9 @@ impl App {
         }
         g.hline(lay.header.l, lay.header.r, lay.header.b - 1, th.border);
         // граница, под которой курсор (или которую тянут): тонкая линия акцентом
-        if let Hit::ColResize(i) = ui.hit {
-            if i < lay.col_x.len() {
-                g.vline(lay.col_x[i] - 1, lay.header.t, lay.header.b, th.accent);
-            }
+        g.unclip();
+        if let Some(x) = match ui.hit { Hit::ColResize(i) => lay.border(i), _ => None } {
+            g.vline(x - 1, lay.header.t, lay.header.b, th.accent);
         }
         // where the dragged column would land
         if let Some(x) = self.drop_line(ui, lay) {
@@ -140,10 +144,14 @@ impl App {
 
         // строки
         let row_h = g.px(ROW_H);
-        g.clip(area);
-        for i in looks::rows_shown(ui, area, row_h) {
+        // three times over the rows: what is behind the cells, the columns that slide, then the first column over them
+        for (pass, i) in (0..3).flat_map(|p| looks::rows_shown(ui, area, row_h).map(move |i| (p, i))) {
+            g.clip(match pass { 0 => area, 1 => R::new(lay.pin, area.t, area.r, area.b), _ => R::new(area.l, area.t, lay.pin, area.b) });
             let (row, y) = (&ui.rows[i], area.t + i as i32 * row_h - ui.scroll as i32);
             if !g.shown(R::new(area.l, y, area.r, y + row_h)) {
+                continue;
+            }
+            if row.header && pass > 0 {
                 continue;
             }
             if row.header {
@@ -156,10 +164,13 @@ impl App {
             let selected = ui.sel.as_deref() == Some(row.key.as_str());
             let hovered = matches!(ui.hit, Hit::Row(j) | Hit::Chevron(j) if j == i);
             let base = if selected { th.sel } else if hovered { th.hover } else { th.bg };
-            g.fill(R::new(area.l, y, xs[lay.cols.len()].min(area.r), y + row_h), base);
-            for (i, &ci) in lay.cols.iter().enumerate() {
+            if pass == 0 {
+                g.fill(R::new(area.l, y, xs[lay.cols.len()].min(area.r), y + row_h), base);
+                continue;
+            }
+            for (i, &ci) in lay.cols.iter().enumerate().filter(|x| (x.0 == 0) == (pass == 2)) {
                 let c = &cols[ci];
-                let cell = R::new(xs[i], y, xs[i + 1], y + row_h);
+                let cell = R::new(xs[i], y, if i == 0 { lay.pin } else { xs[i + 1] }, y + row_h);
                 if !g.shown(cell) {
                     continue;
                 }
@@ -201,7 +212,7 @@ impl App {
                     g.text(inner, text, Font::Ui, tc);
                 }
             }
-            for i in 1..lay.cols.len() {
+            for i in (1..lay.cols.len()).filter(|_| pass == 1) {
                 if cols[lay.cols[i]].metric.is_some() || cols[lay.cols[i - 1]].metric.is_some() {
                     g.vline(xs[i], y, y + row_h, th.border);
                 }
@@ -217,6 +228,7 @@ impl App {
 
         // полоса прокрутки
         draw_vbar(g, lay.vbar, ui.rows.len() as f64 * row_h as f64, ui.scroll, ui.drag.is_some() || ui.hit == Hit::VBar);
+        crate::app::draw_bar(g, lay, ui.hscroll, ui.hdrag.is_some() || ui.hit == Hit::HBar);
     }
 
     // ---------------- «Что тормозит» ----------------

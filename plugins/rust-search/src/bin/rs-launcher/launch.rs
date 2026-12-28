@@ -126,7 +126,7 @@ pub(crate) unsafe fn start_cmd(file: String, args: String, admin: bool, line: Op
         use winrust_common::files::{Target, windows_explorer};
         // A bare Explorer command is still available for starting the Windows shell.
         let target = if windows_explorer(&file) && !args.is_empty() { Target::explorer_args(&args) }
-            else if args.is_empty() { Target::directory(&file) }
+            else if args.is_empty() && run::has_path(&file) { Target::directory(&file) }
             else { None };
         if let Some(target) = target {
             return target.launch(&rx, false);

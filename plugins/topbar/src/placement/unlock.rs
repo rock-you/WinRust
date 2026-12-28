@@ -38,6 +38,7 @@ pub(crate) unsafe fn unlock_look(hwnd: HWND) {
     if work_area_drifted() {
         fix_work_area_drift(hwnd);
     }
+    hide_taskbar_if_shown();
 }
 
 #[cfg(test)]

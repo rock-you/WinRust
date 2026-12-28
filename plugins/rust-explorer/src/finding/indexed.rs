@@ -18,13 +18,12 @@ pub(super) fn query_pipes(drives: &[char], q: &str) -> Option<Hits> {
     // so deleted files cannot fill its 100-row cut. A service from before exclusions returns nothing for such a request:
     // ask the plain query then and filter here.
     let request = format!("{q}\n\\$Recycle.Bin");
-    for &d in drives {
+    let replies = search::drive_replies(drives, |d| {
         let ask = |q: &str| search::ask(d, q).and_then(Result::ok);
-        let reply = match ask(&request) {
-            Some(r) if !r.trim().is_empty() => r,
-            Some(_) => match ask(q) { Some(r) => r, None => continue },
-            None => continue,
-        };
+        let reply = ask(&request)?;
+        if reply.trim().is_empty() { ask(q) } else { Some(reply) }
+    });
+    for reply in replies {
         indexed = true;
         for line in reply.lines() {
             if line.starts_with("... ") { hits.more = format!(", {}", line.trim_start_matches("... ")); continue; }

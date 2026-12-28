@@ -2,7 +2,7 @@
 
 use super::*;
 mod stale;
-pub(super) use stale::{track_alt_key, win_reset_if_stale};
+pub(super) use stale::{exec_recover_release, fg_blocks_synth, recover_stuck_modifiers, track_alt_key, track_win_key};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PostMsg { pub(super) hwnd: isize, pub(super) msg: u32, pub(super) wp: usize, pub(super) lp: isize }
@@ -10,8 +10,10 @@ pub(super) struct PostMsg { pub(super) hwnd: isize, pub(super) msg: u32, pub(sup
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SynthKey {
     Mask { tag: usize },
+    ChordMask { session: u64 },
     MaskAndPost { tag: usize, post: PostMsg },
     Release { vk: u16, extended: bool },
+    RecoverRelease { vk: u16, extended: bool },
     ReleaseAndPost { vk: u16, extended: bool, post: PostMsg },
 }
 
@@ -22,8 +24,9 @@ pub(super) fn run_synth_cmd(
 ) -> bool {
     match cmd {
         SynthKey::Mask { tag } => mask(tag),
+        SynthKey::ChordMask { .. } => mask(0),
         SynthKey::MaskAndPost { tag, post: p } => { let ok = mask(tag); post(p); ok }
-        SynthKey::Release { vk, extended } => release(vk, extended),
+        SynthKey::Release { vk, extended } | SynthKey::RecoverRelease { vk, extended } => release(vk, extended),
         SynthKey::ReleaseAndPost { vk, extended, post: p } => { let ok = release(vk, extended); post(p); ok }
     }
 }
@@ -37,22 +40,41 @@ fn init_synth() {
     SYNTH.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::sync_channel::<SynthKey>(16);
         std::thread::Builder::new().name("kb-synth".into()).spawn(move || {
+            unsafe {
+                // Keep synth ahead of busy normal-priority apps so chord masks land before fast Win releases.
+                windows_sys::Win32::System::Threading::SetThreadPriority(
+                    windows_sys::Win32::System::Threading::GetCurrentThread(),
+                    1, // THREAD_PRIORITY_ABOVE_NORMAL
+                );
+            }
             for cmd in rx {
-                let record = |ok: bool, is_probe: bool, is_release: bool| {
+                let record = |ok: bool, is_probe: bool, suppress_on_fail: bool| {
                     if !ok {
                         SENDINPUT_BLOCKED.store(true, Relaxed);
-                        if is_release { unsafe { note_suppress(false) }; }
+                        if suppress_on_fail { unsafe { note_suppress(false) }; }
                     } else if !is_probe {
                         SENDINPUT_BLOCKED.store(false, Relaxed);
                     }
                 };
                 let is_probe = matches!(cmd, SynthKey::Mask { tag: PROBE_TAG });
-                let is_release = matches!(cmd, SynthKey::Release { .. });
+                let chord_session = match cmd { SynthKey::ChordMask { session } => session, _ => 0 };
+                let is_recover = matches!(cmd, SynthKey::RecoverRelease { .. });
+                let suppress_on_fail = matches!(cmd, SynthKey::Release { .. } | SynthKey::ChordMask { .. });
                 unsafe {
                     run_synth_cmd(
                         cmd,
-                        |t| { let ok = tap_e8(t); record(ok, is_probe, false); ok },
-                        |vk, ext| { let ok = masked_release(vk, ext); record(ok, false, is_release); ok },
+                        |t| {
+                            let ok = tap_e8(t);
+                            if ok && chord_session != 0 { WIN_MASKED_SESSION.store(chord_session, Relaxed); }
+                            record(ok, is_probe, suppress_on_fail);
+                            ok
+                        },
+                        |vk, ext| {
+                            if is_recover { return exec_recover_release(vk, ext); }
+                            let ok = masked_release(vk, ext);
+                            record(ok, false, suppress_on_fail);
+                            ok
+                        },
                         |p| { PostMessageW(p.hwnd as HWND, p.msg, p.wp, p.lp); },
                     );
                 }
@@ -72,8 +94,16 @@ pub(super) fn queue_mask(tag: usize) -> bool {
     send_synth(SYNTH.get().and_then(Option::as_ref), SENDINPUT_BLOCKED.load(Relaxed), SynthKey::Mask { tag })
 }
 
+pub(super) fn queue_chord_mask(session: u64) -> bool {
+    send_synth(SYNTH.get().and_then(Option::as_ref), SENDINPUT_BLOCKED.load(Relaxed), SynthKey::ChordMask { session })
+}
+
 pub(super) fn queue_release(vk: u16, extended: bool) -> bool {
     send_synth(SYNTH.get().and_then(Option::as_ref), SENDINPUT_BLOCKED.load(Relaxed), SynthKey::Release { vk, extended })
+}
+
+pub(super) fn queue_recover_release(vk: u16, extended: bool) -> bool {
+    send_synth(SYNTH.get().and_then(Option::as_ref), SENDINPUT_BLOCKED.load(Relaxed), SynthKey::RecoverRelease { vk, extended })
 }
 
 /// Handles `Alt` release while switching: queues `[0xE8, Alt-up]` before `ALT_UP` on `kb-synth` and returns `true`
@@ -102,35 +132,8 @@ pub(super) unsafe fn queue_enter_switch(bar: HWND) {
     }
 }
 
-/// True when the foreground process rejects our `TOKEN_QUERY` (elevated under UIPI or protected anti-cheat),
-/// meaning `SendInput` from this process will be blocked.
-unsafe fn fg_blocks_synth(pid: u32) -> bool {
-    use windows_sys::Win32::{
-        Foundation::{ERROR_ACCESS_DENIED, GetLastError},
-        Security::TOKEN_QUERY,
-        System::Threading::{OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
-    };
-    if pid == 0 || pid == std::process::id() {
-        return false;
-    }
-    let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-    if proc.is_null() {
-        return GetLastError() == ERROR_ACCESS_DENIED;
-    }
-    let mut tok: HANDLE = null_mut();
-    let ok = OpenProcessToken(proc, TOKEN_QUERY, &mut tok);
-    let err = if ok == 0 { GetLastError() } else { 0 };
-    CloseHandle(proc);
-    if ok != 0 {
-        CloseHandle(tok);
-        false
-    } else {
-        err == ERROR_ACCESS_DENIED
-    }
-}
-
-pub(super) fn should_probe_win(fullscreen: bool, blocked: bool, already_down: bool) -> bool {
-    !already_down && (fullscreen || blocked)
+pub(super) fn should_probe_win(fullscreen: bool, blocked: bool, already_down: bool, explorer_up: bool) -> bool {
+    explorer_up && !already_down && (fullscreen || blocked)
 }
 
 pub(super) fn arm_suppress(now: u64, sent: bool, fullscreen: bool) -> u64 {
@@ -166,14 +169,12 @@ pub(super) unsafe fn note_suppress(sent: bool) {
     }
 }
 
-/// A key between Win down and up, so Windows does not open its Start on the release. When SendInput is blocked (a protected
-/// game in front) the Win release retries it, and a stock Start that opens anyway is pushed back behind ours.
+/// A key between Win down and up, so Windows does not open its Start on the release. `CHORD_NEEDS_E8` stays armed
+/// until `kb-synth` confirms `0xE8` landed for this `Win` session, so a fast release cannot race ahead of it (#3152).
 pub(super) unsafe fn suppress_start() {
     WIN_ALONE.store(false, Relaxed);
-    let queued = queue_mask(0);
-    if !queued {
-        CHORD_NEEDS_E8.store(true, Relaxed);
-    }
+    CHORD_NEEDS_E8.store(true, Relaxed);
+    let queued = queue_chord_mask(WIN_SESSION.load(Relaxed));
     note_suppress(queued);
 }
 
@@ -260,10 +261,12 @@ pub(super) fn remote_win(taken: bool, win: bool, down: bool, repeat: bool, alone
 pub(crate) unsafe fn update_remote_fg(fg: HWND) {
     sync_help();
     BLOCK_F1.store(false, Relaxed);
+    STUCK_DROP_STREAK.store(0, Relaxed);
     init_synth();
     if fg.is_null() || IsWindowVisible(fg) == 0 || IsIconic(fg) != 0 {
         REMOTE_FG.store(false, Relaxed);
         SENDINPUT_BLOCKED.store(false, Relaxed);
+        recover_stuck_modifiers();
         return;
     }
     let mut pid = 0u32;
@@ -271,6 +274,7 @@ pub(crate) unsafe fn update_remote_fg(fg: HWND) {
     if pid == std::process::id() {
         REMOTE_FG.store(false, Relaxed);
         SENDINPUT_BLOCKED.store(false, Relaxed);
+        recover_stuck_modifiers();
         return;
     }
     SENDINPUT_BLOCKED.store(fg_blocks_synth(pid), Relaxed);
@@ -281,11 +285,13 @@ pub(crate) unsafe fn update_remote_fg(fg: HWND) {
     let file = exe.rsplit('\\').next().unwrap_or("");
     BLOCK_F1.store(block_help(file), Relaxed);
     REMOTE_FG.store(is_remote_desktop_window(&class, file), Relaxed);
+    recover_stuck_modifiers();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stale::win_reset_if_stale;
 
     /// #3098: when a Win release is lost (Win+L's Secure Desktop, the Game Bar, a fullscreen-switch
     /// focus fight) the hook keeps tracking Win as held while both physical keys are up. The old

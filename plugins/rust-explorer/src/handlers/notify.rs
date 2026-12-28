@@ -17,13 +17,14 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                 }
             }
             LVN_ITEMCHANGED | LVN_ODSTATECHANGED => { ui::trim_pending_shift(nm.hwndFrom); ui::status_dirty(h); details::refresh(); if desk() { desk_alpha::request_render(list); } }
-            LVN_GETDISPINFOW => {
+            LVN_GETDISPINFOW if nm.hwndFrom == list => {
                 let it = &mut (*(lp as *mut NMLVDISPINFOW)).item;
                 // a request that arrives while ST is borrowed is skipped; icon extraction runs outside the borrow (#722)
                 let need_icon = ST.with(|c| {
                     let Ok(mut st) = c.try_borrow_mut() else { return None };
                     let State { dir, rows, labels, thumbs, himl, ghiml, grouped_icons, .. } = &mut *st;
                     let drives = this_pc(dir) && !ui::searching();
+                    let full_paths = ui::searching() || is_home(dir);
                     let i = usize::try_from(it.iItem).ok()?;
                     let n = rows.len();
                     let r = rows.get_mut(i)?;
@@ -33,9 +34,9 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                             else { match it.iSubItem { 0 if *thumbs && !viewmode::compact_icon() => {
                                 // thumbnail labels are built only for the items the list asks for (visible ones)
                                 if labels.len() != n { labels.resize(n, String::new()); }
-                                if labels[i].is_empty() { labels[i] = ui::thumb_label(list, &shown_name(&r.name, false)); }
+                                if labels[i].is_empty() { labels[i] = ui::thumb_label(list, &display_label(&r.name, false, full_paths)); }
                                 labels[i].clone()
-                            }, 0 => shown_name(&r.name, desk()), 1 => date_text(r.shown_time()), 2 => type_text(&r.name, r.dir), _ if r.size == SIZE_UNKNOWN => String::new(), _ => size_text(r.size) } };
+                            }, 0 => display_label(&r.name, desk(), full_paths), 1 => date_text(r.shown_time()), 2 => type_text(&r.name, r.dir), _ if r.size == SIZE_UNKNOWN => String::new(), _ => size_text(r.size) } };
                         let u: Vec<u16> = s.encode_utf16().take(utf16_prefix_len(&s, it.cchTextMax as usize - 1)).collect();
                         ptr::copy_nonoverlapping(u.as_ptr(), it.pszText, u.len());
                         *it.pszText.add(u.len()) = 0;
@@ -46,8 +47,8 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                     if it.mask & LVIF_IMAGE != 0 && *thumbs && !drives && !viewmode::compact_icon() {
                         let no_thumbs = icons_only::on();
                         if !no_thumbs {
-                            if r.thumb < 0 { look_soon(list, i); }
-                            ask_picture(dir, r, i);
+                            ask_picture(h, dir, r, i);
+                            if r.thumb == -1 { look_soon(list, i); }
                         }
                         it.iImage = if !no_thumbs && r.thumb >= 0 { r.thumb } else { I_IMAGENONE };
                         // until the picture comes (or when thumbnails are off): the file type's HD icon,
@@ -72,7 +73,7 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                         None => cached,
                     };
                     it.iImage = match thumb_list {
-                        Some((himl, grouped)) => thumbicons::thumb_icon(h, himl, grouped, sys, is_dir).unwrap_or(I_IMAGENONE),
+                        Some((himl, grouped)) => thumbicons::thumb_icon(h, himl, grouped, sys, is_dir, Some(i)).unwrap_or(I_IMAGENONE),
                         None if desk() => desktop_icon(sys),
                         None => sys,
                     };
@@ -89,8 +90,9 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                 let start = usize::try_from(f.iStart).unwrap_or(0);
                 let hit = ST.with(|c| c.try_borrow().ok().and_then(|st| {
                     let drives = this_pc(&st.dir) && !ui::searching(); // a drive is found by its label and by its letter
+                    let full_paths = ui::searching() || is_home(&st.dir);
                     find_row(st.rows.len(), start, &typed, |i| st.rows.get(i).filter(|r| !r.hdr).into_iter()
-                        .flat_map(move |r| [Some(shown_name(&r.name, desk())), drives.then(|| ui::drive_text(&r.name, 0))]).flatten())
+                        .flat_map(move |r| [Some(display_label(&r.name, desk(), full_paths)), drives.then(|| ui::drive_text(&r.name, 0))]).flatten())
                 }));
                 return hit.map_or(-1, |i| i as LRESULT);
             }
@@ -127,6 +129,7 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
             code if code == LVN_BEGINDRAG || (code == LVN_BEGINRDRAG && !desk()) => {
                 ui::finish_pending_shift(list);
                 let (_, _, paths) = selected();
+                if drag_taken_by_job(h, &paths) { return 0; }
                 let paths = match real_paths(&paths) { Ok(p) => p, Err(e) => { warn(h, &e); return 0; } }; // out of a zip: real files first
                 drag_log(&format!("BEGINDRAG desk={} selected={}", desk(), paths.len()));
                 if desk() && paths.is_empty() { // only the Recycle Bin: no file for OLE (#261)

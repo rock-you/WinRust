@@ -64,7 +64,7 @@ impl Data {
         for p in &self.procs {
             groups.entry(group_key(&p.name)).or_default().push(p);
         }
-        let disp = |g: &[&Proc]| if g.len() > 1 { tf!("{} ({} шт.)", "{} ({} pcs)", ar: "{} ({} قطعة)", ja: "{} ({} 個)", pt: "{} ({} un.)", zh: "{}（{} 个）", es: "{} ({} uds.)", de: "{} ({} Stk.)", fr: "{} ({})", tr: "{} ({} adet)", tw: "{}（{} 個）", uk: "{} ({} шт.)", pl: "{} ({} szt.)", g[0].name, g.len()) } else { g[0].name.clone() };
+        let disp = |g: &[&Proc]| if g.len() > 1 { tf!("{} ({} шт.)", "{} ({} pcs)", ar: "{} ({} قطعة)", ja: "{} ({} 個)", pt: "{} ({} un.)", zh: "{}（{} 个）", es: "{} ({} uds.)", de: "{} ({}×)", fr: "{} ({})", tr: "{} ({} adet)", tw: "{}（{} 個）", uk: "{} ({} шт.)", pl: "{} ({} szt.)", g[0].name, g.len()) } else { g[0].name.clone() };
         let avg = |g: &Vec<&Proc>| g.iter().map(|p| p.avg).sum::<f32>();
         let mut gs: Vec<&Vec<&Proc>> = groups.values().collect();
         gs.sort_by(|a, b| avg(b).total_cmp(&avg(a)));

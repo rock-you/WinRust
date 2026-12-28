@@ -25,6 +25,7 @@ What each plugin changes in Windows and how that is undone. Used by the window a
 - Save the old value in the journal **before** you write a new one (`Journal::set_reg` and friends). A change with no journal entry cannot be undone.
 - An install that fails on a first install is rolled back by `install_plugin`; on an update it must leave the working copy alone.
 - Non-fatal problems go to `soft(what, result)`: they become a warning count and a line in `install.log`.
+- In `journal/ops.rs`, `ucpd_soft` degrades `ERROR_ACCESS_DENIED` to a soft warning only for UCPD-protected entries (`SearchboxTaskbarMode`, `TaskbarDa`, and exact key path segments `UserChoice` / `UserChoiceLatest`); failed forward writes are truncated from the journal before returning.
 - The installer is elevated. Anything a user could write (temp folders, a user-owned journal) must not decide what runs as SYSTEM:
   the payload is unpacked under Program Files and the journal lives there too.
 - Reverse install order matters in `rollback`: rust-explorer (which switched Explorer off) goes before topbar.

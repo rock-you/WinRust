@@ -104,35 +104,25 @@ pub(crate) fn folder(c: &shotcfg::Cfg) -> PathBuf {
     if c.folder.is_empty() { user_folder(&FOLDERID_Pictures, "Pictures").join("Screenshots") } else { PathBuf::from(&c.folder) }
 }
 
-/// Saves a screen bitmap to the folder, puts it on the clipboard (which then owns it) and uploads it, each as the
-/// settings say. Returns the file's path ("": none wanted) when anything worked, None also when a wanted file was not
-/// written: the bar is told that itself. `app`: what %window stands for. `file`: the user asked for one, whatever the settings say.
+/// Saves a screen bitmap to the folder and puts it on the clipboard (which then owns it), each as the settings say.
+/// Returns the file's path ("": none wanted) when anything worked; None also when a wanted file was not written: the bar is
+/// told that itself. `app`: what %window stands for. `file`: the user asked for one, whatever the settings say.
 pub(crate) unsafe fn save_bitmap(bmp: HBITMAP, app: &str, file: bool) -> Option<String> {
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, SetClipboardData};
     let mut t: SYSTEMTIME = zeroed();
     GetLocalTime(&mut t);
     let c = cfg();
-    let (ext, mime) = [("png", "image/png"), ("jpg", "image/jpeg"), ("webp", "image/webp")][opt(Opt::ShotFormat).min(2) as usize];
-    let stem = shotcfg::file_name(&c.name, [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond], app);
-    let (disk, upload) = (file || opt(Opt::ShotNoFile) == 0, opt(Opt::ShotUpload) != 0);
+    let ext = ["png", "jpg", "webp"][opt(Opt::ShotFormat).min(2) as usize];
+    let disk = file || opt(Opt::ShotNoFile) == 0;
     let mut saved = String::new();
-    let mut sent = false;
-    if disk || upload {
-        let dir = if disk { folder(&c) } else { std::env::temp_dir() };
+    if disk {
+        let dir = folder(&c);
         let _ = std::fs::create_dir_all(&dir);
-        // a series within one second must not overwrite itself
-        let path = (1..).map(|n| dir.join(if n == 1 { format!("{stem}.{ext}") } else { format!("{stem} ({n}).{ext}") })).find(|p| !p.exists()).unwrap_or_default();
+        let stem = shotcfg::file_name(&c.name, [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond], app);
+        let path = unique_path(&dir, &stem, ext);
         if encode(bmp, &path, ext) {
-            if upload && let Ok(bytes) = std::fs::read(&path) {
-                send(c, format!("{stem}.{ext}"), mime, bytes);
-                sent = true;
-            }
-            if disk {
-                winrust_common::files::add_to_recent(&path);
-                saved = path.to_string_lossy().into_owned();
-            } else {
-                let _ = std::fs::remove_file(&path);
-            }
+            winrust_common::files::add_to_recent(&path);
+            saved = path.to_string_lossy().into_owned();
         }
     }
     let mut clip = false;
@@ -145,10 +135,47 @@ pub(crate) unsafe fn save_bitmap(bmp: HBITMAP, app: &str, file: bool) -> Option<
         DeleteObject(bmp);
     }
     // posted: the bar says it after whatever the caller says about a None
-    shotcfg::outcome(disk, saved, clip, sent).unwrap_or_else(|on_clipboard| {
+    shotcfg::outcome(disk, saved, clip, false).unwrap_or_else(|on_clipboard| {
         PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 12, on_clipboard as isize);
         None
     })
+}
+
+/// A path in `dir` that does not exist yet: a series within one second must not overwrite itself.
+fn unique_path(dir: &std::path::Path, stem: &str, ext: &str) -> PathBuf {
+    (1..).map(|n| dir.join(if n == 1 { format!("{stem}.{ext}") } else { format!("{stem} ({n}).{ext}") })).find(|p| !p.exists()).unwrap_or_default()
+}
+
+/// Uploads a selection (`bmp` is freed) to litterbox, keeping it for `expiry`; `upload_notice` says how it went.
+pub(crate) unsafe fn upload_bitmap(bmp: HBITMAP, app: &str, expiry: shotup::Expiry) {
+    let mut t: SYSTEMTIME = zeroed();
+    GetLocalTime(&mut t);
+    let c = cfg();
+    let (ext, mime) = [("png", "image/png"), ("jpg", "image/jpeg"), ("webp", "image/webp")][opt(Opt::ShotFormat).min(2) as usize];
+    let stem = shotcfg::file_name(&c.name, [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond], app);
+    let name = shotup::safe_name(&format!("{stem}.{ext}"));
+    let dir = std::env::temp_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path = unique_path(&dir, &format!("winrust-upload-{}-{stem}", std::process::id()), ext);
+    let bytes = if encode(bmp, &path, ext) { std::fs::read(&path).ok() } else { None };
+    let _ = std::fs::remove_file(&path);
+    DeleteObject(bmp);
+    match bytes {
+        Some(bytes) => {
+            if BAR.load(Relaxed) != 0 {
+                PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 15, 0);
+            }
+            send(expiry, name, mime, bytes);
+        }
+        None => {
+            if let Ok(mut u) = super::upload::UPLOADED.lock() {
+                *u = Some(Err(t!("Не удалось подготовить скриншот", "Could not prepare the screenshot", ar: "تعذّر تجهيز لقطة الشاشة", tw: "無法準備截圖", de: "Bildschirmfoto konnte nicht vorbereitet werden").to_string()));
+            }
+            if BAR.load(Relaxed) != 0 {
+                PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 4, 0);
+            }
+        }
+    }
 }
 
 /// Puts `bmp` directly on the clipboard (`CF_BITMAP`, which takes ownership on success; frees it on failure).

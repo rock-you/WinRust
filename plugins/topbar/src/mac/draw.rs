@@ -15,7 +15,7 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     drop(_l);
     let fg = GetForegroundWindow();
     let hot = HOT.get();
-    let ink = pal().text;
+    let (ink, mark) = (pal().text, icon_ink());
     let rest = icon_rest();
     let mid = h / 2;
     let n = primary_n() as i32;
@@ -29,25 +29,25 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let start_w = l.btn_width(0);
     if start_w > 0 {
         wash(dc, tile(l.start_x, start_w), lit(0, hot == 0 || fly::is_open(fly::Kind::Start)), sc(9));
-        start_mark(dc, l.start_x as f32 + start_w as f32 / 2.0, mid as f32, (rest * 0.68).round(), ink, 0.9 - 0.3 * press_t(0));
+        start_mark(dc, l.start_x as f32 + start_w as f32 / 2.0, mid as f32, (rest * 0.68).round(), mark, 0.9 - 0.3 * press_t(0));
     }
 
     // search: a pill, or just the magnifier
     let (sx, sw, pill) = search();
     if sw > 0 && !pill {
         wash(dc, tile(sx - sc(2), sw + sc(4)), lit(SEARCH, hot == SEARCH), sc(9));
-        magnifier(dc, (sx + sw / 2) as f32, mid as f32, (rest * 0.6).round(), ink, 0.9 - 0.3 * press_t(SEARCH));
+        magnifier(dc, (sx + sw / 2) as f32, mid as f32, (rest * 0.6).round(), mark, 0.9 - 0.3 * press_t(SEARCH));
     }
     // Task View: two windows, one behind the other
     let (tx, tw) = taskview();
     if tw > 0 {
         wash(dc, tile(tx - sc(2), tw + sc(4)), lit(TASKVIEW, hot == TASKVIEW || IsWindowVisible(SWWND.get()) != 0), sc(9));
-        windows_mark(dc, (tx + tw / 2) as f32, mid as f32, (rest * 0.62).round(), ink, 0.9 - 0.3 * press_t(TASKVIEW));
+        windows_mark(dc, (tx + tw / 2) as f32, mid as f32, (rest * 0.62).round(), mark, 0.9 - 0.3 * press_t(TASKVIEW));
     }
     if sw > 0 && pill {
         let r = RECT { left: sx, top: sc(6), right: sx + sw, bottom: h - sc(6) };
         field(dc, r, hv(SEARCH, hot == SEARCH) + press_t(SEARCH), (r.bottom - r.top) / 2);
-        magnifier(dc, (r.left + sc(19)) as f32, mid as f32, sc(13) as f32, ink, 0.6);
+        magnifier(dc, (r.left + sc(19)) as f32, mid as f32, sc(13) as f32, mark, 0.6);
         SelectObject(dc, f_txt);
         text(dc, t!("Поиск", "Search", ar: "البحث", ja: "検索", pt: "Pesquisar", zh: "搜索", es: "Buscar", tw: "搜尋", uk: "Пошук", fr: "Rechercher", de: "Suchen", tr: "Ara", pl: "Szukaj"), RECT { left: r.left + sc(34), right: r.right - sc(10), ..r }, pal().dim, DT_LEFT);
     }
@@ -116,7 +116,7 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
         wash(dc, cell(l.apps.0, sc(24)), lit(TAPP, hot == TAPP || open_tf), sc(8));
         let turn = ease(hv(TF_KEY, open_tf));
         let cc = cell(l.apps.0, sc(24));
-        chevron(dc, (cc.left + cc.right) / 2, mid, icon_sc(5), 180.0 + 180.0 * turn, mix(ink, pal().accent, turn));
+        chevron(dc, (cc.left + cc.right) / 2, mid, icon_sc(5), 180.0 + 180.0 * turn, mix(mark, pal().accent, turn));
     }
     let bar = bar_idx();
     TAPPS.with_borrow(|t| {
@@ -148,10 +148,10 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     if st.lang > 0 { paint_language(dc, cell(tb.left, st.lang), mix(ink, pal().dim, 0.3)); }
     if net_slot() > 0 { net_icon(dc, tb.left + st.wifi.0, mid, st.wifi.1, f_glyph); }
     SelectObject(dc, f_glyph);
-    if vol_slot() > 0 && !crate::status::themes::speaker(dc, tb.left + st.vol + vink[1]/2, mid, st.wifi.1, ink) {
+    if vol_slot() > 0 && !crate::status::themes::speaker(dc, tb.left + st.vol + vink[1]/2, mid, st.wifi.1, mark) {
         let (vol, muted) = VOL.get();
         let vg = if muted || vol == 0 { "\u{E74F}" } else if vol < 34 { "\u{E993}" } else if vol < 67 { "\u{E994}" } else { "\u{E995}" };
-        SetTextColor(dc, if muted { BAD } else { ink });
+        SetTextColor(dc, if muted { BAD } else { mark });
         let vw = wide(vg);
         windows_sys::Win32::Graphics::Gdi::TextOutW(dc, tb.left + st.vol - vink[0], mid - vink[3] / 2 - vink[2], vw.as_ptr(), vw.len() as i32 - 1);
     }
@@ -161,16 +161,16 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
         let x = tb.left + st.bat.0;
         let (bw, bh) = (st.bat.1, st.bat.2);
         let by = mid - bh / 2;
-        if !crate::status::themes::battery(dc, x + bw/2, mid, bw, battery_color(pct, ac, SAVER.load(Relaxed), ink)) {
+        if !crate::status::themes::battery(dc, x + bw/2, mid, bw, battery_color(pct, ac, SAVER.load(Relaxed), mark)) {
             let g = canvas(dc);
             if !g.is_null() {
                 let mut pen: *mut GpPen = null_mut();
-                GdipCreatePen1(argb(ink, 0.55), sc(1) as f32, UnitPixel, &mut pen);
+                GdipCreatePen1(argb(mark, 0.55), sc(1) as f32, UnitPixel, &mut pen);
                 let o = round_path(x as f32 + 0.5, by as f32 + 0.5, bw as f32 - 1.0, bh as f32 - 1.0, sc(3) as f32);
                 windows_sys::Win32::Graphics::GdiPlus::GdipDrawPath(g, pen, o);
                 GdipDeletePen(pen);
                 GdipDeletePath(o);
-                let col = battery_color(pct, ac, SAVER.load(Relaxed), ink);
+                let col = battery_color(pct, ac, SAVER.load(Relaxed), mark);
                 let fw = ((bw - sc(4)) as f32 * pct as f32 / 100.0).max(sc(2) as f32);
                 let f = round_path(x as f32 + sc(2) as f32, by as f32 + sc(2) as f32, fw, (bh - sc(4)) as f32, sc(1) as f32 + 0.5);
                 let mut br: *mut GpSolidFill = null_mut();
@@ -178,21 +178,23 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
                 GdipFillPath(g, br as *mut GpBrush, f);
                 GdipDeletePath(f);
                 let nub = round_path((x + bw) as f32 + sc(1) as f32 * 0.5, (by + bh / 2) as f32 - sc(2) as f32, sc(2) as f32, sc(4) as f32, sc(1) as f32);
-                windows_sys::Win32::Graphics::GdiPlus::GdipSetSolidFillColor(br, argb(ink, 0.55));
+                windows_sys::Win32::Graphics::GdiPlus::GdipSetSolidFillColor(br, argb(mark, 0.55));
                 GdipFillPath(g, br as *mut GpBrush, nub);
                 GdipDeletePath(nub);
                 GdipDeleteBrush(br as *mut GpBrush);
                 GdipDeleteGraphics(g);
             }
         }
-        SelectObject(dc, f_small);
-        text(dc, &format!("{pct}%"), RECT { left: tb.left + st.pct, top, right: tb.right + sc(40), bottom: bot }, ink, DT_LEFT | DT_NOCLIP);
+        if st.pct >= 0 {
+            SelectObject(dc, f_small);
+            text(dc, &format!("{pct}%"), RECT { left: tb.left + st.pct, top, right: tb.right + sc(40), bottom: bot }, ink, DT_LEFT | DT_NOCLIP);
+        }
     }
     if st.dev_n > 0 {
         let devs = crate::devbat::list();
         for (slot, d) in st.devs[..st.dev_n].iter().zip(&devs) {
             SelectObject(dc, f_glyph);
-            text(dc, d.glyph, RECT { left: tb.left + slot.glyph, top, right: tb.left + slot.glyph + slot.glyph_w, bottom: bot }, ink, DT_CENTER);
+            text(dc, d.glyph, RECT { left: tb.left + slot.glyph, top, right: tb.left + slot.glyph + slot.glyph_w, bottom: bot }, mark, DT_CENTER);
             SelectObject(dc, f_small);
             text(dc, &format!("{}%", d.pct), RECT { left: tb.left + slot.pct, top, right: tb.right + sc(40), bottom: bot }, if d.pct <= 15 { BAD } else { ink }, DT_LEFT | DT_NOCLIP);
         }
@@ -200,20 +202,21 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     // the bell: lit in the accent with their number when notifications wait
     let bw = bell_w();
     if bw > 0 {
+        let bl = bell_layout();
         let b = cell(bell_x(&l), bw);
         let count = NOTES.get();
         wash(dc, b, lit(BELL, hot == BELL), sc(8));
         SelectObject(dc, f_glyph);
-        let gl = RECT { right: if count > 0 { b.left + sc(30) } else { b.right }, ..b };
-        text(dc, if quiet::on() { "\u{E7ED}" } else { "\u{EA8F}" }, gl, if count > 0 { ink } else { mix(ink, pal().dim, 0.5) }, DT_CENTER);
+        let gl = RECT { right: b.left + bl.glyph_w, ..b };
+        text(dc, if quiet::on() { "\u{E7ED}" } else { "\u{EA8F}" }, gl, if count > 0 { mark } else { mix(mark, pal().dim, 0.5) }, DT_CENTER);
         if count > 0 {
-            // the number in a small accent capsule
-            let s = if count > 9 { "9+".to_string() } else { count.to_string() };
-            let (pw, ph) = (sc(if count > 9 { 20 } else { 16 }) as f32, sc(16) as f32);
-            let px = (b.left + sc(27)) as f32;
-            fill_round(dc, px, mid as f32 - ph / 2.0, pw, ph, ph / 2.0, pal().accent, 1.0);
+            // the number in a small accent capsule scaled with the dock's side fonts
+            let s = badge_label(count);
+            let [bx, pw, ph] = bl.badge;
+            let px = b.left + bx;
+            fill_round(dc, px as f32, mid as f32 - ph as f32 / 2.0, pw as f32, ph as f32, ph as f32 / 2.0, pal().accent, 1.0);
             SelectObject(dc, f_small);
-            text(dc, &s, RECT { left: px as i32, top: b.top, right: (px + pw) as i32, bottom: b.bottom }, rgb(255, 255, 255), DT_CENTER);
+            text(dc, &s, RECT { left: px, top: b.top, right: px + pw, bottom: b.bottom }, rgb(255, 255, 255), DT_CENTER);
         }
     }
     // the clock: the time and the date on one line

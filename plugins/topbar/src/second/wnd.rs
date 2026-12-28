@@ -88,7 +88,7 @@ pub(super) unsafe fn press_button(hwnd: HWND, i: i32, msg: u32, wp: WPARAM) {
 }
 
 /// Screen x (horizontal) or screen y (vertical) of the middle of button `i` on this bar, when the bar shows it.
-unsafe fn button_cx(hwnd: HWND, i: i32) -> Option<i32> {
+pub(super) unsafe fn button_cx(hwnd: HWND, i: i32) -> Option<i32> {
     let (mut r, mut b): (RECT, RECT) = (zeroed(), zeroed());
     if GetClientRect(hwnd, &mut r) == 0 || GetWindowRect(hwnd, &mut b) == 0 {
         return None;
@@ -140,6 +140,7 @@ pub(super) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
     // the pointer's position along the bar is in this bar's real pixels: the buttons are looked up at its monitor's own scale
     let over = || at_monitor(hwnd, || hit(hwnd, if vert() { y } else { x }));
     match msg {
+        _ if drag::input(hwnd, msg, x, y, over) => return 0,
         WM_PAINT => at_monitor(hwnd, || paint(hwnd)),
         WM_DROPFILES => {
             let hd = wp as HDROP;
@@ -230,6 +231,7 @@ pub(super) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         }
         WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
             let h = over();
+            if msg == WM_LBUTTONDOWN && drag::begin(hwnd, h, x, y, wp) { return 0; }
             press_button(hwnd, h, msg, wp);
             InvalidateRect(hwnd, null(), 0);
         }
@@ -271,6 +273,11 @@ pub(super) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         WM_DPICHANGED => {
             clear_icons();
             sync();
+        }
+        m if m == CALLBACK && wp == ABN_POSCHANGED as usize => {
+            if placement::explorer_appbar::manages_hwnd(hwnd) && may_fix_drift() {
+                sync();
+            }
         }
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }

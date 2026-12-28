@@ -2,46 +2,46 @@ use std::{ffi::c_void, path::PathBuf};
 use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW}, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}, Ole::*}, UI::Shell::{Common::ITEMIDLIST, *}}};
 use super::{fileop::{wide, item}, drop_util::hdrop_paths};
 
-/// Background thumbnail loaders: GetImage for each (era, row, path) asked for, result posted to the main window.
-/// Several threads: a folder seen for the first time has its pictures made one by one by their handlers (3D models,
-/// videos, folders made of their contents), and with one thread the last one waited for all the others.
+/// Background thumbnail loaders: GetImage for each (era, row, path) asked for, result handed to `pictures`.
+/// Bounded concurrency (2..=4 workers) keeps thumbnails responsive without thrashing Shell COM caches against icon workers.
 pub fn start_thumbs(main: isize) {
     use crate::thumbq::{Ask, THUMBS};
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 8));
+    let threads = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 4));
     for _ in 0..threads {
         std::thread::spawn(move || unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             loop {
-                let Ask { era, row, path, make } = THUMBS.next(|| crate::wm::LISTING.current());
+                let Ask { era, cgen, row, path, make, time, size } = THUMBS.next(|| crate::wm::LISTING.current());
+                if cgen != crate::listing::pictures::cache_gen() { continue; }
                 let t = crate::thumb();
-                let Some(bmp) = picture(&path, t, make.then_some((main, era))) else {
-                    // not in Windows' cache: its turn comes after those on screen that are
-                    if !make { THUMBS.push(Ask { era, row, path, make: true }); }
-                    continue;
-                };
-                let padded = pad(bmp.0, t, 0);
-                windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp.0 as _);
-                if padded.is_null() { continue; }
-                crate::listing::pictures::enqueue(main, era, row, padded as isize);
+                match super::later::picture(&path, t, make.then_some((main, era))) {
+                    super::later::ThumbFetch::Image(bmp) => {
+                        let padded = pad(bmp.0, t, 0);
+                        windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp.0 as _);
+                        if padded.is_null() {
+                            crate::listing::pictures::enqueue_retry(main, era, cgen, row, path, time, size);
+                            continue;
+                        }
+                        crate::listing::pictures::enqueue(main, era, cgen, row, path, time, size, t, padded as isize);
+                    }
+                    super::later::ThumbFetch::Pending => {}
+                    super::later::ThumbFetch::NoThumb => {
+                        if !make {
+                            THUMBS.push(Ask { era, cgen, row, path, make: true, time, size }, || crate::wm::LISTING.current());
+                        } else {
+                            crate::listing::pictures::enqueue_no_thumb(main, era, cgen, row, path, time, size, t);
+                        }
+                    }
+                    super::later::ThumbFetch::Transient => {
+                        if !make {
+                            THUMBS.push(Ask { era, cgen, row, path, make: true, time, size }, || crate::wm::LISTING.current());
+                        } else {
+                            crate::listing::pictures::enqueue_retry(main, era, cgen, row, path, time, size);
+                        }
+                    }
+                }
             }
         });
-    }
-}
-
-/// The picture of `path`, at most `t` pixels on a side. `make`: None only looks into Windows' thumbnail cache, else the file is
-/// read when it is not there, for this window and listing.
-unsafe fn picture(path: &std::path::Path, t: i32, make: Option<(isize, u32)>) -> Option<windows::Win32::Graphics::Gdi::HBITMAP> {
-    unsafe {
-        let norm = PathBuf::from(path.to_string_lossy().replace('/', "\\"));
-        let f = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide(&norm).as_ptr()), None).ok()?;
-        // never bigger than the cell: a folder asked at 144 px came back 256 px and pad() cut it off (#988)
-        if let Some((main, era)) = make { return super::later::make(&f, t, main, era, path); }
-        let bmp = f.GetImage(SIZE { cx: t, cy: t }, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY).ok()?;
-        let mut bm: windows_sys::Win32::Graphics::Gdi::BITMAP = std::mem::zeroed();
-        windows_sys::Win32::Graphics::Gdi::GetObjectW(bmp.0 as _, size_of_val(&bm) as i32, &mut bm as *mut _ as _);
-        if bm.bmWidth >= t || bm.bmHeight >= t { return Some(bmp); }
-        windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp.0 as _); // smaller than asked: kept from a smaller view, or a small picture
-        None
     }
 }
 
@@ -178,9 +178,17 @@ pub fn clip_text(h: *mut c_void, text: &str) -> Result<()> {
         let put = (|| {
             EmptyClipboard()?;
             let hg = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2)?;
-            std::ptr::copy_nonoverlapping(wide.as_ptr(), GlobalLock(hg) as *mut u16, wide.len());
+            let p = GlobalLock(hg) as *mut u16;
+            if p.is_null() {
+                let _ = GlobalFree(Some(hg));
+                return Err(E_OUTOFMEMORY.into());
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
             let _ = GlobalUnlock(hg);
-            SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(hg.0)))?; // the clipboard owns the memory from here
+            if let Err(e) = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(hg.0))) {
+                let _ = GlobalFree(Some(hg));
+                return Err(e);
+            } // the clipboard owns the memory from here
             Ok(())
         })();
         let _ = CloseClipboard();

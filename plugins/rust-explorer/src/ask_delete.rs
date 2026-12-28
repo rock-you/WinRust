@@ -35,13 +35,29 @@ fn question(paths: &[PathBuf]) -> String {
     tf!("Переместить эти элементы ({}) в корзину?", "Are you sure you want to move these {} items to the Recycle Bin?", ar: "هل أنت متأكد أنك تريد نقل هذه العناصر الـ{} إلى سلة المحذوفات؟", ja: "これらの {} 個の項目をごみ箱に移動しますか?", pt: "Tem certeza de que deseja mover estes {} itens para a Lixeira?", zh: "确实要把这 {} 个项目移到回收站吗？", es: "¿Seguro que quieres mover estos {} elementos a la Papelera de reciclaje?", de: "Möchten Sie diese {} Elemente wirklich in den Papierkorb verschieben?", fr: "Voulez-vous vraiment placer ces {} éléments dans la Corbeille ?", tr: "Bu {} öğeyi Geri Dönüşüm Kutusu'na taşımak istediğinizden emin misiniz?", tw: "確定要將這 {} 個項目移至資源回收筒嗎？", ko: "이 {}개 항목을 휴지통으로 이동하시겠습니까?", uk: "Перемістити ці елементи ({}) до Кошика?", pl: "Czy na pewno chcesz przenieść te elementy ({}) do Kosza?", paths.len())
 }
 
+fn delete_title() -> &'static str {
+    t!("Удаление файлов", "Delete File", ar: "حذف الملف", ja: "ファイルの削除", pt: "Excluir arquivo", zh: "删除文件", es: "Eliminar archivo", de: "Datei löschen", fr: "Supprimer le fichier", tr: "Dosyayı sil", tw: "刪除檔案", ko: "파일 삭제", uk: "Видалення файлу", pl: "Usuwanie pliku")
+}
+
+fn permanent_question(paths: &[PathBuf]) -> String {
+    if let [p] = paths {
+        let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        return tf!("Вы действительно хотите безвозвратно удалить «{}»?", "Are you sure you want to permanently delete \"{}\"?", ar: "هل أنت متأكد أنك تريد حذف \"{}\" نهائيًا؟", ja: "「{}」を完全に削除してもよろしいですか?", pt: "Tem certeza de que deseja excluir \"{}\" permanentemente?", zh: "确实要永久删除“{}”吗？", es: "¿Seguro que quieres eliminar \"{}\" de forma permanente?", de: "Möchten Sie \"{}\" wirklich endgültig löschen?", fr: "Voulez-vous vraiment supprimer définitivement « {} » ?", tr: "\"{}\" öğesini kalıcı olarak silmek istediğinizden emin misiniz?", tw: "確定要永久刪除「{}」嗎？", ko: "\"{}\"을(를) 영구적으로 삭제하시겠습니까?", uk: "Ви дійсно хочете назавжди видалити «{}»?", pl: "Czy na pewno chcesz trwale usunąć „{}”?", name);
+    }
+    tf!("Вы действительно хотите безвозвратно удалить эти элементы ({})?", "Are you sure you want to permanently delete these {} items?", ar: "هل أنت متأكد أنك تريد حذف هذه العناصر الـ{} نهائيًا؟", ja: "これらの {} 個の項目を完全に削除してもよろしいですか?", pt: "Tem certeza de que deseja excluir estes {} itens permanentemente?", zh: "确实要永久删除这 {} 个项目吗？", es: "¿Seguro que quieres eliminar estos {} elementos de forma permanente?", de: "Möchten Sie diese {} Elemente wirklich endgültig löschen?", fr: "Voulez-vous vraiment supprimer définitivement ces {} éléments ?", tr: "Bu {} öğeyi kalıcı olarak silmek istediğinizden emin misiniz?", tw: "確定要永久刪除這 {} 個項目嗎？", ko: "이 {}개 항목을 영구적으로 삭제하시겠습니까?", uk: "Ви дійсно хочете назавжди видалити ці елементи ({})?", pl: "Czy na pewno chcesz trwale usunąć te elementy ({})?", paths.len())
+}
+
 /// Asks once for the whole selection when the switch is on. None = the user said no; Some(true) = asked and agreed, so
 /// the shell need not ask again for each file; Some(false) = nothing was asked. Not while ST is borrowed.
 pub(super) fn confirm(h: HWND, paths: &[PathBuf]) -> Option<bool> {
     if !on() { return Some(false); }
-    let title = t!("Удаление файлов", "Delete File", ar: "حذف الملف", ja: "ファイルの削除", pt: "Excluir arquivo", zh: "删除文件", es: "Eliminar archivo", de: "Datei löschen", fr: "Supprimer le fichier", tr: "Dosyayı sil", tw: "刪除檔案", ko: "파일 삭제", uk: "Видалення файлу", pl: "Usuwanie pliku");
-    let yes = unsafe { MessageBoxW(h, w(&question(paths)).as_ptr(), w(title).as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) } == IDYES;
+    let yes = unsafe { MessageBoxW(h, w(&question(paths)).as_ptr(), w(delete_title()).as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) } == IDYES;
     yes.then_some(true)
+}
+
+/// Always asks before a permanent deletion (Shift+Delete, or portable/MTP items where the Recycle Bin is unavailable).
+pub(super) fn confirm_permanent(h: HWND, paths: &[PathBuf]) -> bool {
+    unsafe { MessageBoxW(h, w(&permanent_question(paths)).as_ptr(), w(delete_title()).as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES }
 }
 
 #[cfg(test)]
@@ -53,5 +69,7 @@ mod tests {
         let v = [PathBuf::from(r"C:\d\a.txt"), PathBuf::from(r"C:\d\b.txt")];
         assert_eq!(question(&v[..1]), "Переместить «a.txt» в корзину?");
         assert_eq!(question(&v), "Переместить эти элементы (2) в корзину?");
+        assert_eq!(permanent_question(&v[..1]), "Вы действительно хотите безвозвратно удалить «a.txt»?");
+        assert_eq!(permanent_question(&v), "Вы действительно хотите безвозвратно удалить эти элементы (2)?");
     }
 }

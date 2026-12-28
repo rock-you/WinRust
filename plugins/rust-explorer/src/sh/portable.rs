@@ -126,10 +126,17 @@ pub fn portable_devices() -> Vec<String> {
     }
 }
 
-/// The rows of a portable-device folder: (name, is folder). None when the device is gone.
-pub fn portable_rows(dir: &PathBuf) -> Option<Vec<(String, bool)>> {
+const PKEY_SIZE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xb725f130_47ef_101a_a5f1_02608c9eebac), pid: 12 }; // System.Size
+
+unsafe fn item_size(it: &IShellItem) -> Option<u64> {
+    let it2: IShellItem2 = it.cast().ok()?;
+    unsafe { it2.GetUInt64(&PKEY_SIZE).ok() }
+}
+
+/// The rows of a portable-device folder: (name, is folder, size in bytes when reported). None when the device is gone.
+pub fn portable_rows(dir: &PathBuf) -> Option<Vec<(String, bool, Option<u64>)>> {
     if dir.as_os_str() == PORTABLE {
-        return Some(portable_devices().into_iter().map(|n| (n, true)).collect());
+        return Some(portable_devices().into_iter().map(|n| (n, true, None)).collect());
     }
     let it = ITEMS.with_borrow(|m| m.get(dir).cloned()).or_else(|| { portable_devices(); ITEMS.with_borrow(|m| m.get(dir).cloned()) })?;
     unsafe {
@@ -137,10 +144,23 @@ pub fn portable_rows(dir: &PathBuf) -> Option<Vec<(String, bool)>> {
             let shown = name_of(c, SIGDN_NORMALDISPLAY)?;
             use windows::Win32::System::SystemServices::SFGAO_FOLDER;
             let folder = c.GetAttributes(SFGAO_FOLDER).is_ok_and(|a| a.0 & SFGAO_FOLDER.0 != 0);
+            let size = if folder { None } else { item_size(c) };
             ITEMS.with_borrow_mut(|m| m.insert(dir.join(&shown), c.clone()));
-            Some((shown, folder))
+            Some((shown, folder, size))
         }).collect())
     }
+}
+
+#[test]
+fn item_size_reads_system_size_for_files() {
+    use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+    unsafe { OleInitialize(None).unwrap() };
+    let path = std::env::temp_dir().join(format!("winrust-portable-size-{}.bin", std::process::id()));
+    std::fs::write(&path, [0u8; 345]).unwrap();
+    let got = super::fileop::item(&path).ok().and_then(|it| unsafe { item_size(&it) });
+    let _ = std::fs::remove_file(&path);
+    unsafe { OleUninitialize() };
+    assert_eq!(got, Some(345));
 }
 
 /// Apartment-agnostic shell item identifier for marshaling cached portable (MTP) items to a background STA worker.

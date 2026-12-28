@@ -127,20 +127,22 @@ unsafe fn draw_badge(dc: HDC, r: RECT, kind: BadgeKind) {
     SelectObject(dc, old);
 }
 
-/// Draws file-type badges over visible icon/thumbnail items in folder windows (skipped on desktop, Small icons and List view).
-pub(crate) unsafe fn draw_all(list: HWND, dc: HDC, cr: RECT) {
-    if desk() || !on() || viewmode::compact_icon() { return; }
+/// Draws file-type badges over the painted icon/thumbnail `items` intersecting `clip`
+/// (skipped on desktop, Small icons and List view).
+pub(crate) unsafe fn draw_for(list: HWND, dc: HDC, cr: RECT, clip: RECT, items: &[usize]) {
+    if desk() || !on() || viewmode::compact_icon() || items.is_empty() || !overlays::non_empty_rect(clip) { return; }
     SetBkMode(dc, TRANSPARENT as i32);
-    for i in overlays::in_view(list) {
+    for &i in items {
         let kind = ST.with(|c| c.try_borrow().ok().and_then(|st| {
             if this_pc(&st.dir) && !searching() { return None; }
-            let r = st.rows.get(i as usize)?;
+            let r = st.rows.get(i)?;
             if r.hdr { return None; }
             let is_link = crate::desk_arrow::is_shortcut_name(&r.name);
             badge_for(&r.name, r.dir, is_link)
         }));
         let Some(kind) = kind else { continue; };
-        let Some(icon_r) = overlays::picture(list, i as usize, cr) else { continue; };
+        let Some(icon_r) = overlays::picture(list, i, cr) else { continue; };
+        if !overlays::rects_intersect(icon_r, clip) { continue; }
         let px = (icon_r.right - icon_r.left).min(icon_r.bottom - icon_r.top);
         if px <= 0 { continue; }
         draw_badge(dc, badge_rect(icon_r, px), kind);

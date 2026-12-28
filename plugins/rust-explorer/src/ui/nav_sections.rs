@@ -6,6 +6,9 @@ use super::nav_pins::NAV;
 use std::cell::Cell;
 use std::path::PathBuf;
 
+mod save;
+pub(crate) use save::*;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Section { Quick, Drives, Network }
 
@@ -54,11 +57,10 @@ pub(crate) unsafe fn paint_heading(dc: HDC, it: &NavItem, i: usize, y: i32, righ
 pub fn nav_init(h: HWND) {
     NAVWND.set(h as isize);
     NAVPINHOT.set(false);
-    let home = PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default());
     let mut v = vec![head(Section::Quick, pins::heading())];
     let mut pin_count = 0;
     if !section_folded(Section::Quick) {
-        v.push(NavItem { title: t!("Главная", "Home", ar: "الرئيسية", ja: "ホーム", pt: "Início", zh: "主页", es: "Inicio", de: "Start", fr: "Accueil", tr: "Ana sayfa", tw: "首頁", ko: "홈", uk: "Головна", pl: "Strona główna").into(), path: home, glyph: "\u{E80F}", cap: None, sec: None });
+        v.push(NavItem { title: crate::home_label().into(), path: PathBuf::from(crate::HOME), glyph: "\u{E80F}", cap: None, sec: None });
         let rows = pin_rows();
         pin_count = rows.len();
         v.extend(rows);
@@ -92,6 +94,7 @@ pub fn nav_init(h: HWND) {
         }
         v.push(NavItem { title: t!("Подключить сетевой диск…", "Map network drive…", ar: "تعيين محرك أقراص الشبكة…", ja: "ネットワーク ドライブの割り当て…", pt: "Mapear unidade de rede…", zh: "映射网络驱动器…", es: "Conectar a unidad de red…", fr: "Connecter un lecteur réseau…", ko: "네트워크 드라이브 연결…", tw: "連線網路磁碟機…", uk: "Підключити мережевий диск…", de: "Netzlaufwerk verbinden…", pl: "Mapuj dysk sieciowy…").into(), path: PathBuf::from(MAPDRIVE), glyph: "\u{E710}", cap: None, sec: None });
     }
+    set_save_row(&mut v, place_to_save().is_some());
     DRIVES.set(drives);
     nav_icons::ask_again();
     PIN_COUNT.set(pin_count);

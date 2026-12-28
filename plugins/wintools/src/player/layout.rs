@@ -1,3 +1,4 @@
+use super::delete::delete_current;
 use super::media::{open_all, open_row, step, toggle};
 use super::state::*;
 use crate::{draw, gui::*, theme};
@@ -82,11 +83,12 @@ pub(super) fn layout(h: HWND) {
         g.play_btn = r(mid - px(24), row_mid - px(24), mid + px(24), row_mid + px(24));
         g.prev_btn = r(g.play_btn.left - px(8) - px(38), row_mid - px(19), g.play_btn.left - px(8), row_mid + px(19));
         g.next_btn = r(g.play_btn.right + px(8), row_mid - px(19), g.play_btn.right + px(8) + px(38), row_mid + px(19));
-        // right end: time, then volume
-        g.time = r(cx - pad - px(112), row_top, cx - pad, row_top + row_h);
+        // right end: trash, volume, then time
+        g.time = r(cx - pad - px(106), row_top, cx - pad, row_top + row_h);
         let vol_right = g.time.left - px(10);
-        g.vol = r(vol_right - px(92), row_mid - px(12), vol_right, row_mid + px(12));
+        g.vol = r(vol_right - px(72), row_mid - px(12), vol_right, row_mid + px(12));
         g.vol_icon = r(g.vol.left - px(6) - px(26), row_mid - px(14), g.vol.left - px(6), row_mid + px(14));
+        g.trash_btn = r(g.vol_icon.left - px(8) - px(28), row_mid - px(14), g.vol_icon.left - px(8), row_mid + px(14));
     }
     if list_shown {
         let top = g.playlist.top + px(45);
@@ -159,6 +161,9 @@ pub(super) fn hit(g: &Geom, x: i32, y: i32) -> Part {
     }
     if draw::inside(&g.vol_icon, pt) {
         return Part::Speaker;
+    }
+    if draw::inside(&g.trash_btn, pt) && current_file().is_some() {
+        return Part::Trash;
     }
     if g.list_shown && draw::inside(&g.playlist, pt) {
         let top = g.playlist.top + px(45);
@@ -243,6 +248,7 @@ pub(super) fn activate(h: HWND, part: Part) {
             mute();
             redraw(h);
         }
+        Part::Trash => delete_current(h),
         Part::Row(i) => open_row(h, i),
         _ => {}
     }

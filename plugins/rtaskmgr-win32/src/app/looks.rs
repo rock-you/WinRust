@@ -28,7 +28,7 @@ pub type Dress = (winrust_common::Lang, winrust_common::style::Style);
 pub fn looks(ui: &Ui, d: &Data, scale: f64) -> Option<Vec<Look>> {
     let lay = ui.lay.as_ref().filter(|_| ui.has_table() && !ui.rows.is_empty())?;
     let th = &ui.th;
-    let (cols, xs, area) = (columns(ui.page), &lay.col_x, lay.rows_area);
+    let (cols, area) = (columns(ui.page), lay.rows_area);
     let row_h = (crate::draw::ROW_H * scale).round() as i32;
     let picked = ui.sel.as_deref().and_then(|k| ui.rows.iter().find(|r| r.key == k));
     // a service that starts or stops changes which of its buttons can be pressed
@@ -37,7 +37,7 @@ pub fn looks(ui: &Ui, d: &Data, scale: f64) -> Option<Vec<Look>> {
     let mut out = vec![(lay.body, number((ui.rows.len(), ui.scroll.to_bits()))), (lay.band, number((buttons, picked.is_some_and(crate::restart::offered))))];
     for (i, m) in lay.cols.iter().enumerate().filter_map(|(i, &c)| Some((i, cols[c].metric?))) {
         let look = (heat(th, crate::draw::agg_value(d, m), 100.0).c(), crate::draw::agg_text(d, m));
-        out.push((R::new(xs[i], lay.header.t, xs[i + 1], lay.header.b), number(look)));
+        out.push((R::new(lay.cell(i).0, lay.header.t, lay.cell(i).1, lay.header.b), number(look)));
     }
     for i in rows_shown(ui, area, row_h) {
         let (row, y) = (&ui.rows[i], area.t + i as i32 * row_h - ui.scroll as i32);
@@ -51,7 +51,7 @@ pub fn looks(ui: &Ui, d: &Data, scale: f64) -> Option<Vec<Look>> {
             // none, not there yet, or this one
             let icon = row.icon_path.as_deref().filter(|_| c == 0).map(|p| d.res.get(p).map_or(0, |r| r.icon));
             let look = (base, hot, row.cells.get(c), (row.depth, row.expandable, row.expanded, icon));
-            out.push((R::new(xs[n], y, xs[n + 1], y + row_h), number(look)));
+            out.push((R::new(lay.cell(n).0, y, lay.cell(n).1, y + row_h), number(look)));
         }
     }
     Some(out)

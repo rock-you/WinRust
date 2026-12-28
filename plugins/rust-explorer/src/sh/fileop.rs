@@ -1,7 +1,7 @@
 use std::{ffi::c_void, os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
 use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::RegisterClipboardFormatW, Ole::*, SystemServices::MODIFIERKEYS_FLAGS}, UI::Shell::*}};
 use winrust_common::t;
-use super::{Op, Outcome, DeleteResult, Deleted, DeleteSink, failed, finish, perform, is_portable, portable::ITEMS, clip::{Pidls, preferred_drop_effect}, rename_sink::{self, RenameSink, Report}};
+use super::{Op, Outcome, DeleteResult, Deleted, DeleteSink, error_text, failed, finish, perform, is_portable, portable::ITEMS, clip::{Pidls, preferred_drop_effect}, rename_sink::{self, RenameSink, Report}};
 
 pub(super) fn wide(p: &PathBuf) -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() }
 
@@ -29,11 +29,11 @@ pub(super) fn has_virtual_files(data: &IDataObject) -> bool {
 /// and virtual files such as RDP clipboard transfers (`FileGroupDescriptorW` + `FileContents`, #617).
 pub fn paste_items(h: *mut c_void, to: &PathBuf) -> Outcome {
     unsafe {
-        let data = match OleGetClipboard() { Ok(d) => d, Err(e) => return Outcome::Failed(e.message()) };
+        let data = match OleGetClipboard() { Ok(d) => d, Err(e) => return Outcome::Failed(error_text(&e)) };
         match paste_data_object(HWND(h), &data, to) {
             Ok(true) => Outcome::Done,
             Ok(false) => Outcome::Cancelled,
-            Err(e) => Outcome::Failed(e.message()),
+            Err(e) => Outcome::Failed(error_text(&e)),
         }
     }
 }
@@ -134,7 +134,7 @@ pub fn test_provider_conflicts(dir: &PathBuf, files: &[PathBuf]) -> Option<Vec<b
 /// A name that is taken in `to` gets Explorer's own box (replace, skip, decide for each); a copy into the folder it came
 /// from still becomes "name - Copy". Renaming every clash on the quiet doubled folders and left the old file under the
 /// name people open (#433).
-pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Outcome {
+#[cfg(test)] pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Outcome {
     tracked_fileop(h, op, from, to, None)
 }
 
@@ -192,7 +192,7 @@ pub fn move_as(h: *mut c_void, from: &Path, to: &Path) -> Outcome {
         };
         match run() {
             Ok(fo) => perform(fo),
-            Err(e) => Outcome::Failed(e.message()),
+            Err(e) => Outcome::Failed(error_text(&e)),
         }
     }
 }
@@ -216,37 +216,38 @@ pub(crate) fn tracked_copy_as(h: *mut c_void, from: &Path, to: &Path, tracker: O
         };
         match run() {
             Ok(fo) => super::copy_sink::run(fo, to.parent().unwrap(), tracker),
-            Err(e) => Outcome::Failed(e.message()),
+            Err(e) => Outcome::Failed(error_text(&e)),
         }
     }
 }
 
-/// Delete to the Recycle Bin with a progress sink, so the undo record knows exactly which items succeeded and
-/// where the shell put them without scanning every drive twice. `asked`: the user agreed in our own box already.
+const DELETE_BASE_FLAGS: u32 = FOF_SILENT.0 | FOF_NOERRORUI.0 | FOFX_EARLYFAILURE.0 | FOFX_SHOWELEVATIONPROMPT.0;
+const DELETE_PERMANENT_FLAGS: FILEOPERATION_FLAGS = FILEOPERATION_FLAGS(DELETE_BASE_FLAGS | FOF_NOCONFIRMATION.0);
+/// Delete to the Recycle Bin with a progress sink (`asked`: user already confirmed in `ask_delete`).
 pub fn delete_recycle(h: *mut c_void, from: &PathBuf, asked: bool, job: std::sync::Arc<crate::jobs::Progress>) -> DeleteResult {
+    let quiet = if asked { FOF_NOCONFIRMATION.0 | FOF_WANTNUKEWARNING.0 } else { 0 };
+    delete_shell_item(h, from, FILEOPERATION_FLAGS(FOF_ALLOWUNDO.0 | DELETE_BASE_FLAGS | quiet), job)
+}
+/// Permanently delete a shell item (e.g. portable/MTP) after the caller has confirmed with the user.
+pub fn delete_permanent(h: *mut c_void, from: &PathBuf, job: std::sync::Arc<crate::jobs::Progress>) -> DeleteResult { delete_shell_item(h, from, DELETE_PERMANENT_FLAGS, job) }
+fn delete_shell_item(h: *mut c_void, from: &PathBuf, flags: FILEOPERATION_FLAGS, job: std::sync::Arc<crate::jobs::Progress>) -> DeleteResult {
     let items = std::sync::Arc::new(std::sync::Mutex::new(Deleted::default()));
     unsafe {
         let run = || -> Result<IFileOperation> {
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             fo.SetOwnerWindow(HWND(h))?;
-            // The job owns errors and progress, but never approves elevation or permanent deletion.
-            // After our own question the shell keeps only its warning about what cannot be recycled.
-            let quiet = if asked { FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING } else { FILEOPERATION_FLAGS(0) };
-            fo.SetOperationFlags(FOF_ALLOWUNDO | FOF_SILENT | FOF_NOERRORUI | FOFX_EARLYFAILURE | FOFX_SHOWELEVATIONPROMPT | quiet)?;
+            fo.SetOperationFlags(flags)?;
             fo.DeleteItem(&item(from)?, None)?;
             let sink: IFileOperationProgressSink = DeleteSink { items: items.clone(), job }.into();
             let cookie = fo.Advise(&sink)?;
             let result = fo.PerformOperations();
             let _ = fo.Unadvise(cookie);
-            result?;
-            Ok(fo)
+            result.map(|_| fo)
         };
         let result = run();
-        let Deleted { deleted, new_paths, failure } = std::mem::take(&mut *items.lock().unwrap());
-        // PerformOperations may return S_OK despite a failing PostDeleteItem.
+        let Deleted { deleted, new_paths, failure } = std::mem::take(&mut *items.lock().unwrap_or_else(|e| e.into_inner()));
         let (outcome, locked) = match (failure, result) {
-            (Some((hr, path)), _) if crate::in_use::locked(hr.0) =>
-                (failed(Error::from_hresult(hr)), Some(path.unwrap_or_else(|| from.clone()))),
+            (Some((hr, path)), _) if crate::in_use::locked(hr.0) => (failed(Error::from_hresult(hr)), Some(path.unwrap_or_else(|| from.clone()))),
             (_, Err(e)) if crate::in_use::locked(e.code().0) => (failed(e), Some(from.clone())),
             (Some((hr, _)), _) => (failed(Error::from_hresult(hr)), None),
             (_, Err(e)) => (failed(e), None),
@@ -292,7 +293,7 @@ pub(super) fn rename_with(h: *mut c_void, from: &PathBuf, new: &str, flags: FILE
         };
         match run() {
             Ok(fo) => rename_sink::result(perform(fo), new, report.take()),
-            Err(e) => (Outcome::Failed(e.message()), None),
+            Err(e) => (Outcome::Failed(error_text(&e)), None),
         }
     }
 }
@@ -336,6 +337,17 @@ mod tests {
         assert_ne!(RENAME_FLAGS.0 & FOFX_SHOWELEVATIONPROMPT.0, 0);
         assert_eq!(RENAME_FLAGS.0 & FOF_NOCONFIRMATION.0, 0);
         assert_eq!(RENAME_FLAGS.0 & FOF_NOERRORUI.0, 0);
+    }
+
+    #[test]
+    fn delete_permanent_flags_bypass_recycle_bin_and_skip_confirmation() {
+        assert_eq!(DELETE_PERMANENT_FLAGS.0 & FOF_ALLOWUNDO.0, 0);
+        assert_eq!(DELETE_PERMANENT_FLAGS.0 & FOF_WANTNUKEWARNING.0, 0);
+        assert_ne!(DELETE_PERMANENT_FLAGS.0 & FOF_NOCONFIRMATION.0, 0);
+        assert_ne!(DELETE_PERMANENT_FLAGS.0 & FOF_SILENT.0, 0);
+        assert_ne!(DELETE_PERMANENT_FLAGS.0 & FOF_NOERRORUI.0, 0);
+        assert_ne!(DELETE_PERMANENT_FLAGS.0 & FOFX_EARLYFAILURE.0, 0);
+        assert_ne!(DELETE_PERMANENT_FLAGS.0 & FOFX_SHOWELEVATIONPROMPT.0, 0);
     }
 
     #[test]

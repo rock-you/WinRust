@@ -10,6 +10,9 @@ use std::{
 };
 use windows_sys::Win32::Storage::FileSystem::{GetLogicalDrives, SECURITY_IDENTIFICATION};
 
+mod layout;
+pub use layout::flip_layout;
+
 const ERROR_PIPE_BUSY: i32 = 231;
 const PIPE_RETRY_ATTEMPTS: usize = 25;
 const PIPE_RETRY_DELAY: Duration = Duration::from_millis(5);
@@ -220,8 +223,10 @@ pub fn sort_paths(paths: &mut [String], q: &str) {
     paths.sort_by_cached_key(|p| rank_key(p, &full_q, first));
 }
 
+mod drives;
 mod folder;
 mod rules;
+pub use drives::drive_replies;
 pub use folder::{NAMED, NAMED_ALL, NAMED_MAX, names_in};
 pub use rules::{
     Exclude, exclude_file, excludes, hidden, is_pinned, parse_excludes, pin_first, pins, pins_file,
@@ -251,9 +256,8 @@ pub fn ask_excluding(d: char, q: &str, rules: &[Exclude]) -> Option<io::Result<S
 /// matches first. Empty when no service runs and nothing pinned matches.
 pub fn ask_all(q: &str) -> Vec<String> {
     let rules = excludes();
-    let mut out: Vec<String> = drive_letters()
+    let mut out: Vec<String> = drive_replies(&drive_letters(), |d| ask_excluding(d, q, &rules)?.ok())
         .into_iter()
-        .filter_map(|d| ask_excluding(d, q, &rules)?.ok())
         .flat_map(|s| s.lines().filter(|l| !l.is_empty() && !l.starts_with("... ")).map(String::from).collect::<Vec<_>>())
         .collect();
     sort_paths(&mut out, q);

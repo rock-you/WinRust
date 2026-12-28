@@ -197,10 +197,14 @@ pub(crate) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                             say(t!("Мастер передачи файлов Bluetooth (fsquirt.exe) не найден", "The Bluetooth file transfer wizard (fsquirt.exe) was not found", ar: "لم يتم العثور على معالج نقل ملفات Bluetooth (fsquirt.exe)", ja: "Bluetooth ファイル転送ウィザード (fsquirt.exe) が見つかりません", pt: "O assistente de transferência de arquivos Bluetooth (fsquirt.exe) não foi encontrado", zh: "找不到蓝牙文件传输向导（fsquirt.exe）", es: "No se encontró el asistente de transferencia de archivos Bluetooth (fsquirt.exe)", de: "Der Bluetooth-Dateiübertragungs-Assistent (fsquirt.exe) wurde nicht gefunden", fr: "L’assistant de transfert de fichiers Bluetooth (fsquirt.exe) est introuvable", tr: "Bluetooth dosya aktarım sihirbazı (fsquirt.exe) bulunamadı", tw: "找不到藍牙檔案傳輸精靈（fsquirt.exe）", uk: "Майстер передавання файлів Bluetooth (fsquirt.exe) не знайдено", pl: "Nie znaleziono kreatora transferu plików Bluetooth (fsquirt.exe)").into());
                         }
                     }
-                    Cmd::WinRustUpdate => check_winrust_unelevated(),
+                    Cmd::WinRustUpdate => check_winrust_for_channel(),
                     Cmd::WinRustApply(ver) => run_winrust_apply(ver.clone()),
                     Cmd::WinRustRestart(id) => run_winrust_restart(Some(id)),
                     Cmd::WinRustRestartAll => run_winrust_restart(None),
+                    Cmd::WinRustDevRetry => retry_dev_plugin_refresh(),
+                    Cmd::WinRustDevDownload => download_dev_build(hwnd),
+                    Cmd::WinRustDevOpenUrl(url) => open_dev_url(&url),
+                    Cmd::WinRustDevOpenFolder(dir) => open_dev_folder(&dir),
                     Cmd::Check => {
                         wu::check(ping);
                         ping();
@@ -209,8 +213,8 @@ pub(crate) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         if let Ok(mut order) = APP_ORDER.lock() { *order = order.next(); }
                         ping();
                     }
-                    Cmd::Install | Cmd::InstallPicked => {
-                        wu::install(matches!(c, Cmd::InstallPicked), ping);
+                    Cmd::Install | Cmd::InstallPicked | Cmd::InstallAll => {
+                        wu::install(match c { Cmd::Install => wu::Which::Available, Cmd::InstallPicked => wu::Which::Picked, _ => wu::Which::All }, ping);
                         ping();
                     }
                     Cmd::Reveal(path) => {
@@ -219,11 +223,18 @@ pub(crate) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         }
                     }
                     Cmd::PickUpdate(id) => wu::pick(&id),
+                    Cmd::PickAllUpdates => wu::pick_all(),
                     Cmd::Portal => {
                         if !winrust_common::portal::open_current() {
                             say(t!("Не удалось открыть страницу входа", "Could not open the login page", ar: "تعذّر فتح صفحة تسجيل الدخول", ja: "ログイン ページを開けませんでした", pt: "Não foi possível abrir a página de login", zh: "无法打开登录页面", cs: "Nepodařilo se otevřít přihlašovací stránku", es: "No se pudo abrir la página de inicio de sesión", de: "Anmeldeseite konnte nicht geöffnet werden", fr: "Impossible d’ouvrir la page de connexion", tr: "Giriş sayfası açılamadı", tw: "無法開啟登入頁面", ko: "로그인 페이지를 열 수 없습니다", uk: "Не вдалося відкрити сторінку входу", pl: "Nie udało się otworzyć strony logowania").into());
                         }
                     }
+                    Cmd::ControlApplet(applet) => {
+                        if !winrust_common::launch::program(applet) {
+                            say(tf!("Не удалось открыть {}", "Could not open {}", ar: "تعذّر فتح {}", ja: "{} を開けませんでした", pt: "Não foi possível abrir {}", zh: "无法打开 {}", es: "No se pudo abrir {}", de: "{} konnte nicht geöffnet werden", fr: "Impossible d’ouvrir {}", tr: "{} açılamadı", tw: "無法開啟 {}", ko: "{}을(를) 열 수 없습니다", uk: "Не вдалося відкрити {}", pl: "Nie udało się otworzyć {}", applet));
+                        }
+                    }
+                    Cmd::NativeSettings(uri) => winrust_common::settings::open_native(uri),
                     Cmd::Uninstall(..) | Cmd::BtDevice(_) | Cmd::Restore(_) | Cmd::RemoveExclusion(_) | Cmd::RemoveVideo(_) => {}
                 }
             }

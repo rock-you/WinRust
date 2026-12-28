@@ -188,10 +188,14 @@ pub(crate) fn customized_count(t: &Table, tool: Option<Tool>) -> usize {
     sc::ALL.iter().filter(|&&a| tool.is_none_or(|x| a.tool() == x) && t[a as usize] != a.default()).count()
 }
 
-/// Picks dark or light text depending on the perceived luminance of `bg` (Win32 COLORREF `0x00BBGGRR`).
-pub(crate) fn contrast_on(bg: u32) -> u32 {
+/// Whether to use dark ink on this background (Win32 COLORREF `0x00BBGGRR`).
+pub(crate) fn prefers_dark_text(bg: u32) -> bool {
     let (r, g, b) = ((bg & 0xFF) as f32, ((bg >> 8) & 0xFF) as f32, ((bg >> 16) & 0xFF) as f32);
-    if 0.299 * r + 0.587 * g + 0.114 * b > 140.0 { 0x00101010 } else { 0x00FFFFFF }
+    0.299 * r + 0.587 * g + 0.114 * b > 140.0
+}
+
+pub(crate) fn contrast_on(bg: u32) -> u32 {
+    if prefers_dark_text(bg) { 0x00101010 } else { 0x00FFFFFF }
 }
 
 /// Rejects an assignment if it collides with another active shortcut.

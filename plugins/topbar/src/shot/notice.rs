@@ -17,7 +17,6 @@ thread_local! {
     static HELD: Cell<Option<std::time::Duration>> = const { Cell::new(None) }; // what was left when the pointer came onto the bar
 }
 
-const NOTICE_MAX: usize = 5; // the bar keeps the newest five
 const NOTICE_MS: u64 = 8000; // a shot's time on the bar
 
 /// What each button on the screenshot's notice does.
@@ -52,15 +51,20 @@ pub(super) unsafe fn notice_as(bar: HWND, path: &str, plain: String, video: bool
         }
         return;
     }
-    super::auto_copy::forget();
     let size = std::fs::metadata(&file).map(|m| size_label(m.len())).unwrap_or_default();
-    SHOTS.with_borrow_mut(|s| {
-        s.insert(0, NoticeShot { path: file, time: now_hms(), size, title: video.then_some(plain), video });
-        s.truncate(NOTICE_MAX);
-    });
-    SEL.set(0);
-    hide_tip(bar);
-    arm(bar);
+    let time = now_hms();
+    let title = if video {
+        plain
+    } else {
+        t!("Скриншот сохранён", "Screenshot saved", ar: "حُفظت لقطة الشاشة", ja: "スクリーンショットを保存しました", pt: "Captura de tela salva", zh: "截图已保存", es: "Captura guardada", de: "Screenshot gespeichert", fr: "Capture d’écran enregistrée", tr: "Ekran görüntüsü kaydedildi", tw: "截圖已儲存", ko: "스크린샷 저장됨", uk: "Знімок екрана збережено").to_string()
+    };
+    let hint = if video {
+        t!("Нажмите, чтобы открыть", "Click to open", ar: "انقر للفتح", ja: "クリックして開く", pt: "Clique para abrir", zh: "点击打开", cs: "Kliknutím otevřete", es: "Haz clic para abrir", de: "Zum Öffnen klicken", fr: "Cliquez pour ouvrir", tr: "Açmak için tıklayın", tw: "按一下以開啟", ko: "클릭하여 열기", uk: "Натисніть, щоб відкрити")
+    } else {
+        t!("Нажмите, чтобы изменить", "Click to edit", ar: "انقر للتحرير", tw: "按一下以編輯", zh: "点击编辑", es: "Haz clic para editar", uk: "Натисніть, щоб змінити", fr: "Cliquez pour modifier", de: "Zum Bearbeiten klicken", tr: "Düzenlemek için tıklayın")
+    };
+    let body = if size.is_empty() { hint.to_string() } else { format!("{size} · {hint}") };
+    notify_ui::push_shot_saved(file, size, video, title, body, time);
 }
 
 /// Lays the notice's bar out again and starts its fade over.
@@ -75,9 +79,9 @@ pub(super) unsafe fn arm(bar: HWND) {
     }
 }
 
-/// The tip on screen is the notice's bar, and it shows a picture.
+/// True only while legacy `TIPWND` holds saved shots (cards hosted by `notify_ui` manage their own window).
 pub(crate) fn notice_on() -> bool {
-    SHOTS.with_borrow(|s| !s.is_empty()) || super::auto_copy::on()
+    SHOTS.with_borrow(|s| !s.is_empty())
 }
 
 pub(super) fn clear_saved_shots() {
@@ -164,9 +168,7 @@ fn take_sel() -> Option<PathBuf> {
 }
 
 pub(super) fn now_hms() -> String {
-    let mut t: SYSTEMTIME = unsafe { zeroed() };
-    unsafe { GetLocalTime(&mut t) };
-    format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond)
+    clock::short_time_now()
 }
 
 fn size_label(len: u64) -> String {

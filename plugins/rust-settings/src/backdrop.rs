@@ -93,11 +93,7 @@ pub fn set(file: &str) -> Result<(), String> {
         live_wallpaper::off_on(&key);
         return Ok(());
     }
-    wallpaper::clear_screens().map_err(|e| e.to_string())?;
-    // writes the registry value and tells the desktop (rust-explorer follows it like explorer)
-    if !wallpaper::set(file) {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
+    wallpaper::set_everywhere(file).map_err(|e| e.to_string())?;
     live_wallpaper::off();
     wallpaper::end_slideshow();
     Ok(())

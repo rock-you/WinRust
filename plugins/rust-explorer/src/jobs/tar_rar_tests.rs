@@ -109,9 +109,16 @@ fn unpacks_what_windows_tar_packs() {
         let mut c = Command::new(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\tar.exe"));
         c.creation_flags(0x0800_0000).current_dir(&d).arg(how);
         if how == "--zstd" { c.arg("-cf"); }
-        if !c.args([&name, "src"]).output().unwrap().status.success() {
-            assert!(!ending.contains('z') || ending.len() > 6, "tar.exe could not make {name}");
-            continue; // an older Windows packs fewer kinds
+        let result = c.args([&name, "src"]).output().unwrap();
+        if !result.status.success() {
+            let error = String::from_utf8_lossy(&result.stderr);
+            // Windows ships builds of bsdtar without an XZ encoder, even on updated systems.
+            let optional = matches!(ending, "tar.bz2" | "tar.xz" | "tar.zst");
+            let unsupported = error.contains("Unsupported compression option") || error.contains("Option --zstd is not supported")
+                || error.contains("Can't launch external program:");
+            assert!(optional && unsupported,
+                "tar.exe could not make {name}: {error}");
+            continue;
         }
         let out = d.join(format!("out-{ending}"));
         run(&d.join(&name), &out).unwrap();

@@ -1,7 +1,9 @@
 //! Automatic updates without a UAC prompt: a scheduled task runs `WinRust.exe autoupdate watch` as SYSTEM every hour.
-//! It reads the latest release's signed manifest (manifest.rs), downloads only the exes whose hash differs from the
-//! installed copy, checks each against the manifest and swaps it in. Nothing new is installed and no setting is changed:
-//! only files that are already in Program Files get replaced.
+//! On the default Stable channel, it reads the latest release's signed manifest (manifest.rs), downloads only the exes
+//! whose hash differs from the installed copy, checks each against the manifest and swaps it in.
+//! On the optional Developer channel (off by default, persisted in HKLM), hourly SYSTEM checks are strictly anonymous
+//! and notify-only; manual developer downloads require unelevated Git Credential Manager auth in WinRust Settings.
+//! Only files that are already in Program Files get replaced.
 //!
 //! A running exe cannot be overwritten but can be renamed: the old one becomes `<name>.exe.old` (deleted on the next run)
 //! and the new one is used from the program's next start (sign-in, reboot, or when rs-shell restarts it).
@@ -11,7 +13,7 @@ mod manifest;
 mod schedule;
 mod swap;
 pub(crate) use swap::target_files;
-use engine::{ReleaseConfig, ReleaseTransport, apply_targets, check_release, combine_outcomes, available_version, needs_update, place_own};
+use engine::{ReleaseConfig, ReleaseTransport, apply_targets, combine_outcomes, needs_update, place_own};
 use i18n::install::{ARP_KEY as ARP, autoupdate_enabled, home, self_exe, version_file};
 use manifest::{marker_outdated, sha256_hex, ver};
 
@@ -22,6 +24,8 @@ const TASK: &str = "WinRust-update";
 const UPDATER_LNK: &str = "WinRust Updater";
 
 mod apply;
+mod channel_logic;
+mod dev_channel;
 mod locks;
 mod settings;
 mod release_targets;
@@ -36,6 +40,7 @@ use stage2::*;
 use watch::*;
 
 pub(crate) use apply::{autoupdate, autoupdate_apply};
+pub(crate) use dev_channel::{DevProbeOutcome, probe_dev_outcome, probe_stable_version_readonly, retry_plugin_refresh, return_to_stable, set_channel, wait_for_next_stable};
 pub(crate) use settings::{
     manual_check, probe_latest, set_autoupdate, set_notify_only, sync_updater_presence,
     tracked_version, updater_sync,

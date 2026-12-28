@@ -21,39 +21,64 @@ pub(crate) fn sync_group_state() {
     }
 }
 
-/// What the grouped icon list was filled with: the list, the picture size, the headings, and each item's label and group.
-type Filled = (isize, i32, Vec<String>, Vec<(String, i32)>);
-thread_local! { static FILLED: RefCell<Option<Filled>> = const { RefCell::new(None) }; }
+/// What the grouped icon list was filled with: the list handle, headings, and each item's label and group.
+/// View geometry (native view mode, thumbnail size, DPI, compact spacing) is tracked separately so size-only
+/// zooms reuse the existing native items without `LVM_DELETEALLITEMS` + full reconstruction (#3611).
+type Filled = (isize, Vec<String>, Vec<(String, i32)>);
+type LayoutSig = (isize, u32, i32, i32, bool); // (list, native_view, thumb_px, dpi_sc100, compact)
+thread_local! {
+    static FILLED: RefCell<Option<Filled>> = const { RefCell::new(None) };
+    static LAYOUT_SIG: std::cell::Cell<Option<LayoutSig>> = const { std::cell::Cell::new(None) };
+}
 
 /// Item `i` of the grouped icon list shows `label` now.
 pub(crate) fn icon_group_label(i: usize, label: String) {
-    FILLED.with_borrow_mut(|f| if let Some(item) = f.as_mut().and_then(|f| f.3.get_mut(i)) { item.0 = label; });
+    FILLED.with_borrow_mut(|f| if let Some(item) = f.as_mut().and_then(|f| f.2.get_mut(i)) { item.0 = label; });
 }
 
-/// Fills the grouped icon list (a real, non-virtual list view, so the system draws the groups and folds them on a
-/// click): one group per heading present, items in the details order inside each group.
-/// Pictures are asked for as items are painted (LVN_GETDISPINFO), so a big folder does not load them all.
-/// `keep` = the same folder is being reloaded: stay where the user scrolled to.
-/// Filling takes the list view up to half a second per thousand items, so a folder opened again (other folders use the
-/// other list) keeps the items it still has, and their places; only what came, went or moved is touched.
+/// Fills the grouped icon list, preserving its current vertical scroll origin when `keep` is true.
+#[cfg(test)]
 pub(crate) unsafe fn fill_icon_groups(list: HWND, keep: bool) {
+    let keep_y = if keep {
+        let mut was = POINT { x: 0, y: 0 };
+        (put(list, LVM_GETORIGIN, 0, &mut was as *mut _ as isize) != 0).then_some(was.y)
+    } else {
+        None
+    };
+    unsafe { fill_icon_groups_at(list, keep_y); }
+}
+
+/// Fills the grouped icon list under a layout guard (suppressing intermediate custom-draw callbacks) and restores
+/// `keep_y` (captured before `LVM_SETVIEW` can reset the native origin).
+pub(crate) unsafe fn fill_icon_groups_at(list: HWND, keep_y: Option<i32>) {
+    ui::smooth_scroll::cancel_all();
+    let _g = ui::layout_guard(list);
+    ui::reset_hover();
     let (specs, present, titles, collapsed) = ST.with_borrow(|st| {
         let mut present = vec![false; st.groups.len().max(1)];
+        let full_paths = ui::searching() || is_home(&st.dir);
         let specs: Vec<(String, i32)> = st.rows.iter().filter(|r| !r.hdr).map(|r| {
             let b = (r.grp.max(0) as usize).min(present.len() - 1);
             present[b] = true;
-            (shown_name(&r.name, false), b as i32 + 1)
+            (display_label(&r.name, false, full_paths), b as i32 + 1)
         }).collect();
         (specs, present, st.groups.clone(), st.collapsed.clone())
     });
-    let mut was = POINT { x: 0, y: 0 };
-    if keep { put(list, LVM_GETORIGIN, 0, &mut was as *mut _ as isize); }
-    let fill = Some((list as isize, thumb(), titles, specs));
+    let fill = Some((list as isize, titles, specs));
     let (.., titles, specs) = fill.as_ref().unwrap();
+    let sig: LayoutSig = (list as isize, put(list, LVM_GETVIEW, 0, 0) as u32, thumb(), ui::sc(100), compact::on());
     // taken: a fill that is cut short must not pass for a finished one
     let old = FILLED.take();
-    if old != fill && !old.is_some_and(|o| o.0 == list as isize && o.1 == thumb() && o.2 == *titles && unsafe { change_items(list, &o.3, specs, titles, &present) }) {
-        unsafe { insert_icon_groups(list, specs, titles, &present) };
+    let mut rebuilt_or_changed = false;
+    if old != fill {
+        if !old.is_some_and(|o| o.0 == list as isize && o.1 == *titles && unsafe { change_items(list, &o.2, specs, titles, &present) }) {
+            unsafe { insert_icon_groups(list, specs, titles, &present) };
+        }
+        rebuilt_or_changed = true;
+    }
+    if rebuilt_or_changed || LAYOUT_SIG.get() != Some(sig) {
+        unsafe { ui::fit_group_metrics(list); }
+        LAYOUT_SIG.set(Some(sig));
     }
     unsafe {
         let mut none: LVITEMW = std::mem::zeroed();
@@ -71,9 +96,13 @@ pub(crate) unsafe fn fill_icon_groups(list: HWND, keep: bool) {
         }
     }
     FILLED.set(fill);
+    ui::invalidate_heading_cache();
+    let target_y = keep_y.unwrap_or(0);
     let mut now = POINT { x: 0, y: 0 };
-    put(list, LVM_GETORIGIN, 0, &mut now as *mut _ as isize);
-    put(list, LVM_SCROLL, 0, (was.y - now.y) as isize);
+    if put(list, LVM_GETORIGIN, 0, &mut now as *mut _ as isize) != 0 {
+        let dy = target_y.saturating_sub(now.y);
+        if dy != 0 { put(list, LVM_SCROLL, 0, dy as isize); }
+    }
 }
 
 unsafe fn insert_icon_groups(list: HWND, specs: &[(String, i32)], titles: &[String], present: &[bool]) {
@@ -117,6 +146,22 @@ unsafe fn insert_item(list: HWND, at: usize, (label, gid): &(String, i32)) {
         it.iImage = -1; // I_IMAGECALLBACK
         put(list, LVM_INSERTITEMW, 0, &it as *const _ as isize);
     }
+}
+
+/// Checks whether any expanded group has a visible boundary item (`iFirstItem` or `iFirstItem + cItems - 1`) outside
+/// `first..=last` (O(groups), catches split viewports across collapsed groups even when a group's head is offscreen).
+pub(crate) unsafe fn has_visible_group_outside(list: HWND, n: usize, group_count: usize, first: usize, last: usize) -> bool {
+    let on_screen = |i: usize| i < n && put(list, LVM_ISITEMVISIBLE, i, 0) != 0;
+    (0..group_count).any(|b| {
+        let mut g: LVGROUP = unsafe { std::mem::zeroed() };
+        (g.cbSize, g.mask, g.stateMask, g.iGroupId) = (size_of::<LVGROUP>() as u32, LVGF_ITEMS | LVGF_STATE, LVGS_COLLAPSED, b as i32 + 1);
+        if put(list, LVM_GETGROUPINFO, b + 1, &mut g as *mut _ as isize) < 0 || g.state & LVGS_COLLAPSED != 0 || g.cItems == 0 {
+            return false;
+        }
+        let Ok(fi) = usize::try_from(g.iFirstItem) else { return false };
+        let ei = fi.saturating_add(g.cItems as usize - 1);
+        [fi, ei].into_iter().any(|idx| (idx < first || idx > last) && on_screen(idx))
+    })
 }
 
 /// One item changed in place costs about a millisecond, more than this many of them more than filling the list again.

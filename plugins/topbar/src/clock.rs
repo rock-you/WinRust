@@ -63,11 +63,13 @@ pub(super) fn clear_clock_date() { CLOCK_DATE.with_borrow_mut(|last| *last = Non
 /// Time and date of a SYSTEMTIME; `h24` formats the time as HH:mm, whatever the locale's short time looks like.
 /// `secs` adds the seconds for either bar style.
 pub(super) unsafe fn clock_texts_for(t: &SYSTEMTIME, locale: u32, h24: bool, secs: bool) -> (String, String) {
-    let time = if h24 {
-        if secs { format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond) } else { format!("{:02}:{:02}", t.wHour, t.wMinute) }
+    let time = if !secs {
+        short_time_for(t, locale, h24)
+    } else if h24 {
+        format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond)
     } else {
         let mut a = [0u16; 40];
-        let n = GetTimeFormatW(locale, if secs { 0 } else { 2 }, t, null(), a.as_mut_ptr(), 40).max(1) as usize - 1; // TIME_NOSECONDS
+        let n = GetTimeFormatW(locale, 0, t, null(), a.as_mut_ptr(), 40).max(1) as usize - 1;
         String::from_utf16_lossy(&a[..n])
     };
     let date = CLOCK_DATE.with_borrow_mut(|last| {
@@ -150,6 +152,30 @@ pub(super) fn clock_prefs() -> (Option<i32>, Option<bool>) {
         c.set((slot, v));
         v
     })
+}
+
+/// Formats a time without seconds using either 24-hour `HH:mm` or `locale`'s short time format.
+pub(crate) unsafe fn short_time_for(t: &SYSTEMTIME, locale: u32, h24: bool) -> String {
+    if h24 {
+        format!("{:02}:{:02}", t.wHour, t.wMinute)
+    } else {
+        let mut a = [0u16; 40];
+        let n = GetTimeFormatW(locale, 2, t, null(), a.as_mut_ptr(), 40).max(1) as usize - 1; // TIME_NOSECONDS
+        String::from_utf16_lossy(&a[..n])
+    }
+}
+
+/// Formats `t` as a localized short time honoring the user's taskbar 24-hour preference.
+pub(crate) fn short_time(t: &SYSTEMTIME) -> String {
+    let (off, h24) = clock_prefs();
+    unsafe { short_time_for(t, 0x0400, h24.unwrap_or(off.is_some())) }
+}
+
+/// Returns the current local time formatted as localized short time (no seconds).
+pub(crate) fn short_time_now() -> String {
+    let mut t: SYSTEMTIME = unsafe { zeroed() };
+    unsafe { GetLocalTime(&mut t) };
+    short_time(&t)
 }
 
 /// The time the bar shows: the system's local time, or UTC shifted by clock-offset.txt when that file sets one.

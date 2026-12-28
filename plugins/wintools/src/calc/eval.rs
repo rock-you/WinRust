@@ -12,7 +12,8 @@ pub fn eval(s: &str) -> Option<f64> { calc(s).map(|n| n.v) }
 pub fn calc(s: &str) -> Option<Num> { calc_with(s, winrust_common::numbers::decimal_comma()) }
 
 pub(super) fn calc_with(s: &str, decimal_comma: bool) -> Option<Num> {
-    let s = winrust_common::numbers::points(s, decimal_comma).replace('×', "*").replace('÷', "/").replace('−', "-");
+    let s: String = s.chars().map(math_width).collect();
+    let s = winrust_common::numbers::points(&s, decimal_comma).replace('×', "*").replace('÷', "/").replace('−', "-");
     let s: Vec<char> = s.chars().filter(|c| !c.is_whitespace()).collect();
     if s.len() > 1000 {
         return None; // also bounds the recursion below
@@ -210,6 +211,16 @@ pub(super) fn round(v: f64) -> f64 {
     (v * 1e14).round() / 1e14
 }
 
+/// Fullwidth digits and mathematical punctuation, as typed by East Asian IMEs or pasted from text.
+/// Rust Search already accepts these; do not lose an operand or operator when cleaning the calculator field.
+pub(super) fn math_width(c: char) -> char {
+    match c {
+        '０'..='９' | '＋' | '－' | '＊' | '／' | '（' | '）' | '，' | '．' | '％' | '＾' | '！' | '＆' | '｜' | '～' | '＜' | '＞' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+        '。' => '.',
+        _ => c,
+    }
+}
+
 /// What may stand in the field: digits, operators, the words the buttons write and, for programmers, hex literals.
 pub fn clean(s: &str, programmer: bool) -> String {
     let mut out = String::new();
@@ -231,7 +242,7 @@ pub fn clean(s: &str, programmer: bool) -> String {
         }
         run.clear();
     };
-    for c in s.chars() {
+    for c in s.chars().map(math_width) {
         if c.is_ascii_alphabetic() {
             run.push(c);
             continue;
@@ -260,6 +271,7 @@ pub(super) fn categories() -> Vec<(&'static str, Units)> {
 
 pub fn convert(category: usize, v: f64, from: usize, to: usize) -> f64 {
     let units = categories()[category].1;
+    if from == to { return v; }
     if category == 5 {
         let c = match from {
             0 => v,
@@ -272,6 +284,11 @@ pub fn convert(category: usize, v: f64, from: usize, to: usize) -> f64 {
             _ => c + 273.15,
         };
     }
-    v * units[from].1 / units[to].1
+    let scaled = v * units[from].1;
+    // Preserve normal-case rounding; use the ratio when the intermediate would lose range or precision.
+    if v.is_finite() && (scaled.is_infinite() || (v != 0.0 && scaled.abs() < f64::MIN_POSITIVE)) {
+        return v * (units[from].1 / units[to].1);
+    }
+    scaled / units[to].1
 }
 

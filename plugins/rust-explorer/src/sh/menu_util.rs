@@ -88,6 +88,20 @@ pub(super) fn is_plain_command(ftype: u32, has_submenu: bool, id: u32) -> bool {
 
 /// Replace the Shell's Home pin verbs without probing submenus, separators, or third-party owner-draw entries.
 pub(super) fn hide_shell_pins(cm: &IContextMenu, menu: HMENU) {
+    delete_verbs(cm, menu, |v| v.eq_ignore_ascii_case("pintohome") || v.eq_ignore_ascii_case("unpinfromhome"));
+}
+
+/// Windows' Pin/Unpin from Start verbs belong to appresolver.dll: outside an Explorer shell they fail (access denied),
+/// and their state is Windows' Start layout, not WinRust's bar pins. WinRust draws its own Start pin item instead.
+pub(super) fn hide_shell_start_pins(cm: &IContextMenu, menu: HMENU) {
+    delete_verbs(cm, menu, is_start_pin_verb);
+}
+
+fn is_start_pin_verb(verb: &str) -> bool {
+    matches!(verb.to_ascii_lowercase().as_str(), "pintostartscreen" | "unpinfromstartscreen" | "pintostart" | "unpinfromstart" | "pin" | "unpin")
+}
+
+fn delete_verbs(cm: &IContextMenu, menu: HMENU, matches: impl Fn(&str) -> bool) {
     unsafe {
         for pos in (0..GetMenuItemCount(Some(menu)).max(0)).rev() {
             let mut mi = MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_FTYPE | MIIM_ID | MIIM_SUBMENU, ..Default::default() };
@@ -97,7 +111,7 @@ pub(super) fn hide_shell_pins(cm: &IContextMenu, menu: HMENU) {
             if cm.GetCommandString((mi.wID - 1) as usize, GCS_VERBW, None, PSTR(verb.as_mut_ptr().cast()), verb.len() as u32).is_err() { continue; }
             let end = verb.iter().position(|&c| c == 0).unwrap_or(verb.len());
             let verb = String::from_utf16_lossy(&verb[..end]);
-            if verb.eq_ignore_ascii_case("pintohome") || verb.eq_ignore_ascii_case("unpinfromhome") {
+            if matches(&verb) {
                 let _ = DeleteMenu(menu, pos as u32, MF_BYPOSITION);
             }
         }
@@ -248,4 +262,22 @@ pub(super) unsafe fn invoke_shell_verb(cm: &IContextMenu, hwnd: HWND, id: i32, p
     let res = unsafe { cm.InvokeCommand(&ci as *const _ as *const CMINVOKECOMMANDINFO) };
     if res.is_ok() { keep_on_screen(before); }
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_pin_verbs_are_hidden_and_home_pins_are_not() {
+        assert!(is_start_pin_verb("PinToStartScreen"));
+        assert!(is_start_pin_verb("UnpinFromStartScreen"));
+        assert!(is_start_pin_verb("PinToStart"));
+        assert!(is_start_pin_verb("unpinfromstart"));
+        assert!(is_start_pin_verb("pin"));
+        assert!(is_start_pin_verb("unpin"));
+        assert!(!is_start_pin_verb("pintohome"));
+        assert!(!is_start_pin_verb("unpinfromhome"));
+        assert!(!is_start_pin_verb("taskbarpin"));
+    }
 }

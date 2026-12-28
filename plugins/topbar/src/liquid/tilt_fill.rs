@@ -196,9 +196,21 @@ pub(crate) unsafe fn fill(dc: HDC, x: f32, y: f32, w: f32, h: f32, radius: f32, 
     let (x0, y0, x1, y1) = (x, y, x + w, y + h);
     let r = radius.min(w / 2.0).min(h / 2.0).max(0.0);
     let src = [(c >> 16 & 255) as f32, (c >> 8 & 255) as f32, (c & 255) as f32]; // B, G, R
-    let (ya, yb) = ((y0.floor() as i32).max(0), (y1.ceil() as i32).min(fh));
-    let (xa, xb) = ((x0.floor() as i32).max(0), (x1.ceil() as i32).min(fw));
-    if xa >= xb {
+    let (mut ya, mut yb) = ((y0.floor() as i32).max(0), (y1.ceil() as i32).min(fh));
+    let (mut xa, mut xb) = ((x0.floor() as i32).max(0), (x1.ceil() as i32).min(fw));
+    let mut clip: RECT = std::mem::zeroed();
+    match GetClipBox(dc, &mut clip) {
+        NULLREGION => return true,
+        COMPLEXREGION => return false,
+        SIMPLEREGION => {
+            xa = xa.max(clip.left);
+            xb = xb.min(clip.right);
+            ya = ya.max(clip.top);
+            yb = yb.min(clip.bottom);
+        }
+        _ => {}
+    }
+    if xa >= xb || ya >= yb {
         return true;
     }
     for yy in ya..yb {
@@ -235,5 +247,32 @@ pub(crate) unsafe fn fill(dc: HDC, x: f32, y: f32, w: f32, h: f32, radius: f32, 
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_respects_gdi_clip_rect() {
+        unsafe {
+            let screen = GetDC(null_mut());
+            let dc = CreateCompatibleDC(screen);
+            let bmp = CreateCompatibleBitmap(screen, 32, 32);
+            ReleaseDC(null_mut(), screen);
+            assert!(!dc.is_null() && !bmp.is_null());
+            let old = SelectObject(dc, bmp);
+            let mut bits = vec![0u32; 32 * 32];
+            let _f = frame(dc, bits.as_mut_ptr(), 32, 32);
+            IntersectClipRect(dc, 8, 8, 24, 24);
+            assert!(fill(dc, 0.0, 0.0, 32.0, 32.0, 4.0, 0x00FF_FFFF, 1.0));
+            assert_eq!(bits[0], 0, "outside clip top-left must stay untouched");
+            assert_eq!(bits[31 * 32 + 31], 0, "outside clip bottom-right must stay untouched");
+            assert_ne!(bits[16 * 32 + 16], 0, "inside clip center must be filled");
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+        }
+    }
 }
 

@@ -73,7 +73,7 @@ fn search_hint_rect(dpi: i32) -> RECT {
 }
 
 /// The text field inside the pill.
-fn field(dpi: i32) -> RECT {
+pub(super) fn field(dpi: i32) -> RECT {
     let (r, p) = (search_pill(dpi), |v: i32| v * dpi / 96);
     RECT { left: r.left + p(30), top: r.top + p(6), right: r.right - p(12), bottom: r.bottom - p(5) }
 }

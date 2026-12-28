@@ -18,9 +18,12 @@ def check():
     tables = (ROOT / 'common/src/tables.rs').read_text(encoding='utf-8')
     section = tables.split('Lang::ZhTw => match en {')[1].split('_ => return None')[0]
     keys = set(re.findall(r'^\s*(' + STRING + r') => "[^"]+', section, re.M))
-    bar_hint = next(line for line in section.splitlines() if 'Desktop hotkeys' in line).split('=>')[1]
-    if 'Win+Ctrl+1/2/3' not in bar_hint:
-        yield 'The virtual desktop shortcut does not match the default Win+Ctrl+number.'
+    launcher = (ROOT / 'src/main.rs').read_text(encoding='utf-8')
+    bar_hints = re.findall(STRING, next(line for line in launcher.splitlines() if 'Desktop hotkeys' in line))
+    bar_rows = [line.strip().split('=>') for line in tables.splitlines() if 'Desktop hotkeys' in line]
+    if (not bar_rows or any('Win+Ctrl+1/2/3' not in value for value in bar_hints) or
+            any(key.strip() != bar_hints[1] or 'Win+Ctrl+1/2/3' not in value for key, value in bar_rows)):
+        yield 'The virtual desktop shortcut descriptions do not match the default Win+Ctrl+number.'
     menus = (ROOT / 'common/src/barmenu.rs').read_text(encoding='utf-8')
     if not any(m[2] == '"Remove Windows junk (irreversible)"' and
                all(term in dict(ARM.findall(m[3])).get('tw', '') for term in ('應用程式', '無法復原'))

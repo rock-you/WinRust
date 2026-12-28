@@ -76,6 +76,7 @@ fn key_vk(k: &str) -> Option<u32> {
         return u32::from_str_radix(hex, 16).ok().filter(|&v| (1..=0xFE).contains(&v) && !is_modifier_vk(v));
     }
     match l.as_str() {
+        "+" => return Some(0xBB), // the main equals/plus key; Num+ is distinct
         "bksp" => return Some(0x08),
         "ins" => return Some(0x2D),
         "pageup" => return Some(0x21),
@@ -209,6 +210,26 @@ mod tests {
             assert_eq!(Shortcut::unpack(d.pack()), d);
         }
         assert_eq!(sc(W | S, 0x53).format(), "Win+Shift+S");
+    }
+
+    #[test]
+    fn plus_key_alias_keeps_modifiers_and_keypad_distinct() {
+        assert_eq!(Shortcut::parse("Ctrl++", true), Some(sc(C, 0xBB)));
+        assert_eq!(Shortcut::parse("Ctrl+Shift++", true), Some(sc(C | S, 0xBB)));
+        assert_eq!(Shortcut::parse("Ctrl+=", true), Some(sc(C, 0xBB)));
+        assert_eq!(Shortcut::parse("Ctrl+Num+", true), Some(sc(C, 0x6B)));
+        assert_eq!(Shortcut::parse("+", false), Some(sc(0, 0xBB)));
+        assert_eq!(Shortcut::parse("+", true), None);
+        assert_eq!(Shortcut::parse("Ctrl+", true), None);
+        assert_eq!(Shortcut::parse("Ctrl+Num++", true), None);
+        assert_eq!(sc(C, 0xBB).format(), "Ctrl+=");
+        assert_eq!(sc(C | S, 0xBB).format(), "Ctrl+Shift+=");
+        assert_eq!(sc(C, 0x6B).format(), "Ctrl+Num+");
+        let table = parse_table("tiler.gap_more = Ctrl++\n");
+        assert_eq!(table[Action::TilerGapMore as usize], sc(C, 0xBB));
+        let saved = format_table(&table);
+        assert_eq!(saved, "tiler.gap_more = Ctrl+=\n");
+        assert_eq!(parse_table(&saved), table);
     }
 
     #[test]

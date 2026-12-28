@@ -149,9 +149,11 @@ unsafe fn paint(h: HWND) {
     let dc0 = BeginPaint(h, &mut ps);
     let mut rc: RECT = zeroed();
     GetClientRect(h, &mut rc);
-    let dc = CreateCompatibleDC(dc0);
-    let bmp = CreateCompatibleBitmap(dc0, rc.right, rc.bottom);
-    let old = SelectObject(dc, bmp);
+    let dc = FRAME.with(|f| f.get(dc0, rc.right, rc.bottom));
+    if dc.is_null() {
+        EndPaint(h, &ps);
+        return;
+    }
     let sc = ss(|s| s.scale);
     let p = |v: i32| (v as f32 * sc).round() as i32;
     let (bg, txt, dim, acc) = (c_bg(), c_text(), c_dim(), c_accent());
@@ -178,12 +180,11 @@ unsafe fn paint(h: HWND) {
     let br = CreateSolidBrush(rgb(acc)); let rr = RECT { left: sb.0, top: sb.1, right: sb.2, bottom: sb.3 }; FillRect(dc, &rr, br); DeleteObject(br);
     draw_text(dc, t!("Отправить", "Submit", ar: "إرسال", ja: "送信", pt: "Enviar", zh: "提交", cs: "Odeslat", es: "Enviar", de: "Absenden", fr: "Envoyer", tr: "Gönder", tw: "送出", ko: "제출", uk: "Надіслати", pl: "Wyślij"), sb.0 + p(8), sb.1 + p(6), bg, 12, 700, sc);
     draw_text(dc, t!("Откроет GitHub в браузере. WinRust ничего не публикует за вас.", "Opens GitHub in your browser. WinRust never posts for you.", ar: "يفتح GitHub في متصفحك. لا ينشر WinRust نيابة عنك أبدًا.", ja: "ブラウザーで GitHub を開きます。WinRust が代わりに投稿することはありません。", pt: "Abre o GitHub no navegador. A WinRust nunca publica por você.", zh: "在浏览器中打开 GitHub。WinRust 不会代你发布。", cs: "Otevře GitHub v prohlížeči. WinRust za vás nic nezveřejňuje.", es: "Abre GitHub en tu navegador. WinRust nunca publica por ti.", de: "Öffnet GitHub im Browser. WinRust veröffentlicht nie für dich.", fr: "Ouvre GitHub dans votre navigateur. WinRust ne publie jamais à votre place.", tr: "GitHub’ı tarayıcınızda açar. WinRust sizin adınıza hiçbir şey yayınlamaz.", tw: "在瀏覽器中開啟 GitHub。WinRust 不會代你發布。", ko: "브라우저에서 GitHub를 엽니다. WinRust는 대신 게시하지 않습니다.", uk: "Відкриє GitHub у браузері. WinRust ніколи не публікує за вас.", pl: "Otwiera GitHub w przeglądarce. WinRust nigdy nie publikuje za Ciebie."), p(24), p(410), dim, 10, 400, sc);
-    BitBlt(dc0, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
-    SelectObject(dc, old);
-    DeleteObject(bmp);
-    DeleteDC(dc);
+    FRAME.with(|f| f.show(dc0, &rc));
     EndPaint(h, &ps);
 }
+
+thread_local!(static FRAME: winrust_common::backbuf::BackBuffer = const { winrust_common::backbuf::BackBuffer::new() });
 
 unsafe fn draw_text(dc: HDC, s: &str, x: i32, y: i32, fg: Rgb, size: i32, weight: i32, sc: f32) {
     let f = CreateFontW(-((size as f32 * sc).round() as i32), 0,0,0, weight,0,0,0, DEFAULT_CHARSET as _,0,0,CLEARTYPE_QUALITY as _,0, wide(winrust_common::style::sans_face()).as_ptr());

@@ -17,6 +17,13 @@ pub(crate) fn open_volume(drive: char) -> Result<HANDLE, String> {
     Ok(h)
 }
 
+/// Opens a volume handle for background indexing/tailing with best-effort `IoPriorityHintVeryLow`.
+pub(crate) fn open_volume_bg(drive: char) -> Result<HANDLE, String> {
+    let h = open_volume(drive)?;
+    let _ = io_prio::set_very_low_io_priority(h);
+    Ok(h)
+}
+
 /// Calls f(frn, parent frn, reason, name) for each USN_RECORD_V2 in an ioctl reply (first 8 bytes = next cursor).
 pub(crate) fn records(b: &[u8], mut f: impl FnMut(u64, u64, u32, String)) {
     let mut off = 8;
@@ -122,16 +129,17 @@ pub(crate) fn lock(sh: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 
 /// Applies journal changes to the shared index. Returns only when the journal can no longer be followed.
 pub(crate) fn tail(drive: char, sh: &Mutex<Shared>) {
-    let h = match open_volume(drive) {
+    let h = match open_volume_bg(drive) {
         Ok(h) => h,
         Err(e) => return eprintln!("{e}"),
     };
     let mask = USN_REASON_HARD_LINK_CHANGE | USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_RENAME_NEW_NAME;
     let at_end = |usn| journal(h).is_ok_and(|j| usn >= j.NextUsn);
     let mut buf = vec![0u8; 1 << 16];
+    let next_usn = journal(h).ok().map(|j| j.NextUsn); // query outside Shared lock to avoid priority inversion
     let (jid, mut usn) = {
         let mut g = lock(sh);
-        g.idx.current = at_end(g.usn); // on a quiet drive the first read below waits for the next change
+        g.idx.current = next_usn.is_some_and(|n| g.usn >= n); // on a quiet drive the first read below waits for the next change
         (g.jid, g.usn)
     };
     resolve(h, sh);
@@ -148,13 +156,14 @@ pub(crate) fn tail(drive: char, sh: &Mutex<Shared>) {
         }
         let (b, from) = (&buf[..n as usize], usn);
         usn = i64::from_le_bytes(b[..8].try_into().unwrap());
+        let wait = caught_up(from, usn, buf.len());
+        let current = wait || at_end(usn); // query journal outside Shared lock
         let mut g = lock(sh);
         if b.len() > 8 {
             records(b, |frn, parent, reason, name| apply(&mut g.idx, frn, parent, reason, &name));
         }
         g.usn = usn;
-        let wait = caught_up(from, usn, buf.len());
-        g.idx.current = wait || at_end(usn);
+        g.idx.current = current;
         drop(g);
         resolve(h, sh);
         if wait {
@@ -190,7 +199,7 @@ pub(crate) fn maintain(drive: char, sh: Arc<Mutex<Shared>>) {
         backoff = next_backoff(backoff, t0.elapsed());
         thread::sleep(Duration::from_secs(backoff)); // never spin or hammer a resetting disk
         loop {
-            match open_volume(drive).and_then(|h| {
+            match open_volume_bg(drive).and_then(|h| {
                 // cursor first, then scan: nothing is missed
                 let r = journal(h).and_then(|j| scan(drive, h).map(|idx| (idx, j)));
                 unsafe { CloseHandle(h) };
@@ -219,7 +228,7 @@ pub(crate) fn index_path(drive: char) -> Option<PathBuf> {
 
 /// The saved index and the journal position to resume from, if it still fits this volume's journal.
 pub(crate) fn load_saved(drive: char, j: &USN_JOURNAL_DATA_V0) -> Option<(Index, i64)> {
-    let (idx, jid, usn) = Index::read_from(&fs::read(index_path(drive)?).ok()?)?;
+    let (idx, jid, usn) = Index::read_from(&io_prio::read_snapshot(&index_path(drive)?).ok()?)?;
     (jid != refs::REFS_JID && jid == j.UsnJournalID && usn >= j.FirstUsn && usn <= j.NextUsn).then_some((idx, usn))
 }
 
@@ -248,12 +257,7 @@ pub(crate) fn save_with(sh: &Mutex<Shared>, persist: impl FnOnce(&[u8]) -> io::R
 /// Queries and journal updates can run while the filesystem writes and renames the snapshot.
 pub(crate) fn save_drive(drive: char, sh: &Mutex<Shared>, step: i64) {
     let Some(path) = index_path(drive) else { return };
-    let r = save_with_step(sh, step, |bytes| {
-        let tmp = path.with_extension("tmp");
-        fs::create_dir_all(path.parent().unwrap())?;
-        fs::write(&tmp, bytes)?;
-        fs::rename(&tmp, &path)
-    });
+    let r = save_with_step(sh, step, |bytes| io_prio::write_snapshot_atomic(&path, bytes));
     if let Err(e) = r {
         eprintln!("{}", winrust_common::tf!("не удалось сохранить индекс в {}: {e}", "cannot save index to {}: {e}", ar: "تعذر حفظ الفهرس في {}: {e}", zh: "无法将索引保存到 {}：{e}", ja: "索引を {} に保存できません：{e}", pt: "Não foi possível salvar o índice em {}: {e}", cs: "Index nelze uložit do {}: {e}", de: "Index kann nicht unter {} gespeichert werden: {e}", fr: "Impossible d’enregistrer l’index dans {} : {e}", tr: "Dizin {} konumuna kaydedilemedi: {e}", ko: "{}에 색인을 저장할 수 없습니다: {e}", tw: "無法將索引儲存至 {}：{e}", uk: "не вдалося зберегти індекс до {}: {e}", es: "no se puede guardar el índice en {}: {e}", pl: "nie można zapisać indeksu w {}: {e}", path.display()));
     }

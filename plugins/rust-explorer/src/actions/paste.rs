@@ -165,6 +165,15 @@ pub(crate) fn make_shortcuts(h: HWND, paths: &[PathBuf], dir: &Path) -> Vec<Path
     made
 }
 
+/// WinRust's own SendTo-desktop action: the Shell's SendTo Desktop item is missing from the menu built off the
+/// shell's folder view, so create the shortcut on the user's Desktop directly (the desktop watcher refreshes it).
+pub(crate) fn shortcuts_on_desktop(h: HWND, paths: &[PathBuf]) {
+    if let Some(desktop_dir) = sh::desktop_dirs().into_iter().next() {
+        let made = make_shortcuts(h, paths, &desktop_dir);
+        if desk() && !made.is_empty() { reload(h); }
+    }
+}
+
 /// Whether "Create shortcut" can work on `paths`, shown in `dir`: a drive, This PC and the Recycle Bin have no file to
 /// point a `.lnk` at, and This PC is no folder to put one in.
 pub(crate) fn can_make_shortcuts(paths: &[PathBuf], dir: &Path) -> bool {

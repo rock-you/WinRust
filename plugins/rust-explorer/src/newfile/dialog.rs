@@ -18,24 +18,33 @@ struct Dlg {
     hot: u8, // 0 none, 1 Cancel, 2 Add
     tracking: bool,
     brush: HBRUSH,
-    font: isize,
 }
 
 thread_local! { static DLG: RefCell<Option<Dlg>> = const { RefCell::new(None) }; }
 
-struct DlgLay { ext_pill: RECT, ext_edit: RECT, name_pill: RECT, name_edit: RECT, add: RECT, cancel: RECT }
+struct DlgLay { ext_pill: RECT, name_pill: RECT, add: RECT, cancel: RECT }
 
 fn dlg_lay(w: i32, h: i32) -> DlgLay {
     let pad = ui::sc(24);
     let eh = ui::sc(32);
     let ext_pill = RECT { left: pad, top: ui::sc(40), right: w - pad, bottom: ui::sc(40) + eh };
     let name_pill = RECT { left: pad, top: ui::sc(106), right: w - pad, bottom: ui::sc(106) + eh };
-    let inset = |r: &RECT| RECT { left: r.left + ui::sc(10), top: r.top + ui::sc(5), right: r.right - ui::sc(10), bottom: r.bottom - ui::sc(5) };
     let (bw, bh) = (ui::sc(92), ui::sc(32));
     let bottom = h - ui::sc(20);
     let add = RECT { left: w - pad - bw, top: bottom - bh, right: w - pad, bottom };
     let cancel = RECT { left: add.left - ui::sc(8) - bw, top: add.top, right: add.left - ui::sc(8), bottom: add.bottom };
-    DlgLay { ext_pill, ext_edit: inset(&ext_pill), name_pill, name_edit: inset(&name_pill), add, cancel }
+    DlgLay { ext_pill, name_pill, add, cancel }
+}
+
+unsafe fn lay_of(hw: HWND) -> DlgLay {
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(hw, &mut rc);
+    ui::at_dpi_of(hw, || dlg_lay(rc.right, rc.bottom))
+}
+
+unsafe fn fit(hw: HWND, ext: HWND, name: HWND) {
+    let l = lay_of(hw);
+    ui::fit_pills(hw, [ext, name], [l.ext_pill, l.name_pill]);
 }
 
 pub(super) fn cancel_label() -> &'static str { t!("Отмена", "Cancel", ar: "إلغاء الأمر", ja: "キャンセル", pt: "Cancelar", zh: "取消", es: "Cancelar", de: "Abbrechen", fr: "Annuler", tr: "İptal", tw: "取消", uk: "Скасувати", pl: "Anuluj") }
@@ -104,7 +113,7 @@ unsafe fn dlg_submit() {
     let name = dlg_text(name_h);
     let ok = add_type(&ext, &name);
     DLG.with_borrow_mut(|d| if let Some(d) = d {
-        if ok { d.done = true; } else { d.error = t!("Не удалось записать в реестр", "Could not write to the registry", ar: "تعذرت الكتابة في السجل", ja: "レジストリに書き込めませんでした", pt: "Não foi possível gravar no registro", zh: "无法写入注册表", es: "No se pudo escribir en el registro", de: "Konnte nicht in die Registrierung schreiben", fr: "Impossible d’écrire dans le registre", tr: "Kayıt defterine yazılamadı", tw: "無法寫入登錄檔", uk: "Не вдалося записати в реєстр", pl: "Nie udało się zapisać do rejestru").into(); }
+        if ok { d.done = true; } else { d.error = t!("Не удалось записать в реестр", "Could not write to the registry", ar: "تعذرت الكتابة في السجل", ja: "レジストリに書き込めませんでした", pt: "Não foi possível gravar no registro", zh: "无法写入注册表", es: "No se pudo escribir en el registro", de: "In die Registrierung konnte nicht geschrieben werden", fr: "Impossible d’écrire dans le registre", tr: "Kayıt defterine yazılamadı", tw: "無法寫入登錄檔", uk: "Не вдалося записати в реєстр", pl: "Nie udało się zapisać do rejestru").into(); }
     });
     if !ok { InvalidateRect(win, ptr::null(), 0); }
 }
@@ -126,8 +135,13 @@ unsafe extern "system" fn dlg_proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> 
     let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
     let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
     match msg {
-        WM_PAINT => { dlg_paint(hw); 0 },
+        WM_PAINT => { ui::at_dpi_of(hw, || dlg_paint(hw)); 0 },
         WM_ERASEBKGND => 1,
+        WM_DPICHANGED => {
+            ui::take_dpi_rect(hw, lp);
+            if let Some((ext, name)) = DLG.with_borrow(|d| d.as_ref().map(|d| (d.ext, d.name))) { fit(hw, ext, name); }
+            0
+        }
         WM_CTLCOLOREDIT => {
             SetTextColor(wp as HDC, ui::pal().text);
             SetBkColor(wp as HDC, ui::pill());
@@ -151,9 +165,7 @@ unsafe extern "system" fn dlg_proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> 
             0
         }
         WM_MOUSEMOVE => {
-            let mut rc: RECT = std::mem::zeroed();
-            GetClientRect(hw, &mut rc);
-            let l = dlg_lay(rc.right, rc.bottom);
+            let l = lay_of(hw);
             let hit = if inside(&l.cancel) { 1 } else if inside(&l.add) { 2 } else { 0 };
             let (changed, track) = DLG.with_borrow_mut(|d| d.as_mut().map_or((false, false), |d| {
                 let changed = d.hot != hit;
@@ -174,9 +186,7 @@ unsafe extern "system" fn dlg_proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> 
             0
         }
         WM_LBUTTONUP => {
-            let mut rc: RECT = std::mem::zeroed();
-            GetClientRect(hw, &mut rc);
-            let l = dlg_lay(rc.right, rc.bottom);
+            let l = lay_of(hw);
             if inside(&l.add) {
                 dlg_submit();
             } else if inside(&l.cancel) {
@@ -217,23 +227,19 @@ pub(crate) unsafe fn add_type_dialog(h: HWND) {
         ((orc.left + orc.right - ww) / 2, (orc.top + orc.bottom - wh) / 2)
     };
     let brush = CreateSolidBrush(ui::pill());
-    let font = ui::font(14, 400, ui::ui_face());
     let win = CreateWindowExW(ex, cls.as_ptr(), w(title).as_ptr(), style, x, y, ww, wh, owner, ptr::null_mut(), inst, ptr::null());
-    if win.is_null() { DeleteObject(brush as _); DeleteObject(font as _); return; }
-    let mut cr: RECT = std::mem::zeroed();
-    GetClientRect(win, &mut cr);
-    let l = dlg_lay(cr.right, cr.bottom);
-    DLG.replace(Some(Dlg { win, ext: ptr::null_mut(), name: ptr::null_mut(), error: String::new(), done: false, hot: 0, tracking: false, brush, font }));
-    let mk = |rect: &RECT, id: usize, cue: &str| -> HWND {
-        let e = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, win, id as _, inst, ptr::null());
-        SendMessageW(e, WM_SETFONT, font as usize, 1);
+    if win.is_null() { DeleteObject(brush as _); return; }
+    DLG.replace(Some(Dlg { win, ext: ptr::null_mut(), name: ptr::null_mut(), error: String::new(), done: false, hot: 0, tracking: false, brush }));
+    let mk = |id: usize, cue: &str| -> HWND {
+        let e = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32, 0, 0, 0, 0, win, id as _, inst, ptr::null());
         SendMessageW(e, 0x1501, 1, w(cue).as_ptr() as isize); // EM_SETCUEBANNER
         SetWindowSubclass(e, Some(dlg_edit_proc), id, 0);
         e
     };
-    let ext = mk(&l.ext_edit, ID_EXT, ".md");
+    let ext = mk(ID_EXT, ".md");
     let name_cue = t!("Например, Документ Markdown", "For example, Markdown document", ar: "على سبيل المثال، مستند Markdown", ja: "例: Markdown ドキュメント", pt: "Por exemplo, documento Markdown", zh: "例如 Markdown 文档", es: "Por ejemplo, documento Markdown", de: "Zum Beispiel Markdown-Dokument", fr: "Par exemple, document Markdown", tr: "Örneğin Markdown belgesi", tw: "例如 Markdown 文件", uk: "Наприклад, Документ Markdown", pl: "Na przykład dokument Markdown");
-    let name = mk(&l.name_edit, ID_NAME, name_cue);
+    let name = mk(ID_NAME, name_cue);
+    fit(win, ext, name);
     DLG.with_borrow_mut(|d| if let Some(d) = d { d.ext = ext; d.name = name; });
     ui::dark_title(win);
     if !owner.is_null() { EnableWindow(owner, 0); }
@@ -253,6 +259,6 @@ pub(crate) unsafe fn add_type_dialog(h: HWND) {
     if !owner.is_null() { EnableWindow(owner, 1); }
     DestroyWindow(win);
     if !owner.is_null() { SetForegroundWindow(owner); }
-    if let Some(d) = DLG.take() { DeleteObject(d.brush as _); DeleteObject(d.font as _); }
+    if let Some(d) = DLG.take() { DeleteObject(d.brush as _); }
 }
 

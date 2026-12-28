@@ -35,7 +35,7 @@ fn load() -> Format {
 fn save(f: Format) {
     let flags = f.seconds as u8 | (f.weekday as u8) << 1 | (f.inline as u8) << 2 | (f.date_first as u8) << 3 | (f.week as u8) << 4;
     let path = path();
-    if !path.is_some_and(|p| std::fs::write(p, [1, f.hour, f.date, flags]).is_ok()) {
+    if path.is_none_or(|p| std::fs::write(p, [1, f.hour, f.date, flags]).is_err()) {
         unsafe { MessageBoxW(WIN.get(), wide(t!("Не удалось сохранить", "Could not save", ar: "تعذّر الحفظ", tw: "無法儲存", zh: "无法保存", ja: "保存できません", ko: "저장 실패", de: "Speichern fehlgeschlagen", fr: "Échec de l’enregistrement", es: "Error al guardar", pt: "Falha ao salvar", cs: "Nelze uložit", tr: "Kaydedilemedi", uk: "Не вдалося зберегти", pl: "Nie udało się zapisać")).as_ptr(), wide(label()).as_ptr(), MB_ICONERROR); }
         return;
     }
@@ -103,7 +103,14 @@ impl Format {
 
 pub(crate) fn render(t: &SYSTEMTIME, original: (String, String), side: bool) -> (String, String) {
     let f = CURRENT.get();
-    Format { week: f.week && !side, inline: f.inline && !(side && !crate::side_titles()), ..f }.render(t, original)
+    // On a narrow side bar the single line is drawn turned along the bar (see paint/side_clock.rs); on a wide side bar
+    // with titles, and on a horizontal bar, it stays horizontal. No reason to drop the option on the side bar any more.
+    Format { week: f.week && !side, inline: f.inline, ..f }.render(t, original)
+}
+
+/// Whether the clock is set to "One line".
+pub(crate) fn one_line() -> bool {
+    CURRENT.get().inline
 }
 
 pub(crate) fn custom() -> bool { CURRENT.get() != Format::default() }
@@ -155,7 +162,7 @@ pub(super) fn rows() -> Vec<Row> {
         toggle(t!("Крупные часы с секундами в календаре", "Live clock with seconds in calendar", ja: "カレンダーに秒付きデジタル時計を表示", pt: "Relógio ao vivo com segundos no calendário", zh: "在日历顶部显示带秒的实时时钟", cs: "Živé hodiny se sekundami v kalendáři", es: "Reloj en vivo con segundos en el calendario", de: "Große Live-Uhr mit Sekunden im Kalender", fr: "Horloge en direct avec secondes dans le calendrier", tr: "Takvimde saniyeli canlı saat", tw: "在行事曆頂部顯示含秒數的即時時鐘", ko: "달력에 초가 포함된 실시간 시계 표시", uk: "Великий живий годинник із секундами в календарі", pl: "Zegar z sekundami w kalendarzu"), crate::opt(Opt::CalClock) != 0, || flip(Opt::CalClock)),
         toggle(t!("Скрыть напоминания в календаре", "Hide reminders in calendar", ja: "カレンダーのリマインダーを非表示", pt: "Ocultar lembretes no calendário", zh: "隐藏日历中的提醒", cs: "Skrýt připomenutí v kalendáři", es: "Ocultar recordatorios en el calendario", de: "Erinnerungen im Kalender ausblenden", fr: "Masquer les rappels dans le calendrier", tr: "Takvimde anımsatıcıları gizle", tw: "隱藏行事曆中的提醒", ko: "달력에서 알림(리마인더) 숨기기", uk: "Приховати нагадування в календарі", pl: "Ukryj przypomnienia w kalendarzu"), crate::opt(Opt::CalNoReminders) != 0, || flip(Opt::CalNoReminders)),
         toggle(t!("Скрыть уведомления в календаре", "Hide notifications in calendar", ja: "カレンダーの通知を非表示", pt: "Ocultar notificações no calendário", zh: "隐藏日历中的通知", cs: "Skrýt oznámení v kalendáři", es: "Ocultar notificaciones en el calendario", de: "Benachrichtigungen im Kalender ausblenden", fr: "Masquer les notifications dans le calendrier", tr: "Takvimde bildirimleri gizle", tw: "隱藏行事曆中的通知", ko: "달력에서 알림 센터 숨기기", uk: "Приховати сповіщення в календарі", pl: "Ukryj powiadomienia w kalendarzu"), crate::opt(Opt::CalNoNotifs) != 0, || flip(Opt::CalNoNotifs)),
-        toggle(t!("Плавная смена месяцев в календаре", "Months glide in the calendar", ar: "انتقال سلس بين الأشهر في التقويم", ja: "カレンダーの月をなめらかに切り替える", pt: "Os meses deslizam no calendário", zh: "日历月份平滑切换", es: "Los meses se deslizan en el calendario", de: "Monate gleiten im Kalender", fr: "Les mois glissent dans le calendrier", tr: "Takvimde aylar kayarak geçsin", tw: "日曆月份平滑切換", ko: "달력의 월을 부드럽게 전환", uk: "Плавна зміна місяців у календарі", pl: "Płynne przewijanie miesięcy w kalendarzu"), opt(Opt::CalJump) == 0, || flip(Opt::CalJump)),
+        toggle(t!("Плавная смена месяцев в календаре", "Months glide in the calendar", ar: "انتقال سلس بين الأشهر في التقويم", ja: "カレンダーの月をなめらかに切り替える", pt: "Os meses deslizam no calendário", zh: "日历月份平滑切换", es: "Los meses se deslizan en el calendario", de: "Sanfter Monatswechsel im Kalender", fr: "Les mois glissent dans le calendrier", tr: "Takvimde aylar kayarak geçsin", tw: "日曆月份平滑切換", ko: "달력의 월을 부드럽게 전환", uk: "Плавна зміна місяців у календарі", pl: "Płynne przewijanie miesięcy w kalendarzu"), opt(Opt::CalJump) == 0, || flip(Opt::CalJump)),
     ]);
     rows
 }
@@ -175,6 +182,16 @@ mod tests {
         t.wYear = 1911;
         assert_eq!(f.render(&t, Default::default()).1, "1911/02/29");
     }
+    #[test]
+    fn single_line_survives_the_side_bar() {
+        let t = unsafe { std::mem::zeroed() };
+        let old = ("08:12".into(), "date".into());
+        CURRENT.set(Format { inline: true, ..Format::default() });
+        assert_eq!(render(&t, old.clone(), true), ("08:12  date".into(), String::new()));
+        CURRENT.set(Format::default());
+        assert_eq!(render(&t, old, true), ("08:12".into(), "date".into()));
+    }
+
     #[test]
     fn default_and_compact() {
         let t = unsafe { std::mem::zeroed() };

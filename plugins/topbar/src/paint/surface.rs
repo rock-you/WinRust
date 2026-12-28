@@ -175,6 +175,23 @@ pub(crate) unsafe fn background(bits: *mut u32, w: i32, h: i32, out: &mut Vec<u3
     out.extend_from_slice(px);
 }
 
+/// The background of the frame being drawn, for `present`. The buffer kept in BG_SNAP is taken out while the frame is drawn:
+/// asking a window for its icon lets another bar paint in between, and it must not change this bar's background.
+pub(crate) unsafe fn take_background(bits: *mut u32, w: i32, h: i32) -> Vec<u32> {
+    let mut bg = BG_SNAP.take();
+    background(bits, w, h, &mut bg);
+    bg
+}
+
+/// Whether `bits` still are the pixels of the bitmap in `dc` and hold `w` x `h` of them. A resize that arrives while the frame
+/// is drawn replaces the bitmap and frees the old pixels.
+unsafe fn buffer_is_current(dc: HDC, bits: *mut u32, w: i32, h: i32) -> bool {
+    use windows_sys::Win32::Graphics::Gdi as g;
+    let mut b: g::BITMAP = zeroed();
+    g::GetObjectW(g::GetCurrentObject(dc as _, g::OBJ_BITMAP as _), size_of::<g::BITMAP>() as i32, &mut b as *mut _ as *mut _) != 0
+        && b.bmBits as *mut u32 == bits && b.bmWidth >= w && b.bmHeight >= h
+}
+
 /// One premultiplied pixel: the background fades to `a`, whatever was drawn over it stays solid. GDI leaves alpha 0
 /// on what it draws, so a pixel counts as drawn when its colour differs from the background's.
 pub(crate) fn composite_pixel(bg: u32, fg: u32, a: u8) -> u32 {
@@ -204,6 +221,10 @@ pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: 
         }
         if dim_amount > 0 && !bits.is_null() && cr.right > 0 && cr.bottom > 0 { GdiFlush(); crate::dim::darken_pixels(std::slice::from_raw_parts_mut(bits, (cr.right * cr.bottom) as usize), dim_amount); }
         return BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY) != 0;
+    }
+    if !buffer_is_current(dc, bits, cr.right, cr.bottom) || bg.len() != (cr.right.max(0) * cr.bottom.max(0)) as usize {
+        InvalidateRect(hwnd, null(), 0); // the bar changed under this frame: draw it again
+        return false;
     }
     GdiFlush();
     let px = std::slice::from_raw_parts_mut(bits, bg.len());

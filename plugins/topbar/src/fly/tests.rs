@@ -220,6 +220,33 @@ mod fly_tests {
     }
 
     #[test]
+    fn menu_back_button_sits_on_the_right_and_runs_once() {
+        use super::{act_at, menu_back, mw, rects, run_menu_back, sc, Act, MItem, MBACK, MBACK_NEXT, MHEAD, MITEMS};
+        use std::cell::Cell;
+        use std::ptr::null_mut;
+        use std::rc::Rc;
+        MITEMS.set(vec![MItem::new("Speakers")]);
+        MHEAD.set(Some((null_mut(), "\u{E767}", "Audio output".into(), String::new())));
+        MBACK.set(None);
+        MBACK_NEXT.set(None);
+        assert!(rects(Kind::Menu).iter().all(|(_, a)| *a != Act::MenuBack));
+        let called = Rc::new(Cell::new(0u32));
+        let flag = called.clone();
+        menu_back(move || flag.set(flag.get() + 1));
+        MBACK.set(MBACK_NEXT.take());
+        assert!(MBACK_NEXT.take().is_none());
+        let rs = rects(Kind::Menu);
+        let back = rs.iter().find(|(_, a)| *a == Act::MenuBack).unwrap().0;
+        assert!(back.left > sc(mw() / 2), "back button sits on the right");
+        assert!(act_at(Kind::Menu, (back.left + back.right) / 2, (back.top + back.bottom) / 2).map(|a| a.1) == Some(Act::MenuBack));
+        run_menu_back();
+        assert_eq!(called.get(), 1);
+        assert!(MBACK.take().is_none());
+        MHEAD.set(None);
+        MITEMS.set(Vec::new());
+    }
+
+    #[test]
     fn layout_flip_both_ways() {
         assert_eq!(flip_layout("сркщьу"), "chrome");
         assert_eq!(flip_layout("ntktuhfv"), "телеграм");
@@ -880,7 +907,7 @@ mod classic_flyout_tests {
 
         // Clock ON, reminders ON, notifs OFF: reminder rects shift too and do not overlap day cells
         set_cal_opts(1, 0, 1);
-        assert_eq!(size(Kind::Cal).1, CAL_CLOCK_H + CAL_H + REM_H);
+        assert_eq!(size(Kind::Cal).1, CAL_CLOCK_H + CAL_H + cal_metrics().rem_h);
         let rem_rs = rects(Kind::Cal);
         let add_rc = rem_rs.iter().find(|(_, a)| *a == Act::RemAdd).unwrap().0;
         assert!(add_rc.top >= sc(CAL_CLOCK_H + CAL_H));
@@ -950,7 +977,7 @@ mod classic_flyout_tests {
 
     fn drawn_thumb_x(k: Kind, mac: bool, rc: RECT, pct: i32) -> i32 {
         let frac = pct as f32 / 100.0;
-        if mac {
+        if mac && k != Kind::Mixer {
             let c = slider_capsule(k, rc);
             crate::slider::capsule_draw(c.left, c.top, c.right, c.bottom, frac).center_x().round() as i32
         } else {
@@ -988,6 +1015,7 @@ mod classic_flyout_tests {
             let _g = ScaleGuard::set(scale);
             let (vw, vh) = draw::volume_size();
             let vol_panel_rc = draw::volume_rects(vw, vh).into_iter().find(|(_, a)| *a == Act::VolSlide).unwrap().0;
+            let mixer_vol_rc = mixer::mixer_rects().into_iter().find(|(_, a)| *a == Act::VolSlide).unwrap().0;
             let cases = [
                 (Kind::Quick, false, Act::VolSlide, quick_slider_rect(360, 200, false, Act::VolSlide), 0),
                 (Kind::Quick, false, Act::BrightSlide, quick_slider_rect(360, 156, false, Act::BrightSlide), 1),
@@ -995,9 +1023,13 @@ mod classic_flyout_tests {
                 (Kind::Quick, true, Act::BrightSlide, quick_slider_rect(QW, 156, true, Act::BrightSlide), 1),
                 (Kind::Volume, false, Act::VolSlide, vol_panel_rc, 0),
                 (Kind::Volume, true, Act::VolSlide, vol_panel_rc, 0),
+                (Kind::Mixer, false, Act::VolSlide, mixer_vol_rc, 0),
+                (Kind::Mixer, true, Act::VolSlide, mixer_vol_rc, 0),
+                (Kind::Mixer, false, Act::VolSlide, mixer::app_slide_rect(0), 0),
+                (Kind::Mixer, false, Act::VolSlide, mixer::app_slide_rect(100), 0),
             ];
             for (k, mac, act, rc, min_v) in cases {
-                if mac {
+                if mac && k != Kind::Mixer {
                     let cap = slider_capsule(k, rc);
                     assert!(cap.left >= rc.left && cap.right <= rc.right && cap.top >= rc.top && cap.bottom <= rc.bottom, "capsule inside hit rect at scale {scale}");
                     assert_eq!(slide_pick(k, true, act, 50, cap.left, rc), (min_v, Some(min_v)));
@@ -1019,10 +1051,10 @@ mod classic_flyout_tests {
                 assert_eq!(slide_pick(k, mac, act, 100, rc.right + 20, rc), (100, None));
             }
 
-            // Live hit-test dispatch via rects() / act_at() for both Quick Settings and the separate Volume flyout.
+            // Live hit-test dispatch via rects() / act_at() for Quick Settings, Volume, and Volume Mixer flyouts.
             let prev_bright = BRIGHT.replace(50);
             let mac = crate::mac();
-            for (k, act, min_v) in [(Kind::Quick, Act::BrightSlide, 1), (Kind::Quick, Act::VolSlide, 0), (Kind::Volume, Act::VolSlide, 0)] {
+            for (k, act, min_v) in [(Kind::Quick, Act::BrightSlide, 1), (Kind::Quick, Act::VolSlide, 0), (Kind::Volume, Act::VolSlide, 0), (Kind::Mixer, Act::VolSlide, 0)] {
                 let rs = rects(k);
                 let rc = rs.iter().find(|(_, a)| *a == act).unwrap().0;
                 for &(other_rc, other_act) in &rs {

@@ -101,7 +101,7 @@ impl App {
     pub(super) fn head_up(&self, h: HeadDrag) {
         let (page, gap) = {
             let ui = self.ui.borrow();
-            (ui.page, ui.lay.as_ref().and_then(|l| order::drop_gap(&l.col_x, h.at, ui.mouse.0)))
+            (ui.page, ui.lay.as_ref().and_then(|l| order::drop_gap(&l.edges(), h.at, ui.mouse.0)))
         };
         if page != h.page {
             return; // the page changed under the pressed button
@@ -121,7 +121,7 @@ impl App {
         let (any, resized) = {
             let Ok(mut ui) = self.ui.try_borrow_mut() else { return };
             let resized = ui.col_drag.take().is_some();
-            (ui.head_drag.take().is_some() | ui.drag.take().is_some() | resized, resized)
+            (ui.head_drag.take().is_some() | ui.drag.take().is_some() | ui.hdrag.take().is_some() | resized, resized)
         };
         if resized {
             self.save_settings();
@@ -134,6 +134,7 @@ impl App {
     /// The border where the dragged column would land; None while it would stay.
     pub fn drop_line(&self, ui: &Ui, lay: &Lay) -> Option<i32> {
         let h = ui.head_drag.filter(|h| h.moving && h.page == ui.page)?;
-        lay.col_x.get(order::drop_gap(&lay.col_x, h.at, ui.mouse.0)?).copied()
+        let xs = lay.edges();
+        xs.get(order::drop_gap(&xs, h.at, ui.mouse.0)?).copied()
     }
 }

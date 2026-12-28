@@ -62,7 +62,7 @@ pub(in crate::fly::draw) unsafe fn paint_volume(dc: HDC, w: i32, h: i32, f_txt: 
         let mb = RECT { left: mute_rc.left + sc(2), top: mute_rc.top + sc(4), right: mute_rc.right - sc(2), bottom: mute_rc.bottom - sc(4) };
         wash(dc, mb, if hot(Act::Mute) { 0.18 } else { 0.09 }, (mb.bottom - mb.top) / 2);
         SelectObject(dc, f_glyph);
-        crate::status::themes::control(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, mb, if muted { BAD } else { pal().text }, DT_CENTER);
+        crate::status::themes::control(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, mb, if muted { BAD } else { icon_ink() }, DT_CENTER);
         // Capsule slider aligned with slide()'s active span + percentage readout
         let cap = slider_capsule(Kind::Volume, vol_rc);
         let g = crate::slider::capsule_draw(cap.left, cap.top, cap.right, cap.bottom, vpct as f32 / 100.0);
@@ -94,7 +94,7 @@ pub(in crate::fly::draw) unsafe fn paint_volume(dc: HDC, w: i32, h: i32, f_txt: 
     // Mute speaker button
     g(Act::Mute, RECT { top: mute_rc.top + sc(2), bottom: mute_rc.bottom - sc(2), ..mute_rc }, pal().bg, mix(card, pal().text, 0.08), sc(36));
     SelectObject(dc, f_glyph);
-    crate::status::themes::control(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, mute_rc, if muted { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
+    crate::status::themes::control(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, mute_rc, if muted { BAD } else { mix(pal().dim, icon_ink(), 0.5) }, DT_CENTER);
 
     // Interactive volume track + percentage readout
     track(dc, vol_rc, vpct as f32 / 100.0);

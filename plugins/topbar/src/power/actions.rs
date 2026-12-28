@@ -164,7 +164,7 @@ pub(crate) unsafe fn power_click(key: i32) {
     }
     if key == POW_H {
         if winrust_common::power::can_hibernate() && ask_power(4) {
-            let _ = Command::new("shutdown.exe").arg("/h").creation_flags(NO_WINDOW).spawn();
+            let _ = winrust_common::power::shutdown_exe(&["/h"]);
         }
         return;
     }
@@ -207,7 +207,7 @@ pub(crate) unsafe fn sleep_menu(x: i32) {
     let items = vec![fly::MItem::new(t!("Гибернация", "Hibernate", ar: "الإسبات", ja: "休止状態", pt: "Hibernar", zh: "休眠", es: "Hibernar", de: "Ruhezustand", fr: "Mettre en veille prolongée", tr: "Hazırda beklet", tw: "休眠", uk: "Гібернація", pl: "Hibernuj"))];
     fly::menu(x, None, items, |_| {
         if ask_power(4) {
-            let _ = Command::new("shutdown").arg("/h").creation_flags(NO_WINDOW).spawn();
+            let _ = winrust_common::power::shutdown_exe(&["/h"]);
         }
     });
 }

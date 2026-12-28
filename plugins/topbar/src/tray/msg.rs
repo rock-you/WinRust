@@ -200,7 +200,9 @@ pub(super) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
     if let Some(note) = said.filter(|_| opt(Opt::NoToasts) == 0) {
         shared::spawn(move || {
             if notif::welcome() {
-                notif::FRESH.lock().unwrap().push(note);
+                let time = clock::short_time_now();
+                let src_app = note.app.clone();
+                notify_ui::enqueue(notify_ui::ToastCard::new(notify_ui::ToastSource::TrayBalloon, src_app, note.app, note.text, time, notify_ui::model::DEFAULT_TIMEOUT_MS));
                 PostMessageW(BAR.load(Relaxed) as HWND, TOAST, 0, 0);
             }
         });

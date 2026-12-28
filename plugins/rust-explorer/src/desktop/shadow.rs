@@ -72,7 +72,7 @@ unsafe fn refresh_desktop(h: HWND, list: HWND) {
     desk_alpha::clear_label_cache();
     apply_desktop_shadow_style(list);
     if !list.is_null() { desk_alpha::invalidate_wallpaper(list); }
-    if !h.is_null() { InvalidateRect(h, ptr::null(), 1); }
+    crate::redraw_desktop(h);
 }
 
 /// Reloads `ListviewShadow` on `WM_SETTINGCHANGE` or `WinRustDeskShadowChanged` and repaints if changed (or forced).

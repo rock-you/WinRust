@@ -26,14 +26,11 @@ pub(super) fn start() {
 
 /// Changes the picture when it is time. Returns the milliseconds to the next look.
 fn turn(changed: &mut u64, round: &mut Vec<PathBuf>) -> u64 {
-    if !wallpaper::slideshow() { return LOOK; }
+    if !wallpaper::slideshow() || !wallpaper::screens().is_empty() { return LOOK; }
     let interval = u64::from(reg::get_dword(OPTIONS, "Interval").unwrap_or(1_800_000)).max(10_000);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-    if interval >= KEPT {
-        *changed = last_tick().max(*changed);
-    } else if *changed == 0 {
-        *changed = now;
-    }
+    let persisted = if interval >= KEPT { last_tick() } else { 0 };
+    *changed = anchor(interval, *changed, persisted, now);
     let left = left(interval, *changed, now);
     if left > 0 { return left; }
     if winrust_common::settings::explorer_shell() { return LOOK; } // it moves the slideshow on itself
@@ -60,6 +57,13 @@ fn from_filetime(t: u64) -> u64 { (t / 10_000).saturating_sub(11_644_473_600_000
 fn last_tick() -> u64 {
     let part = |name| reg::get_dword(OPTIONS, name).map_or(0, u64::from);
     from_filetime(part("LastTickHigh") << 32 | part("LastTickLow"))
+}
+
+/// Starting timestamp for the next slideshow interval. When `LastTick` is missing, zero, or
+/// non-FILETIME, anchor to `now` instead of `0` so restart does not immediately swap the wallpaper (#3771).
+fn anchor(interval: u64, changed: u64, persisted: u64, now: u64) -> u64 {
+    let base = if interval >= KEPT { persisted.max(changed) } else { changed };
+    if base == 0 { now } else { base }
 }
 
 /// Milliseconds until the picture changes; 0 = now, also when the clock was set back behind the last change.
@@ -228,5 +232,18 @@ mod tests {
         assert_eq!(left(60_000, 2_000_000, 1_000_000), 0);
         assert_eq!(filetime(0), 116_444_736_000_000_000);
         assert_eq!((from_filetime(filetime(1_766_000_000_123)), from_filetime(0)), (1_766_000_000_123, 0));
+    }
+
+    #[test]
+    fn missing_last_tick_anchors_to_now_instead_of_firing_on_restart() {
+        let now = 1_766_000_000_000;
+        // Default 30-min interval with missing/zero LastTick must wait a full interval, not fire immediately.
+        let a = anchor(1_800_000, 0, 0, now);
+        assert_eq!(a, now);
+        assert_eq!(left(1_800_000, a, now), 1_800_000);
+        // Valid recent LastTick is preserved across restarts.
+        assert_eq!(anchor(1_800_000, 0, now - 600_000, now), now - 600_000);
+        // Short intervals (< 5 min) ignore persisted LastTick and anchor to startup time.
+        assert_eq!(anchor(60_000, 0, now - 500_000, now), now);
     }
 }

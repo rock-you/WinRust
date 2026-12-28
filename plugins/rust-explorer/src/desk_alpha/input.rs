@@ -1,33 +1,26 @@
-use super::*; use super::label::{ensure_label, mark_surface_dirty, request_render}; use super::render::{render_core};
+use super::*; use super::hit::{activate_drawn, answer_hit_test, hit_item, native_hit, remap_tile_lp, right_down_drawn, right_up_on_icon}; use super::label::{mark_surface_dirty, request_render}; use super::render::{render_core};
 use std::mem::size_of;
-use crate::{desk, put, ui};
+use crate::{desk, put};
 use crate::wm::WM_DESK_RENDER;
 use super::WM_MOUSELEAVE;
 
-// ---------- Hit-Testing, Marquee, and Subclass ----------
+// ---------- Selection, Marquee, and Subclass ----------
 
-unsafe fn current_selection(list: HWND) -> Vec<usize> {
+pub(super) unsafe fn current_selection(list: HWND) -> Vec<usize> {
     let (mut out, mut i) = (vec![], -1isize);
     loop { i = put(list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize); if i < 0 { break; } out.push(i as usize); }
     out
 }
 
-pub(super) unsafe fn native_hit(list: HWND, pt: POINT) -> isize {
-    let mut ht: LVHITTESTINFO = std::mem::zeroed();
-    ht.pt = pt;
-    SendMessageW(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize)
-}
-
-unsafe fn hit_item(list: HWND, pt: POINT) -> isize {
-    let cached = STATE.with_borrow(|s| (!s.items.is_empty()).then(|| s.items.iter().rev().filter(|it| it.sel).chain(s.items.iter().rev().filter(|it| !it.sel)).find(|it| pt.x >= it.tile.left && pt.x < it.tile.right && pt.y >= it.tile.top && pt.y < it.tile.bottom).map_or(-1, |it| it.idx as isize)));
-    if let Some(hit) = cached { return hit; }
-    native_hit(list, pt)
-}
-
-unsafe fn remap_tile_lp(list: HWND, lp: LPARAM, hit: isize) -> LPARAM {
-    let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
-    if native_hit(list, pt) == hit { return lp; }
-    STATE.with_borrow(|s| s.items.iter().find(|it| it.idx as isize == hit).map_or(lp, |it| ((((it.iy + s.icon_px / 2) as u16) as isize) << 16) | (it.cx as u16) as isize))
+/// Deselects everything without a repaint per item; returns what to repaint.
+pub(super) unsafe fn clear_selection(list: HWND) -> RECT {
+    {
+        let _suppress = SuppressPostGuard::new();
+        let mut it: LVITEMW = std::mem::zeroed();
+        it.stateMask = LVIS_SELECTED;
+        put(list, LVM_SETITEMSTATE, usize::MAX, &it as *const _ as isize);
+    }
+    apply_item_sel(list, |_| false, false)
 }
 
 /// Computes desktop tile selection state for a WM_LBUTTONDOWN inside the drawn Win11 tile rect
@@ -73,7 +66,7 @@ impl Drop for SuppressPostGuard {
     }
 }
 
-unsafe fn apply_selection(list: HWND, next: &[usize], focus: usize, mark: Option<usize>) {
+pub(super) unsafe fn apply_selection(list: HWND, next: &[usize], focus: usize, mark: Option<usize>) {
     let _suppress = SuppressPostGuard::new();
     let mut clear: LVITEMW = std::mem::zeroed();
     clear.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
@@ -151,21 +144,13 @@ unsafe fn tile_lbutton_down(h: HWND, wp: WPARAM, pt: POINT, idx: usize) {
 }
 
 unsafe fn apply_item_sel(list: HWND, mut want_fn: impl FnMut(&ItemLayout) -> bool, sync_list: bool) -> RECT {
-    let sp = put(list, LVM_GETITEMSPACING, 0, 0) as u32;
-    let (cw, ch, px, fpx) = STATE.with_borrow(|s| (s.cw, s.ch, s.icon_px.max(1), s.font_px.max(10.0)));
-    let cell_w = ((sp & 0xFFFF) as i32).max(px + ui::sc(28));
-    let (pad_top, gap, pad_bot) = (ui::sc(6), ui::sc(5), ui::sc(6));
     let (mut changes, mut dirty) = (vec![], RECT { left: 0, top: 0, right: 0, bottom: 0 });
     STATE.with_borrow_mut(|s| {
+        let (cw, ch) = (s.cw, s.ch);
         for it in s.items_mut() {
             let want = want_fn(it);
             if want != it.sel {
-                let old = it.tile;
-                it.sel = want;
-                let th = ensure_label(&it.name, it.max_lbl_w, fpx, label_lines(want)).map_or((fpx * 1.4).ceil() as i32, |v| v.3);
-                let (new_r, _, lbl_top) = compute_tile_rect(it.cx, it.iy, px, cell_w, th, pad_top, gap, pad_bot, cw, ch);
-                it.tile = new_r; it.lbl_top = lbl_top;
-                dirty = rect_union(dirty, rect_inflate(rect_union(old, new_r), 6));
+                dirty = rect_union(dirty, it.select(want, cw, ch));
                 if sync_list { changes.push((it.idx, want)); }
             }
         }
@@ -189,6 +174,9 @@ pub(super) unsafe extern "system" fn desk_list_sub(h: HWND, m: u32, wp: WPARAM, 
             let ss = &mut *(lp as *mut STYLESTRUCT);
             ss.styleNew &= !(WS_HSCROLL | WS_VSCROLL);
         }
+        // the desktop's own code asks what is at a point (the context menu, a drop through hit::drop_row): on a monitor with another
+        // scale that is the tile as drawn, which the list does not know
+        LVM_HITTEST => if let Some(hit) = answer_hit_test(lp) { return hit; },
         WM_ERASEBKGND => return 1,
         WM_PAINT => {
             // Always render with a fresh snapshot (dirty_opt = None -> need_full): a partial rcPaint used stale `items`
@@ -212,11 +200,7 @@ pub(super) unsafe extern "system" fn desk_list_sub(h: HWND, m: u32, wp: WPARAM, 
                 SetFocus(h); SetCapture(h);
                 let keep = GetKeyState(VK_CONTROL as i32) < 0 || GetKeyState(VK_SHIFT as i32) < 0;
                 let base = if keep { current_selection(h) } else { vec![] };
-                let mut dirty = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                if !keep {
-                    { let _suppress = SuppressPostGuard::new(); let mut it: LVITEMW = std::mem::zeroed(); it.stateMask = LVIS_SELECTED; put(h, LVM_SETITEMSTATE, usize::MAX, &it as *const _ as isize); }
-                    dirty = rect_union(dirty, apply_item_sel(h, |_| false, false));
-                }
+                let mut dirty = if keep { RECT { left: 0, top: 0, right: 0, bottom: 0 } } else { clear_selection(h) };
                 if let Some(hr) = STATE.with_borrow_mut(|s| { let old = s.hot; s.marquee = Some((pt, pt)); s.marquee_base = base; s.hot = -1; s.items.iter().find(|it| it.idx as isize == old).map(|it| rect_inflate(it.tile, 6)) }) {
                     dirty = rect_union(dirty, hr);
                 }
@@ -233,13 +217,14 @@ pub(super) unsafe extern "system" fn desk_list_sub(h: HWND, m: u32, wp: WPARAM, 
         }
         WM_LBUTTONDBLCLK => {
             let hit = hit_item(h, pt);
-            if hit < 0 { return 0; }
+            if hit < 0 || activate_drawn(h, pt, hit) { return 0; }
             let r = DefSubclassProc(h, m, wp, remap_tile_lp(h, lp, hit));
             request_render(h);
             return r;
         }
         WM_RBUTTONDOWN => {
             crate::fences::clear_selections(); let hit = hit_item(h, pt);
+            if right_down_drawn(h, pt, hit) { return 0; }
             let r = DefSubclassProc(h, m, wp, if hit >= 0 { remap_tile_lp(h, lp, hit) } else { lp });
             request_render(h);
             return r;
@@ -288,6 +273,8 @@ pub(super) unsafe extern "system" fn desk_list_sub(h: HWND, m: u32, wp: WPARAM, 
                 return 0;
             }
         }
+        // a press between the tiles that ended on an icon: no menu. On empty space the release makes the menu, as anywhere on the desktop
+        WM_RBUTTONUP if right_up_on_icon(h, pt) => return 0,
         WM_RBUTTONUP | WM_SETFOCUS | WM_KILLFOCUS | WM_KEYDOWN | WM_CHAR => { let r = DefSubclassProc(h, m, wp, lp); request_render(h); return r; }
         _ => {}
     }

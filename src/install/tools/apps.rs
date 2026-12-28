@@ -24,6 +24,7 @@ pub(crate) fn st_uninstall() -> Result<(), String> {
     // what the night-light switch left for the user: its autostart value and its setting
     let _ = reg_del_val(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "WinRustNightLight");
     let _ = reg_del_tree(r"HKCU\Software\WinRust\NightLight");
+    i18n::adaptive_brightness::restore();
     // right-click menu entries turned off in Settings (data "WinRust") come back; the user's own blocks stay
     let blocked = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked";
     for (id, ty, data) in i18n::reg::values(blocked) {

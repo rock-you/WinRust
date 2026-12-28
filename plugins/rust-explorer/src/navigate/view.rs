@@ -22,13 +22,22 @@ pub(crate) fn apply_folder_view(size: i32, thumbs: bool) {
     });
     if px != old_px {
         THUMB_PX.store(px, Relaxed);
+        let _gm = ui::layout_guard(main_list);
+        let _gg = ui::layout_guard(glist);
         unsafe {
             // Fresh handles force SysListView32 to drop its cached icon size (#1111), and resizing empties both lists.
             let new_himl = replace_normal_imagelist(main_list, himl, px, px);
-            let new_ghiml = if ghiml != 0 { replace_normal_imagelist(glist, ghiml, px, px + ui::sc(GROUP_HEAD_PAD)) } else { 0 };
+            let new_ghiml = if !glist.is_null() || ghiml != 0 { replace_normal_imagelist(glist, ghiml, px, px + ui::sc(GROUP_HEAD_PAD)) } else { 0 };
+            let mut actual_px = px;
+            if new_himl != 0 && new_himl == himl {
+                let (mut cx, mut cy) = (0, 0);
+                if ImageList_GetIconSize(new_himl as _, &mut cx, &mut cy) != 0 && cx > 0 { actual_px = cx; }
+            }
+            THUMB_PX.store(actual_px, Relaxed);
             ST.with_borrow_mut(|st| { st.himl = new_himl; st.ghiml = new_ghiml; });
         }
-        listing::pictures::forget(); // the pictures went with the old lists
+        ui::invalidate_heading_cache();
+        if thumb() == px { listing::pictures::forget(); } // the pictures went with the replaced/resized lists
     }
     if thumbs { cancel_dir_sizes(); }
 }
@@ -42,12 +51,18 @@ pub(crate) fn rescale_thumbs() {
 }
 
 pub(crate) fn toggle_view(h: HWND) {
+    super::zoom::cancel_pending(h);
+    toggle_view_opt(h, true);
+}
+
+fn toggle_view_opt(h: HWND, persist: bool) {
+    ui::smooth_scroll::cancel_all();
     let keep = chosen();
     let on = ST.with_borrow_mut(|st| { st.thumbs = !st.thumbs; st.thumbs });
     viewmode::list_set(false);
     viewmode::size_set(view_size());
     THUMBS.store(on, Relaxed);
-    if !ui::searching() && !in_zip() { folders::remember_view(h, &cur_dir(), (on, view_size())); }
+    if persist && !ui::searching() && !in_zip() { folders::remember_view(h, &cur_dir(), (on, view_size())); }
     if on { cancel_dir_sizes(); }
     relist(h); // picks the view's list (details, plain icons or the date-grouped icon list) and lays it out
     choose_again(&keep);
@@ -56,6 +71,8 @@ pub(crate) fn toggle_view(h: HWND) {
 /// Switches the folder window to List view (small icons, top to bottom in columns).
 pub(crate) fn set_list(h: HWND) {
     if this_pc(&cur_dir()) { return; }
+    super::zoom::cancel_pending(h);
+    ui::smooth_scroll::cancel_all();
     let keep = chosen();
     if !ui::searching() && !in_zip() { folders::remember_view(h, &cur_dir(), (true, viewmode::LIST_SIZE)); }
     let (on, was_list) = ST.with_borrow_mut(|st| { let prev = st.thumbs; st.thumbs = true; (prev, viewmode::list()) });
@@ -73,7 +90,14 @@ pub(crate) fn set_list(h: HWND) {
 fn choose_again(keep: &[PathBuf]) { if !desk() && !keep.is_empty() { unsafe { select_paths(keep) }; } }
 
 /// Thumbnails (true) or details, whichever is not showing yet.
-pub(crate) fn set_thumbs(h: HWND, on: bool) { if ST.with_borrow(|st| st.thumbs) != on { toggle_view(h); } }
+pub(crate) fn set_thumbs(h: HWND, on: bool) {
+    super::zoom::cancel_pending(h);
+    set_thumbs_opt(h, on, true);
+}
+
+pub(super) fn set_thumbs_opt(h: HWND, on: bool, persist: bool) {
+    if ST.with_borrow(|st| st.thumbs) != on { toggle_view_opt(h, persist); }
+}
 
 /// Explorer's "Decrease space between items": remembers the choice for the next windows and lays this one out anew (#1786).
 pub(crate) fn toggle_compact() {
@@ -101,7 +125,8 @@ pub(crate) fn toggle_compact() {
 /// A details list's row pitch is the height of its state image list, and SysListView32 reads that height only when
 /// the view changes: after `row_height` installed the new list the rows kept the old pitch until a view switch or the
 /// next launch (#1786). Switching away and straight back lays them out at once; the top row and selection stay.
-fn repitch_details(list: HWND) {
+pub(crate) fn repitch_details(list: HWND) {
+    let _g = ui::layout_guard(list);
     let top = put(list, LVM_GETTOPINDEX, 0, 0) as i32;
     ui::row_height(list, true);
     put(list, LVM_SETVIEW, LV_VIEW_ICON as usize, 0);
@@ -114,39 +139,55 @@ fn repitch_details(list: HWND) {
 /// `LVM_SETIMAGELIST` can leave `SysListView32`'s cached icon size stale, clipping zoomed icons (#1111).
 pub(crate) unsafe fn replace_normal_imagelist(list: HWND, old: isize, w: i32, h: i32) -> isize {
     unsafe {
-        let new = ImageList_Create(w, h, ILC_COLOR32, 64, 64) as isize;
+        let new = listing::pictures::create_imagelist(w, h);
         if new == 0 {
-            if old != 0 {
-                ImageList_SetIconSize(old as _, w, h);
+            if listing::pictures::resize_imagelist(old, w, h) || old != 0 {
                 if !list.is_null() { put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, old); }
+                return old;
             }
-            return old;
+            if !list.is_null() { put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, 0); }
+            return 0;
         }
         if !list.is_null() { put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, new); }
-        if old != 0 { ImageList_Destroy(old as _); }
+        if old != 0 { listing::pictures::destroy_imagelist(old); }
         new
     }
 }
 
 /// The thumbnail view at `size` logical pixels (one of THUMB_SIZES), remembered for this folder.
 pub(crate) fn set_thumb_size(h: HWND, size: i32) {
+    super::zoom::cancel_pending(h);
+    set_thumb_size_opt(h, size, true);
+}
+
+pub(super) fn set_thumb_size_opt(h: HWND, size: i32, persist: bool) {
+    ui::smooth_scroll::cancel_all();
     let keep = chosen();
     let was_list = viewmode::list();
     viewmode::list_set(false);
     VIEW_SIZE.store(size, Relaxed);
-    if !ui::searching() && !in_zip() { folders::remember_view(h, &cur_dir(), (true, size)); }
+    if persist && !ui::searching() && !in_zip() { folders::remember_view(h, &cur_dir(), (true, size)); }
     let (px, on, himl, ghiml, main_list, glist) = ST.with_borrow(|st| (ui::sc(size), st.thumbs, st.himl, st.ghiml, st.main_list, st.glist));
     let mut relisted = false;
     if px != thumb() {
         THUMB_PX.store(px, Relaxed);
+        let _gm = ui::layout_guard(main_list);
+        let _gg = ui::layout_guard(glist);
         unsafe {
             // Fresh handles force SysListView32 to drop its cached icon size (#1111), and resizing empties both lists.
             let new_himl = replace_normal_imagelist(main_list, himl, px, px);
-            let new_ghiml = if ghiml != 0 { replace_normal_imagelist(glist, ghiml, px, px + ui::sc(GROUP_HEAD_PAD)) } else { 0 };
+            let new_ghiml = if !glist.is_null() || ghiml != 0 { replace_normal_imagelist(glist, ghiml, px, px + ui::sc(GROUP_HEAD_PAD)) } else { 0 };
+            let mut actual_px = px;
+            if new_himl != 0 && new_himl == himl {
+                let (mut cx, mut cy) = (0, 0);
+                if ImageList_GetIconSize(new_himl as _, &mut cx, &mut cy) != 0 && cx > 0 { actual_px = cx; }
+            }
+            THUMB_PX.store(actual_px, Relaxed);
             ST.with_borrow_mut(|st| { st.himl = new_himl; st.ghiml = new_ghiml; });
         }
+        ui::invalidate_heading_cache();
         viewmode::size_set(size);
-        listing::pictures::forget(); // the pictures went with the old lists
+        if thumb() == px { listing::pictures::forget(); } // the pictures went with the replaced/resized lists
         if on { relist(h); relisted = true; } // the pictures again, at the new size, spaced anew
     }
     if !on || (was_list && !relisted) {
@@ -166,23 +207,16 @@ pub(crate) fn wheel_steps(rest: i32, delta: i32) -> (i32, i32) {
     (sum / 120, sum % 120)
 }
 
-/// Ctrl+wheel over the icons, as in Explorer: away from you is bigger. The desktop steps through its sizes; a folder goes
-/// from details to the small icons and then through the picture sizes, and back.
+/// Ctrl+wheel over the icons, as in Explorer: away from you is bigger. The desktop steps through its sizes; a folder
+/// coalesces rapid notches through `zoom::on_wheel` so fast zooming commits at most once per frame.
 pub(crate) fn zoom(h: HWND, delta: i32) {
+    if !desk() {
+        return super::zoom::on_wheel(h, delta);
+    }
     static REST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
     let (steps, rest) = wheel_steps(REST.load(Relaxed), delta);
     REST.store(rest, Relaxed);
     if steps == 0 { return; }
-    if !desk() {
-        let on = ST.with_borrow(|st| st.thumbs);
-        let last = THUMB_SIZES.len() as i32 - 1;
-        // -1 = details or list; otherwise the nearest size step to what is shown now
-        let level = if on && !viewmode::list() { THUMB_SIZES.iter().position(|&s| ui::sc(s) >= thumb()).map_or(last, |i| i as i32) } else { -1 };
-        let next = (level + steps).clamp(-1, last);
-        if next == level { return; }
-        if next < 0 { return set_thumbs(h, false); }
-        return set_thumb_size(h, THUMB_SIZES[next as usize]);
-    }
     let size = (0..steps.unsigned_abs()).fold(desktop_scale(), |s, _| desktop_size_step(s, steps > 0));
     if size != desktop_scale() { set_desktop_scale(size); reload(h); }
 }
@@ -197,7 +231,7 @@ mod imagelist_resize_tests {
     #[test]
     fn repitch_details_applies_the_compact_pitch_in_place() {
         let _spacing = compact::TESTING.lock().unwrap_or_else(|e| e.into_inner());
-        for dpi in [96, 120] {
+        for dpi in [96, 120, 240] {
             ui::set_dpi(dpi);
             check_repitch_details();
         }
@@ -211,6 +245,10 @@ mod imagelist_resize_tests {
             let host = CreateWindowExW(0, w("STATIC").as_ptr(), ptr::null(), WS_POPUP, 0, 0, 360, 500, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
             let lv = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | LVS_REPORT | LVS_OWNERDATA | LVS_SHAREIMAGELISTS, 0, 0, 340, 480, host, ptr::null_mut(), inst, ptr::null());
             assert!(!lv.is_null());
+            // The app's font at the simulated DPI: the default one follows the real screen, and at 250% it alone made
+            // both pitches equal.
+            let font = ui::font(14, 400, ui::ui_face());
+            put(lv, WM_SETFONT, font as usize, 0);
             let il = ImageList_Create(16, 16, ILC_COLOR32, 4, 4) as isize;
             put(lv, LVM_SETIMAGELIST, LVSIL_SMALL as usize, il);
             let h = || { let mut r: RECT = std::mem::zeroed(); assert_ne!(put(lv, LVM_GETITEMRECT, 0, &mut r as *mut _ as isize), 0); r.bottom - r.top };
@@ -247,6 +285,7 @@ mod imagelist_resize_tests {
             compact::set(false);
             DestroyWindow(lv);
             DestroyWindow(host);
+            windows_sys::Win32::Graphics::Gdi::DeleteObject(font as _);
             ImageList_Destroy(il as _);
         }
     }
@@ -269,7 +308,29 @@ mod imagelist_resize_tests {
             assert_eq!((cx, cy), (128, 128));
 
             DestroyWindow(lv);
-            ImageList_Destroy(new as _);
+            listing::pictures::destroy_imagelist(new);
+        }
+    }
+
+    #[test]
+    fn failed_imagelist_replacement_keeps_existing_handle_installed() {
+        unsafe {
+            let lv = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), LVS_ICON | LVS_SHAREIMAGELISTS, 0, 0, 100, 100, ptr::null_mut(), ptr::null_mut(), GetModuleHandleW(ptr::null()), ptr::null());
+            assert!(!lv.is_null());
+            let old = listing::pictures::create_imagelist(64, 64);
+            assert_ne!(old, 0);
+            put(lv, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, old);
+
+            // Request an impossible cell size (> 32 MiB/slot -> create_imagelist returns 0 and resize_imagelist refuses).
+            let kept = replace_normal_imagelist(lv, old, 4096, 4096);
+            assert_eq!(kept, old, "failed replacement must keep the old image list alive");
+            assert_eq!(put(lv, LVM_GETIMAGELIST, LVSIL_NORMAL as usize, 0), old);
+            let (mut cx, mut cy) = (0, 0);
+            assert_ne!(ImageList_GetIconSize(kept as _, &mut cx, &mut cy), 0);
+            assert_eq!((cx, cy), (64, 64));
+
+            DestroyWindow(lv);
+            listing::pictures::destroy_imagelist(kept);
         }
     }
 }

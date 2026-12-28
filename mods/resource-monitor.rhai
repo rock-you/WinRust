@@ -10,7 +10,7 @@ let hot = setting("warning_percent", 85);
 widget "Resource monitor" 5.sec {
     let c = cpu();
     let m = ram();
-    let text = `CPU ${c}% · 内存 ${m}%`;
+    let text = `CPU ${c}% · RAM ${m}%`;
     if c >= hot || m >= hot {
         text += " !"
     }

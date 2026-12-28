@@ -112,6 +112,18 @@ pub(super) unsafe fn wheel_start(hw: HWND, delta: i16) {
         if changed {
             InvalidateRect(hw, null(), 0);
         }
+    } else if !start_letters_active() && matches!(OVER.get(), Some(Act::StartLetter(_))) {
+        // The pointer is over the fixed letter rail: wheel scrolls the rail independently of the app list.
+        let px = start_wheel_px(delta);
+        if px == 0 { return; }
+        let layout = start_layout(size(Kind::Start).0);
+        let max_y = rail_scroll_limit(start_vp_bottom() - list_y(), layout.rail.len());
+        let cur = rail_scroll();
+        let next = apply_scroll_y(cur, px, max_y);
+        if next != cur {
+            set_rail_scroll(next);
+            InvalidateRect(hw, null(), 0);
+        }
     } else if !start_letters_active() {
         let px = start_wheel_px(delta);
         if px == 0 {

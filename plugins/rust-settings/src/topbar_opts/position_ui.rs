@@ -108,8 +108,8 @@ pub(crate) unsafe fn paint_power_order(dc: HDC, ink: &mut Ink, r: RECT, t: &Them
     let seq = POWER_ORDERS[super::read_opt("topbar-power-order.txt").min(5) as usize];
     let faces = [
         ("\u{E777}", t!("Перезагр.", "Restart", ar: "إعادة التشغيل", zh: "重启", tw: "重新啟動", es: "Reiniciar", ja: "再起動", pt: "Reiniciar", uk: "Перезагр.", fr: "Redémarrer", de: "Neu starten", tr: "Y. başlat", pl: "Uruchom ponownie")),
-        ("\u{E823}", t!("Гибернац.", "Hibernate", ar: "الإسبات", zh: "休眠", tw: "休眠", es: "Hibernar", ja: "休止状態", pt: "Hibernar", uk: "Гібернац.", fr: "Hiberner", de: "Ruhezust.", tr: "Beklet", pl: "Hibernuj")),
-        ("\u{E7E8}", t!("Выключ.", "Shut down", ar: "إيقاف التشغيل", zh: "关机", tw: "關機", es: "Apagar", ja: "終了", pt: "Desligar", uk: "Вимкнути", fr: "Arrêter", de: "Ausschalten", tr: "Kapat", pl: "Zamknij system")),
+        ("\u{E823}", t!("Гибернац.", "Hibernate", ar: "الإسبات", zh: "休眠", tw: "休眠", es: "Hibernar", ja: "休止状態", pt: "Hibernar", uk: "Гібернац.", fr: "Hiberner", de: "Ruhezustand", tr: "Beklet", pl: "Hibernuj")),
+        ("\u{E7E8}", t!("Выключ.", "Shut down", ar: "إيقاف التشغيل", zh: "关机", tw: "關機", es: "Apagar", ja: "終了", pt: "Desligar", uk: "Вимкнути", fr: "Arrêter", de: "Herunterfahren", tr: "Kapat", pl: "Zamknij system")),
     ];
     let pill_bg = if t.light { mix(t.card, t.fg, 0.08) } else { mix(t.card, t.fg, 0.12) };
     let pill_bd = mix(t.fg, t.card, 0.65);

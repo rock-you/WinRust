@@ -44,21 +44,31 @@ fn set_memory_priority(h: HANDLE, p: MEMORY_PRIORITY) -> bool {
 }
 
 /// In efficiency mode by its own choice or the user's (browsers do this to background tabs).
-fn throttled(h: HANDLE) -> bool {
+fn throttled(h: HANDLE) -> std::io::Result<bool> {
     let mut s = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: 0, StateMask: 0 };
     let ok = unsafe { GetProcessInformation(h, ProcessPowerThrottling, (&mut s as *mut PROCESS_POWER_THROTTLING_STATE).cast(), size_of_val(&s) as u32) } != 0;
-    ok && s.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0
+    if ok { Ok(s.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0) }
+    else { Err(std::io::Error::last_os_error()) }
+}
+
+// Some Windows 10 builds support memory priority but not ProcessPowerThrottling.
+fn unsupported(e: &std::io::Error) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED};
+    matches!(e.raw_os_error().map(|n| n as u32), Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER))
 }
 
 fn calm(h: HANDLE) {
-    if memory_priority(h) == Some(MEMORY_PRIORITY_NORMAL) && !throttled(h) && set_memory_priority(h, MARK) {
-        throttle(h, true);
+    if memory_priority(h) != Some(MEMORY_PRIORITY_NORMAL) { return; }
+    match throttled(h) {
+        Ok(false) if set_memory_priority(h, MARK) => throttle(h, true),
+        Err(e) if unsupported(&e) => { set_memory_priority(h, MARK); }
+        _ => {}
     }
 }
 
 fn wake(h: HANDLE) {
     if memory_priority(h) == Some(MARK) {
-        throttle(h, false);
+        if matches!(throttled(h), Ok(true)) { throttle(h, false); }
         set_memory_priority(h, MEMORY_PRIORITY_NORMAL);
     }
 }
@@ -197,21 +207,30 @@ mod tests {
         let mut child = Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).creation_flags(0x0800_0000).spawn().unwrap();
         let h = open(child.id()).unwrap();
         set_memory_priority(h, MEMORY_PRIORITY_NORMAL); // a CI runner starts its processes below normal
-        let start = (memory_priority(h), throttled(h));
+        let power = throttled(h);
+        let start = (memory_priority(h), power.as_ref().ok().copied());
         calm(h);
-        let slowed = (memory_priority(h), throttled(h));
+        let slowed = (memory_priority(h), throttled(h).ok());
         wake(h);
-        let woken = (memory_priority(h), throttled(h));
+        let woken = (memory_priority(h), throttled(h).ok());
         throttle(h, true); // efficiency mode set by someone else
         calm(h);
         wake(h);
-        let foreign = (memory_priority(h), throttled(h));
+        let foreign = (memory_priority(h), throttled(h).ok());
         unsafe { CloseHandle(h) };
         child.kill().unwrap();
         child.wait().unwrap();
-        assert_eq!(start, (Some(MEMORY_PRIORITY_NORMAL), false));
-        assert_eq!(slowed, (Some(MARK), true));
+        if let Err(e) = power {
+            assert!(unsupported(&e), "{e}");
+            assert_eq!(start, (Some(MEMORY_PRIORITY_NORMAL), None));
+            assert_eq!(slowed, (Some(MARK), None));
+            assert_eq!(woken, start);
+            assert_eq!(foreign, start);
+            return;
+        }
+        assert_eq!(start, (Some(MEMORY_PRIORITY_NORMAL), Some(false)));
+        assert_eq!(slowed, (Some(MARK), Some(true)));
         assert_eq!(woken, start);
-        assert_eq!(foreign, (Some(MEMORY_PRIORITY_NORMAL), true), "not ours: left alone");
+        assert_eq!(foreign, (Some(MEMORY_PRIORITY_NORMAL), Some(true)), "not ours: left alone");
     }
 }

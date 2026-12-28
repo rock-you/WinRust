@@ -23,7 +23,7 @@ pub(super) unsafe fn theme_rows() -> Vec<Row> {
     let mut v = vec![head(t!("Тема", "Theme", ar: "السمة", ja: "テーマ", pt: "Tema", zh: "主题", es: "Tema", de: "Design", fr: "Thème", tr: "Tema", tw: "佈景主題", ko: "테마", uk: "Тема", pl: "Motyw"))];
     if own {
         if st::custom_colors().is_some() && !st::following_windows() {
-            v.push(Row::new(t!("Цвета вашего вида остаются при смене темы", "Your look's colors stay on when you switch the theme", ar: "تبقى ألوان مظهرك مفعّلة عند تبديل السمة", ja: "テーマを切り替えても外観の色はそのままです", pt: "As cores da sua aparência continuam ao trocar o tema", zh: "切换主题时，外观的颜色保持不变", es: "Los colores de tu aspecto se mantienen al cambiar el tema", tw: "切換佈景主題時，外觀的色彩會維持不變", uk: "Кольори вашого вигляду залишаються під час зміни теми", fr: "Les couleurs de votre apparence restent quand vous changez de thème", de: "Die Farben Ihres Designs bleiben beim Wechsel des Themas erhalten", tr: "Temayı değiştirdiğinizde görünümünüzün renkleri kalır", pl: "Kolory Twojego wyglądu pozostają po zmianie motywu"), Kind::Note, |_| {}));
+            v.push(Row::new(t!("Цвета вашего вида остаются при смене темы", "Your look's colors stay on when you switch the theme", ar: "تبقى ألوان مظهرك مفعّلة عند تبديل السمة", ja: "テーマを切り替えても外観の色はそのままです", pt: "As cores da sua aparência continuam ao trocar o tema", zh: "切换主题时，外观的颜色保持不变", es: "Los colores de tu aspecto se mantienen al cambiar el tema", tw: "切換佈景主題時，外觀的色彩會維持不變", uk: "Кольори вашого вигляду залишаються під час зміни теми", fr: "Les couleurs de votre apparence restent quand vous changez de thème", de: "Ihre eigenen Farben bleiben beim Wechsel des Designs erhalten", tr: "Temayı değiştirdiğinizde görünümünüzün renkleri kalır", pl: "Kolory Twojego wyglądu pozostają po zmianie motywu"), Kind::Note, |_| {}));
         }
         for (k, &s) in ALL.iter().enumerate() {
             v.push(radio(style_name(s), s == style(), move || {
@@ -35,17 +35,18 @@ pub(super) unsafe fn theme_rows() -> Vec<Row> {
         let names = [
             t!("Фон", "Background", ar: "الخلفية", ja: "背景", pt: "Fundo", zh: "背景", es: "Fondo", de: "Hintergrund", fr: "Arrière-plan", tr: "Arka plan", tw: "背景", ko: "배경", uk: "Тло", pl: "Tło"),
             t!("Линии и рамки", "Lines and borders", ar: "الخطوط والحدود", ja: "線と枠", pt: "Linhas e bordas", zh: "线条与边框", es: "Líneas y bordes", de: "Linien und Rahmen", fr: "Lignes et bordures", tr: "Çizgiler ve kenarlıklar", tw: "線條與邊框", ko: "선 및 테두리", uk: "Лінії та рамки", pl: "Linie i obramowania"),
-            t!("Наведение", "Hover", ar: "عند التمرير", ja: "ホバー", pt: "Passar o mouse", zh: "悬停", es: "Al pasar el puntero", fr: "Survol", tr: "Üzerine gelince", tw: "滑鼠停留時", ko: "마우스를 올렸을 때", uk: "Наведення", de: "Überfahren", pl: "Najechanie"),
+            t!("Наведение", "Hover", ar: "عند التمرير", ja: "ホバー", pt: "Passar o mouse", zh: "悬停", es: "Al pasar el puntero", fr: "Survol", tr: "Üzerine gelince", tw: "滑鼠停留時", ko: "마우스를 올렸을 때", uk: "Наведення", de: "Darüberfahren", pl: "Najechanie"),
             t!("Нажатие и выбранное", "Pressed and selected", ar: "مضغوط ومحدد", ja: "押下中と選択中", pt: "Pressionado e selecionado", zh: "按下和选中", es: "Presionado y seleccionado", de: "Gedrückt und ausgewählt", fr: "Enfoncé et sélectionné", tr: "Basılı ve seçili", tw: "按下與選取", ko: "눌림 및 선택", uk: "Натиснуте та вибране", pl: "Naciśnięte i wybrane"),
             t!("Акцент", "Accent", ar: "لون التمييز", ja: "アクセント", pt: "Destaque", zh: "强调色", es: "Énfasis", de: "Akzent", fr: "Accentuation", tr: "Vurgu", tw: "強調色", ko: "강조색", uk: "Акцент", pl: "Akcent"),
             t!("Текст", "Text", ar: "النص", ja: "テキスト", pt: "Texto", zh: "文本", es: "Texto", fr: "Texte", tr: "Metin", tw: "文字", ko: "글자 크기", uk: "Текст", de: "Text", pl: "Tekst"),
             t!("Второстепенный текст", "Secondary text", ar: "النص الثانوي", ja: "補助テキスト", pt: "Texto secundário", zh: "次要文本", es: "Texto secundario", de: "Sekundärer Text", fr: "Texte secondaire", tr: "İkincil metin", tw: "次要文字", ko: "보조 텍스트", uk: "Другорядний текст", pl: "Tekst pomocniczy"),
+            t!("Значки", "Icons", ar: "الأيقونات", ja: "アイコン", pt: "Ícones", zh: "图标", cs: "Ikony", es: "Iconos", de: "Symbole", fr: "Icônes", tr: "Simgeler", tw: "圖示", ko: "아이콘", uk: "Значки", pl: "Ikony"),
         ];
-        let cur = st::custom_colors().unwrap_or([u32::MAX; 7]);
+        let cur = st::custom_colors().unwrap_or([u32::MAX; 8]);
         let p = st::pal();
-        let now = [p.bg, p.line, p.hover, p.active, p.accent, p.text, p.dim]; // what is shown now: the dialog starts there
+        let now = [p.bg, p.line, p.hover, p.active, p.accent, p.text, p.dim, st::icon_ink()]; // what is shown now: the dialog starts there
         for (i, n) in names.into_iter().enumerate() {
-            let mine = if cur[i] != u32::MAX { t!("свой", "custom", ar: "مخصص", ja: "カスタム", pt: "personalizada", zh: "自定义", es: "personalizado", de: "eigene", fr: "personnalisé", tr: "özel", tw: "自訂", ko: "사용자 지정", uk: "власний", pl: "własny") } else { "" };
+            let mine = if cur[i] != u32::MAX { t!("свой", "custom", ar: "مخصص", ja: "カスタム", pt: "personalizada", zh: "自定义", es: "personalizado", de: "benutzerdefiniert", fr: "personnalisé", tr: "özel", tw: "自訂", ko: "사용자 지정", uk: "власний", pl: "własny") } else { "" };
             v.push(Row::new(n, Kind::Action, move |_| pick_color(i, now[i])).swatch(now[i]).hint(mine));
         }
         v.push(Row::new(t!("Вернуть цвета темы", "Back to the theme's colors", ar: "العودة إلى ألوان السمة", ja: "テーマの色に戻す", pt: "Voltar às cores do tema", zh: "恢复主题颜色", es: "Volver a los colores del tema", de: "Zurück zu den Farben des Designs", fr: "Rétablir les couleurs du thème", tr: "Temanın renklerine dön", tw: "還原為佈景主題色彩", ko: "테마 색상으로 되돌리기", uk: "Повернути кольори теми", pl: "Wróć do kolorów motywu"), Kind::Danger, |_| {

@@ -107,6 +107,8 @@ pub fn parse_smbios(data: &[u8]) -> MemHw {
         }
         i = j + 2;
     }
+    // Firmware can omit Type 16 or report fewer slots than the populated Type 17 devices.
+    hw.slots = hw.slots.max(hw.dimms.len() as u32);
     hw
 }
 

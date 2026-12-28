@@ -75,16 +75,17 @@ pub(super) fn restore_tab_view(i: usize) {
     }
 }
 
-/// Opens a new tab on the current folder.
-pub(crate) fn tab_new() {
-    wm::NETWORK_NAV.bump();
-    let scroll = save_tab_view();
+/// Opens a new tab on the default new-tab page (Home, or the user's configured start page).
+pub(crate) fn tab_new(h: HWND) {
+    let dir = start_dir::new_tab_dir();
+    save_tab_view();
     let tab = ST.with_borrow_mut(|st| {
-        st.tabs.push(Tab { dir: st.dir.clone(), scroll, selected: None });
+        st.tabs.push(Tab::new(dir.clone()));
         st.active = st.tabs.len() - 1;
         st.tab
     });
     tab_text(tab, 0, "", true);
+    listing::front(h, dir, Box::new(|| ()));
 }
 
 /// Opens `dir` in a new tab, staying on the current one (middle click on a folder row).

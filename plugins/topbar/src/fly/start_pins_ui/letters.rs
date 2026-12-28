@@ -17,7 +17,6 @@ pub(in crate::fly) fn start_letters_active() -> bool {
     START_LETTERS.get()
         && !crate::mac()
         && style() != i18n::style::Style::Win7
-        && !super::layout::all_grid()
         && QUERY.with_borrow(|q| q.is_empty())
         && !ime::composing()
         && OPEN_PIN_GROUP.get().is_none()
@@ -451,5 +450,19 @@ mod tests {
         unsafe { query_changed(null_mut()) };
         assert!(!start_letters_active(), "searching must dismiss the letter grid");
         assert!(!START_LETTERS.get());
+
+        // 7. The grouped tile layout opens the same letter grid from its letter headers.
+        QUERY.set(String::new());
+        QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
+        crate::set_opt(crate::Opt::StartGrid, 1);
+        SCROLL_Y.set(0);
+        assert!(start_layout(w).all_grid, "this is the grid layout whose header click used to be blocked");
+        let tile_rects = rects(Kind::Start);
+        let (tile_hdr, tile_act) = tile_rects.iter().find(|(_, a)| matches!(a, Act::LetterHeader(_))).copied().expect("grouped grid must have a clickable LetterHeader");
+        assert!(act_at(Kind::Start, (tile_hdr.left + tile_hdr.right) / 2, (tile_hdr.top + tile_hdr.bottom) / 2).map(|(_, a)| a) == Some(tile_act));
+        unsafe { run_act(tile_act, tile_hdr, tile_hdr.left) };
+        assert!(start_letters_active(), "the grouped grid layout must open the letter grid from its letter headers");
+        assert!(rects(Kind::Start).iter().any(|(_, a)| matches!(a, Act::JumpLetter(_))), "the opened grid must expose its jump targets");
+        close_start_letters();
     }
 }

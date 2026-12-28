@@ -63,3 +63,78 @@ pub(crate) fn lnk_target(cmd: &str) -> Option<(String, String)> {
     Some((parse_lnk_target(&bytes)?, winrust_common::launch::shortcut_arguments(&bytes)))
 }
 
+/// Starts a `.lnk` without `cmd.exe`: a shortcut naming a local `.exe` starts that exe with the shortcut's arguments
+/// and "Start in" folder. Anything else goes to the shell with error UI suppressed, so a blocked or broken Startup
+/// shortcut never pops a "no associated app" dialog from the launcher's `cmd /c start`.
+pub(crate) fn launch_shortcut(cmd: &str) -> Option<(String, String)> {
+    let raw = cmd.trim().trim_matches('"');
+    if !raw.to_ascii_lowercase().ends_with(".lnk") { return None; }
+    if let Some((exe, args)) = lnk_target(raw) {
+        let ok = winrust_common::launch::new_instance(&exe, &args, raw);
+        crate::shell::log(&format!("start shortcut {raw} -> {ok} ({exe})"));
+        return ok.then_some((exe, args));
+    }
+    let ok = shell_execute_quiet(raw);
+    crate::shell::log(&format!("start shell {raw} -> {ok}"));
+    ok.then(|| (String::new(), String::new()))
+}
+
+/// `ShellExecuteExW("open", file)` without error boxes. Used for shortcuts whose target is not a local `.exe`.
+fn shell_execute_quiet(path: &str) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::UI::Shell::{SHELLEXECUTEINFOW, ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let file: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+    info.lpFile = file.as_ptr();
+    info.nShow = SW_SHOWNORMAL;
+    let ok = unsafe { ShellExecuteExW(&mut info) } != 0;
+    if ok && !info.hProcess.is_null() {
+        unsafe { CloseHandle(info.hProcess); }
+    }
+    ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Minimal MS-SHLLINK: ANSI LinkInfo to `exe`, then Unicode COMMAND_LINE_ARGUMENTS.
+    fn shortcut(exe: &str, args: &str) -> Vec<u8> {
+        let mut b = vec![0u8; 76];
+        b[..4].copy_from_slice(&0x4Cu32.to_le_bytes());
+        b[4..20].copy_from_slice(&[0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46]);
+        b[0x14..0x18].copy_from_slice(&(0x02u32 | 0x20 | 0x80).to_le_bytes());
+        let path = exe.as_bytes();
+        let info_size = (0x1Cu32 + path.len() as u32 + 1).to_le_bytes();
+        b.extend_from_slice(&info_size); // LinkInfo size
+        b.extend_from_slice(&0x1Cu32.to_le_bytes()); // LinkInfoHeaderSize
+        b.extend_from_slice(&1u32.to_le_bytes()); // VolumeIDAndLocalBasePath
+        b.extend_from_slice(&0u32.to_le_bytes()); // VolumeIDOffset
+        b.extend_from_slice(&0x1Cu32.to_le_bytes()); // LocalBasePathOffset
+        b.extend_from_slice(&0u32.to_le_bytes()); // CommonNetworkLinkOffset
+        b.extend_from_slice(&0u32.to_le_bytes()); // CommonPathSuffixOffset
+        b.extend_from_slice(path);
+        b.push(0);
+        let units: Vec<u16> = args.encode_utf16().collect();
+        b.extend_from_slice(&(units.len() as u16).to_le_bytes());
+        for u in units { b.extend_from_slice(&u.to_le_bytes()); }
+        b
+    }
+
+    #[test]
+    fn shortcut_target_keeps_its_arguments() {
+        let path = std::env::temp_dir().join(format!("winrust-lnk-args-{}.lnk", std::process::id()));
+        std::fs::write(&path, shortcut(r"C:\soft\app.exe", r#"--auto "x y""#)).unwrap();
+        let raw = path.to_string_lossy().into_owned();
+        assert_eq!(lnk_target(&raw), Some((r"C:\soft\app.exe".into(), r#"--auto "x y""#.into())));
+        assert_eq!(lnk_target(&format!("\"{raw}\"")), Some((r"C:\soft\app.exe".into(), r#"--auto "x y""#.into())));
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(lnk_target("C:\\missing\\nope.lnk"), None);
+        assert_eq!(lnk_target("notepad.exe"), None);
+        assert_eq!(lnk_target(&raw), None, "removed");
+    }
+}
+

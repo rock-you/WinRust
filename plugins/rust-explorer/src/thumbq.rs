@@ -6,31 +6,64 @@
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex};
 
-/// One picture: the listing it belongs to (`GEN`), its row, and whether Windows' cache was already asked for it in vain.
-pub(crate) struct Ask { pub era: u32, pub row: usize, pub path: PathBuf, pub make: bool }
+/// One picture: its listing (`era`), cache generation (`cgen`), row, path, stamp `(time, size)`, and cache phase.
+pub(crate) struct Ask {
+    pub era: u32,
+    pub cgen: u32,
+    pub row: usize,
+    pub path: PathBuf,
+    pub make: bool,
+    pub time: u64,
+    pub size: u64,
+}
 
 /// `view`: the first and the last row on screen. `near`: only pictures no more than a screenful away from them are made.
-struct Waiting { asks: Vec<Ask>, view: (usize, usize), near: bool }
+struct Waiting {
+    asks: Vec<Ask>,
+    view: (usize, usize),
+    near: bool,
+    last_era: u32,
+}
 
 pub(crate) struct Queue { waiting: Mutex<Waiting>, more: Condvar }
 
 pub(crate) static THUMBS: Queue = Queue::new();
 
-/// How many rows it is from the screen to `row`.
-fn away(row: usize, (first, last): (usize, usize)) -> usize { first.saturating_sub(row).max(row.saturating_sub(last)) }
+/// How many rows it is from the screen `view` to `row` (pure, lock-free).
+#[inline]
+pub(crate) fn away_from(row: usize, (first, last): (usize, usize)) -> usize {
+    first.saturating_sub(row).max(row.saturating_sub(last))
+}
 
 /// Rows on one screen; `neighbours` reach as far.
 fn page((first, last): (usize, usize)) -> usize { last.saturating_sub(first) + 1 }
 
-/// Lower goes first.
-fn rank(row: usize, make: bool, view: (usize, usize)) -> (usize, bool, usize) { (away(row, view), make, row) }
-
 impl Queue {
-    const fn new() -> Self { Self { waiting: Mutex::new(Waiting { asks: Vec::new(), view: (0, 0), near: false }), more: Condvar::new() } }
+    const fn new() -> Self {
+        Self { waiting: Mutex::new(Waiting { asks: Vec::new(), view: (0, 0), near: false, last_era: 0 }), more: Condvar::new() }
+    }
 
-    pub fn push(&self, ask: Ask) {
-        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).asks.push(ask);
+    /// Enqueues `ask` only if `ask.era` still matches the authoritative live listing `now()`.
+    /// Stale workers can never prune or overwrite a newer folder's queued requests (#3040).
+    pub fn push(&self, ask: Ask, now: impl Fn() -> u32) {
+        let mut w = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        let cur = now();
+        if w.last_era != cur {
+            w.asks.retain(|a| a.era == cur);
+            w.last_era = cur;
+        }
+        if ask.era != cur { return; }
+        w.asks.push(ask);
         self.more.notify_one();
+    }
+
+    /// Drops queued requests from prior eras when the listing generation advances.
+    pub fn prune_era(&self, cur: u32) {
+        let mut w = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        if w.last_era != cur {
+            w.asks.retain(|a| a.era == cur);
+            w.last_era = cur;
+        }
     }
 
     /// The rows on screen now. `all`: there are others on screen besides them, so pictures far from these must not wait.
@@ -40,8 +73,15 @@ impl Queue {
         self.more.notify_all(); // rows that were too far away may be near now
     }
 
+    /// Snapshots the current viewport `((first, last), near)` once so eviction loops avoid locking per candidate (#3040).
+    pub fn view_snapshot(&self) -> ((usize, usize), bool) {
+        let w = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        (w.view, w.near)
+    }
+
     /// How far row `row` is from those on screen.
-    pub fn away(&self, row: usize) -> usize { away(row, self.waiting.lock().unwrap_or_else(|e| e.into_inner()).view) }
+    #[cfg(test)]
+    pub fn away(&self, row: usize) -> usize { away_from(row, self.view_snapshot().0) }
 
     /// It is not known which rows are on screen now: every picture asked for is made.
     pub fn look_anywhere(&self) {
@@ -49,14 +89,30 @@ impl Queue {
         self.more.notify_all();
     }
 
-    /// The next picture of the listing `now()` that need not wait for the screen to come near; waits for one. Those of older listings are dropped.
+    /// The next picture of the listing `now()` that need not wait for the screen to come near; waits for one.
+    /// Prunes stale eras only when the era advances.
     pub fn next(&self, now: impl Fn() -> u32) -> Ask {
         let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            let (era, Waiting { asks, view, near }) = (now(), &mut *waiting);
-            asks.retain(|a| a.era == era);
-            let due = (0..asks.len()).filter(|&i| !*near || away(asks[i].row, *view) <= page(*view));
-            if let Some(i) = due.min_by_key(|&i| rank(asks[i].row, asks[i].make, *view)) { return asks.swap_remove(i); }
+            let era = now();
+            if waiting.last_era != era {
+                waiting.asks.retain(|a| a.era == era);
+                waiting.last_era = era;
+            }
+            let Waiting { asks, view, near, .. } = &mut *waiting;
+            let limit = page(*view);
+            let mut best: Option<(usize, (usize, bool, usize))> = None;
+            for (i, a) in asks.iter().enumerate() {
+                if a.era != era { continue; }
+                let dist = away_from(a.row, *view);
+                if *near && dist > limit { continue; }
+                let key = (dist, a.make, a.row);
+                if best.is_none_or(|(_, bk)| key < bk) {
+                    best = Some((i, key));
+                    if dist == 0 && !a.make && a.row == view.0 { break; }
+                }
+            }
+            if let Some((i, _)) = best { return asks.swap_remove(i); }
             waiting = self.more.wait(waiting).unwrap_or_else(|e| e.into_inner());
         }
     }
@@ -73,12 +129,12 @@ mod tests {
     use super::*;
 
     fn order(q: &Queue, n: usize) -> Vec<(usize, bool)> { (0..n).map(|_| { let a = q.next(|| 1); (a.row, a.make) }).collect() }
-    fn ask(row: usize, make: bool) -> Ask { Ask { era: 1, row, path: PathBuf::new(), make } }
+    fn ask(row: usize, make: bool) -> Ask { Ask { era: 1, cgen: 1, row, path: PathBuf::new(), make, time: 0, size: 0 } }
 
     #[test]
     fn rows_on_screen_come_before_the_ones_scrolled_past() {
         let q = Queue::new();
-        (0..8).for_each(|row| q.push(ask(row, false)));
+        (0..8).for_each(|row| q.push(ask(row, false), || 1));
         q.look_at(4, 6, false);
         assert_eq!(order(&q, 7).into_iter().map(|a| a.0).collect::<Vec<_>>(), [4, 5, 6, 3, 7, 2, 1]);
     }
@@ -86,7 +142,7 @@ mod tests {
     #[test]
     fn rows_far_from_the_screen_wait_until_the_list_is_near_them() {
         let q = Queue::new();
-        (0..100).for_each(|row| q.push(ask(row, true)));
+        (0..100).for_each(|row| q.push(ask(row, true), || 1));
         q.look_at(50, 51, false);
         assert_eq!(order(&q, 6).into_iter().map(|a| a.0).collect::<Vec<_>>(), [50, 51, 49, 52, 48, 53]);
         std::thread::scope(|s| {
@@ -105,16 +161,19 @@ mod tests {
     fn cached_pictures_do_not_wait_for_the_ones_to_make() {
         let q = Queue::new();
         q.look_at(0, 3, false);
-        [ask(0, true), ask(1, false), ask(7, false), ask(2, true), ask(3, false)].into_iter().for_each(|a| q.push(a));
+        [ask(0, true), ask(1, false), ask(7, false), ask(2, true), ask(3, false)].into_iter().for_each(|a| q.push(a, || 1));
         assert_eq!(order(&q, 5), [(1, false), (3, false), (0, true), (2, true), (7, false)]);
     }
 
     #[test]
-    fn pictures_of_an_older_listing_are_dropped() {
+    fn pictures_of_an_older_listing_are_dropped_and_stale_push_never_wipes_current_era() {
         let q = Queue::new();
-        q.push(Ask { era: 0, ..ask(0, false) });
-        q.push(ask(7, false));
-        assert_eq!(order(&q, 1), [(7, false)]);
+        q.push(Ask { era: 0, ..ask(0, false) }, || 0);
+        q.push(ask(7, false), || 1);
+        q.push(ask(8, false), || 1);
+        // Stale worker from era 0 finishing cache-miss must NOT erase live era 1 asks.
+        q.push(Ask { era: 0, ..ask(0, true) }, || 1);
+        assert_eq!(order(&q, 2), [(7, false), (8, false)]);
         assert!(q.waiting.lock().unwrap().asks.is_empty());
     }
 

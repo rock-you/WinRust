@@ -1,5 +1,5 @@
 use super::gdip as g;
-use super::icons::{folder_icon, paint_bar, play_pause_icon, prev_next_icon, speaker_icon};
+use super::icons::{folder_icon, paint_bar, play_pause_icon, prev_next_icon, speaker_icon, trash_icon};
 use super::playlist::clock;
 use super::state::*;
 use crate::{draw, gui::*, theme};
@@ -222,6 +222,20 @@ pub(super) fn paint_main(dc: HDC, rc: RECT) {
         g::circle(dc, pcx, pcy, (g.play_btn.right - g.play_btn.left) as f32, play_back);
     }
     play_pause_icon(dc, pcx, pcy, PLAYING.get(), ink);
+
+    // ---- trash ----
+    let has_file = current_file().is_some();
+    if has_file {
+        round_back(Part::Trash, &g.trash_btn);
+    }
+    let trash_col = if !has_file {
+        mix(c.dim, c.bg, 0.5)
+    } else if hot == Part::Trash {
+        c.text
+    } else {
+        c.dim
+    };
+    trash_icon(dc, g.trash_btn, trash_col);
 
     // ---- volume ----
     let vol = volume();

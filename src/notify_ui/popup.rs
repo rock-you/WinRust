@@ -1,4 +1,4 @@
-use super::toast::{label_not_now, label_update_now, launch_update, notify_body, notify_title};
+use super::toast::{label_not_now, label_update_now, launch_notice, notify_body, notify_title};
 use crate::*;
 
 const NW: f32 = 368.0;
@@ -9,7 +9,7 @@ const ID_UPDATE_NOW: usize = 2;
 const TIMER_DISMISS: usize = 1;
 
 struct NotifyData {
-    version: String,
+    notice: i18n::install::UpdateNotice,
     scale: f32,
     hover: Option<usize>,
 }
@@ -92,7 +92,7 @@ unsafe fn paint(hwnd: HWND) {
     GdipCreateFromHDC(mem, &mut g);
     GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
 
-    let (ver, s, hover) = ND.with_borrow(|d| d.as_ref().map(|n| (n.version.clone(), n.scale, n.hover)).unwrap_or_default());
+    let (notice, s, hover) = ND.with_borrow(|d| d.as_ref().map(|n| (n.notice.clone(), n.scale, n.hover)).unwrap_or_else(|| (i18n::install::UpdateNotice::DevRefreshPending(None), 1.0, None)));
 
     let bg = CreateSolidBrush(rgb(26, 26, 26));
     FillRect(mem, &rc, bg);
@@ -105,9 +105,9 @@ unsafe fn paint(hwnd: HWND) {
     DeleteObject(acc);
 
     n_round_fill(g, [16.0, 20.0, 26.0, 30.0], 5.0, s, ACCENT);
-    let title = notify_title(&ver);
+    let title = notify_title(&notice);
     n_text(mem, &title, [34.0, 14.0, NW - 16.0, 38.0], s, 14.0, 600, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-    n_text(mem, notify_body(&ver), [16.0, 42.0, NW - 16.0, 74.0], s, 11.8, 400, DIM, DT_LEFT | DT_WORDBREAK);
+    n_text(mem, notify_body(&notice), [16.0, 42.0, NW - 16.0, 74.0], s, 11.8, 400, DIM, DT_LEFT | DT_WORDBREAK);
 
     let nn = btn_not_now();
     let nn_bg = if hover == Some(ID_NOT_NOW) { lerp(PANEL, TEXT, 0.10) } else { PANEL };
@@ -117,7 +117,7 @@ unsafe fn paint(hwnd: HWND) {
     let un = btn_update_now();
     let un_bg = if hover == Some(ID_UPDATE_NOW) { lerp(ACCENT, TEXT, 0.14) } else { ACCENT };
     n_round_box(g, un, 6.0, s, un_bg, un_bg);
-    n_text(mem, label_update_now(&ver), un, s, 12.0, 600, rgb(18, 18, 18), DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+    n_text(mem, label_update_now(&notice), un, s, 12.0, 600, rgb(18, 18, 18), DT_CENTER | DT_SINGLELINE | DT_VCENTER);
 
     GdipDeleteGraphics(g);
     BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
@@ -152,13 +152,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
             let action = ND.with_borrow(|d| {
                 let n = d.as_ref()?;
-                Some((hit(x, y, n.scale)?, n.version.clone()))
+                Some((hit(x, y, n.scale)?, n.notice.clone()))
             });
-            if let Some((id, ver)) = action {
+            if let Some((id, notice)) = action {
                 match id {
                     ID_NOT_NOW => { DestroyWindow(hwnd); }
                     ID_UPDATE_NOW => {
-                        launch_update(&ver);
+                        launch_notice(&notice);
                         DestroyWindow(hwnd);
                     }
                     _ => {}
@@ -171,9 +171,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
-pub(super) fn show_custom_popup(version: &str) {
+pub(super) fn show_custom_popup(notice: &i18n::install::UpdateNotice) {
     let s = ui::scale();
-    ND.set(Some(NotifyData { version: version.to_string(), scale: s, hover: None }));
+    ND.set(Some(NotifyData { notice: notice.clone(), scale: s, hover: None }));
     unsafe {
         let (mut token, mut input): (usize, GdiplusStartupInput) = (0, zeroed());
         input.GdiplusVersion = 1;

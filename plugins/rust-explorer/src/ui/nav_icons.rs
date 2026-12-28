@@ -56,9 +56,10 @@ enum Source { Glyph, Shell(PathBuf), Stock(SHSTOCKICONID), Bin }
 fn source(path: &Path, home: &Path, onedrive: Option<&Path>) -> Source {
     let text = path.to_string_lossy();
     match &*text {
-        RECENT | FAVORITES => Source::Glyph,
+        RECENT | FAVORITES | SAVENET => Source::Glyph,
         MAPDRIVE => Source::Shell(NETWORK.into()),
         THIS_PC => Source::Shell(PC.into()),
+        HOME => Source::Shell(HOME.into()),
         t if t == crate::sh::PORTABLE => Source::Glyph,
         t if t.starts_with(r"\\wsl.localhost\") || t.starts_with(r"\\wsl$\") => Source::Shell(LINUX.into()),
         t if t.starts_with(r"\\") => Source::Stock(SIID_SERVERSHARE),

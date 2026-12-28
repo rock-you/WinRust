@@ -48,7 +48,7 @@ pub(crate) fn rescan(hwnd: HWND, drive: char) {
         a.history.clear();
         a.navigate(ROOT, 0);
         (a.tree, a.drive) = (None, drive);
-        a.status = tf!("Чтение диска {drive}: ...", "Reading drive {drive}: ...", ar: "جارٍ قراءة محرك الأقراص {drive}: ...", ja: "ドライブ {drive}: を読み込んでいます...", pt: "Lendo a unidade {drive}: ...", zh: "正在读取 {drive}: 驱动器…", cs: "Čtení disku {drive}: ...", es: "Leyendo la unidad {drive}: ...", de: "Laufwerk {drive}: wird gelesen: ...", fr: "Lecture du lecteur {drive}…", tr: "{drive} sürücüsü okunuyor: ...", tw: "正在讀取磁碟機 {drive}:…", ko: "드라이브 {drive}: 읽는 중...", uk: "Читання диска {drive}: ...", pl: "Odczytywanie dysku {drive}: ...");
+        a.status = tf!("Чтение диска {drive}: ...", "Reading drive {drive}: ...", ar: "جارٍ قراءة محرك الأقراص {drive}: ...", ja: "ドライブ {drive}: を読み込んでいます...", pt: "Lendo a unidade {drive}: ...", zh: "正在读取 {drive}: 驱动器…", cs: "Čtení disku {drive}: ...", es: "Leyendo la unidad {drive}: ...", de: "Laufwerk {drive}: wird gelesen ...", fr: "Lecture du lecteur {drive}…", tr: "{drive} sürücüsü okunuyor: ...", tw: "正在讀取磁碟機 {drive}:…", ko: "드라이브 {drive}: 읽는 중...", uk: "Читання диска {drive}: ...", pl: "Odczytywanie dysku {drive}: ...");
         a.scan += 1;
         a.scan
     });
@@ -160,7 +160,7 @@ pub(crate) fn footer_hint(up: winrust_common::shortcuts::Shortcut, drive: winrus
         },
     ];
     if !drive.is_none() {
-        parts.push(tf!("{}: диск", "{}: drive", ar: "{}: محرك أقراص", ja: "{}: ドライブ", pt: "{}: unidade", zh: "{}：磁盘", es: "{}: unidad", fr: "{}\u{00A0}: lecteur", tw: "{}：磁碟機", uk: "{}: диск", de: "Laufwerk {}:", pl: "{}: dysk", drive.format()));
+        parts.push(tf!("{}: диск", "{}: drive", ar: "{}: محرك أقراص", ja: "{}: ドライブ", pt: "{}: unidade", zh: "{}：磁盘", es: "{}: unidad", fr: "{}\u{00A0}: lecteur", tw: "{}：磁碟機", uk: "{}: диск", de: "{}: Laufwerk", pl: "{}: dysk", drive.format()));
     }
     if !refresh.is_none() {
         parts.push(tf!("{}: обновить", "{}: rescan", ar: "{}: إعادة الفحص", ja: "{}: 再スキャン", pt: "{}: examinar", zh: "{}：重新扫描", es: "{}: volver a analizar", fr: "{}\u{00A0}: réanalyser", tw: "{}：重新掃描", uk: "{}: оновити", de: "{}: neu einlesen", pl: "{}: skanuj ponownie", refresh.format()));

@@ -359,4 +359,25 @@ permissions = ["network"]
         assert!(pin_matches(&m, &e, "c1"));
         assert!(!pin_matches(&m, &e, "c2"));
     }
+
+    /// The repository's approved index: every listed line parses and has a pinned commit, hash, category and safe name.
+    /// An index without projects is fine too.
+    #[test]
+    fn repo_index_lines_are_well_formed() {
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../store");
+        let text = std::fs::read_to_string(d.join("index.txt")).unwrap();
+        let lines = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).count();
+        let entries = parse_index(&text);
+        assert_eq!(entries.len(), lines, "store/index.txt has a malformed line");
+        for e in &entries {
+            let (commit, sha) = (e.commit.as_bytes(), e.sha256.as_bytes());
+            assert!(commit.len() == 40 && commit.iter().all(u8::is_ascii_hexdigit), "{}: commit must be 40 hex", e.name);
+            assert!(sha.len() == 64 && sha.iter().all(u8::is_ascii_hexdigit), "{}: sha256 must be 64 hex", e.name);
+            assert!(CATEGORIES.iter().any(|c| c.eq_ignore_ascii_case(&e.category)), "{}: unknown category {}", e.name, e.category);
+            assert!(safe_project_name(&e.name), "{}: unsafe project name", e.name);
+            assert!(!e.author.is_empty(), "{}: missing author", e.name);
+            assert!(!e.repo.is_empty(), "{}: missing repo", e.name);
+            assert!(!e.file.is_empty() && download_file_name(&format!("https://example.invalid/{}", e.file)) == e.file, "{}: bad file name {}", e.name, e.file);
+        }
+    }
 }

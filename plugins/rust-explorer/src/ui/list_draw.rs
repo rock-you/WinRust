@@ -120,26 +120,11 @@ pub(crate) fn card_bg(sel: bool, hot: bool, focus: bool) -> u32 {
 pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
     let cd = &*(lp as *const NMLVCUSTOMDRAW);
     let list = cd.nmcd.hdr.hwndFrom;
+    if overlays::in_layout(list) { return CDRF_DODEFAULT as isize; }
     let (drives, thumbs, grouped_icons) = ST.with(|c| c.try_borrow().map_or((false, true, false), |s| (this_pc(&s.dir) && !searching(), s.thumbs, s.grouped_icons && s.glist == list)));
     if grouped_icons { return grouped_icons_draw(lp); } // the system list's date headings, repainted like the details ones
     if thumbs && drives { return drive_tiles::draw(cd); }
-    if thumbs {
-        // the list paints the pictures and labels; the drag box sits above them
-        return match cd.nmcd.dwDrawStage {
-            CDDS_PREPAINT => CDRF_NOTIFYPOSTPAINT as isize,
-            CDDS_POSTPAINT => {
-                let list = cd.nmcd.hdr.hwndFrom;
-                let mut cr: RECT = std::mem::zeroed();
-                GetClientRect(list, &mut cr);
-                draw_link_arrows(list, cd.nmcd.hdc, cr, false);
-                if !desk() && type_badges::on() { type_badges::draw_all(list, cd.nmcd.hdc, cr); }
-                checks::draw_all(list, cd.nmcd.hdc);
-                if let Some(mr) = marquee_rect_for(list) { draw_marquee(cd.nmcd.hdc, cr, mr); }
-                CDRF_DODEFAULT as isize
-            }
-            _ => CDRF_DODEFAULT as isize,
-        };
-    }
+    if thumbs { return overlays::icon_list_draw(cd); }
     let dc = cd.nmcd.hdc;
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(list, &mut cr);
@@ -164,10 +149,15 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
     };
     match cd.nmcd.dwDrawStage {
         CDDS_PREPAINT => {
+            if !overlays::non_empty_rect(cd.nmcd.rc) || cd.dwItemType == overlays::LVCDI_GROUP { return CDRF_DODEFAULT as isize; }
             LIST_METRICS.set(fetch_metrics());
+            overlays::begin_paint_frame(list, dc);
             (CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize
         }
         CDDS_POSTPAINT => {
+            if !overlays::non_empty_rect(cd.nmcd.rc) || cd.dwItemType == overlays::LVCDI_GROUP { return CDRF_DODEFAULT as isize; }
+            let items = overlays::take_painted_items(list, dc);
+            let Some(_guard) = overlays::try_enter_overlay_paint() else { return CDRF_DODEFAULT as isize };
             let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
             let mut hr: RECT = std::mem::zeroed();
             let mut top = 0;
@@ -206,7 +196,10 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                 text(dc, msg, rc(0, mid + sc(14), cr.right, mid + sc(40)), pal().dim, DT_CENTER);
                 SelectObject(dc, of);
             }
-            draw_link_arrows(list, dc, cr, true);
+            let clip = overlays::clip_rect(dc, cr);
+            #[cfg(test)]
+            overlays::record_test_overlay_pass(items.len());
+            overlays::draw_link_arrows_for(list, dc, cr, clip, true, &items);
             if let Some(mr) = marquee_rect_for(list) {
                 draw_marquee(dc, rc(0, top, cr.right, cr.bottom), mr); // the drag box sits above the margins and the rows
             }
@@ -214,6 +207,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
         }
         CDDS_ITEMPREPAINT => {
             let i = cd.nmcd.dwItemSpec;
+            overlays::record_painted_item(list, dc, i);
             let row = ST.with(|c| {
                 let st = c.try_borrow().ok()?;
                 let r = st.rows.get(i)?;

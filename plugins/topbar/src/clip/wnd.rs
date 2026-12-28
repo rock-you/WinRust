@@ -44,7 +44,7 @@ pub(super) unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LP
             let done = ST.with_borrow_mut(|slot| {
                 let Some(s) = slot.as_mut() else { return true };
                 let pad = (4.0 * s.scale).round() as i32;
-                let top_slide = (26.0 * s.scale).round() as i32;
+                let (top_pad, top_slide) = ((4.0 * s.top_scale).round() as i32, (26.0 * s.top_scale).round() as i32);
                 let sel_slide = (12.0 * s.scale).round() as i32;
 
                 let top_done = s.open_at.elapsed().as_secs_f32() * 1000.0 >= TOP_ANIM_MS;
@@ -71,7 +71,7 @@ pub(super) unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LP
 
                 if !top_done || mode_active || video_active || top_press_active {
                     let b = s.top_bar.bar;
-                    dirty[0] = Some(RECT { left: b.left - pad, top: (b.top - top_slide).max(0), right: b.right + pad, bottom: b.bottom + pad });
+                    dirty[0] = Some(RECT { left: b.left - top_pad, top: (b.top - top_slide).max(0), right: b.right + top_pad, bottom: b.bottom + top_pad });
                 }
                 if (!sel_done || tool_active || sel_press_active)
                     && let Some(sel) = s.sel
@@ -109,8 +109,22 @@ pub(super) unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LP
         WM_LBUTTONUP => on_lbutton_up(hw),
         // Destroy on button-up so the release cannot reach a context menu behind the overlay.
         WM_RBUTTONDOWN => {
-            RBTN_CANCEL.set(true);
-            if GetCapture() != hw { SetCapture(hw); }
+            let closed = ST.with_borrow_mut(|slot| {
+                let Some(s) = slot.as_mut() else { return false };
+                if s.upload_menu {
+                    s.upload_menu = false;
+                    s.hover_expiry = None;
+                    true
+                } else {
+                    false
+                }
+            });
+            if closed {
+                InvalidateRect(hw, null(), 0);
+            } else {
+                RBTN_CANCEL.set(true);
+                if GetCapture() != hw { SetCapture(hw); }
+            }
             0
         }
         WM_RBUTTONUP => {
@@ -146,7 +160,16 @@ pub(super) unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LP
                 return 0;
             }
             if wp == VK_ESCAPE as usize {
-                if ST.with_borrow_mut(|slot| slot.as_mut().is_some_and(menu::dismiss)) {
+                let closed = ST.with_borrow_mut(|slot| {
+                    let Some(s) = slot.as_mut() else { return false };
+                    let mut did = menu::dismiss(s);
+                    if s.upload_menu {
+                        s.close_upload();
+                        did = true;
+                    }
+                    did
+                });
+                if closed {
                     InvalidateRect(hw, null(), 0);
                 } else if selected {
                     handle_sel_action(hw, SelAction::Clear);
@@ -194,4 +217,20 @@ fn redo_shortcuts_leave_undo_and_modified_keys_alone() {
     assert!(!redo_key(VK_Y, true, true, false));
     assert!(!redo_key(VK_Y, true, false, true));
     assert!(!redo_key(VK_Y, false, false, false));
+}
+
+pub(super) unsafe fn click_upload_menu(hw: HWND, pt: (i32, i32)) -> bool {
+    let menu = ST.with_borrow(|slot| {
+        slot.as_ref().filter(|s| s.upload_menu)
+            .and_then(|s| draw::current_upload_menu(s).map(|m| (m.menu, ui::hit_upload_menu(&m, pt))))
+    });
+    let Some((menu_r, choice)) = menu else { return false };
+    if let Some(e) = choice {
+        ST.with_borrow_mut(|slot| if let Some(s) = slot.as_mut() { s.close_upload(); });
+        actions::complete(hw, actions::CompleteKind::Upload(e));
+    } else if !menu_r.contains(pt) {
+        ST.with_borrow_mut(|slot| if let Some(s) = slot.as_mut() { s.close_upload(); });
+        InvalidateRect(hw, null(), 0);
+    }
+    true
 }

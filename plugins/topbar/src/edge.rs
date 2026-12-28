@@ -11,6 +11,11 @@ thread_local! {
 pub(super) const EDGE_NEAR_MS: u32 = 20;
 const EDGE_FAR_MS: u32 = 100;
 
+/// Screen-edge reveal strip width in pixels, wide enough for VR/remote pointers without eating window chrome.
+pub(crate) fn edge_px() -> i32 {
+    sc(4).max(4)
+}
+
 /// Whether the 50 Hz / 10 Hz edge watch timer should run (all edges, whenever auto-hide can hide the bar outside fullscreen).
 pub(crate) fn should_watch_edge(fullscreen: bool, hides: bool) -> bool {
     !fullscreen && hides
@@ -58,7 +63,7 @@ pub(super) unsafe fn edge_watch(hwnd: HWND) {
     let shown = BAR_P.get() > 0.0;
     let now = now_ms();
     let (over_edge, dist) = crate::barmon::with_others(|others| (
-        primary_over_edge(edge, mon, others, bar_h(), dock_gap(), sc(2).max(1), shown, (pt.x, pt.y)),
+        primary_over_edge(edge, mon, others, bar_h(), dock_gap(), edge_px(), shown, (pt.x, pt.y)),
         edge_distance(edge, mon, others, (pt.x, pt.y)),
     ));
     let over = over_edge || shelf::under(pt);

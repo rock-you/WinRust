@@ -154,7 +154,7 @@ pub(super) unsafe fn draw_start_footer(dc: HDC, w: i32, h: i32, f_glyph: HFONT, 
             Act::Power(p) => {
                 glow(dc, key, over == Some(a), rc, pal().bg, pal().hover, sc(8));
                 SelectObject(dc, f_glyph);
-                text(dc, power_face(p).0, rc, pal().text, DT_CENTER);
+                text(dc, power_face(p).0, rc, icon_ink(), DT_CENTER);
             }
             // the question after a power button: the red button does it (red even at rest), the other leaves it
             Act::PowerGo(p) => {

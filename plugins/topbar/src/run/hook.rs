@@ -2,11 +2,14 @@
 
 use super::*;
 use super::desktops::lock_pressed;
-use super::hook_match::{InjectedAction, held_after, match_touchpad_gesture, step_injected_gesture, volume_key};
+use super::hook_match::{
+    InjectedAction, chord_needs_masked_release, held_after, is_win_mask_vk, match_touchpad_gesture,
+    should_open_start_on_win_up, should_swallow_win_down, step_injected_gesture, volume_key,
+};
 use super::hook_shortcuts::handle_shortcuts;
 use super::synth::{
     dispatch_touchpad_gesture, mask_injected_win_release, note_suppress, queue_alt_up, queue_enter_switch, queue_mask,
-    queue_release, remote_win, should_probe_win, stuck_win, track_alt_key, win_down_after, win_reset_if_stale,
+    queue_release, remote_win, should_probe_win, track_alt_key, track_win_key,
 };
 
 /// Win key on its own opens our Start. Runs on its own thread so a busy bar can never stall the system keyboard.
@@ -72,47 +75,12 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
         if k.vkCode == 0xE8 && k.dwExtraInfo == PROBE_TAG {
             return CallNextHookEx(null_mut(), n, w, l);
         }
-        // 0xE8 means "Win was used"
-        if k.vkCode == 0xE8 && down0 {
+        // 0xE8 (Windows/WinRust) or 0xFF (PowerToys/AHK, injected) means "Win was used"
+        if is_win_mask_vk(k.vkCode, down0) {
             WIN_ALONE.store(false, Relaxed);
         }
-        let prev_win = WIN_DOWN.load(Relaxed);
-        let next_win = win_down_after(prev_win, k.vkCode, down0);
-        if next_win != prev_win {
-            WIN_DOWN.store(next_win, Relaxed);
-            if k.vkCode == b'L' as u32 && down0 {
-                WIN_ALONE.store(false, Relaxed); // Win+L release goes to the Secure Desktop
-            }
-        } else if !matches!(k.vkCode as u16, VK_LWIN | VK_RWIN) && down0 && k.flags & LLKHF_INJECTED == 0 {
-            // a lost release leaves Win held: typing G then opened the Game Bar (#308). Win+V's panel steals the keyboard
-            // while Win is mid-release and can leave it held the same way: swallow the key that catches the stuck state, so
-            // it is not read as a Win+shortcut (typing e opened Explorer, Win+E) while the release lands.
-            let sys = (GetAsyncKeyState(VK_LWIN as i32) < 0) as u8 | ((GetAsyncKeyState(VK_RWIN as i32) < 0) as u8) << 1;
-            let stuck = stuck_win(next_win, sys);
-            if stuck != 0 {
-                for (bit, vk) in [(1, VK_LWIN), (2, VK_RWIN)] {
-                    if stuck & bit != 0 {
-                        queue_release(vk, true);
-                    }
-                }
-                return 1;
-            }
-            // The opposite stale state: our hook still thinks Win is down, but Windows has both Win keys up (a Win
-            // release the hook missed or swallowed). Without this, every later letter would be read as Win+letter
-            // (i -> Settings, e -> file manager, arrows -> snap) until the user presses Win again. The swallow bits
-            // (#3098) belong to the same stale state: a lost Win release inside a protected fullscreen game left
-            // SWALLOWED_WIN set and the hook then ate every key - the "keyboard dead inside the game" report.
-            if let Some(reset) = win_reset_if_stale(next_win, sys) {
-                WIN_DOWN.store(reset.win_down, Relaxed);
-                WIN_ALONE.store(reset.win_alone, Relaxed);
-                WIN_HELD.store(reset.win_held, Relaxed);
-                SWALLOWED_WIN.store(reset.swallowed_win, Relaxed);
-                if reset.clear_swallowed_keys {
-                    SWALLOWED_KEYS.with_borrow_mut(|keys| keys.clear());
-                }
-            }
-        }
-        if track_alt_key(k.vkCode, down0, k.flags & LLKHF_INJECTED != 0) {
+        let ((prev_win, next_win), win_swallowed) = track_win_key(k.vkCode, down0, k.flags & LLKHF_INJECTED != 0);
+        if win_swallowed || track_alt_key(k.vkCode, down0, k.flags & LLKHF_INJECTED != 0) {
             return 1;
         }
         if k.flags & LLKHF_INJECTED == 0 {
@@ -195,17 +163,18 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 return 1;
             }
             if SWITCHING.load(Relaxed) {
-                if k.vkCode == VK_ESCAPE as u32 && down {
+                let vk = k.vkCode as u16;
+                if vk == VK_ESCAPE && down {
                     SWITCHING.store(false, Relaxed);
                     PostMessageW(bar, ALT_UP, 1, 0);
                     return 1;
                 }
                 // the switcher owns these keys while open (they must not reach the app behind it, #92)
-                if matches!(k.vkCode as u16, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_DELETE | VK_RETURN) {
+                if matches!(vk, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_DELETE | VK_RETURN) {
                     if down {
-                        match k.vkCode as u16 {
-                            VK_LEFT | VK_UP => { PostMessageW(bar, ALT_TAB, 1, 0); }
-                            VK_RIGHT | VK_DOWN => { PostMessageW(bar, ALT_TAB, 0, 0); }
+                        match vk {
+                            VK_LEFT | VK_RIGHT => { PostMessageW(bar, ALT_TAB, (vk == VK_LEFT) as WPARAM, 0); }
+                            VK_UP | VK_DOWN => { PostMessageW(bar, ALT_TAB, (vk == VK_UP) as WPARAM, 1); }
                             VK_DELETE => { PostMessageW(bar, ALT_UP, 2, 0); }
                             _ => {
                                 // Enter: mask Alt before switching so SendInput runs before an elevated target takes focus (#2952)
@@ -233,17 +202,24 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                         // Clear any stale bit left behind by Win+L switching straight to the Secure Desktop.
                         SWALLOWED_WIN.fetch_and(!win_bit, Relaxed);
                         WIN_ALONE.store(true, Relaxed);
+                        CHORD_NEEDS_E8.store(false, Relaxed);
+                        WIN_SESSION.fetch_add(1, Relaxed);
                     }
                     if SWALLOWED_WIN.load(Relaxed) & win_bit != 0 {
                         return 1;
                     }
                     // a protected game blocks SendInput: then no 0xE8 can keep the stock Start shut, so Win is swallowed
-                    if should_probe_win(FULLSCREEN.load(Relaxed), SENDINPUT_BLOCKED.load(Relaxed), already_down) {
-                        if SENDINPUT_BLOCKED.load(Relaxed) {
+                    // while Explorer is running, unless Windows already holds this Win key stuck down (#3152, #3941)
+                    let explorer_up = EXPLORER_UP.load(Relaxed);
+                    if should_probe_win(FULLSCREEN.load(Relaxed), SENDINPUT_BLOCKED.load(Relaxed), already_down, explorer_up) {
+                        let blocked = SENDINPUT_BLOCKED.load(Relaxed);
+                        if should_swallow_win_down(blocked, GetAsyncKeyState(k.vkCode as i32) < 0, explorer_up) {
                             SWALLOWED_WIN.fetch_or(win_bit, Relaxed);
                             return 1;
                         }
-                        queue_mask(PROBE_TAG);
+                        if !blocked {
+                            queue_mask(PROBE_TAG);
+                        }
                     }
                 } else if SWALLOWED_WIN.fetch_and(!win_bit, Relaxed) & win_bit != 0 {
                     if WIN_ALONE.swap(false, Relaxed) {
@@ -259,15 +235,23 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                     // it sees a key between down and up (so no Start), and the synthetic up still clears the Win key for
                     // everything else (our own hook skips it: injected). A Win+key chord never reaches here: the key down
                     // clears WIN_ALONE before the release.
+                    let explorer_up = EXPLORER_UP.load(Relaxed);
                     let queued = queue_release(k.vkCode as u16, true);
-                    if queued {
-                        note_suppress(true);
+                    if should_open_start_on_win_up(queued, explorer_up) {
+                        note_suppress(queued);
                         PostMessageW(BAR.load(Relaxed) as HWND, WIN_START, 0, 0);
-                        return 1; // otherwise (UIPI/blocked, queue full, or worker unavailable) let the real release through without double Start
+                        if queued {
+                            return 1; // swallow real release only when kb-synth queued [0xE8, Win-up]
+                        }
+                    } else {
+                        note_suppress(false);
                     }
-                    note_suppress(false);
-                } else if CHORD_NEEDS_E8.swap(false, Relaxed) {
-                    // If a chord's 0xE8 failed while a protected game had focus, try masked_release now that focus may have moved.
+                } else if chord_needs_masked_release(
+                    CHORD_NEEDS_E8.swap(false, Relaxed),
+                    WIN_SESSION.load(Relaxed),
+                    WIN_MASKED_SESSION.load(Relaxed),
+                ) {
+                    // If a chord's 0xE8 has not landed yet (or failed while a protected window had focus), mask atomically.
                     if queue_release(k.vkCode as u16, true) {
                         return 1;
                     }

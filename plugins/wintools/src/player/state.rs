@@ -22,6 +22,7 @@ pub(super) enum Part {
     Seek,
     Volume,
     Speaker,
+    Trash,
     Row(usize),
 }
 
@@ -41,6 +42,7 @@ pub(super) struct Geom {
     pub(super) prev_btn: RECT,
     pub(super) play_btn: RECT,
     pub(super) next_btn: RECT,
+    pub(super) trash_btn: RECT,
     pub(super) vol_icon: RECT,
     pub(super) vol: RECT,
     pub(super) time: RECT,
@@ -60,6 +62,7 @@ pub(super) const EMPTY_GEOM: Geom = Geom {
     prev_btn: r(0, 0, 0, 0),
     play_btn: r(0, 0, 0, 0),
     next_btn: r(0, 0, 0, 0),
+    trash_btn: r(0, 0, 0, 0),
     vol_icon: r(0, 0, 0, 0),
     vol: r(0, 0, 0, 0),
     time: r(0, 0, 0, 0),
@@ -144,6 +147,15 @@ fn refresh_current(row: Option<usize>) {
             row.filter(|&i| files.get(i) == Some(p)).or_else(|| files.iter().position(|f| f == p))
         }))
     }));
+}
+
+pub(super) fn current_file() -> Option<PathBuf> {
+    FILE.with_borrow(Clone::clone)
+}
+
+pub(super) fn clear_file() {
+    FILE.set(None);
+    CURRENT.set(None);
 }
 
 pub(super) fn set_current(track: &Track) {

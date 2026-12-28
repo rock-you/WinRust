@@ -113,7 +113,7 @@ pub(super) fn taskband(skip: &mut Vec<HWND>, code: WPARAM, w: HWND, alive: impl 
 
 /// How SHQueryUserNotificationState asks the taskbar whether the user may be disturbed; the answer is a QUNS_ value. Left
 /// unanswered it says 0, and programs (this bar too, see `notif::welcome`) then keep their notifications to themselves.
-const NOTIFY_STATE: u32 = 0x4EF;
+pub(super) const NOTIFY_STATE: u32 = 0x4EF;
 
 fn notify_state(explorer: usize, fullscreen: bool, quiet: bool) -> LRESULT {
     match explorer {
@@ -125,6 +125,9 @@ fn notify_state(explorer: usize, fullscreen: bool, quiet: bool) -> LRESULT {
 }
 
 pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == super::delivery::SHARED_DELIVERY && super::delivery::release(lp) {
+        return 0;
+    }
     if msg == SET_OVERLAY {
         set_overlay(wp as HWND, lp as HICON);
         return 0;
@@ -199,10 +202,22 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
 }
 
 #[cfg(test)]
-#[test]
-fn programs_may_notify_unless_explorer_or_the_bar_knows_better() {
-    assert_eq!(notify_state(0, false, false), 5);
-    assert_eq!(notify_state(0, true, true), 2);
-    assert_eq!(notify_state(0, false, true), 6);
-    assert_eq!(notify_state(4, false, false), 4); // Explorer knows of a presentation
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programs_may_notify_unless_explorer_or_the_bar_knows_better() {
+        assert_eq!(notify_state(0, false, false), 5);
+        assert_eq!(notify_state(0, true, true), 2);
+        assert_eq!(notify_state(0, false, true), 6);
+        assert_eq!(notify_state(4, false, false), 4); // Explorer knows of a presentation
+    }
+
+    #[test]
+    fn host_uipi_allowlist_includes_notify_state_0x4ef() {
+        let msgs = host_allowed_msgs(0xC123);
+        assert!(msgs.contains(&NOTIFY_STATE));
+        assert!(msgs.contains(&WM_COPYDATA));
+        assert!(msgs.contains(&0xC123));
+    }
 }

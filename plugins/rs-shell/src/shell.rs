@@ -1,4 +1,4 @@
-use crate::autostart::{autostart, launch};
+use crate::autostart::{autostart, claim_autostart, launch};
 use crate::overlay::{start_app_runtime, start_shell_explorer};
 use crate::restarts::Restarts;
 use crate::{NO_WINDOW, quiet};
@@ -132,9 +132,11 @@ pub(crate) fn run_shell() {
     let desktop_up = || unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() };
     log(&format!("desktop exe {} exists={} up={}", desktop.display(), desktop.exists(), desktop_up()));
     if desktop.exists() && !desktop_up() { let ok = winrust_common::launch::executable_args(&desktop, &["--desktop"]); log(&format!("desktop spawn (user token) -> {ok}")); }
-    let list = autostart();
-    log(&format!("autostart: {} entries", list.len()));
-    for c in list { launch(&c); }
+    if !claim_autostart().handled {
+        let list = autostart();
+        log(&format!("autostart: {} entries", list.len()));
+        for entry in list { launch(entry); }
+    }
     crate::runonce::start_hkcu_run_once(true);
     thread::sleep(Duration::from_secs(4)); // topbar may already have been started by its own Run entry
     set_wallpaper();

@@ -138,6 +138,14 @@ pub(super) fn stays_open(over: bool, quiet: u64, pinned: bool) -> bool {
     quiet < if pinned { PIN_MS } else if over { IDLE_MS } else { GRACE_MS }
 }
 
+/// Another window came to the front while the island was open (a click, Alt+Tab, a taskbar button). Hover and a
+/// click-to-pin both belong to the app the user was looking at: switching folds the island back to its resting pill
+/// at once instead of leaving it open over the new window until the pin timeout runs out. Zero handles are transient
+/// (desktop switches, a window closing) and must not count as a switch.
+pub(super) fn foreground_switched(opened: isize, now: isize) -> bool {
+    now != 0 && opened != now
+}
+
 /// Which size the island wants now. Pure, so the rules have tests. `open`: the pointer opened it or a click keeps it
 /// open; `hud`: it has a change to show; `rest`: the setting (rest_mode); `covered`: a maximized window is under it.
 pub(super) fn target(open: bool, hud: bool, rest: u32, timer: bool, covered: bool, stats: bool) -> Size {

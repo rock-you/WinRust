@@ -30,7 +30,7 @@ impl Num {
     pub fn sub(self, o: Num) -> Num { self.with(o, |a, b| a - b, i128::checked_sub) }
     pub fn mul(self, o: Num) -> Num { self.with(o, |a, b| a * b, i128::checked_mul) }
     pub fn div(self, o: Num) -> Num { self.with(o, |a, b| a / b, |a, b| (a.checked_rem(b)? == 0).then(|| a / b)) }
-    pub fn rem(self, o: Num) -> Num { self.with(o, |a, b| a % b, i128::checked_rem) }
+    pub fn rem(self, o: Num) -> Num { self.with(o, rem, i128::checked_rem) }
     pub fn pow(self, o: Num) -> Num { self.with(o, f64::powf, |a, b| a.checked_pow(b.try_into().ok()?)) }
 
     /// Preserve an exact integer rather than round it through f64; i128::MIN falls back to f64.
@@ -47,6 +47,14 @@ impl Num {
             format!("HEX  {b:X}\r\nDEC  {i}\r\nOCT  {b:o}\r\nBIN  {b:b}")
         })
     }
+}
+
+/// `a % b` for fractions. 0.1 is stored a little too large, so `1 % 0.1` leaves almost 0.1 (#3914): a rest that differs from
+/// 0 or from `b` by no more than the rounding of `a` is 0. Not where that rounding is itself large next to `b`.
+fn rem(a: f64, b: f64) -> f64 {
+    let (r, slack) = (a % b, a.abs() * f64::EPSILON);
+    let whole = slack < b.abs() * 1e-3 && (r.abs() <= slack || b.abs() - r.abs() <= slack);
+    if whole { 0.0 } else { r }
 }
 
 fn int(v: f64) -> Option<i64> {

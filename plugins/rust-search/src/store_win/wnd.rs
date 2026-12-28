@@ -24,13 +24,13 @@ pub unsafe fn open(main: HWND) {
             lpszClassName: cls.as_ptr(),
         });
     });
-    let scale = st(|s| s.scale);
     let mut pt: POINT = zeroed();
     GetCursorPos(&mut pt);
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
     GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &mut mi);
     let wa = mi.rcWork;
+    let scale = store_scroll::fit(st(|s| s.scale), (SW, SH), &wa);
     let (w, h) = (((SW as f32 * scale) as i32).min(wa.right - wa.left), ((SH as f32 * scale) as i32).min(wa.bottom - wa.top));
     let title = wide(t!("Магазин модов WinRust", "WinRust mod store", ar: "متجر إضافات WinRust", ja: "WinRust MOD ストア", pt: "Loja de mods da WinRust", zh: "WinRust 模组商店", es: "Tienda de mods de WinRust", de: "WinRust Mod-Store", fr: "Boutique de mods WinRust", tr: "WinRust mod mağazası", tw: "WinRust 模組商店", uk: "Магазин модів WinRust", pl: "Sklep z modami WinRust"));
     let hw = CreateWindowExW(WS_EX_APPWINDOW, cls.as_ptr(), title.as_ptr(), WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU, wa.left + (wa.right - wa.left - w) / 2, wa.top + (wa.bottom - wa.top - h) / 2, w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
@@ -55,12 +55,13 @@ pub unsafe fn refresh() {
 }
 
 unsafe fn load(h: HWND) {
-    ss(|s| (s.list, s.local) = (None, vec![]));
+    let Some(result) = ss(|s| s.start_load()) else { return };
     InvalidateRect(h, null(), 0);
     let hw = h as isize;
     std::thread::spawn(move || {
         let l = store_catalog();
-        unsafe { PostMessageW(hw as HWND, WM_STORE_DATA, 0, Box::into_raw(Box::new(l)) as isize) };
+        *result.lock().unwrap() = Some(l);
+        unsafe { PostMessageW(hw as HWND, WM_STORE_DATA, 0, 0) };
     });
 }
 
@@ -86,6 +87,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
         InvalidateRect(h, null(), 0);
         return 0;
     }
+    let bar = matches!(m, WM_MOUSEWHEEL | WM_KEYDOWN | WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP | WM_CAPTURECHANGED).then(|| ss(|s| (s.bar, s.scale)));
+    if let Some((bar, scale)) = bar && bar.message(h, &view(shown().len()), scale, m, wp, lp, |b, pos| ss(|s| (s.bar, s.scroll) = (b, pos))) {
+        return 0;
+    }
     let pos = || ((lp & 0xffff) as i16 as i32, ((lp >> 16) & 0xffff) as i16 as i32);
     match m {
         WM_NCHITTEST => {
@@ -108,13 +113,6 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }
         WM_LBUTTONUP => {
             click(h, hit_at(pos().0, pos().1));
-            0
-        }
-        WM_MOUSEWHEEL => {
-            let n = shown().len();
-            let d = ((wp >> 16) & 0xffff) as i16 as i32;
-            ss(|s| s.scroll = (s.scroll - d * 70 / 120).clamp(0, max_scroll(n)));
-            InvalidateRect(h, null(), 0);
             0
         }
         winrust_common::touch::WM_GESTURENOTIFY => {
@@ -155,10 +153,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
             0
         }
         WM_STORE_DATA => {
-            let l = *Box::from_raw(lp as *mut Option<Vec<(Entry, bool)>>);
-            ss(|s| s.list = Some(l));
-            rescan();
-            InvalidateRect(h, null(), 0);
+            if ss(|s| s.hwnd == h as isize && s.finish_load()) {
+                rescan();
+                InvalidateRect(h, null(), 0);
+            }
             0
         }
         WM_ERASEBKGND => 1,
@@ -170,7 +168,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
             for f in ss(|s| std::mem::take(&mut s.fonts)) {
                 DeleteObject(f as _);
             }
-            ss(|s| s.hwnd = 0); // the launcher keeps running: no PostQuitMessage here
+            ss(|s| { s.hwnd = 0; s.pending = None; }); // the launcher keeps running: no PostQuitMessage here
             0
         }
         _ => DefWindowProcW(h, m, wp, lp),
@@ -183,6 +181,7 @@ unsafe fn click(h: HWND, hit: Option<Hit>) {
         Some(Hit::Close) => _ = DestroyWindow(h),
         Some(Hit::Min) => _ = ShowWindow(h, SW_MINIMIZE),
         Some(Hit::Tab(i)) => ss(|s| (s.tab, s.scroll) = (i, 0)),
+        Some(Hit::Retry) if ss(|s| s.can_retry()) => load(h),
         Some(Hit::Button(k)) => {
             let Some(Row::Mod(i)) = shown().get(k).copied() else { return };
             let Some((e, ok)) = ss(|s| s.list.as_ref().and_then(|l| l.as_ref()).and_then(|l| l.get(i).cloned())) else { return };
@@ -222,3 +221,12 @@ unsafe fn click(h: HWND, hit: Option<Hit>) {
     InvalidateRect(h, null(), 0);
 }
 
+pub(super) fn max_scroll(n: usize) -> i32 {
+    let rows = n.div_ceil(2) as i32;
+    (rows * (CARD_H + GAP) - GAP + 8 - (SH - FOOT_H - GRID_TOP)).max(0)
+}
+
+/// The list as `store_scroll` sees it, for `n` cards.
+pub(super) fn view(n: usize) -> store_scroll::View {
+    store_scroll::View { width: SW, side: 24, top: GRID_TOP, bottom: SH - FOOT_H - 8, max: max_scroll(n), step: 70, pos: ss(|s| s.scroll) }
+}

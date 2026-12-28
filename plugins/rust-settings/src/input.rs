@@ -432,11 +432,12 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         BY_DATE.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
                         ping();
                     }
-                    Cmd::Install | Cmd::InstallPicked => {
-                        wu::install(matches!(c, Cmd::InstallPicked), ping);
+                    Cmd::Install | Cmd::InstallPicked | Cmd::InstallAll => {
+                        wu::install(match c { Cmd::Install => wu::Which::Available, Cmd::InstallPicked => wu::Which::Picked, _ => wu::Which::All }, ping);
                         ping();
                     }
                     Cmd::PickUpdate(id) => wu::pick(&id),
+                    Cmd::PickAllUpdates => wu::pick_all(),
                     Cmd::ProductivityCenter => {
                         if let Ok(exe) = std::env::current_exe() {
                             let _ = std::process::Command::new(exe).arg("--productivity").spawn();

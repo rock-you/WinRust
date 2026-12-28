@@ -62,6 +62,9 @@ pub(crate) struct ReleaseConfig<'a> {
 /// Companion checks assume `resolve_targets` places each companion in the same directory as its host exe.
 /// Non-NotFound read errors are surfaced so a locked file is retried rather than silently skipped.
 pub(crate) fn needs_update(name: &str, t: &Path, sha: &str) -> Result<bool, String> {
+    // Stage 2 can run without a sweep. A locked backup must keep the update pending:
+    // treating its missing live exe as uninstalled would advance the version and skip the retry.
+    swap::recover(t).map_err(|e| format!("{}: {e}", t.display()))?;
     match sha256_file(t) {
         Ok(got) => Ok(got != sha),
         // a companion that a newer release added to an installed plugin (lives in the same folder as its host exe)
@@ -134,11 +137,21 @@ fn fetch_manifest(base: &str, work: &Path, key: &str, transport: &impl ReleaseTr
     verify(&text, &sig, key)
 }
 
-/// Fetches and verifies the latest signed manifest, returning its version string only when newer than `current_ver`.
-pub(crate) fn available_version(base: &str, work: &Path, key: &str, current_ver: &str, transport: &impl ReleaseTransport) -> Result<Option<String>, String> {
+/// Fetches and verifies the latest signed manifest, returning its version string when newer than `current_ver`
+/// (or equal when `allow_equal` is true for wait-for-next-Stable over an equal-semver dev build).
+pub(crate) fn available_version_for(
+    base: &str,
+    work: &Path,
+    key: &str,
+    current_ver: &str,
+    allow_equal: bool,
+    transport: &impl ReleaseTransport,
+) -> Result<Option<String>, String> {
     let m = fetch_manifest(base, work, key, transport)?;
     let parse = |v: &str| ver(v).ok_or_else(|| tf!("Неверная версия: {v}", "Invalid version: {v}", ar: "إصدار غير صالح: {v}", tw: "無法辨識版本 {v}", uk: "Неправильна версія: {v}", es: "Versión no válida: {v}", de: "Ungültige Version: {v}", pl: "Nieprawidłowa wersja: {v}"));
-    Ok((parse(&m.version)? > parse(current_ver)?).then_some(m.version))
+    let (mv, cv) = (parse(&m.version)?, parse(current_ver)?);
+    let ok = if allow_equal { mv >= cv } else { mv > cv };
+    Ok(ok.then_some(m.version))
 }
 
 /// The read-only probe has no handle to the installer. Only an explicit Yes may enter the apply stage.
@@ -153,9 +166,25 @@ pub(crate) fn manual_update(
     }
 }
 
-/// Runs one signed-manifest release check and applies any outdated or companion targets.
-pub(crate) fn check_release(
+/// Runs one signed-manifest release check and applies any outdated or companion targets;
+/// `allow_restore` permits rollback/same-version ONLY for an explicitly approved Stable restore.
+/// Ed25519 signature verification and per-file SHA-256 checks remain mandatory in all cases.
+pub(crate) fn check_release_with_restore(
     cfg: &ReleaseConfig<'_>,
+    allow_restore: bool,
+    transport: &impl ReleaseTransport,
+    resolve_targets: &impl Fn(&str) -> Vec<PathBuf>,
+    place_missing: &impl Fn(&Path, &Path) -> Result<(), String>,
+) -> Result<String, String> {
+    check_release_with_policy(cfg, allow_restore, None, transport, resolve_targets, place_missing)
+}
+
+/// Same as `check_release_with_restore`, plus optional `wait_baseline` so an equal-semver Stable release can replace
+/// an installed developer build once `wait_baseline` advances (without allowing downgrades).
+pub(crate) fn check_release_with_policy(
+    cfg: &ReleaseConfig<'_>,
+    allow_restore: bool,
+    wait_baseline: Option<&str>,
     transport: &impl ReleaseTransport,
     resolve_targets: &impl Fn(&str) -> Vec<PathBuf>,
     place_missing: &impl Fn(&Path, &Path) -> Result<(), String>,
@@ -165,19 +194,30 @@ pub(crate) fn check_release(
         return Err(winrust_common::t!("Версия изменилась. Проверьте снова.", "Release changed. Check again.", ar: "تغيّر الإصدار. تحقق مرة أخرى.", tw: "可用的版本已變更，請重新檢查更新。", uk: "Версія змінилася. Перевірте ще раз.", es: "La versión publicada cambió. Compruebe de nuevo.", de: "Die Version hat sich geändert. Bitte erneut prüfen.", pl: "Wydanie się zmieniło. Sprawdź ponownie.").into());
     }
     // Only a newer release replaces anything: an older signed manifest is a rollback attack, an equal one would
-    // overwrite a local build of the same version.
+    // overwrite a local build of the same version. Explicit Stable restore bypasses only this version gate;
+    // wait-for-next-Stable over an installed dev build permits equal semver once the baseline advances.
     let new_v = ver(&m.version).ok_or("manifest version is not like v1.2.3")?;
     let vfile = cfg.home.join("version.txt");
     let recorded_text = fs::read_to_string(&vfile).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let recorded = recorded_text.as_deref().and_then(ver);
-    match version_action(&new_v, recorded.as_deref(), cfg.running_own) {
-        VersionAction::Rollback => {
-            return Err(tf!("{}: релиз старше установленного, отказ", "{}: older than the installed release, refused", ar: "{}: أقدم من الإصدار المثبّت، رُفض", ja: "{}: インストール済みのリリースより古いため拒否しました", pt: "{}: mais antiga que a versão instalada, recusada", zh: "{}：比已安装的版本旧，已拒绝", es: "{}: es anterior a la versión instalada, rechazada", de: "{}: Version älter als die installierte, abgelehnt", fr: "{} : version antérieure à celle installée, mise à jour refusée", tr: "{}: kurulu sürümden eski; reddedildi", tw: "{}：版本舊於目前已安裝的發行版本，已拒絕", uk: "{}: реліз старіший за встановлений, відмова", pl: "{}: starsze niż zainstalowane wydanie, odrzucono", m.version));
+    let explicit_restore = allow_restore && cfg.approved.is_some_and(|v| v == m.version);
+    if !explicit_restore {
+        match version_action(&new_v, recorded.as_deref(), cfg.running_own) {
+            VersionAction::Rollback => {
+                return Err(tf!("{}: релиз старше установленного, отказ", "{}: older than the installed release, refused", ar: "{}: أقدم من الإصدار المثبّت، رُفض", ja: "{}: インストール済みのリリースより古いため拒否しました", pt: "{}: mais antiga que a versão instalada, recusada", zh: "{}：比已安装的版本旧，已拒绝", es: "{}: es anterior a la versión instalada, rechazada", de: "{}: Version älter als die installierte, abgelehnt", fr: "{} : version antérieure à celle installée, mise à jour refusée", tr: "{}: kurulu sürümden eski; reddedildi", tw: "{}：版本舊於目前已安裝的發行版本，已拒絕", uk: "{}: реліз старіший за встановлений, відмова", pl: "{}: starsze niż zainstalowane wydanie, odrzucono", m.version));
+            }
+            VersionAction::UpToDate => {
+                let wait_replaces_dev = wait_baseline.is_some_and(|b| {
+                    winrust_common::install::installed_dev_build_in(cfg.home).is_some()
+                        && winrust_common::install::should_offer_stable_after_wait(b, &m.version)
+                }) && recorded.as_deref().is_none_or(|r| new_v.as_slice() >= r)
+                    && cfg.running_own.is_none_or(|r| new_v.as_slice() >= r);
+                if !wait_replaces_dev {
+                    return Ok(winrust_common::install::up_to_date(&m.version));
+                }
+            }
+            VersionAction::Proceed => {}
         }
-        VersionAction::UpToDate => {
-            return Ok(winrust_common::install::up_to_date(&m.version));
-        }
-        VersionAction::Proceed => {}
     }
     let (mut done, mut errs) = (vec![], vec![]);
     for (sha, name) in &m.files {
@@ -206,6 +246,9 @@ pub(crate) fn check_release(
             Ok(()) => done.push(name.as_str()),
             Err(e) => errs.push(e),
         }
+    }
+    if done.is_empty() && !errs.is_empty() {
+        return Err(errs.join("; "));
     }
     let msg = if done.is_empty() { winrust_common::install::up_to_date(&m.version) } else { tf!("{}: обновлено {}", "{}: updated {}", ar: "{}: حُدّث {}", ja: "{}: {} を更新しました", pt: "{}: atualizado {}", zh: "{}：已更新 {}", es: "{}: actualizado {}", de: "{}: {} aktualisiert", fr: "{} : {} mis à jour", tr: "{}: {} güncellendi", tw: "{}：已更新 {}", uk: "{}: оновлено {}", pl: "{}: zaktualizowano {}", m.version, done.join(", ")) };
     if errs.is_empty() {

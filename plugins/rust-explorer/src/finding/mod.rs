@@ -23,7 +23,7 @@ use local::{Listed, scan_dir, wide_path};
 pub(super) use local::{flip_layout, local_search};
 pub(crate) use lan::{computers, is_network, is_network_address, no_folder};
 pub(super) use net::{clear_shares, map_drive_dialog, net_connect, net_list_shares, shares_of_cached, unc_root_server, unc_server, unc_share};
-pub(crate) use recent::{Recent, opened_label, recent_allowed, recent_answered, recent_label, remote, show_recent};
+pub(crate) use recent::{Recent, home_recent_rows, opened_label, recent_allowed, recent_answered, recent_label, remote, show_recent};
 pub(crate) use scope::{SearchScope, drive_of, effective_scope, is_drive_root, next_scope, scope_chip_label, search_hint};
 pub(super) use sizes::{AUTO_SIZE_MAX_DIRS, can_calc_folder_sizes, cancel_dir_sizes, dir_size_era, fill_known_sizes, folder_size_running, folder_sizes, forget_sizes, remember_size, should_auto_calc_folder_sizes};
 #[cfg(test)]
@@ -111,6 +111,7 @@ fn prepare_search_list(h: HWND, q: &str, rows: Vec<Row>, where_: &str, more: &st
     let list = ST.with_borrow_mut(|st| {
         if st.grouped_icons { st.list = st.main_list; st.grouped_icons = false; st.hidden = Vec::new(); }
         st.rows = rows;
+        st.labels.clear();
         st.list
     });
     list_view(list, false);

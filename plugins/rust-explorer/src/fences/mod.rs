@@ -83,7 +83,7 @@ impl Selection {
 pub(crate) struct Fence {
     sheets: Vec<Sheet>,
     active: usize,
-    x: i32, y: i32, w: i32, h: i32, // the place in the desktop window's client coordinates
+    x: i32, y: i32, w: i32, h: i32, // the place in virtual-screen coordinates
     hwnd: std::cell::Cell<isize>,
     sel: std::cell::RefCell<Selection>, // selected items of the active sheet, runtime only
 }

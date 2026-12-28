@@ -1,6 +1,6 @@
-//! topbar flyouts: "Uninstall" in the right-click menu of Start's Store apps (#1898).
-//! Packages are listed and removed the way `purge` does it, by PowerShell: only its `NonRemovable` tells which ones
-//! Windows keeps. For the current user only, always on a worker.
+//! topbar flyouts: "Uninstall" in Start's right-click menu for Store apps (#1898) and desktop programs (#3923).
+//! Store packages are listed and removed by PowerShell (for the current user only, on a worker). Desktop programs open
+//! WinRust Settings' Installed apps page unelevated with the program's name: topbar never runs UninstallString itself.
 
 use super::*;
 
@@ -8,10 +8,19 @@ static REMOVABLE: Mutex<Vec<String>> = Mutex::new(Vec::new()); // package famili
 static LISTED: Mutex<Vec<String>> = Mutex::new(Vec::new()); // the families Start listed when REMOVABLE was last read
 static GONE: Mutex<Vec<String>> = Mutex::new(Vec::new()); // removed here: the Apps folder may list them a little longer
 
+const APPS_FOLDER_PREFIX: &str = r"shell:AppsFolder\";
+
+/// Strips a case-insensitive `shell:AppsFolder\` prefix from `path`.
+pub(super) fn strip_apps_folder(path: &str) -> Option<&str> {
+    let len = APPS_FOLDER_PREFIX.len();
+    path.get(..len).filter(|s| s.eq_ignore_ascii_case(APPS_FOLDER_PREFIX)).map(|_| &path[len..])
+}
+
 /// The package family (lower case) of a Start entry, None for anything but a packaged app. Its letters are checked: the pin
 /// list is a file any program can write, and the family goes into a command.
-fn family_of(path: &str) -> Option<String> {
-    let (family, _) = path.strip_prefix(r"shell:AppsFolder\")?.split_once('!')?;
+pub(super) fn family_of(path: &str) -> Option<String> {
+    let rest = strip_apps_folder(path)?;
+    let (family, _) = rest.split_once('!')?;
     let plain = family.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
     (plain && family.contains('_')).then(|| family.to_lowercase())
 }
@@ -69,9 +78,152 @@ pub(super) fn refresh(apps: &[AppEntry]) {
     });
 }
 
+const WIN_TOOLS_FOLDERS: [&str; 7] = [
+    "administrative tools", "accessories", "system tools", "windows powershell",
+    "windows accessories", "windows administrative tools", "windows system",
+];
+const WIN_FOLDER_IDS: [&str; 3] = [
+    r"{1ac14e77-02e7-4e5d-b744-2eb1ae5198b7}\",
+    r"{d65231b0-b2f1-4857-a4ce-a8e7c6ea7d27}\",
+    r"{f38bf404-1d43-42f2-9305-67de0b28fc23}\",
+];
+const PROGFILES_IDS: [&str; 3] = [
+    r"{6d809377-6af0-444b-8957-a3773f02200e}\",
+    r"{7c5a40ef-a0fb-4bfc-874a-c0f2e0b9fa8e}\",
+    r"{905e63b6-c1bf-494e-b29c-65b732d3d21a}\",
+];
+const WINRUST_DIRS: [&str; 14] = [
+    "winrust", "topbar", "rust-explorer", "winrust-files", "rs-search",
+    "rtaskmgr", "rust-settings", "rust-shortcuts", "photoview",
+    "winrust-disk", "wintools", "debloat", "purge", "plugin-launcher",
+];
+
+/// Normalizes Windows paths for containment checks: strips `\\?\`, lowercases,
+/// collapses duplicate/`.` separators, and resolves `..` without popping past root.
+fn norm_path(raw: &str) -> String {
+    let s = raw.trim().trim_matches('"');
+    let s = s.strip_prefix(r"\\?\").unwrap_or(s).to_lowercase().replace('/', "\\");
+    let is_unc = s.starts_with(r"\\");
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in s.split('\\') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            let min = usize::from(!is_unc && parts.first().is_some_and(|p| p.len() == 2 && p.ends_with(':')));
+            if parts.len() > min {
+                parts.pop();
+            }
+            continue;
+        }
+        parts.push(seg);
+    }
+    if is_unc { format!(r"\\{}", parts.join("\\")) } else { parts.join("\\") }
+}
+
+fn is_under_dir(path_norm: &str, dir_norm: &str) -> bool {
+    !dir_norm.is_empty() && path_norm.strip_prefix(dir_norm).is_some_and(|r| r.is_empty() || r.starts_with('\\'))
+}
+
+fn is_winrust_path(path_norm: &str, roots_norm: &[&str]) -> bool {
+    roots_norm.iter().any(|root| {
+        !root.is_empty()
+            && path_norm
+                .strip_prefix(root)
+                .and_then(|r| r.strip_prefix('\\'))
+                .is_some_and(|rest| WINRUST_DIRS.contains(&rest.split('\\').next().unwrap_or("")))
+    })
+}
+
+/// Pure classifier for whether a Start entry is an uninstallable desktop program (excluding Store apps,
+/// Windows' own tools, and WinRust's components).
+fn is_desktop_removable(path: &str, target: &str, windir: &str, roots: &[&str]) -> bool {
+    let p = path.trim();
+    if p.is_empty() || p.starts_with(GROUP) || family_of(p).is_some() {
+        return false;
+    }
+    let windir = norm_path(windir);
+    let roots_norm: Vec<String> = roots.iter().map(|r| norm_path(r)).collect();
+    let root_refs: Vec<&str> = roots_norm.iter().map(String::as_str).collect();
+    if let Some(id) = strip_apps_folder(p) {
+        let low = norm_path(id);
+        if low.is_empty() || low.starts_with("microsoft.windows.") || WIN_FOLDER_IDS.iter().any(|g| low.starts_with(g)) {
+            return false;
+        }
+        if let Some(rest) = PROGFILES_IDS.iter().find_map(|g| low.strip_prefix(g)) {
+            let first = rest.split('\\').next().unwrap_or("");
+            return !WINRUST_DIRS.contains(&first);
+        }
+        return !is_under_dir(&low, &windir) && !is_winrust_path(&low, &root_refs);
+    }
+    if p.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("shell:")) {
+        return false;
+    }
+    let p_norm = norm_path(p);
+    if let Some(folder) = p_norm.split_once(r"\start menu\programs\").and_then(|(_, rest)| rest.split_once('\\')).map(|(f, _)| f) {
+        if WIN_TOOLS_FOLDERS.contains(&folder) || folder == "winrust" {
+            return false;
+        }
+    }
+    let t_norm = norm_path(target);
+    for candidate in [p_norm.as_str(), t_norm.as_str()] {
+        if !candidate.is_empty() && (is_under_dir(candidate, &windir) || is_winrust_path(candidate, &root_refs)) {
+            return false;
+        }
+    }
+    true
+}
+
+fn desktop_target(path: &str) -> String {
+    if !path.get(path.len().saturating_sub(4)..).is_some_and(|ext| ext.eq_ignore_ascii_case(".lnk")) {
+        return String::new();
+    }
+    let w = wide(path);
+    if let Some(target) = LNK_SEEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&w).map(|(t, _)| t.clone())) {
+        return target;
+    }
+    unsafe { crate::lnk_path(&w) }
+}
+
+fn desktop_removable(path: &str) -> bool {
+    let windir = std::env::var("SystemRoot").unwrap_or_default();
+    let roots: Vec<String> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramData", "LOCALAPPDATA"]
+        .into_iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .collect();
+    let root_refs: Vec<&str> = roots.iter().map(String::as_str).collect();
+    let target = desktop_target(path);
+    is_desktop_removable(path, &target, &windir, &root_refs)
+}
+
+/// Best display name to pre-fill in Settings' Installed apps search for a desktop program.
+fn desktop_query_from(path: &str, apps_name: Option<&str>, ids: Option<&HashMap<String, String>>) -> String {
+    if let Some(name) = apps_name.map(str::trim).filter(|s| !s.is_empty()) {
+        return name.to_string();
+    }
+    if let Some(id) = strip_apps_folder(path) {
+        if let Some(name) = ids.and_then(|m| m.get(&id.to_lowercase())).map(String::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            return name.to_string();
+        }
+        let tail = id.rsplit(['\\', '/']).next().unwrap_or(id);
+        return std::path::Path::new(tail).file_stem().and_then(|s| s.to_str()).unwrap_or(tail).trim().to_string();
+    }
+    std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("").trim().to_string()
+}
+
+fn desktop_query(path: &str) -> String {
+    let apps_name = lock_apps().iter().find(|a| a.path_str.eq_ignore_ascii_case(path)).map(|a| a.name.clone());
+    let names = APP_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    let ids = names.as_ref().map(|(_, ids)| ids);
+    desktop_query_from(path, apps_name.as_deref(), ids)
+}
+
 /// Whether the menu of the Start entry `path` offers to uninstall it.
 pub(super) fn removable(path: &str) -> bool {
-    family_of(path).is_some_and(|f| REMOVABLE.lock().unwrap().contains(&f))
+    if let Some(f) = family_of(path) {
+        return REMOVABLE.lock().unwrap().contains(&f);
+    }
+    desktop_removable(path)
 }
 
 /// The Apps folder item `id` belongs to a package removed here and not installed again since.
@@ -84,10 +236,28 @@ pub(super) fn label() -> &'static str {
     t!("Удалить", "Uninstall", ar: "إلغاء التثبيت", ja: "アンインストール", pt: "Desinstalar", zh: "卸载", cs: "Odinstalovat", es: "Desinstalar", de: "Deinstallieren", fr: "Désinstaller", tr: "Kaldır", tw: "解除安裝", ko: "제거", uk: "Видалити", pl: "Odinstaluj")
 }
 
-/// Asks first (Cancel has the focus), then removes the package of `path` for this user in the background.
+/// For Store apps: asks first (Cancel has the focus), then removes the package for this user in the background.
+/// For desktop programs: opens WinRust Settings' Installed apps page unelevated, searching for that program (#3923).
 pub(super) unsafe fn ask(path: &str) {
-    let Some(family) = family_of(path) else { return };
-    let id = path.strip_prefix(r"shell:AppsFolder\").unwrap_or(path);
+    let Some(family) = family_of(path) else {
+        if !desktop_removable(path) {
+            return;
+        }
+        let query = desktop_query(path);
+        let opened = crate::launch::winrust_settings().is_some_and(|exe| {
+            AllowSetForegroundWindow(u32::MAX);
+            if query.is_empty() {
+                winrust_common::launch::executable_args(&exe, &["apps"])
+            } else {
+                winrust_common::launch::executable_args(&exe, &["apps", &query])
+            }
+        });
+        if !opened {
+            winrust_common::settings::open("ms-settings:appsfeatures");
+        }
+        return;
+    };
+    let id = strip_apps_folder(path).unwrap_or(path);
     let name = APP_NAMES.lock().unwrap().as_ref().map_or_else(|| vec![family.clone()], |(_, ids)| names_of(ids, id)).join(", ");
     let question = tf!("Удалить «{}»?\nПриложение и его данные будут удалены для вашей учётной записи.", "Uninstall \"{}\"?\nThe app and its data will be removed for your account.", ar: "إلغاء تثبيت \"{}\"؟\nستتم إزالة التطبيق وبياناته لحسابك.", ja: "「{}」をアンインストールしますか?\nアプリとそのデータがこのアカウントから削除されます。", pt: "Desinstalar \"{}\"?\nO app e os dados dele serão removidos da sua conta.", zh: "要卸载“{}”吗？\n将从你的帐户中删除该应用及其数据。", cs: "Odinstalovat „{}“?\nAplikace a její data budou odebrány z vašeho účtu.", es: "¿Desinstalar «{}»?\nLa aplicación y sus datos se quitarán de tu cuenta.", de: "„{}“ deinstallieren?\nDie App und ihre Daten werden für Ihr Konto entfernt.", fr: "Désinstaller « {} » ?\nL’application et ses données seront supprimées pour votre compte.", tr: "\"{}\" kaldırılsın mı?\nUygulama ve verileri hesabınızdan kaldırılacak.", tw: "要解除安裝「{}」嗎？\n應用程式及其資料將從您的帳戶中移除。", ko: "\"{}\"을(를) 제거할까요?\n앱과 앱 데이터가 이 계정에서 제거됩니다.", uk: "Видалити «{}»?\nПрограму та її дані буде видалено для вашого облікового запису.", pl: "Odinstalować „{}”?\nAplikacja i jej dane zostaną usunięte z Twojego konta.", name);
     if !crate::confirm("\u{E74D}", question, label(), true) {
@@ -157,5 +327,75 @@ mod tests {
         assert_eq!(names_of(&names, "Mail_1!Mail"), ["Mail", "Calendar"]);
         assert_eq!(names_of(&names, "Mail_12!X"), ["Other"]);
         assert_eq!(names_of(&names, "New_1!App"), ["new_1"]);
+    }
+
+    #[test]
+    fn desktop_classifier_excludes_windows_tools_winrust_and_store_apps() {
+        let win = r"C:\Windows";
+        let roots = [r"C:\Program Files", r"C:\Program Files (x86)", r"C:\ProgramData", r"C:\Users\me\AppData\Local"];
+        // Regular desktop programs are offered
+        assert!(is_desktop_removable(
+            r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Firefox.lnk",
+            r"C:\Program Files\Mozilla Firefox\firefox.exe",
+            win,
+            &roots,
+        ));
+        assert!(is_desktop_removable(
+            r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\VideoLAN\VLC\vlc.exe",
+            "",
+            win,
+            &roots,
+        ));
+        assert!(is_desktop_removable(
+            r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Steam\Portal 2.url",
+            "",
+            win,
+            &roots,
+        ));
+        // Store apps are handled by the Store path, not the desktop path
+        assert!(!is_desktop_removable(
+            r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+            "",
+            win,
+            &roots,
+        ));
+        // Windows tools (paths, Start folders, AppsFolder IDs, classic panels)
+        for (p, t) in [
+            (r"C:\Windows\System32\devmgmt.msc", ""),
+            (r"C:\Windows\System32\appwiz.cpl", ""),
+            (r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Accessories\Notepad.lnk", r"C:\Windows\System32\notepad.exe"),
+            (r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Administrative Tools\Services.lnk", ""),
+            (r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Command Prompt.lnk", r"C:\Windows\System32\cmd.exe"),
+            (r"shell:AppsFolder\Microsoft.Windows.Explorer", ""),
+            (r"shell:AppsFolder\{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\cmd.exe", ""),
+            (r"shell:ControlPanelFolder", ""),
+        ] {
+            assert!(!is_desktop_removable(p, t, win, &roots), "should exclude Windows tool: {p}");
+        }
+        // WinRust components (shortcuts, direct paths, AppsFolder GUID paths)
+        for (p, t) in [
+            (r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\WinRust\WinRust Settings.lnk", r"C:\Program Files\rust-settings\rust-settings.exe"),
+            (r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\PhotoView.lnk", r"C:\Program Files\photoview\photoview.exe"),
+            (r"C:\Program Files\topbar\topbar.exe", ""),
+            (r"C:\Program Files\WinRust\WinRust.exe", ""),
+            (r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\rust-settings\rust-settings.exe", ""),
+            (r"C:\ProgramData\plugin-launcher\plugin-launcher.exe", ""),
+            (r"C:\Users\me\AppData\Local\WinRust\topbar.exe", ""),
+            (r"\\?\C:\Program Files\.\\WinRust\\WinRust.exe", ""),
+        ] {
+            assert!(!is_desktop_removable(p, t, win, &roots), "should exclude WinRust component: {p}");
+        }
+        // Path traversal out of WinRust or into Windows
+        assert!(is_desktop_removable(r"C:\Program Files\WinRust\..\OtherApp\app.exe", "", win, &roots));
+        assert!(!is_desktop_removable(r"C:\Program Files\..\Windows\System32\cmd.exe", "", win, &roots));
+    }
+
+    #[test]
+    fn desktop_query_prefers_start_name_then_apps_folder_then_file_stem() {
+        let ids: HashMap<String, String> = [(r"{6d809377-6af0-444b-8957-a3773f02200e}\videolan\vlc\vlc.exe".into(), "VLC media player".into())].into();
+        assert_eq!(desktop_query_from(r"C:\Apps\Firefox.lnk", Some("Mozilla Firefox"), Some(&ids)), "Mozilla Firefox");
+        assert_eq!(desktop_query_from(r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\VideoLAN\VLC\vlc.exe", None, Some(&ids)), "VLC media player");
+        assert_eq!(desktop_query_from(r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\7-Zip\7zFM.exe", None, Some(&ids)), "7zFM");
+        assert_eq!(desktop_query_from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Mozilla Firefox.lnk", None, None), "Mozilla Firefox");
     }
 }

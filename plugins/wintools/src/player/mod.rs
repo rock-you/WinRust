@@ -1,6 +1,7 @@
 //! Audio and video through Media Foundation (MFPlay), so whatever codecs Windows has. The playlist is the file's folder,
 //! or what was dropped / loaded from .m3u. Subtitles come from .srt files and show in a strip under the picture.
 //! The window is hand-painted in the WinRust palette (draw.rs, theme.rs): it takes the style picked in the bar live.
+mod delete;
 mod gdip;
 mod icons;
 mod layout;
@@ -212,5 +213,50 @@ mod tests {
         // never more than before: with no length, only subtitles and the open wait repaint
         assert!(!tick_repaints(None, paused, 0, false, false));
         assert!(tick_repaints(None, paused, 0, false, true));
+    }
+
+    #[test]
+    fn trash_button_hit_requires_loaded_file_and_ignores_fullscreen() {
+        use super::{layout::hit, state::{EMPTY_GEOM, Geom, Part, Track, clear_file, r, set_current}};
+
+        let g = Geom { trash_btn: r(60, 40, 88, 68), vol_icon: r(96, 40, 122, 68), ..EMPTY_GEOM };
+        clear_file();
+        assert!(hit(&g, 74, 54) == Part::None);
+        set_current(&Track::file(PathBuf::from("clip.mp4")).unwrap());
+        assert!(hit(&g, 74, 54) == Part::Trash);
+        assert!(hit(&g, 108, 54) == Part::Speaker);
+        assert!(hit(&Geom { full: true, ..g }, 74, 54) == Part::None);
+        clear_file();
+    }
+
+    #[test]
+    fn delete_helpers_encode_paths_prompt_and_advance_playlist() {
+        use super::delete::{confirm_text, double_null, next_after_remove};
+        use std::path::Path;
+
+        let abs = std::path::absolute("a.mp4").unwrap();
+        let encoded = double_null(&abs).unwrap();
+        assert!(encoded.ends_with(&[0, 0]));
+        assert_eq!(PathBuf::from(String::from_utf16_lossy(&encoded[..encoded.len() - 2])), abs);
+        assert!(double_null(Path::new("relative.mp4")).is_none());
+        assert!(double_null(&std::path::absolute("a*.mp4").unwrap()).is_none());
+
+        let video_msg = confirm_text(Path::new(r"C:\clips\clutch.mp4"));
+        assert!(video_msg.contains("clutch.mp4"));
+        let audio_msg = confirm_text(Path::new(r"C:\music\song.flac"));
+        assert!(audio_msg.contains("song.flac"));
+        assert_ne!(
+            video_msg.replace("clutch.mp4", "{name}"),
+            audio_msg.replace("song.flac", "{name}"),
+        );
+
+        let mut files = vec![PathBuf::from("a.mp4"), PathBuf::from("b.mp4"), PathBuf::from("a.mp4")];
+        assert_eq!(next_after_remove(&mut files, Some(2), Path::new("a.mp4")), Some(1));
+        assert_eq!(files, [PathBuf::from("a.mp4"), PathBuf::from("b.mp4")]);
+        assert_eq!(next_after_remove(&mut files, Some(1), Path::new("missing.mp4")), Some(1));
+        assert_eq!(next_after_remove(&mut files, Some(0), Path::new("a.mp4")), Some(0));
+        assert_eq!(files, [PathBuf::from("b.mp4")]);
+        assert_eq!(next_after_remove(&mut files, Some(0), Path::new("b.mp4")), None);
+        assert!(files.is_empty());
     }
 }

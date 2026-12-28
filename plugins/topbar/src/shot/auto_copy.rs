@@ -3,34 +3,34 @@
 use super::*;
 use super::notice::now_hms;
 
-/// Pure monotonic slot that retains only the newest pending item and returns any displaced one for cleanup.
+const MAX_PENDING_AUTO: usize = 8;
+
+/// Bounded FIFO pending queue with monotonic IDs; returns displaced older items so their bitmaps are freed.
 struct PendingSlot<T> {
     next_id: u64,
-    item: Option<(u64, T)>,
+    items: std::collections::VecDeque<(u64, T)>,
 }
 
 impl<T> PendingSlot<T> {
     const fn new() -> Self {
-        Self { next_id: 0, item: None }
+        Self { next_id: 0, items: std::collections::VecDeque::new() }
     }
 
-    fn replace(&mut self, value: T) -> (u64, Option<T>) {
+    fn push(&mut self, value: T) -> (u64, Option<T>) {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         let id = self.next_id;
-        let old = self.item.replace((id, value)).map(|(_, v)| v);
-        (id, old)
+        let displaced = (self.items.len() >= MAX_PENDING_AUTO).then(|| self.items.pop_front().map(|(_, v)| v)).flatten();
+        self.items.push_back((id, value));
+        (id, displaced)
     }
 
-    fn take_latest(&mut self) -> Option<(u64, T)> {
-        self.item.take()
+    fn drain_all(&mut self) -> Vec<(u64, T)> {
+        self.items.drain(..).collect()
     }
 
     fn take_if_id(&mut self, id: u64) -> Option<T> {
-        if self.item.as_ref().is_some_and(|(cur, _)| *cur == id) {
-            self.item.take().map(|(_, v)| v)
-        } else {
-            None
-        }
+        let pos = self.items.iter().position(|(cur, _)| *cur == id)?;
+        self.items.remove(pos).map(|(_, v)| v)
     }
 }
 
@@ -55,7 +55,7 @@ static FINISH_LOCK: Mutex<()> = Mutex::new(());
 static PENDING: Mutex<PendingSlot<PendingShot>> = Mutex::new(PendingSlot::new());
 
 thread_local! {
-    static ACTIVE: RefCell<Option<ActiveAuto>> = const { RefCell::new(None) };
+    static ACTIVE: RefCell<HashMap<u64, ActiveAuto>> = RefCell::new(HashMap::new());
 }
 
 /// Returns true only when auto-copy is enabled for a photo capture (never video recording).
@@ -152,8 +152,8 @@ pub(crate) unsafe fn finish(piece: HBITMAP) -> bool {
     }
     let pending = PendingShot { bmp: dup.map_or(0, |(b, _, _)| b as isize), copied, w, h, time: now_hms() };
     let (id, displaced) = match PENDING.lock() {
-        Ok(mut slot) => slot.replace(pending),
-        Err(e) => e.into_inner().replace(pending),
+        Ok(mut slot) => slot.push(pending),
+        Err(e) => e.into_inner().push(pending),
     };
     if let Some(old) = displaced {
         free_bmp(old.bmp);
@@ -170,84 +170,110 @@ pub(crate) unsafe fn finish(piece: HBITMAP) -> bool {
     copied
 }
 
-/// Shows the latest pending auto-copy notification on the bar UI thread, freeing any replaced bitmap.
-pub(crate) unsafe fn show_pending(bar: HWND) {
-    let next = match PENDING.lock() {
-        Ok(mut slot) => slot.take_latest(),
-        Err(e) => e.into_inner().take_latest(),
+fn title_for(copied: bool) -> String {
+    if copied {
+        t!("Скриншот скопирован в буфер обмена", "Screenshot copied to clipboard", ar: "نُسخت لقطة الشاشة إلى الحافظة", ja: "スクリーンショットをクリップボードにコピーしました", pt: "Captura de tela copiada para a área de transferência", zh: "截图已复制到剪贴板", es: "Captura de pantalla copiada al portapapeles", de: "Screenshot in die Zwischenablage kopiert", fr: "Capture d’écran copiée dans le presse-papiers", tr: "Ekran görüntüsü panoya kopyalandı", tw: "截圖已複製到剪貼簿", ko: "스크린샷이 클립보드에 복사됨", uk: "Знімок екрана скопійовано до буфера обміну", pl: "Skopiowano zrzut ekranu do schowka").to_string()
+    } else {
+        t!("Не удалось скопировать в буфер обмена", "Could not copy screenshot to clipboard", ar: "تعذّر نسخ لقطة الشاشة إلى الحافظة", ja: "スクリーンショットをクリップボードにコピーできませんでした", pt: "Não foi possível copiar a captura de tela para a área de transferência", zh: "无法将截图复制到剪贴板", es: "No se pudo copiar la captura al portapapeles", de: "Screenshot konnte nicht in die Zwischenablage kopiert werden", fr: "Impossible de copier la capture d’écran dans le presse-papiers", tr: "Ekran görüntüsü panoya kopyalanamadı", tw: "無法將截圖複製到剪貼簿", ko: "스크린샷을 클립보드에 복사할 수 없습니다", uk: "Не вдалося скопіювати знімок екрана до буфера обміну", pl: "Nie udało się skopiować zrzutu ekranu do schowka").to_string()
+    }
+}
+
+/// Drains pending auto-copy captures into `notify_ui`, keyed by unique `capture_id` so older cards never collide.
+pub(crate) unsafe fn show_pending(_bar: HWND) {
+    let items = match PENDING.lock() {
+        Ok(mut slot) => slot.drain_all(),
+        Err(e) => e.into_inner().drain_all(),
     };
-    let Some((id, p)) = next else { return };
-    super::notice::clear_saved_shots();
-    forget();
-    ACTIVE.set(Some(ActiveAuto { id, bmp: p.bmp as HBITMAP, copied: p.copied, w: p.w, h: p.h, time: p.time }));
-    super::notice::arm(bar);
+    let click = t!("Нажмите, чтобы изменить", "Click to edit", ar: "انقر للتحرير", tw: "按一下以編輯", zh: "点击编辑", es: "Haz clic para editar", uk: "Натисніть, щоб змінити", fr: "Cliquez pour modifier", de: "Zum Bearbeiten klicken", tr: "Düzenlemek için tıklayın", pl: "Kliknij, aby edytować");
+    for (id, p) in items {
+        let has_bmp = p.bmp != 0;
+        let (copied, w, h, time) = (p.copied, p.w, p.h, p.time.clone());
+        ACTIVE.with_borrow_mut(|map| {
+            if let Some(old) = map.insert(id, ActiveAuto { id, bmp: p.bmp as HBITMAP, copied, w, h, time: p.time }) {
+                free_bmp(old.bmp as isize);
+            }
+        });
+        let body = format_sub("", w, h, has_bmp.then_some(click)).trim_start_matches(" · ").to_string();
+        notify_ui::push_shot_auto(id, copied, w, h, has_bmp, title_for(copied), body, time);
+    }
 }
 
 pub(crate) fn on() -> bool {
-    ACTIVE.with_borrow(|a| a.is_some())
+    ACTIVE.with_borrow(|a| !a.is_empty())
 }
 
-/// Returns `(copied, has_bmp)` for the active auto-copy notice, if any.
+pub(crate) fn bmp_for(id: u64) -> Option<HBITMAP> {
+    ACTIVE.with_borrow(|a| a.get(&id).filter(|x| !x.bmp.is_null()).map(|x| x.bmp))
+}
+
+pub(crate) fn forget_id(id: u64) {
+    if let Some(old) = ACTIVE.with_borrow_mut(|a| a.remove(&id)) {
+        unsafe { free_bmp(old.bmp as isize); }
+    }
+}
+
+pub(crate) fn forget_all() {
+    let all: Vec<ActiveAuto> = ACTIVE.with_borrow_mut(|a| a.drain().map(|(_, v)| v).collect());
+    for old in all {
+        unsafe { free_bmp(old.bmp as isize); }
+    }
+}
+
 pub(crate) fn status() -> Option<(bool, bool)> {
-    ACTIVE.with_borrow(|a| a.as_ref().map(|x| (x.copied, !x.bmp.is_null())))
+    ACTIVE.with_borrow(|a| a.values().max_by_key(|x| x.id).map(|x| (x.copied, !x.bmp.is_null())))
 }
 
 pub(crate) fn bmp() -> Option<HBITMAP> {
-    ACTIVE.with_borrow(|a| a.as_ref().filter(|x| !x.bmp.is_null()).map(|x| x.bmp))
+    ACTIVE.with_borrow(|a| a.values().max_by_key(|x| x.id).filter(|x| !x.bmp.is_null()).map(|x| x.bmp))
 }
 
 pub(crate) fn forget() {
-    if let Some(old) = ACTIVE.take() {
-        unsafe { free_bmp(old.bmp as isize); }
-    }
+    forget_all();
 }
 
 pub(crate) fn data() -> Option<(String, String)> {
     let click = t!("Нажмите, чтобы изменить", "Click to edit", ar: "انقر للتحرير", tw: "按一下以編輯", zh: "点击编辑", es: "Haz clic para editar", uk: "Натисніть, щоб змінити", fr: "Cliquez pour modifier", de: "Zum Bearbeiten klicken", tr: "Düzenlemek için tıklayın", pl: "Kliknij, aby edytować");
     ACTIVE.with_borrow(|a| {
-        let x = a.as_ref()?;
+        let x = a.values().max_by_key(|x| x.id)?;
         let has_bmp = !x.bmp.is_null();
-        let title = if x.copied {
-            t!("Скриншот скопирован в буфер обмена", "Screenshot copied to clipboard", ar: "نُسخت لقطة الشاشة إلى الحافظة", ja: "スクリーンショットをクリップボードにコピーしました", pt: "Captura de tela copiada para a área de transferência", zh: "截图已复制到剪贴板", es: "Captura de pantalla copiada al portapapeles", de: "Screenshot in die Zwischenablage kopiert", fr: "Capture d’écran copiée dans le presse-papiers", tr: "Ekran görüntüsü panoya kopyalandı", tw: "截圖已複製到剪貼簿", ko: "스크린샷이 클립보드에 복사됨", uk: "Знімок екрана скопійовано до буфера обміну", pl: "Skopiowano zrzut ekranu do schowka").to_string()
-        } else {
-            t!("Не удалось скопировать в буфер обмена", "Could not copy screenshot to clipboard", ar: "تعذّر نسخ لقطة الشاشة إلى الحافظة", ja: "スクリーンショットをクリップボードにコピーできませんでした", pt: "Não foi possível copiar a captura de tela para a área de transferência", zh: "无法将截图复制到剪贴板", es: "No se pudo copiar la captura al portapapeles", de: "Screenshot konnte nicht in die Zwischenablage kopiert werden", fr: "Impossible de copier la capture d’écran dans le presse-papiers", tr: "Ekran görüntüsü panoya kopyalanamadı", tw: "無法將截圖複製到剪貼簿", ko: "스크린샷을 클립보드에 복사할 수 없습니다", uk: "Не вдалося скопіювати знімок екрана до буфера обміну", pl: "Nie udało się skopiować zrzutu ekranu do schowka").to_string()
-        };
         let sub = format_sub(&x.time, x.w, x.h, has_bmp.then_some(click));
-        Some((title, sub))
+        Some((title_for(x.copied), sub))
     })
 }
 
-/// Opens the retained original capture in the existing screenshot editor without touching the clipboard.
-pub(crate) unsafe fn edit(bar: HWND) {
-    let target = ACTIVE.with_borrow(|a| a.as_ref().filter(|x| !x.bmp.is_null()).map(|x| (x.id, x.bmp)));
-    let Some((id, hb)) = target else { return };
+/// Opens the retained original capture matching `id` in the screenshot editor without touching the clipboard.
+pub(crate) unsafe fn edit_id(_bar: HWND, id: u64) -> bool {
+    let Some(hb) = bmp_for(id) else { return false };
     let path = temp_edit_path(id);
-    if !super::capture::encode(hb, &path, "png") {
-        // Leave the retained capture available instead of closing and losing it.
-        return;
-    }
-    super::editor::open_editor(&path);
-    dismiss(bar);
+    if !super::capture::encode(hb, &path, "png") { return false; }
+    if !super::editor::open_editor(&path) { return false; }
+    notify_ui::remove_shot_auto(id);
+    true
 }
 
-/// Retries copying the retained capture to the clipboard after an initial copy failure.
-pub(crate) unsafe fn retry_copy(bar: HWND) {
-    let hb = ACTIVE.with_borrow(|a| a.as_ref().filter(|x| !x.copied && !x.bmp.is_null()).map(|x| x.bmp));
-    let Some(hb) = hb else { return };
-    let Some((dup, _, _)) = duplicate_bitmap(hb) else { return };
+/// Retries copying the retained capture matching `id` to the clipboard after an initial copy failure.
+pub(crate) unsafe fn retry_copy_id(_bar: HWND, id: u64) -> bool {
+    let hb = ACTIVE.with_borrow(|a| a.get(&id).filter(|x| !x.copied && !x.bmp.is_null()).map(|x| x.bmp));
+    let Some(hb) = hb else { return false };
+    let Some((dup, _, _)) = duplicate_bitmap(hb) else { return false };
     if super::capture::copy_bitmap(dup) {
-        ACTIVE.with_borrow_mut(|a| {
-            if let Some(x) = a.as_mut() {
-                x.copied = true;
-            }
-        });
-        super::notice::arm(bar);
+        ACTIVE.with_borrow_mut(|a| if let Some(x) = a.get_mut(&id) { x.copied = true; });
+        notify_ui::update_shot_auto_copied(id, title_for(true));
+        return true;
     }
+    false
 }
 
-/// Dismisses the notification and frees the retained bitmap while leaving the clipboard untouched.
+pub(crate) unsafe fn edit(bar: HWND) {
+    if let Some(id) = ACTIVE.with_borrow(|a| a.keys().max().copied()) { let _ = edit_id(bar, id); }
+}
+
+pub(crate) unsafe fn retry_copy(bar: HWND) {
+    if let Some(id) = ACTIVE.with_borrow(|a| a.keys().max().copied()) { let _ = retry_copy_id(bar, id); }
+}
+
 pub(crate) unsafe fn dismiss(bar: HWND) {
-    forget();
+    forget_all();
     hide_tip(bar);
 }
 
@@ -264,17 +290,18 @@ mod tests {
     }
 
     #[test]
-    fn rapid_captures_replace_pending_and_return_displaced_item() {
+    fn rapid_captures_queue_in_order_and_evict_oldest_past_cap() {
         let mut slot = PendingSlot::new();
-        assert_eq!(slot.replace("first"), (1, None));
-        assert_eq!(slot.replace("second"), (2, Some("first")));
-        assert_eq!(slot.replace("third"), (3, Some("second")));
-        assert_eq!(slot.take_if_id(2), None);
-        assert_eq!(slot.take_latest(), Some((3, "third")));
-        assert_eq!(slot.take_latest(), None);
-        assert_eq!(slot.replace("fourth"), (4, None));
-        assert_eq!(slot.take_if_id(4), Some("fourth"));
-        assert_eq!(slot.take_latest(), None);
+        assert_eq!(slot.push("first"), (1, None));
+        assert_eq!(slot.push("second"), (2, None));
+        assert_eq!(slot.push("third"), (3, None));
+        assert_eq!(slot.take_if_id(2), Some("second"));
+        assert_eq!(slot.drain_all(), vec![(1, "first"), (3, "third")]);
+        assert!(slot.drain_all().is_empty());
+        for i in 0..MAX_PENDING_AUTO {
+            assert_eq!(slot.push("old").1, None, "slot {i}");
+        }
+        assert_eq!(slot.push("new").1, Some("old"));
     }
 
     #[test]

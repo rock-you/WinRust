@@ -3,7 +3,7 @@
 mod listing;
 mod paint;
 
-use std::{cell::RefCell, path::{Path, PathBuf}, ptr::{null, null_mut}};
+use std::{cell::{Cell, RefCell}, path::{Path, PathBuf}, ptr::{null, null_mut}};
 use windows_sys::Win32::{
     Foundation::*, Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*},
     System::LibraryLoader::GetModuleHandleW,
@@ -35,22 +35,20 @@ pub enum Choice {
 }
 
 pub(crate) struct View {
-    pub(crate) dpi: i32,
-    pub(crate) font: HFONT,
-    pub(crate) glyphs: HFONT,
+    pub(crate) dpi: Cell<i32>,
+    pub(crate) fonts: Cell<[HFONT; 2]>, // text, glyphs
     pub(crate) surface: HBRUSH,
     pub(crate) rows: RefCell<Vec<listing::Row>>,
     pub(crate) visible: RefCell<Vec<usize>>,}
 
 impl View {
-    fn px(&self, x: i32) -> i32 { (x*self.dpi+48)/96 }
+    fn px(&self, x: i32) -> i32 { (x*self.dpi.get()+48)/96 }
 }
 
 impl Drop for View {
     fn drop(&mut self) {
         unsafe {
-            DeleteObject(self.font);
-            DeleteObject(self.glyphs);
+            for f in self.fonts.get() { DeleteObject(f); }
             DeleteObject(self.surface);
         }
     }
@@ -219,6 +217,10 @@ unsafe fn owner_dpi(owner: HWND) -> i32 {
     dpi.max(96)
 }
 
+unsafe fn fonts(dpi: i32) -> [HFONT; 2] {
+    [ui_face(),icon_face()].map(|face| CreateFontW(-15*dpi/96,0,0,0,400,0,0,0,DEFAULT_CHARSET as _,0,0,CLEARTYPE_QUALITY as _,0,w(face).as_ptr()))
+}
+
 /// A local dialog disables its owner for the modal loop. For a foreign dialog the
 /// host stays enabled but hidden while the companion owns the interaction.
 pub fn open(owner: HWND, folder: Option<&Path>, spec: &str, external: bool) -> Choice {
@@ -243,8 +245,7 @@ pub fn open(owner: HWND, folder: Option<&Path>, spec: &str, external: bool) -> C
         let h=CreateWindowExW(WS_EX_DLGMODALFRAME|WS_EX_CONTROLPARENT,class.as_ptr(),w(&title).as_ptr(),
             WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|WS_CLIPCHILDREN,(r.left+r.right-width)/2,(r.top+r.bottom-height)/2,width,height,parent,null_mut(),instance,null());
         if h.is_null() { return Choice::Windows; }
-        let font=|face:&str| CreateFontW(-15*dpi/96,0,0,0,400,0,0,0,DEFAULT_CHARSET as _,0,0,CLEARTYPE_QUALITY as _,0,w(face).as_ptr());
-        let view=View { dpi,font:font(ui_face()),glyphs:font(icon_face()),surface:CreateSolidBrush(pal().bg),rows:RefCell::default(),visible:RefCell::default() };
+        let view=View { dpi:Cell::new(dpi),fonts:Cell::new(fonts(dpi)),surface:CreateSolidBrush(pal().bg),rows:RefCell::default(),visible:RefCell::default() };
         let dark=(!style().light()) as i32;
         DwmSetWindowAttribute(h,20,&dark as *const _ as _,4);
         SetWindowLongPtrW(h,GWLP_USERDATA,&view as *const _ as _);

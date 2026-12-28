@@ -111,9 +111,9 @@ pub(super) unsafe fn start_menu(cx: i32) {
             "!taskview" => keys(&[VK_LWIN, VK_TAB]), // virtual desktops (#83)
             "!lock" => if ask_power(0) { quiet(Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"])) },
             "!sleep" => if ask_power(1) { fly::sleep_now() },
-            "!hibernate" => if ask_power(4) { quiet(Command::new("shutdown").arg("/h")) },
-            "!restart" => if ask_power(2) && !(update && crate::mac::power_with_update(true)) { quiet(Command::new("shutdown").args(winrust_common::power::Action::Restart.shutdown_args().unwrap_or(&["/r", "/t", "0"]))) },
-            "!shutdown" => if ask_power(3) && !(update && crate::mac::power_with_update(false)) { quiet(Command::new("shutdown").args(winrust_common::power::Action::ShutDown.shutdown_args().unwrap_or(&["/s", "/t", "0"]))) },
+            "!hibernate" => if ask_power(4) { let _ = winrust_common::power::shutdown_exe(&["/h"]); },
+            "!restart" => if ask_power(2) && !(update && crate::mac::power_with_update(true)) { let _ = winrust_common::power::Action::Restart.run(); },
+            "!shutdown" => if ask_power(3) && !(update && crate::mac::power_with_update(false)) { let _ = winrust_common::power::Action::ShutDown.run(); },
             _ => open(&wide(to)),
         }
     });

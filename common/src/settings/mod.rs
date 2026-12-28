@@ -4,9 +4,12 @@
 //! it waits for processes, a hook or UI thread must not. Shared by Win+I (reshell) and the topbar's menus.
 mod explorer;
 
+/// WinRust created this volatile marker to suppress an autostart pass.
+pub const AUTOSTART_SUPPRESSED: &str = "WinRustSuppressed";
+
 pub use explorer::{
     ensure_explorer_shell, explorer_comes, explorer_lent, explorer_ready, explorer_shell,
-    mark_autostart_done, wait_for_explorer,
+    mark_autostart_done, suppress_runtime_run, wait_for_explorer,
 };
 
 use crate::proc;

@@ -16,16 +16,17 @@ pub(super) unsafe fn paint(h: HWND) {
     let dc0 = BeginPaint(h, &mut ps);
     let mut rc: RECT = zeroed();
     GetClientRect(h, &mut rc);
-    let dc = CreateCompatibleDC(dc0);
-    let bmp = CreateCompatibleBitmap(dc0, rc.right, rc.bottom);
-    let old = SelectObject(dc, bmp);
+    let dc = FRAME.with(|f| f.get(dc0, rc.right, rc.bottom));
+    if dc.is_null() {
+        EndPaint(h, &ps);
+        return;
+    }
     draw(dc, rc.right, rc.bottom);
-    BitBlt(dc0, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
-    SelectObject(dc, old);
-    DeleteObject(bmp);
-    DeleteDC(dc);
+    FRAME.with(|f| f.show(dc0, &rc));
     EndPaint(h, &ps);
 }
+
+thread_local!(static FRAME: winrust_common::backbuf::BackBuffer = const { winrust_common::backbuf::BackBuffer::new() });
 
 unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
     let (scale, fonts, hover, tab, filter, scroll, busy, local) = ss(|s| (s.scale, s.fonts.clone(), s.hover, s.tab, s.filter.clone(), s.scroll, s.busy.clone(), s.local.clone()));
@@ -67,6 +68,11 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
     GdipCreateFromHDC(dc, &mut g);
     GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
     GdipSetClipRectI(g, 0, p(GRID_TOP - 4), w, p(SH - FOOT_H) - p(GRID_TOP - 4), CombineModeReplace);
+    if state == Some(false) {
+        let b = retry_rect();
+        rr(g, b, 18, if hover == Some(Hit::Retry) { mix(acc, txt, 0.18) } else { acc });
+        text(dc, fonts[F_BUTTON], bg, rect(b), t!("Повторить", "Retry", ar: "إعادة المحاولة", ja: "再試行", pt: "Tentar novamente", zh: "重试", cs: "Zkusit znovu", es: "Reintentar", de: "Erneut versuchen", fr: "Réessayer", tr: "Yeniden dene", tw: "重試", ko: "다시 시도", uk: "Повторити", pl: "Ponów próbę"), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    }
     for (k, row) in vis.iter().enumerate() {
         let r = card_rect(k, scroll);
         if r.3 < GRID_TOP - 4 || r.1 > SH - FOOT_H {
@@ -88,7 +94,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
                 text(dc, fonts[F_SMALL], dim, rect(badge), t!("Локальный мод", "Local mod", ar: "تعديل محلي", ja: "ローカル MOD", pt: "Mod local", zh: "本地模组", es: "Mod local", de: "Lokaler Mod", fr: "Mod local", tr: "Yerel mod", tw: "本機模組", uk: "Локальний мод", pl: "Mod lokalny"), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
                 text(dc, fonts[F_NAME], txt, rect((r.0 + 86, r.1 + 18, badge.0 - 10, r.1 + 44)), &l.name, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
                 text(dc, fonts[F_SMALL], dim, rect((r.0 + 86, r.1 + 46, r.2 - 18, r.1 + 68)), &l.file, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-                text(dc, fonts[F_BODY], mix(dim, txt, 0.25), rect((r.0 + 18, r.1 + 82, r.2 - 18, r.3 - 18)), t!("Добавлен вручную в папку модов", "Added by hand to the mods folder", ar: "أُضيفت يدويًا إلى مجلد الإضافات", ja: "MOD フォルダーに手動で追加", pt: "Adicionado à mão na pasta de mods", zh: "手动放入模组文件夹", es: "Añadido a mano a la carpeta de mods", de: "Von Hand in den Mods-Ordner gelegt", fr: "Ajouté à la main dans le dossier des mods", tr: "Mod klasörüne elle eklendi", tw: "手動放入模組資料夾", uk: "Додано вручну до теки модів", pl: "Dodany ręcznie do folderu modów"), DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
+                text(dc, fonts[F_BODY], mix(dim, txt, 0.25), rect((r.0 + 18, r.1 + 82, r.2 - 18, r.3 - 18)), t!("Добавлен вручную в папку модов", "Added by hand to the mods folder", ar: "أُضيفت يدويًا إلى مجلد الإضافات", ja: "MOD フォルダーに手動で追加", pt: "Adicionado à mão na pasta de mods", zh: "手动放入模组文件夹", es: "Añadido a mano a la carpeta de mods", de: "Manuell zum Mods-Ordner hinzugefügt", fr: "Ajouté à la main dans le dossier des mods", tr: "Mod klasörüne elle eklendi", tw: "手動放入模組資料夾", uk: "Додано вручну до теки модів", pl: "Dodany ręcznie do folderu modów"), DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
                 continue;
             }
         };
@@ -142,13 +148,8 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
         }
     }
     // scrollbar
-    let ms = max_scroll(vis.len());
-    if ms > 0 {
-        let (top, bot) = (GRID_TOP, SH - FOOT_H - 8);
-        let span = bot - top;
-        let th = (span * span / (span + ms)).max(40);
-        let y = top + (span - th) * scroll / ms;
-        rr(g, (SW - 12, y, SW - 7, y + th), 3, mix(bg, txt, 0.25));
+    if let Some((t, b)) = view(vis.len()).thumb() {
+        rr(g, (SW - 12, t, SW - 7, b), 3, mix(bg, txt, 0.25));
     }
     GdipDeleteGraphics(g);
     RestoreDC(dc, saved);

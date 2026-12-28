@@ -9,6 +9,16 @@ use super::paint::matches;
 use crate::{menu, put, SORT_ASC, SORT_COL};
 use windows_sys::Win32::{Graphics::Gdi::*, UI::{Controls::*, Input::KeyboardAndMouse::{SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT}, WindowsAndMessaging::*}};
 
+/// Fonts, colours and places again: another style or another scale.
+unsafe fn relook(h: HWND) {
+    let old = FONTS.replace([0; 4]);
+    for f in old.into_iter().filter(|&f| f != 0) { DeleteObject(f as _); }
+    style_edit(EDIT.get());
+    crate::ui::restyle(h);
+    winrust_common::icons::apply(h, 1);
+    layout(h);
+}
+
 pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let style_changed = m == winrust_common::style::msg() || (m == WM_SETTINGCHANGE && wp == SPI_SETNONCLIENTMETRICS as usize);
     let windows_changed = (m == WM_THEMECHANGED || (m == WM_SETTINGCHANGE && wp == 0))
@@ -16,12 +26,7 @@ pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
     if style_changed || windows_changed {
         // the topbar switched the WinRust style: new colours and fonts now, like the file manager
         if style_changed { crate::ownstyle::load(); winrust_common::style::reload(); }
-        let old = FONTS.replace([0; 4]);
-        for f in old.into_iter().filter(|&f| f != 0) { DeleteObject(f as _); }
-        style_edit(EDIT.get());
-        crate::ui::restyle(h);
-        winrust_common::icons::apply(h, 1);
-        layout(h);
+        relook(h);
         return 0;
     }
     match m {
@@ -68,6 +73,17 @@ pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             SetBkColor(dc, crate::ui::pill());
             if EDIT_BRUSH.get() == 0 { EDIT_BRUSH.set(CreateSolidBrush(crate::ui::pill()) as isize); }
             EDIT_BRUSH.get()
+        }
+        WM_DPICHANGED => {
+            let (old, new) = (crate::ui::sc(96), (wp & 0xFFFF) as i32);
+            crate::ui::set_dpi(new as u32);
+            for k in 1..4 { // the first one takes what the others leave
+                let was = put(LIST.get(), LVM_GETCOLUMNWIDTH, k, 0) as i32;
+                put(LIST.get(), LVM_SETCOLUMNWIDTH, k, (was * new / old) as isize);
+            }
+            relook(h);
+            crate::ui::take_dpi_rect(h, lp);
+            0
         }
         WM_SIZE => { layout(h); 0 }
         WM_ERASEBKGND => 1, // WM_PAINT covers it all, double buffered

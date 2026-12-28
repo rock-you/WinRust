@@ -1,18 +1,18 @@
 use crate::*;
-use super::{DRAG_FROM, DROP_AT, DragItem, DragPreview, Grid, PREVIEW, inset, origin, placed_targets, pos, save, set_pos, snapshot};
+use super::{DRAG_FROM, DROP_AT, DragItem, DragPreview, Grid, PREVIEW, icon_pos, origin, placed_targets, pos, save, set_pos, snapshot};
 use std::collections::HashSet;
 
 thread_local! { static INSERTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
-fn icon_top_left(list: HWND, row: usize, px: i32) -> (i32, i32) {
+/// Original icon centre x and top y in list coordinates for a row (what desk_alpha paints it by); `px`: the list's icon size.
+fn icon_spot(list: HWND, g: &Grid, row: usize, px: i32) -> (i32, i32) {
     let mut ri: RECT = unsafe { std::mem::zeroed() };
     ri.left = LVIR_ICON as i32;
     if put(list, LVM_GETITEMRECT, row, &mut ri as *mut _ as isize) != 0 && ri.right > ri.left {
-        ((ri.left + ri.right) / 2 - px / 2, (ri.top + ri.bottom - px) / 2)
+        ((ri.left + ri.right) / 2, (ri.top + ri.bottom - px) / 2)
     } else {
-        let (x, y) = pos(list, row);
-        let o = origin();
-        (x + o.0 + inset(list), y + o.1)
+        let (x, y) = icon_pos(list, g, row);
+        (x + g.o.0 + px / 2, y + g.o.1)
     }
 }
 
@@ -43,14 +43,14 @@ pub fn drag_preview_begin(list: HWND) {
             rows.push(row);
         }
     }
-    let taken = (0..n).filter(|i| !selected.contains(i)).filter_map(|i| grid.cell(pos(list, i))).collect();
+    let taken = (0..n).filter(|i| !selected.contains(i)).filter_map(|i| grid.cell(pos(list, &grid, i))).collect();
     let items = rows.into_iter().map(|row| DragItem {
-        cell: pos(list, row),
-        icon: icon_top_left(list, row, px),
+        cell: pos(list, &grid, row),
+        icon: icon_spot(list, &grid, row, px),
         sys_idx: row_icon(row),
         link: ST.with_borrow(|st| st.rows.get(row).is_some_and(|r| desk_arrow::is_shortcut_name(&r.name))),
     }).collect();
-    PREVIEW.with_borrow_mut(|p| *p = Some(DragPreview { grid, items, taken }));
+    PREVIEW.with_borrow_mut(|p| *p = Some(DragPreview { grid, px, items, taken }));
 }
 
 /// Recompute the snapped target cells from the pointer and paint ghost icons exactly there.
@@ -68,9 +68,7 @@ pub(crate) fn drag_update_preview_at(at: (i32, i32)) {
     let Some(from) = DRAG_FROM.get() else { return; };
     let mut pt = POINT { x: at.0, y: at.1 };
     unsafe { ScreenToClient(list, &mut pt); }
-    let mut ht: LVHITTESTINFO = unsafe { std::mem::zeroed() };
-    ht.pt = pt;
-    let tgt = put(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
+    let tgt = unsafe { desk_alpha::drop_row(list, pt) };
     let ins = super::autosort::insertion_mark(list, (pt.x - origin().0, pt.y - origin().1));
     INSERTING.set(ins.is_some());
     if ins.is_none() && tgt >= 0 {
@@ -88,11 +86,12 @@ pub(crate) fn drag_update_preview_at(at: (i32, i32)) {
         let targets = placed_targets(&p.grid, &cells, dx, dy, &mut taken);
         let mut icons = Vec::with_capacity(p.items.len());
         for (item, cell) in p.items.iter().zip(targets) {
-            let target = p.grid.at(cell);
-            let x = item.icon.0 + (target.0 - item.cell.0);
-            let y = item.icon.1 + (target.1 - item.cell.1);
+            let (from, to) = (p.grid.cell_icon(item.cell), p.grid.cell_icon(cell));
+            let px = desk_metrics::scaled(p.px, p.grid.area(cell).scale); // the size it gets on that monitor
+            let x = item.icon.0 + (to.0 - from.0) - px / 2;
+            let y = item.icon.1 + (to.1 - from.1);
             if item.sys_idx >= 0 {
-                icons.push(desk_alpha::DragGhostIcon { sys_idx: item.sys_idx, link: item.link, x, y });
+                icons.push(desk_alpha::DragGhostIcon { sys_idx: item.sys_idx, link: item.link, x, y, px });
             }
         }
         Some(desk_alpha::DragGhost { icons, insert: None })
@@ -168,9 +167,7 @@ pub fn drag_end(h: HWND, list: HWND) -> bool {
         sel.push(i as usize);
     }
     // onto a folder icon or a file icon
-    let mut ht: LVHITTESTINFO = unsafe { std::mem::zeroed() };
-    ht.pt = pt;
-    let tgt = put(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
+    let tgt = unsafe { desk_alpha::drop_row(list, pt) };
     if let Some((boundary, _)) = super::autosort::insertion_mark(list, (pt.x - origin().0, pt.y - origin().1)) {
         let before = snapshot(list).0;
         if super::autosort::after_insert(list, &sel, boundary) {
@@ -223,9 +220,9 @@ pub fn drag_end(h: HWND, list: HWND) -> bool {
     let before = snapshot(list).0;
     let g = Grid::of(list);
     let n = put(list, LVM_GETITEMCOUNT, 0, 0).max(0) as usize;
-    let mut taken: HashSet<(i32, i32)> = (0..n).filter(|i| !sel.contains(i)).filter_map(|i| g.cell(pos(list, i))).collect();
+    let mut taken: HashSet<(i32, i32)> = (0..n).filter(|i| !sel.contains(i)).filter_map(|i| g.cell(pos(list, &g, i))).collect();
     let (dx, dy) = (pt.x - from.0, pt.y - from.1);
-    let cells: Vec<(i32, i32)> = sel.iter().map(|&i| pos(list, i)).collect();
+    let cells: Vec<(i32, i32)> = sel.iter().map(|&i| pos(list, &g, i)).collect();
     let targets = placed_targets(&g, &cells, dx, dy, &mut taken);
     if super::autosort::after_drop(list, &sel, &targets) {
         let after = snapshot(list).0;
@@ -234,7 +231,7 @@ pub fn drag_end(h: HWND, list: HWND) -> bool {
         return true;
     }
     for (&i, cell) in sel.iter().zip(targets) {
-        set_pos(list, i, g.at(cell));
+        set_pos(list, &g, i, cell);
     }
     save(list);
     let after = snapshot(list).0;

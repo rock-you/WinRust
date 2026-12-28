@@ -94,6 +94,15 @@ fn rows_from(mut found: Vec<(PathBuf, u64, u64)>) -> Vec<Row> {
     found.into_iter().map(|(p, time, size)| Row { display_date: None, name: p.to_string_lossy().into_owned(), dir: false, size, time, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect()
 }
 
+/// Local recent files for the Home page (skips offline remote paths so opening a new tab never stalls).
+pub(crate) fn home_recent_rows(limit: usize) -> Vec<Row> {
+    let near: Vec<_> = targets().into_iter().filter(|(p, _)| !remote(p)).collect();
+    let mut rows = rows_from(existing(near));
+    rows.truncate(limit);
+    for r in &mut rows { r.grp = 2; }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -118,7 +118,10 @@ pub(super) fn wstr(p: *const u16) -> String {
 pub fn cur_dir() -> PathBuf { ST.with_borrow(|st| st.dir.clone()) }
 
 /// Files of these types carry their own icon.
-pub(super) fn own_icon_type(ext: &str) -> bool { matches!(ext, "exe" | "lnk" | "ico" | "url" | "scr") }
+pub(crate) fn own_icon_type(ext: &str) -> bool {
+    ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("lnk") || ext.eq_ignore_ascii_case("ico")
+        || ext.eq_ignore_ascii_case("url") || ext.eq_ignore_ascii_case("scr")
+}
 
 /// The icon of a type of file, or of a plain folder: only the name is looked at.
 pub(super) fn general_icon(name: &str, dir: bool) -> i32 {
@@ -209,12 +212,13 @@ fn strip_link_ext(name: &str) -> &str {
 /// Display text of a row: shortcuts always hide their `.lnk` / `.url` / `.pif` extension (matching Explorer),
 /// and desktop rows also reduce public-desktop paths to the file name and localize the Recycle Bin.
 pub(super) fn shown_name(name: &str, desktop: bool) -> String {
-    display_label(name, desktop, ui::searching())
+    let full_paths = ui::searching() || ST.with(|c| c.try_borrow().is_ok_and(|st| is_home(&st.dir)));
+    display_label(name, desktop, full_paths)
 }
 
-/// The text of a row: the file name alone on the desktop and for search results (their rows carry whole paths), the
-/// row's own name otherwise.
-fn display_label(name: &str, desktop: bool, search: bool) -> String {
+/// The text of a row: the file name alone on the desktop, Home, and for search results (their rows carry whole paths),
+/// the row's own name otherwise.
+pub(crate) fn display_label(name: &str, desktop: bool, search: bool) -> String {
     if desktop && name == BIN { return t!("Корзина", "Recycle Bin", ar: "سلة المحذوفات", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera de reciclaje", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통", uk: "Кошик", pl: "Kosz").to_string(); }
     if desktop { if let Some(n) = crate::display_name(name) { return n; } } // the other namespace rows (desk_sys.rs)
     // the file name of a `&str` path is a part of it, so `to_str` cannot fail: one copy, made after the extension is cut
@@ -255,13 +259,15 @@ pub(super) fn col(list: HWND, i: i32, text: &str, width: i32) {
 
 
 mod closed;
+pub(crate) mod ejected;
 mod targets; pub(super) use targets::{above, address_text, label, pc_label, this_pc, up_target, window_target};
 mod tabs;
 mod typed; pub(super) use typed::typed_path;
 mod view;
+pub(crate) mod zoom;
 pub(super) use closed::{Closed, tab_open_front, tab_put_back, tab_reopen};
 pub(super) use tabs::{moved_active, parse_tab_move, tab_close, tab_close_at, tab_detach, tab_drop_index, tab_give, tab_insert, tab_move, tab_new, tab_open, tab_select, tab_show};
-pub(super) use view::{apply_folder_view, replace_normal_imagelist, rescale_thumbs, set_list, set_thumb_size, set_thumbs, toggle_compact, toggle_view, zoom};
+pub(super) use view::{apply_folder_view, repitch_details, replace_normal_imagelist, rescale_thumbs, set_list, set_thumb_size, set_thumbs, toggle_compact, toggle_view, zoom};
 
 #[cfg(test)]
 pub(super) fn sample_state(dir: &str, names: &[&str]) -> RefCell<State> {

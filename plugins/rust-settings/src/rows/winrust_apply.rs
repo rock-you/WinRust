@@ -4,7 +4,7 @@ use super::*;
 use super::winrust_updates::{WR_CHECK, WrCheck, current_wr_state};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ElevatedErr {
+pub(super) enum ElevatedErr {
     Missing,
     Canceled,
     Blocked,
@@ -12,7 +12,7 @@ enum ElevatedErr {
 }
 
 /// Runs `exe` with `args_str` silently elevated (`runas` + `SW_HIDE`), distinguishing user cancel vs antivirus/missing exe.
-fn run_elevated_hidden(exe: &std::path::Path, args_str: &str) -> Result<u32, ElevatedErr> {
+pub(super) fn run_elevated_hidden(exe: &std::path::Path, args_str: &str) -> Result<u32, ElevatedErr> {
     use windows_sys::Win32::{
         Foundation::GetLastError,
         System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
@@ -55,6 +55,12 @@ fn approved_apply_args(version: &str) -> Option<String> {
 
 /// Applies a detected update silently in-place inside Settings (never opens `WinRust Updater.exe` GUI).
 pub(crate) fn run_winrust_apply(version: String) {
+    if winrust_common::install::filter_stable_release(
+        Some(version.clone()), winrust_common::install::installed_version().as_deref(),
+        winrust_common::install::dev_wait_baseline().as_deref(), winrust_common::install::update_channel(),
+    ).is_none() {
+        return;
+    }
     let Some(args) = approved_apply_args(&version) else {
         return;
     };
@@ -164,7 +170,7 @@ pub(crate) fn run_winrust_apply(version: String) {
                 prog_label: None,
                 prog_pct: 0,
                 latest: Some(version),
-                note: t!("WinRust.exe не найден (возможно, удалён антивирусом).", "WinRust.exe not found (it may have been quarantined by antivirus).", ar: "لم يُعثر على WinRust.exe (ربما عزله برنامج مكافحة الفيروسات).", ja: "WinRust.exe が見つかりません (ウイルス対策に隔離された可能性があります)。", pt: "WinRust.exe não encontrado (pode ter sido removido pelo antivírus).", zh: "未找到 WinRust.exe（可能已被杀毒软件隔离）。", es: "No se encontró WinRust.exe (puede haber sido bloqueado por el antivirus).", de: "WinRust.exe nicht gefunden (möglicherweise vom Antivirus entfernt).", fr: "WinRust.exe introuvable (peut-être mis en quarantaine par l’antivirus).", tr: "WinRust.exe bulunamadı (antivirüs tarafından karantinaya alınmış olabilir).", tw: "找不到 WinRust.exe（可能已被防毒軟體隔離）。", ko: "WinRust.exe를 찾을 수 없습니다 (백신에 의해 격리되었을 수 있습니다).", uk: "WinRust.exe не знайдено (можливо, видалений антивірусом).", pl: "Nie znaleziono WinRust.exe (antywirus mógł przenieść go do kwarantanny).").into(),
+                note: t!("WinRust.exe не найден (возможно, удалён антивирусом).", "WinRust.exe not found (it may have been quarantined by antivirus).", ar: "لم يُعثر على WinRust.exe (ربما عزله برنامج مكافحة الفيروسات).", ja: "WinRust.exe が見つかりません (ウイルス対策に隔離された可能性があります)。", pt: "WinRust.exe não encontrado (pode ter sido removido pelo antivírus).", zh: "未找到 WinRust.exe（可能已被杀毒软件隔离）。", es: "No se encontró WinRust.exe (puede haber sido bloqueado por el antivirus).", de: "WinRust.exe nicht gefunden (möglicherweise vom Antivirenprogramm entfernt).", fr: "WinRust.exe introuvable (peut-être mis en quarantaine par l’antivirus).", tr: "WinRust.exe bulunamadı (antivirüs tarafından karantinaya alınmış olabilir).", tw: "找不到 WinRust.exe（可能已被防毒軟體隔離）。", ko: "WinRust.exe를 찾을 수 없습니다 (백신에 의해 격리되었을 수 있습니다).", uk: "WinRust.exe не знайдено (можливо, видалений антивірусом).", pl: "Nie znaleziono WinRust.exe (antywirus mógł przenieść go do kwarantanny).").into(),
             },
             Err(ElevatedErr::Blocked) => WrCheck {
                 busy: false,
@@ -172,7 +178,7 @@ pub(crate) fn run_winrust_apply(version: String) {
                 prog_label: None,
                 prog_pct: 0,
                 latest: Some(version),
-                note: t!("Обновление заблокировано антивирусом.", "Update blocked by antivirus.", ar: "حظر برنامج مكافحة الفيروسات التحديث.", ja: "更新がウイルス対策ソフトによってブロックされました。", pt: "Atualização bloqueada pelo antivírus.", zh: "更新被杀毒软件阻止。", es: "Actualización bloqueada por el antivirus.", de: "Update vom Antivirus blockiert.", fr: "Mise à jour bloquée par l’antivirus.", tr: "Güncelleme antivirüs tarafından engellendi.", tw: "更新遭防毒軟體封鎖。", ko: "백신 프로그램에 의해 업데이트가 차단되었습니다.", uk: "Оновлення заблоковано антивірусом.", pl: "Aktualizacja zablokowana przez antywirusa.").into(),
+                note: t!("Обновление заблокировано антивирусом.", "Update blocked by antivirus.", ar: "حظر برنامج مكافحة الفيروسات التحديث.", ja: "更新がウイルス対策ソフトによってブロックされました。", pt: "Atualização bloqueada pelo antivírus.", zh: "更新被杀毒软件阻止。", es: "Actualización bloqueada por el antivirus.", de: "Update vom Antivirenprogramm blockiert.", fr: "Mise à jour bloquée par l’antivirus.", tr: "Güncelleme antivirüs tarafından engellendi.", tw: "更新遭防毒軟體封鎖。", ko: "백신 프로그램에 의해 업데이트가 차단되었습니다.", uk: "Оновлення заблоковано антивірусом.", pl: "Aktualizacja zablokowana przez antywirusa.").into(),
             },
             Ok(0) if reached_target => WrCheck {
                 busy: false,

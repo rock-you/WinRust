@@ -3,7 +3,7 @@
 //! "Browse for an app on this PC…" (the file dialog). Without Explorer as the shell Windows' picker does not work at all.
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
-use super::ui::{pal, sc, ui_face};
+use super::ui::{pal, sc};
 use super::openwith::{App, enum_handlers, find_handler, run_exe, run_handler, run_other};
 use std::{cell::RefCell, collections::HashMap, sync::{Arc, Mutex}};
 use windows::Win32::{
@@ -20,7 +20,7 @@ pub(super) const HOT_LINK: i32 = -2; // the pointer is over "Browse…"
 mod discovery;
 mod view;
 use discovery::{filter, merge, start_apps};
-use view::{Lay, client, lay, paint, vis_of, visible};
+use view::{Lay, lay_of, paint, vis_of, visible};
 
 // ---------- the window ----------
 
@@ -38,7 +38,6 @@ pub(super) struct Ch {
     tracking: bool,
     loading: bool,
     icons: HashMap<String, HBITMAP>, // by name, loaded when a row is first painted; null = none
-    fonts: (isize, isize), // text, glyphs
     pill: isize, // the search field's brush
     inbox: Arc<Mutex<Option<Vec<App>>>>,
     out: Option<Out>,
@@ -80,6 +79,15 @@ impl Ch {
     }
 }
 
+/// The search box in its field: when the window opens and when it comes to a monitor of another scale.
+unsafe fn fit(h: HWND, edit: HWND) {
+    let p = lay_of(h).pill;
+    ui::at_dpi_of(h, || {
+        let top = (p.top + p.bottom - sc(20)) / 2;
+        ui::fit_edit(edit, RECT { left: p.left + sc(38), top, right: p.right - sc(12), bottom: top + sc(20) });
+    });
+}
+
 /// Up, Down, Page Up / Down move the selection; Enter takes the selected app; Esc closes.
 unsafe fn key(h: HWND, vk: u16) {
     let vis = vis_of(h);
@@ -101,8 +109,12 @@ unsafe fn key(h: HWND, vk: u16) {
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match m {
-        WM_PAINT => paint(h),
+        WM_PAINT => ui::at_dpi_of(h, || paint(h)),
         WM_ERASEBKGND => return 1,
+        WM_DPICHANGED => {
+            ui::take_dpi_rect(h, lp);
+            if let Some(e) = CH.with_borrow(|c| c.as_ref().map(|c| c.edit)) { fit(h, e); }
+        }
         WM_SETFOCUS => { if let Some(e) = CH.with_borrow(|c| c.as_ref().map(|c| c.edit)) { SetFocus(e); } }
         WM_CTLCOLOREDIT => {
             SetTextColor(wp as HDC, pal().text);
@@ -127,9 +139,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_KEYDOWN => key(h, wp as u16),
         WM_MOUSEMOVE => {
             let (x, y) = (lp as i16 as i32, (lp >> 16) as i16 as i32);
-            let r = client(h);
+            let l = lay_of(h);
             let track = CH.with_borrow_mut(|c| c.as_mut().is_some_and(|c| {
-                let hot = c.hit(&lay(r.right, r.bottom), x, y);
+                let hot = c.hit(&l, x, y);
                 if hot != c.hot { c.hot = hot; InvalidateRect(h, ptr::null(), 0); }
                 !std::mem::replace(&mut c.tracking, true)
             }));
@@ -142,9 +154,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_LBUTTONDOWN => { if let Some(e) = CH.with_borrow(|c| c.as_ref().map(|c| c.edit)) { SetFocus(e); } }
         WM_LBUTTONUP => {
             let (x, y) = (lp as i16 as i32, (lp >> 16) as i16 as i32);
-            let r = client(h);
+            let l = lay_of(h);
             CH.with_borrow_mut(|c| if let Some(c) = c {
-                match c.hit(&lay(r.right, r.bottom), x, y) {
+                match c.hit(&l, x, y) {
                     HOT_LINK => { c.out = Some(Out::Browse); c.done = true; }
                     i if i >= 0 => c.pick(i as usize),
                     _ => {}
@@ -211,9 +223,8 @@ pub(super) unsafe fn choose(h: HWND, file: &Path) {
     let (inst, class) = (GetModuleHandleW(ptr::null()), w("RxChooseApp"));
     RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: class.as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
     let owner = if desk() { ptr::null_mut() } else { GetAncestor(h, GA_ROOT) };
-    let (ui_font, glyph_font) = (ui::font(14, 400, ui_face()), ui::font(16, 400, winrust_common::style::icon_face()));
     let pill = CreateSolidBrush(ui::pill()) as isize;
-    let mut ch = Ch { win: ptr::null_mut(), edit: ptr::null_mut(), apps: first.clone(), shown: vec![], q: String::new(), sel: 0, top: 0, hot: -1, tracking: false, loading: true, icons: HashMap::new(), fonts: (ui_font, glyph_font), pill, inbox: inbox.clone(), out: None, done: false };
+    let mut ch = Ch { win: ptr::null_mut(), edit: ptr::null_mut(), apps: first.clone(), shown: vec![], q: String::new(), sel: 0, top: 0, hot: -1, tracking: false, loading: true, icons: HashMap::new(), pill, inbox: inbox.clone(), out: None, done: false };
     ch.refilter(1, false);
     CH.set(Some(ch));
     let (style, ex) = (WS_POPUP | WS_CAPTION | WS_SYSMENU, WS_EX_DLGMODALFRAME);
@@ -226,13 +237,10 @@ pub(super) unsafe fn choose(h: HWND, file: &Path) {
     if win.is_null() {
         CH.set(None);
         DeleteObject(pill as _);
-        for f in [ui_font, glyph_font] { DeleteObject(f as _); }
         return;
     }
-    let cr = client(win);
-    let l = lay(cr.right, cr.bottom);
-    let edit = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32, l.pill.left + sc(38), (l.pill.top + l.pill.bottom - sc(20)) / 2, l.pill.right - l.pill.left - sc(50), sc(20), win, 0 as _, inst, ptr::null());
-    SendMessageW(edit, WM_SETFONT, ui_font as usize, 1);
+    let edit = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32, 0, 0, 0, 0, win, 0 as _, inst, ptr::null());
+    fit(win, edit);
     SendMessageW(edit, 0x1501, 1, w(t!("Поиск приложений", "Search apps", ar: "البحث في التطبيقات", ja: "アプリを検索", pt: "Pesquisar aplicativos", zh: "搜索应用", es: "Buscar aplicaciones", de: "Apps suchen", fr: "Rechercher des applications", tr: "Uygulama ara", tw: "搜尋應用程式", uk: "Пошук програм", pl: "Szukaj aplikacji")).as_ptr() as isize); // EM_SETCUEBANNER
     SetWindowSubclass(edit, Some(edit_proc), 1, 0);
     CH.with_borrow_mut(|c| if let Some(c) = c { c.win = win; c.edit = edit; });
@@ -265,7 +273,7 @@ pub(super) unsafe fn choose(h: HWND, file: &Path) {
     if !owner.is_null() { SetForegroundWindow(owner); }
     let Some(done) = CH.take() else { return };
     for b in done.icons.into_values().filter(|b| !b.is_null()) { DeleteObject(b as _); }
-    for f in [ui_font, glyph_font, pill] { DeleteObject(f as _); }
+    DeleteObject(pill as _);
     match done.out {
         Some(Out::Browse) => run_other(h, file),
         Some(Out::App(a)) if a.program => run_exe(h, &a.exe, file),

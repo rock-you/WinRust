@@ -1,7 +1,9 @@
 //! Pure StableBit DrivePool detection predicates, Win32 buffer parsers, per-disk formatted math, and member attribution.
 use std::collections::{HashMap, HashSet};
 
+mod split;
 mod win;
+pub use split::Layout;
 pub use win::{discover_topology, enumerate_fixed_volumes};
 
 const IGNORED_DIRS: [&str; 3] = ["$recycle.bin", "system volume information", ".covefs"];
@@ -20,6 +22,7 @@ pub struct VolumeSummary {
     pub total_bytes: u64,
     pub free_bytes: u64,
     pub extents: Vec<DiskExtent>,
+    pub striped: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -42,6 +45,7 @@ pub struct DiscoveredMember {
 /// Cached DrivePool pool topology refreshed on the slow hardware cadence.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PoolTopology {
+    pub layout: Option<Layout>,
     pub disk_number: Option<u32>,
     pub model: String,
     pub letters: String,

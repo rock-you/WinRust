@@ -27,6 +27,7 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
         Right,
         Start,
         Monitor,
+        AlwaysOnTop,
         Close,
         Kill,
         Color,
@@ -122,15 +123,15 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
         let n = PINS.with_borrow(|p| p.len());
         let movable = !crate::arrange::locked(); // locked: the pins stand where they stand
         if p > 0 && movable {
-            items.push((fly::MItem::new(if vert() { t!("Выше", "Move up", ar: "نقل إلى أعلى", ja: "上へ移動", pt: "Mover para cima", zh: "上移", es: "Mover arriba", de: "Nach oben", fr: "Déplacer vers le haut", tr: "Yukarı taşı", tw: "上移", uk: "Угору", pl: "Przenieś w górę") } else { t!("Сдвинуть влево", "Move left", ar: "نقل إلى اليسار", ja: "左へ移動", pt: "Mover para a esquerda", zh: "左移", es: "Mover a la izquierda", de: "Nach links verschieben", fr: "Déplacer vers la gauche", tr: "Sola taşı", tw: "左移", uk: "Зсунути ліворуч", pl: "Przenieś w lewo") }), A::Left));
+            items.push((fly::MItem::new(if vert() { t!("Выше", "Move up", ar: "نقل إلى أعلى", ja: "上へ移動", pt: "Mover para cima", zh: "上移", es: "Mover arriba", de: "Nach oben verschieben", fr: "Déplacer vers le haut", tr: "Yukarı taşı", tw: "上移", uk: "Угору", pl: "Przenieś w górę") } else { t!("Сдвинуть влево", "Move left", ar: "نقل إلى اليسار", ja: "左へ移動", pt: "Mover para a esquerda", zh: "左移", es: "Mover a la izquierda", de: "Nach links verschieben", fr: "Déplacer vers la gauche", tr: "Sola taşı", tw: "左移", uk: "Зсунути ліворуч", pl: "Przenieś w lewo") }), A::Left));
         }
         if p + 1 < n && movable {
-            items.push((fly::MItem::new(if vert() { t!("Ниже", "Move down", ar: "نقل إلى أسفل", ja: "下へ移動", pt: "Mover para baixo", zh: "下移", es: "Mover abajo", de: "Nach unten", fr: "Déplacer vers le bas", tr: "Aşağı taşı", tw: "下移", uk: "Нижче", pl: "Przenieś w dół") } else { t!("Сдвинуть вправо", "Move right", ar: "نقل إلى اليمين", ja: "右へ移動", pt: "Mover para a direita", zh: "右移", es: "Mover a la derecha", de: "Nach rechts verschieben", fr: "Déplacer vers la droite", tr: "Sağa taşı", tw: "右移", uk: "Зсунути праворуч", pl: "Przenieś w prawo") }), A::Right));
+            items.push((fly::MItem::new(if vert() { t!("Ниже", "Move down", ar: "نقل إلى أسفل", ja: "下へ移動", pt: "Mover para baixo", zh: "下移", es: "Mover abajo", de: "Nach unten verschieben", fr: "Déplacer vers le bas", tr: "Aşağı taşı", tw: "下移", uk: "Нижче", pl: "Przenieś w dół") } else { t!("Сдвинуть вправо", "Move right", ar: "نقل إلى اليمين", ja: "右へ移動", pt: "Mover para a direita", zh: "右移", es: "Mover a la derecha", de: "Nach rechts verschieben", fr: "Déplacer vers la droite", tr: "Sağa taşı", tw: "右移", uk: "Зсунути праворуч", pl: "Przenieś w prawo") }), A::Right));
         }
     }
     if !launch.is_empty() {
         let s = fly::start_pinned(&launch);
-        items.push((fly::MItem::new(if s { t!("Убрать из Пуска", "Remove from Start", ar: "الإزالة من ابدأ", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除", es: "Quitar de Inicio", de: "Aus Start entfernen", fr: "Retirer de Démarrer", tr: "Başlat'tan kaldır", tw: "從開始功能表移除", uk: "Прибрати з «Пуску»", pl: "Usuń z menu Start") } else { t!("Добавить в Пуск", "Add to Start", ar: "الإضافة إلى ابدأ", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单", es: "Agregar a Inicio", de: "Zu Start hinzufügen", fr: "Ajouter à Démarrer", tr: "Başlat'a ekle", tw: "新增至開始功能表", ko: "시작 메뉴에 추가", uk: "Додати до Пуску", pl: "Dodaj do menu Start") }), A::Start));
+        items.push((fly::MItem::new(if s { t!("Убрать из Пуска", "Remove from Start", ar: "الإزالة من ابدأ", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除", es: "Quitar de Inicio", de: "Aus Start entfernen", fr: "Retirer de Démarrer", tr: "Başlat'tan kaldır", tw: "從開始功能表移除", uk: "Прибрати з «Пуску»", pl: "Usuń z menu Start") } else { t!("Добавить в Пуск", "Add to Start", ar: "الإضافة إلى ابدأ", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单", es: "Agregar a Inicio", de: "Zum Startmenü hinzufügen", fr: "Ajouter à Démarrer", tr: "Başlat'a ekle", tw: "新增至開始功能表", ko: "시작 메뉴에 추가", uk: "Додати до Пуску", pl: "Dodaj do menu Start") }), A::Start));
     }
     if !exe.is_empty() && opt(Opt::IndicatorStyle) < 3 {
         items.push((fly::MItem::new(t!("Цвет метки…", "Mark colour…", ar: "لون العلامة…", ja: "印の色…", pt: "Cor da marca…", zh: "标记颜色…", es: "Color de la marca…", tw: "標記色彩…", uk: "Колір позначки…", fr: "Couleur du repère…", de: "Farbe der Markierung…", tr: "İşaret rengi…", pl: "Kolor znacznika…")), A::Color));
@@ -139,6 +140,12 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
         }
     }
     if !wins.is_empty() {
+        let mut aot = fly::MItem::new(t!("Поверх всех окон", "Always on top", ar: "دائمًا في المقدمة", ja: "常に手前に表示", pt: "Sempre no topo", zh: "窗口置顶", es: "Siempre visible", de: "Immer im Vordergrund", fr: "Toujours au premier plan", tr: "Her zaman üstte", tw: "視窗置頂", ko: "항상 위에 표시", uk: "Поверх усіх вікон", pl: "Zawsze na wierzchu")).on(always_on_top::all_topmost(&wins));
+        if opt(Opt::NoMenuHints) == 0 {
+            let hint = i18n::shortcuts::get(i18n::shortcuts::Action::BarAlwaysOnTop).display();
+            if !hint.is_empty() { aot = aot.hint(hint); }
+        }
+        items.push((aot, A::AlwaysOnTop));
         if GetSystemMetrics(SM_CMONITORS) > 1 {
             items.push((fly::MItem::new(t!("На следующий монитор", "Move to the next monitor", ar: "نقل إلى الشاشة التالية", ja: "次のモニターへ移動", pt: "Mover para o próximo monitor", zh: "移到下一个显示器", es: "Mover al siguiente monitor", de: "Auf den nächsten Monitor", fr: "Déplacer vers l’écran suivant", tr: "Sonraki ekrana taşı", tw: "移至下一個顯示器", uk: "На наступний монітор", pl: "Przenieś na następny monitor")), A::Monitor));
         }
@@ -212,6 +219,7 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
             }
             Some(A::Start) => fly::start_toggle(&launch),
             Some(A::Monitor) => wins.iter().for_each(|&w| next_monitor(w)),
+            Some(A::AlwaysOnTop) => always_on_top::set_windows(&wins, !always_on_top::all_topmost(&wins)),
             Some(A::Color) => if let Some(c) = settings::ask_color(hwnd, mark_colors(|m| m.get(&exe).copied()).unwrap_or(pal().accent)) { set_mark_color(&exe, Some(c)) },
             Some(A::NoColor) => set_mark_color(&exe, None),
             Some(A::Jump(j)) => {

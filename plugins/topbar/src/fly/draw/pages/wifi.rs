@@ -46,18 +46,22 @@ pub(in crate::fly::draw) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: H
                 Link::Offline => Some((t!("Выключен", "Turned off", ar: "متوقف", ja: "オフ", pt: "Desligado", zh: "已关闭", es: "Apagado", de: "Ausgeschaltet", fr: "Désactivé", tr: "Kapatıldı", tw: "已關閉", uk: "Вимкнено", pl: "Wyłączony").into(), pal().dim)),
             }
         };
+        let hdr = detail_header::detail_header_rects(w, detail_header::wifi_back(), sub.is_some(), on);
+        if let Some([l, t, ri, b]) = hdr.back {
+            let br = r(l, t, ri, b);
+            g(Act::WifiBack, br, card, mix(card, pal().text, 0.1), sc(32));
+            SelectObject(dc, f_glyph);
+            text(dc, "\u{E72B}", br, icon_ink(), DT_CENTER);
+        }
         SelectObject(dc, f_title);
-        match &sub {
-            Some((s, c)) => {
-                text(dc, "Wi‑Fi", r(18, 13, w - 100, 33), pal().text, DT_LEFT);
-                SelectObject(dc, f_small);
-                text(dc, s, r(18, 33, w - 100, 51), *c, DT_LEFT);
-            }
-            None => text(dc, "Wi‑Fi", r(18, 18, w - 100, 42), pal().text, DT_LEFT),
+        text(dc, "Wi‑Fi", r(hdr.title[0], hdr.title[1], hdr.title[2], hdr.title[3]), pal().text, DT_LEFT);
+        if let (Some((s, c)), Some([l, t, ri, b])) = (&sub, hdr.sub) {
+            SelectObject(dc, f_small);
+            text(dc, s, r(l, t, ri, b), *c, DT_LEFT);
         }
         // refresh: the arrow turns while Windows looks for networks
-        if on {
-            let b = r(w - 96, 14, w - 64, 46);
+        if let Some([l, t, ri, b]) = hdr.scan {
+            let b = r(l, t, ri, b);
             g(Act::WifiScan, b, card, mix(card, pal().text, 0.1), sc(32));
             let since = now_ms().saturating_sub(SCAN_SPIN.get());
             if since < SCAN_MS {
@@ -65,11 +69,11 @@ pub(in crate::fly::draw) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: H
                 BUSY.set(true);
             } else {
                 SelectObject(dc, f_glyph);
-                text(dc, "\u{E72C}", b, pal().text, DT_CENTER);
+                text(dc, "\u{E72C}", b, icon_ink(), DT_CENTER);
             }
         }
         // switch: the track fades to the accent, a white knob glides across
-        let sw = r(w - 58, 18, w - 16, 42);
+        let sw = r(hdr.switch[0], hdr.switch[1], hdr.switch[2], hdr.switch[3]);
         let ts = ease(hv(1_500_000, on));
         let swh = sw.bottom - sw.top;
         fill(dc, sw, mix(mix(card, pal().text, 0.18), pal().accent, ts), swh);
@@ -203,7 +207,7 @@ pub(in crate::fly::draw) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: H
                         if let Some(pr) = portal_rc {
                             g(Act::Portal, pr, card, mix(card, pal().accent, 0.12), sc(8));
                             SelectObject(dc, f_small);
-                            let label = t!("Требуется вход · открыть страницу", "Sign in required · click to sign in", ar: "يلزم تسجيل الدخول · انقر لتسجيل الدخول", ja: "サインインが必要です · クリックして開く", pt: "Login necessário · clique para entrar", zh: "需要登录 · 点击登录", cs: "Vyžaduje přihlášení · kliknutím otevřít", es: "Inicio de sesión requerido · clic para entrar", de: "Anmeldung erforderlich · klicken zum Anmelden", fr: "Connexion requise · cliquer pour se connecter", tr: "Oturum açma gerekli · açmak için tıklayın", tw: "需要登入 · 按一下登入", ko: "로그인 필요 · 클릭하여 로그인", uk: "Потрібен вхід · натисніть, щоб увійти", pl: "Wymagane logowanie · kliknij, aby się zalogować");
+                            let label = t!("Требуется вход · открыть страницу", "Sign in required · click to sign in", ar: "يلزم تسجيل الدخول · انقر لتسجيل الدخول", ja: "サインインが必要です · クリックして開く", pt: "Login necessário · clique para entrar", zh: "需要登录 · 点击登录", cs: "Vyžaduje přihlášení · kliknutím otevřít", es: "Inicio de sesión requerido · clic para entrar", de: "Anmeldung erforderlich · zum Anmelden klicken", fr: "Connexion requise · cliquer pour se connecter", tr: "Oturum açma gerekli · açmak için tıklayın", tw: "需要登入 · 按一下登入", ko: "로그인 필요 · 클릭하여 로그인", uk: "Потрібен вхід · натисніть, щоб увійти", pl: "Wymagane logowanie · kliknij, aby się zalogować");
                             text(dc, label, RECT { left: pr.left + sc(4), right: pr.right - sc(6), ..pr }, ink(pal().accent), DT_LEFT | DT_END_ELLIPSIS);
                         }
                     } else if open && !busy {

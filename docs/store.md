@@ -48,16 +48,15 @@ One blocked pair per line: `commit sha256` or `commit | sha256`. `parse_deny_lis
 
 1. The author puts `winrust.toml` at the root of their repository and opens a submission issue (pre-filled by `issue_url` + `submission_body`) or a pull request (pre-filled by `compare_url`).
 2. CI runs `scripts/check-store-manifest.py` on every `winrust.toml` in the pull request (`.github/workflows/store-manifest.yml`). A manifest that fails validation fails the workflow.
-3. A moderator reads the repository at a specific commit, checks the manifest and the media, and adds a line to `store/index.txt` pinning that commit and hash.
+3. A moderator reads the repository at a specific commit, checks the manifest and the media, and adds a line to `store/index.txt` pinning that commit and hash. A unit test in `common/src/store/mod.rs` checks every line's shape (40-hex commit, 64-hex sha256, known category, safe file and folder names, non-empty author and repo).
 4. The store window reads `store/index.txt` (`mods::store_apps_catalog`) and lists what is approved.
-5. Installing (`store::install_project`):
-   - fetch `winrust.toml` from the repository at the pinned commit and validate it;
+5. Installing: clicking Install first fetches and validates `winrust.toml` from the repository at the pinned commit and asks for confirmation, showing the declared permissions. Then `store::install_project`:
    - `pin_matches`: the commit, the hash and the file name must match the index entry;
    - `is_blocked`: the commit and hash must not be on the deny list;
    - download the archive, check its SHA-256 against the manifest;
    - extract a zip (`extract_zip`, which refuses path traversal) or write a single file under a name stripped of directories (`download_file_name`);
    - write `winrust.toml` into the folder as the installed marker.
-6. Removing (`remove_project`) deletes the per-user folder.
+6. Removing (`remove_project`) deletes the per-user folder only. It does not run an uninstaller or remove registry entries, Start menu shortcuts or other changes a program made while it ran; those are the program's own responsibility. The uninstaller usually sits in the folder that is deleted, so the window asks first, showing the folder and telling the user to close the program and run its uninstaller before going on. A removal error (for example, while the program is running) is shown in the store window.
 
 ## Security model
 
@@ -66,8 +65,9 @@ One blocked pair per line: `commit sha256` or `commit | sha256`. `parse_deny_lis
 - **Folder names are checked.** `safe_project_name` allows only ASCII letters, digits, space, `.`, `_` and `-`, and rejects empty, `.` and `..`. `install_dir` returns `None` for anything else, so a hostile index entry cannot escape the store folder, and `remove_project` refuses it too.
 - **Download file names are stripped.** `download_file_name` keeps only the last path segment's file name, falling back to `app.bin`.
 - **Archives are checked twice.** The SHA-256 is verified before anything is extracted, and `extract_zip` uses `enclosed_name` so an entry cannot write outside the install folder.
+- **No Mark-of-the-Web on extracted files.** `extract_zip` writes plain files without a `Zone.Identifier` stream, so SmartScreen does not warn when the user starts an installed `.exe`. The commit and SHA-256 pin plus the moderator's review are the gate.
 - **Browsers open URLs, not a shell.** `open_in_browser` goes through `launch::url`, which only accepts `http`, `https` and `mailto` and hands the target to the shell without `cmd /c` parsing.
-- **"Reviewed" is not a safety guarantee.** It means a moderator looked at that commit. Permissions are claims only for `.exe` apps.
+- **"Reviewed" is not a safety guarantee.** It means a moderator looked at that commit. Permissions are claims only for `.exe` apps; the install confirmation shows the manifest's declared permissions before downloading.
 - **The deny list is remote and refreshable.** A bad commit can be blocked without shipping a new WinRust build.
 
 ## Issue tool

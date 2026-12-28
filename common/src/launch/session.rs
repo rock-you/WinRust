@@ -146,16 +146,33 @@ fn enable_privilege(name: &str) {
     }
 }
 
+/// Starts a program under a session donor. Inside a closed job, parent-process spawning runs first so the child escapes
+/// the job; outside a closed job, direct token spawning runs first and falls back to parent-process spawning when
+/// token duplication or process creation fails, avoiding `runas /trustlevel:0x20000` (which strips admin rights
+/// permanently so UAC cannot elevate tools like `sysdm.cpl`, #3907).
+fn spawn_for_donor(leave: bool, mut via_parent: impl FnMut() -> bool, mut via_token: impl FnMut() -> bool) -> bool {
+    if leave {
+        via_parent() || via_token()
+    } else {
+        via_token() || via_parent()
+    }
+}
+
 /// Starts cmdline with the token of the session's own shell host (sihost.exe, or Explorer when it is missing): the
-/// token a program started from the desktop gets. Only a token that is not elevated is borrowed (with UAC turned off
-/// there is none). Needs an elevated caller. Prefers the local CreateProcessAsUserW call over CreateProcessWithTokenW
-/// (which makes a Secondary Logon service RPC that adds hundreds of milliseconds on a loaded machine), and passes the
-/// target user's own environment block. False when nothing was started.
+/// token a program started from the desktop gets. Only a token that is not elevated is borrowed while UAC is on. With
+/// UAC off (`EnableLUA = 0`) every process of an administrator is elevated, so after the non-elevated donors it starts
+/// the program under an elevated one (#3662). Also outside a closed job, where the bar is after `leave_job`: `runas
+/// /trustlevel` would take the admin rights away, and nothing could ask for them back (#3492).
+/// Needs an elevated caller. Prefers the local CreateProcessAsUserW call over CreateProcessWithTokenW
+/// (which makes a Secondary Logon service RPC that adds hundreds of milliseconds on a loaded machine), falls back to
+/// parent-process spawning under the donor when token spawning fails (#3907), and passes the target user's own
+/// environment block. False when nothing was started.
 pub(super) fn as_session_user(cmdline: &str, cwd: Option<&Path>) -> bool {
     use windows_sys::Win32::{
         Foundation::HANDLE,
         Security::{DuplicateTokenEx, SecurityImpersonation, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary},
-        System::Threading::{CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessWithTokenW, OpenProcess, OpenProcessToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW},
+        Storage::FileSystem::READ_CONTROL,
+        System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
     };
     const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
     static PRIVS: std::sync::Once = std::sync::Once::new();
@@ -164,65 +181,119 @@ pub(super) fn as_session_user(cmdline: &str, cwd: Option<&Path>) -> bool {
         enable_privilege("SeIncreaseQuotaPrivilege");
         enable_privilege("SeImpersonatePrivilege");
     });
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let leave = super::job::closed();
+    let uac_off = super::job::uac_disabled();
+    let mut elevated_donors = Vec::new();
     let explicit_dir = cwd_wide(cwd);
     unsafe {
         for pid in session_donors() {
-            let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            let mut p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | READ_CONTROL, 0, pid);
+            if p.is_null() {
+                p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            }
             if p.is_null() {
                 continue;
             }
-            let (mut tok, mut prim): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
+            let mut tok: HANDLE = std::ptr::null_mut();
             let got = OpenProcessToken(p, TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &mut tok) != 0;
-            CloseHandle(p);
             if !got {
+                // Fall back to parent-process spawn, which only needs TOKEN_QUERY on the donor.
+                let started = super::job::start_under_parent(pid, cmdline, true, cwd, false, leave);
+                CloseHandle(p);
+                if started {
+                    return true;
+                }
                 continue;
             }
-            if token_elevation(tok) == Some(true) {
-                CloseHandle(tok);
-                continue;
+            match token_elevation(tok) {
+                Some(false) => {}
+                Some(true) => {
+                    CloseHandle(tok);
+                    CloseHandle(p);
+                    if uac_off {
+                        elevated_donors.push(pid);
+                    }
+                    continue;
+                }
+                None => {
+                    // Fail closed when elevation cannot be determined.
+                    CloseHandle(tok);
+                    CloseHandle(p);
+                    continue;
+                }
             }
-            if leave && super::job::start_outside(pid, cmdline, true, cwd) {
-                CloseHandle(tok);
-                return true;
-            }
-            let dup = DuplicateTokenEx(tok, MAXIMUM_ALLOWED, std::ptr::null(), SecurityImpersonation, TokenPrimary, &mut prim) != 0;
+            let started = spawn_for_donor(
+                leave,
+                || super::job::start_under_parent(pid, cmdline, true, cwd, false, leave),
+                || {
+                    let mut prim: HANDLE = std::ptr::null_mut();
+                    if DuplicateTokenEx(tok, MAXIMUM_ALLOWED, std::ptr::null(), SecurityImpersonation, TokenPrimary, &mut prim) == 0 {
+                        return false;
+                    }
+                    let started = spawn_with_token(p, prim, cmdline, explicit_dir.as_deref());
+                    CloseHandle(prim);
+                    if let Some(pi) = started {
+                        CloseHandle(pi.hProcess);
+                        CloseHandle(pi.hThread);
+                        true
+                    } else {
+                        false
+                    }
+                },
+            );
             CloseHandle(tok);
-            if !dup {
-                continue;
-            }
-            let mut si: STARTUPINFOW = std::mem::zeroed();
-            si.cb = size_of::<STARTUPINFOW>() as u32;
-            let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-            let mut env: *mut core::ffi::c_void = std::ptr::null_mut();
-            let has_env = CreateEnvironmentBlock(&mut env, prim, 0) != 0;
-            let env_ptr = if has_env { env } else { std::ptr::null_mut() };
-            let profile_dir = explicit_dir.is_none().then(|| token_profile_dir(prim)).flatten();
-            let dir_ptr = explicit_dir.as_ref().or(profile_dir.as_ref()).map_or(std::ptr::null(), |d| d.as_ptr());
-            let mut cmd = wide(cmdline);
-            let mut ok = CreateProcessAsUserW(prim, std::ptr::null(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0, CREATE_UNICODE_ENVIRONMENT, env_ptr, dir_ptr, &si, &mut pi) != 0;
-            if !ok {
-                cmd = wide(cmdline);
-                ok = CreateProcessWithTokenW(prim, 0, std::ptr::null(), cmd.as_mut_ptr(), CREATE_UNICODE_ENVIRONMENT, env_ptr, dir_ptr, &si, &mut pi) != 0;
-            }
-            if has_env {
-                DestroyEnvironmentBlock(env);
-            }
-            CloseHandle(prim);
-            if ok {
-                CloseHandle(pi.hProcess);
-                CloseHandle(pi.hThread);
+            CloseHandle(p);
+            if started {
                 return true;
             }
         }
-        false
+        elevated_donors.into_iter().any(|pid| super::job::start_outside(pid, cmdline, true, cwd, true))
+    }
+}
+
+/// Starts `cmdline` suspended with `prim`, copies `donor`'s process/thread/token access rules (#3373, #3966),
+/// and resumes the primary thread.
+pub(super) unsafe fn spawn_with_token(
+    donor: windows_sys::Win32::Foundation::HANDLE,
+    prim: windows_sys::Win32::Foundation::HANDLE,
+    cmdline: &str,
+    explicit_dir: Option<&[u16]>,
+) -> Option<windows_sys::Win32::System::Threading::PROCESS_INFORMATION> {
+    use windows_sys::Win32::System::Threading::{
+        CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessWithTokenW, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW,
+    };
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    unsafe {
+        let mut si: STARTUPINFOW = std::mem::zeroed();
+        si.cb = size_of::<STARTUPINFOW>() as u32;
+        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        let mut env: *mut core::ffi::c_void = std::ptr::null_mut();
+        let has_env = CreateEnvironmentBlock(&mut env, prim, 0) != 0;
+        let env_ptr = if has_env { env } else { std::ptr::null_mut() };
+        let profile_dir = explicit_dir.is_none().then(|| token_profile_dir(prim)).flatten();
+        let dir_ptr = explicit_dir.or(profile_dir.as_deref()).map_or(std::ptr::null(), |d| d.as_ptr());
+        let flags = CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED;
+        let mut cmd = wide(cmdline);
+        let mut ok = CreateProcessAsUserW(prim, std::ptr::null(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0, flags, env_ptr, dir_ptr, &si, &mut pi) != 0;
+        if !ok {
+            cmd = wide(cmdline);
+            ok = CreateProcessWithTokenW(prim, 0, std::ptr::null(), cmd.as_mut_ptr(), flags, env_ptr, dir_ptr, &si, &mut pi) != 0;
+        }
+        if has_env {
+            DestroyEnvironmentBlock(env);
+        }
+        if ok {
+            super::job::share_access(donor, &pi);
+            ResumeThread(pi.hThread);
+        }
+        ok.then_some(pi)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{cwd_wide, token_profile_dir};
+    use super::{cwd_wide, spawn_for_donor, token_profile_dir};
+    use std::cell::RefCell;
     use std::path::Path;
     use windows_sys::Win32::{
         Foundation::CloseHandle,
@@ -252,5 +323,37 @@ mod tests {
             assert!(!path.is_empty());
             assert!(Path::new(&path).is_dir(), "profile directory does not exist: {path}");
         }
+    }
+
+    #[test]
+    fn spawn_for_donor_orders_parent_and_token_paths_by_job_state() {
+        let order = RefCell::new(Vec::new());
+        let record = |name: &'static str, ok: bool| {
+            order.borrow_mut().push(name);
+            ok
+        };
+
+        assert!(spawn_for_donor(true, || record("parent", true), || record("token", true)));
+        assert_eq!(*order.borrow(), ["parent"]);
+
+        order.borrow_mut().clear();
+        assert!(spawn_for_donor(true, || record("parent", false), || record("token", true)));
+        assert_eq!(*order.borrow(), ["parent", "token"]);
+
+        order.borrow_mut().clear();
+        assert!(!spawn_for_donor(true, || record("parent", false), || record("token", false)));
+        assert_eq!(*order.borrow(), ["parent", "token"]);
+
+        order.borrow_mut().clear();
+        assert!(spawn_for_donor(false, || record("parent", true), || record("token", true)));
+        assert_eq!(*order.borrow(), ["token"]);
+
+        order.borrow_mut().clear();
+        assert!(spawn_for_donor(false, || record("parent", true), || record("token", false)));
+        assert_eq!(*order.borrow(), ["token", "parent"]);
+
+        order.borrow_mut().clear();
+        assert!(!spawn_for_donor(false, || record("parent", false), || record("token", false)));
+        assert_eq!(*order.borrow(), ["token", "parent"]);
     }
 }

@@ -28,13 +28,6 @@ fn file() -> Option<PathBuf> {
         .map(|a| PathBuf::from(a).join(r"rust-explorer\start-dir.txt"))
 }
 
-fn home_dir() -> Option<PathBuf> {
-    env::var_os("USERPROFILE")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir())
-}
-
 pub(crate) fn clean_saved(raw: &str) -> Option<&str> {
     let line = raw.trim_start_matches('\u{feff}').lines().map(str::trim).find(|l| !l.is_empty())?;
     let s = line.trim_matches('"').trim();
@@ -47,12 +40,42 @@ pub(crate) fn resolve_default_dir(saved: Option<&str>, is_dir: impl Fn(&Path) ->
     if is_this_pc_address(clean) {
         return PathBuf::from(THIS_PC);
     }
+    if is_home_address(clean) {
+        return PathBuf::from(crate::HOME);
+    }
     let p = normalize_launch_path(clean);
     if !p.as_os_str().is_empty() && p.is_absolute() && is_dir(&p) {
         p
     } else {
         PathBuf::from(DEFAULT_DIR)
     }
+}
+
+/// Resolves the page a new tab opens on: explicit `start-dir.txt` first, then Windows' "Open File Explorer to:"
+/// (`LaunchTo`: 1 = This PC, 3 = Downloads, 2 or unset = Home), falling back to Home (#3650).
+pub(crate) fn resolve_new_tab_dir(
+    saved: Option<&str>,
+    launch_to: Option<u32>,
+    downloads: Option<&Path>,
+    is_dir: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    if let Some(clean) = saved.and_then(clean_saved) {
+        if is_this_pc_address(clean) { return PathBuf::from(THIS_PC); }
+        if is_home_address(clean) { return PathBuf::from(crate::HOME); }
+        let p = normalize_launch_path(clean);
+        if !p.as_os_str().is_empty() && p.is_absolute() && is_dir(&p) { return p; }
+    }
+    match launch_to {
+        Some(1) => PathBuf::from(THIS_PC),
+        Some(3) => downloads.filter(|p| is_dir(p)).map_or_else(|| PathBuf::from(crate::HOME), Path::to_path_buf),
+        _ => PathBuf::from(crate::HOME),
+    }
+}
+
+pub(crate) fn new_tab_dir() -> PathBuf {
+    let launch_to = winrust_common::reg::get_dword(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "LaunchTo");
+    let downloads = (launch_to == Some(3)).then(|| sh::known_dir(&windows::Win32::UI::Shell::FOLDERID_Downloads)).flatten();
+    resolve_new_tab_dir(read_saved().as_deref(), launch_to, downloads.as_deref(), |p| p.is_dir())
 }
 
 /// Non-blocking path for the startup "Loading…" placeholder (does not probe `is_dir` on the UI thread).
@@ -92,6 +115,9 @@ pub(crate) fn same_target(a: &Path, b: &Path) -> bool {
     if this_pc(a) || this_pc(b) {
         return this_pc(a) && this_pc(b);
     }
+    if is_home(a) || is_home(b) {
+        return is_home(a) && is_home(b);
+    }
     let norm = |p: &Path| normalize_launch_path(&p.to_string_lossy());
     pins::same_path(&norm(a), &norm(b))
 }
@@ -100,12 +126,12 @@ pub(crate) fn can_use_current_with(dir: &Path, searching: bool, in_zip: bool, po
     if searching || in_zip || portable || bin || unc_server_root {
         return false;
     }
-    this_pc(dir) || dir.is_absolute()
+    this_pc(dir) || is_home(dir) || dir.is_absolute()
 }
 
 fn can_use_current(dir: &Path) -> bool {
     can_use_current_with(dir, ui::searching(), zipx::split_zip(dir).is_some(), sh::is_portable(&dir.to_path_buf()), is_bin(dir), unc_server(dir).is_some())
-        && (this_pc(dir) || dir.is_dir())
+        && (this_pc(dir) || is_home(dir) || dir.is_dir())
 }
 
 fn title() -> &'static str {
@@ -114,10 +140,6 @@ fn title() -> &'static str {
 
 fn default_c_label() -> &'static str {
     t!("C:\\ (по умолчанию)", "C:\\ (default)", ja: "C:\\ (既定)", pt: "C:\\ (padrão)", zh: "C:\\（默认）", cs: "C:\\ (výchozí)", es: "C:\\ (predeterminado)", de: "C:\\ (Standard)", fr: "C:\\ (par défaut)", tr: "C:\\ (varsayılan)", tw: "C:\\（預設）", ko: "C:\\ (기본값)", uk: "C:\\ (за замовчуванням)", pl: "C:\\ (domyślnie)")
-}
-
-fn home_label() -> &'static str {
-    t!("Главная", "Home", ja: "ホーム", pt: "Início", zh: "主页", cs: "Domů", es: "Inicio", de: "Start", fr: "Accueil", tr: "Ana sayfa", tw: "首頁", ko: "홈", uk: "Головна", pl: "Strona główna")
 }
 
 fn current_label() -> &'static str {
@@ -132,22 +154,17 @@ fn choose_label() -> &'static str {
 #[allow(unsafe_op_in_unsafe_fn)]
 pub(crate) unsafe fn append(parent: HMENU, cur: &Path) {
     let active = default_start_dir();
-    let home = home_dir();
     let is_c = same_target(&active, Path::new(DEFAULT_DIR));
     let is_pc = this_pc(&active);
-    let is_home = home.as_deref().is_some_and(|h| same_target(&active, h));
+    let is_hm = is_home(&active);
     let can_cur = can_use_current(cur);
-    let is_custom = !is_c && !is_pc && !is_home;
+    let is_custom = !is_c && !is_pc && !is_hm;
     let is_cur = is_custom && can_cur && same_target(&active, cur);
 
     let sub = CreatePopupMenu();
     menu::item(sub, DEFAULT_C, "\u{EDA2}", default_c_label(), is_c);
     menu::item(sub, THIS_PC_ID, "\u{E7F4}", pc_label(), is_pc);
-    if home.is_some() {
-        menu::item(sub, HOME, "\u{E80F}", home_label(), is_home);
-    } else {
-        menu::item_off(sub, HOME, "\u{E80F}", home_label());
-    }
+    menu::item(sub, HOME, "\u{E80F}", home_label(), is_hm);
     menu::sep(sub);
     if can_cur {
         menu::item(sub, CURRENT, "\u{E8B7}", current_label(), is_cur);
@@ -187,16 +204,13 @@ pub(crate) fn pick(h: HWND, id: usize, cur: &Path) {
     match id {
         DEFAULT_C => save(h, None),
         THIS_PC_ID => save(h, Some(THIS_PC)),
-        HOME => {
-            if let Some(home) = home_dir() {
-                let norm = normalize_launch_path(&home.to_string_lossy());
-                save(h, Some(&norm.to_string_lossy()));
-            }
-        }
+        HOME => save(h, Some(crate::HOME)),
         CURRENT => {
             if !can_use_current(cur) { return; }
             if this_pc(cur) {
                 save(h, Some(THIS_PC));
+            } else if is_home(cur) {
+                save(h, Some(crate::HOME));
             } else {
                 let norm = normalize_launch_path(&cur.to_string_lossy());
                 save(h, Some(&norm.to_string_lossy()));
@@ -204,9 +218,9 @@ pub(crate) fn pick(h: HWND, id: usize, cur: &Path) {
         }
         CHOOSE => {
             let active = default_start_dir();
-            let initial = if !this_pc(&active) && active.is_dir() {
+            let initial = if !no_folder(&active) && active.is_dir() {
                 active
-            } else if !this_pc(cur) && cur.is_dir() {
+            } else if !no_folder(cur) && cur.is_dir() {
                 cur.to_path_buf()
             } else {
                 PathBuf::from(DEFAULT_DIR)
@@ -315,6 +329,28 @@ mod tests {
         assert!(same_target(Path::new(r"C:\Users\Alice\"), Path::new(r"c:\users\alice")));
         assert!(same_target(Path::new(THIS_PC), Path::new(THIS_PC)));
         assert!(!same_target(Path::new(THIS_PC), Path::new(r"C:\")));
+        assert!(same_target(Path::new(crate::HOME), Path::new(crate::HOME)));
+        assert!(!same_target(Path::new(crate::HOME), Path::new(THIS_PC)));
+        assert!(can_use_current_with(Path::new(crate::HOME), false, false, false, false, false));
+    }
+
+    #[test]
+    fn resolve_new_tab_dir_defaults_to_home_and_honors_start_dir_and_launch_to() {
+        let dl = Path::new(r"C:\Users\Alice\Downloads");
+        let ok = |p: &Path| p == Path::new(r"D:\Work") || p == dl;
+        // Default (no start-dir.txt, LaunchTo unset or 2): opens Home like stock Windows 11 Explorer.
+        assert_eq!(resolve_new_tab_dir(None, None, Some(dl), ok), PathBuf::from(crate::HOME));
+        assert_eq!(resolve_new_tab_dir(None, Some(2), Some(dl), ok), PathBuf::from(crate::HOME));
+        // Windows "Open File Explorer to:" registry setting when start-dir.txt is unset.
+        assert_eq!(resolve_new_tab_dir(None, Some(1), Some(dl), ok), PathBuf::from(THIS_PC));
+        assert_eq!(resolve_new_tab_dir(None, Some(3), Some(dl), ok), PathBuf::from(dl));
+        assert_eq!(resolve_new_tab_dir(None, Some(3), Some(Path::new(r"Z:\Missing")), ok), PathBuf::from(crate::HOME));
+        // Explicit start-dir.txt overrides LaunchTo.
+        assert_eq!(resolve_new_tab_dir(Some(r"D:\Work"), Some(1), Some(dl), ok), PathBuf::from(r"D:\Work"));
+        assert_eq!(resolve_new_tab_dir(Some(THIS_PC), Some(2), Some(dl), ok), PathBuf::from(THIS_PC));
+        assert_eq!(resolve_new_tab_dir(Some("shell:HomeFolder"), Some(1), Some(dl), ok), PathBuf::from(crate::HOME));
+        // Unplugged/deleted saved folder falls back to LaunchTo / Home.
+        assert_eq!(resolve_new_tab_dir(Some(r"E:\Gone"), None, Some(dl), ok), PathBuf::from(crate::HOME));
     }
 
     #[test]

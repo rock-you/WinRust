@@ -122,7 +122,7 @@ pub fn open_with_files(h: HWND, target: &Path, paths: &[PathBuf]) {
     let target = target.to_path_buf();
     let hw = h.0 as usize;
     std::thread::spawn(move || unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let _com = crate::actions::ComGuard::init_sta();
         let run_as = crate::actions::link_runas(&target);
         crate::actions::shell_execute_path(hw as windows_sys::Win32::Foundation::HWND, &target, Some(&params), run_as);
     });

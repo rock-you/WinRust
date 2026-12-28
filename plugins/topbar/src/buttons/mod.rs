@@ -23,6 +23,17 @@ pub(crate) use build::{refresh_buttons, in_seen_order, mon_id, primary_n};
 pub(crate) use build::by_monitor;
 pub(crate) use status::{on_power_broadcast, refresh, refresh_windows, refresh_status, prune_eject_icons};
 pub(crate) use status::win_meta;
+
+/// Reads an already-cached window icon by lower-case AUMID without querying COM or window messages.
+pub(crate) fn cached_meta_icon(aumid_lower: &str) -> Option<HICON> {
+    META.with_borrow(|m| {
+        crate::notify_ui::app_icon::pick_unique(
+            m.values()
+                .filter(|e| !e.3.is_null() && !e.2.is_empty() && e.2.eq_ignore_ascii_case(aumid_lower))
+                .map(|e| e.3),
+        )
+    })
+}
 #[cfg(test)]
 pub(crate) use status::announce_due;
 pub(crate) use drag::{slot_key, compute_widths, glide_frame, slide_x, button_key, key_for_button, save_button_order, reorder_buttons, drag_target};

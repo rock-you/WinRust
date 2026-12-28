@@ -188,10 +188,16 @@ pub fn app_rows_by(found: &mut Vec<String>, apps: &[App], q: &str, uses: impl Fn
 fn app_rows_in(found: &mut Vec<String>, apps: &[App], q: &str, menus: &[String], uses: impl Fn(&str) -> u32) -> Vec<String> {
     use std::cmp::Reverse;
     let lower_q = q.to_lowercase();
-    let query = Query::new(&lower_q);
+    let flipped_q = crate::search::flip_layout(&lower_q);
+    let same_layout = flipped_q == lower_q;
+    let (query, fquery) = (Query::new(&lower_q), Query::new(&flipped_q));
     if query.terms.is_empty() {
         return vec![];
     }
+    let score_app = |lower: &str, ini: &str| {
+        score_query(lower, ini, &query)
+            .or_else(|| if same_layout { None } else { score_query(lower, ini, &fquery).map(|s| s + 4) })
+    };
     let mut rows: Vec<(u8, Reverse<u32>, u8, usize, String, String)> = vec![]; // (level, launches, score, name length, lower name, row)
     let mut i = 0;
     while i < found.len() {
@@ -202,14 +208,14 @@ fn app_rows_in(found: &mut Vec<String>, apps: &[App], q: &str, menus: &[String],
         let p = found.remove(i);
         let file = p.rsplit('\\').next().unwrap_or(&p);
         let stem = file.get(..file.len().saturating_sub(4)).unwrap_or(file).to_lowercase();
-        let s = score_query(&stem, &initials(&stem), &query).unwrap_or(3); // the service matched it: at least "inside"
+        let s = score_app(&stem, &initials(&stem)).unwrap_or(3); // the service matched it: at least "inside"
         rows.push((rank_level(s), Reverse(uses(&stem)), s, stem.chars().count(), stem, p));
     }
     let mut extra: Vec<(u8, Reverse<u32>, u8, usize, String, String)> = apps
         .iter()
         .filter(|a| !rows.iter().any(|r| r.4 == a.lower || r.5.eq_ignore_ascii_case(&a.row)))
         .filter_map(|a| {
-            let s = score_query(&a.lower, &a.initials, &query)?;
+            let s = score_app(&a.lower, &a.initials)?;
             Some((rank_level(s), Reverse(uses(&a.lower)), s, a.lower.chars().count(), a.lower.clone(), a.row.clone()))
         })
         .collect();
@@ -468,5 +474,22 @@ mod tests {
         assert_eq!(s("calculator", "xyz"), None);
         assert_eq!(s("calculator", ""), None);
         assert_eq!(s("v", "v"), Some(0));
+    }
+
+    #[test]
+    fn wrong_layout_matches_apps_below_direct_matches() {
+        let apps = vec![
+            App::new("Firefox", "Firefox!App"),
+            App::new("Телеграм", "Telegram!App"),
+            App::new("Ашкуа Тест", "Direct!App"),
+        ];
+        // Direct match ("Ашкуа Тест") ranks before flipped match ("Firefox" via "ашкуа" -> "firef").
+        let rows = app_rows(&mut vec![], &apps, "ашкуа");
+        assert_eq!(rows, vec![
+            r"shell:AppsFolder\Direct!App".to_string(),
+            r"shell:AppsFolder\Firefox!App".to_string(),
+        ]);
+        // Works in the opposite direction too (EN keys -> RU name: "ntktu" -> "телег").
+        assert_eq!(app_rows(&mut vec![], &apps, "ntktu"), vec![r"shell:AppsFolder\Telegram!App".to_string()]);
     }
 }

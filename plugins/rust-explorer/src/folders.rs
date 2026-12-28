@@ -177,29 +177,24 @@ fn schedule_flush() {
     });
 }
 
+fn entry_index(c: &mut Cache, dir: &Path, day: u32) -> (String, usize) {
+    let key = norm(&dir.to_string_lossy());
+    let i = *c.index.entry(key.clone()).or_insert_with(|| {
+        c.v.push(Folder { sort: None, view: None, score: 0.0, day, path: dir.to_string_lossy().into_owned() });
+        c.v.len() - 1
+    });
+    (key, i)
+}
+
 /// Re-reads the file before each change: other windows write it too.
 fn edit_entry(from: HWND, dir: &Path, today: u32, edit: impl FnOnce(&mut [Folder], usize)) {
     let mut c = synced();
-    let key = norm(&dir.to_string_lossy());
-    let i = match c.index.get(&key) {
-        Some(&i) => i,
-        None => {
-            c.v.push(Folder { sort: None, view: None, score: 0.0, day: today, path: dir.to_string_lossy().into_owned() });
-            let i = c.v.len() - 1;
-            c.index.insert(key.clone(), i);
-            i
-        }
-    };
+    let (key, i) = entry_index(&mut c, dir, today);
     edit(&mut c.v, i);
     (c.v[i].score, c.v[i].day) = (c.v[i].score_on(today) + 1.0, today);
     prune(&mut c.v, &dir.to_string_lossy(), today);
     reindex(&mut c);
-    if write(&c.v).is_ok() {
-        c.stamp = stamp(&file());
-        c.dirty = false;
-    } else {
-        c.dirty = true;
-    }
+    if write(&c.v).is_ok() { c.stamp = stamp(&file()); c.dirty = false; } else { c.dirty = true; }
     drop(c);
     broadcast(from, id(&key));
 }
@@ -269,6 +264,15 @@ pub(super) fn sort_everywhere(from: HWND) {
 
 fn only_sort(v: &mut [Folder], i: usize, sort: (usize, bool)) { v.iter_mut().for_each(|f| f.sort = None); v[i].sort = Some(sort); }
 
+/// Updates the in-memory view cache immediately (without disk I/O or broadcast) so relists such as This PC
+/// or refreshes during debounced Ctrl+wheel zoom observe the newly selected view before disk flush (#3611).
+pub(super) fn remember_view_memory(dir: &Path, view: (bool, i32)) {
+    let mut c = synced();
+    let (_, i) = entry_index(&mut c, dir, today());
+    c.v[i].view = Some(view);
+    c.dirty = true;
+}
+
 /// The user picked the view `(thumbs, logical size)` shown now for `dir`.
 pub(super) fn remember_view(from: HWND, dir: &Path, view: (bool, i32)) { edit_entry(from, dir, today(), |v, i| v[i].view = Some(view)); }
 
@@ -280,17 +284,8 @@ fn only_view(v: &mut [Folder], i: usize, view: (bool, i32)) { v.iter_mut().for_e
 pub(super) fn visited(dir: &Path) {
     if no_folder(dir) { return; }
     let mut c = synced();
-    let key = norm(&dir.to_string_lossy());
-    let i = match c.index.get(&key) {
-        Some(&i) => i,
-        None => {
-            c.v.push(Folder { sort: None, view: None, score: 0.0, day: today(), path: dir.to_string_lossy().into_owned() });
-            let i = c.v.len() - 1;
-            c.index.insert(key, i);
-            i
-        }
-    };
     let day = today();
+    let (_, i) = entry_index(&mut c, dir, day);
     (c.v[i].score, c.v[i].day) = (c.v[i].score_on(day) + 1.0, day);
     c.dirty = true;
     drop(c);

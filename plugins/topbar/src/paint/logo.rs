@@ -122,7 +122,7 @@ unsafe fn win10_logo(dc: HDC, r: RECT, hover: f32, press: f32, in_orb: bool) {
     let slot = (r.right - r.left).min(r.bottom - r.top);
     let (cx, cy) = ((r.left + r.right) as f32 / 2.0, (r.top + r.bottom) as f32 / 2.0);
     let side = win10_side(slot, navigation_px(r), display_scale(), hover, press, in_orb);
-    let col = mix(p.text, p.accent, (0.55 * hover).min(1.0));
+    let col = mix(icon_ink(), p.accent, (0.55 * hover).min(1.0));
     let (x0, x1) = (cx - side / 2.0, cx + side / 2.0);
     let (tl, bl) = (cy - side * 0.42, cy + side * 0.42);
     let (tr, br) = (cy - side * 0.50, cy + side * 0.50);

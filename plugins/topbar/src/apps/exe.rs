@@ -1,5 +1,7 @@
 use super::*;
-use super::winfilter::{hidden_app_score, is_tray_main_window, is_vcl_proxy_window, too_small, visible_listable, WinFacts};
+use super::alt_tab::out_of_sight;
+use super::winfilter::{hidden_app_score, is_helper_window, is_tray_main_window, too_small, visible_listable, WinFacts};
+use winrust_common::window_list::{is_proxy_owner, OwnerFacts};
 
 pub(crate) unsafe fn exe_of(h: HWND) -> String {
     let mut pid = 0u32;
@@ -52,17 +54,61 @@ unsafe fn window_title(h: HWND) -> String {
     String::from_utf16_lossy(&buf[..n.min(buf.len())])
 }
 
-/// Whether `owner` is VCL's hidden `TApplication` window: Delphi/C++Builder forms are owned by that visible,
-/// zero-height `WS_EX_APPWINDOW` proxy, so the forms themselves must stand for the app while it is open
-/// (`TFormMain` has a real frame and rect). When minimized, the form is hidden and the iconic proxy passes
-/// `too_small` instead, so the bar keeps the app's button and restores it through the window VCL minimized.
-unsafe fn owner_is_vcl_proxy(owner: HWND) -> bool {
-    !owner.is_null() && is_vcl_proxy_window(&window_class(owner), GetWindowLongW(owner, GWL_EXSTYLE) as u32)
+/// Whether `owner` (and any ancestor owners above it) are only hidden or zero-sized non-toolwindow
+/// proxy windows (Lazarus/LCL `AppHandle` `"Window"`, Delphi/C++Builder `TApplication`, VB6
+/// `ThunderRT6Main`, etc.) rather than a real visible window or a taskbar-suppressing tool owner (#3663).
+unsafe fn owner_is_proxy(mut cur: HWND) -> bool {
+    if cur.is_null() {
+        return false;
+    }
+    for _ in 0..16 {
+        let visible = IsWindowVisible(cur) != 0;
+        let iconic = visible && IsIconic(cur) != 0;
+        let mut cloaked = 0u32;
+        DwmGetWindowAttribute(cur, 14, &mut cloaked as *mut _ as *mut _, 4);
+        let (width, height) = if visible && !iconic {
+            let mut r: RECT = std::mem::zeroed();
+            if GetWindowRect(cur, &mut r) != 0 { (r.right - r.left, r.bottom - r.top) } else { (0, 0) }
+        } else {
+            (0, 0)
+        };
+        let ex = GetWindowLongW(cur, GWL_EXSTYLE) as u32;
+        let skipped = SKIP.with_borrow(|s| s.contains(&cur));
+        let class = window_class(cur);
+        let title_len = GetWindowTextLengthW(cur);
+        let title = if title_len > 0 { window_title(cur) } else { String::new() };
+        let facts = OwnerFacts {
+            visible,
+            iconic,
+            cloaked: cloaked != 0,
+            skipped,
+            helper: is_helper_window(&class, &title),
+            ex,
+            width,
+            height,
+        };
+        if !is_proxy_owner(&facts) {
+            return false;
+        }
+        cur = GetWindow(cur, GW_OWNER);
+        if cur.is_null() {
+            return true;
+        }
+    }
+    false
 }
 
 pub(crate) unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
+    if on_the_list(h, |_| false) {
+        (*(lp as *mut Vec<HWND>)).push(h);
+    }
+    1
+}
+
+/// Whether `h` is a window of an app; `elsewhere` says which cloaked ones to take because they are on another desktop.
+pub(super) unsafe fn on_the_list(h: HWND, elsewhere: impl FnOnce(HWND) -> bool) -> bool {
     if IsWindowVisible(h) == 0 {
-        return 1;
+        return false;
     }
     let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
     let mut cloaked = 0u32; // UWP windows that are suspended / on another desktop are visible but cloaked
@@ -71,6 +117,7 @@ pub(crate) unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
     let title_len = GetWindowTextLengthW(h);
     let title = if title_len > 0 { window_title(h) } else { String::new() };
     let owner = GetWindow(h, GW_OWNER);
+    let owner_proxy = !owner.is_null() && ex & WS_EX_APPWINDOW == 0 && owner_is_proxy(owner);
     let facts = WinFacts {
         class: &class,
         title: &title,
@@ -78,8 +125,8 @@ pub(crate) unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
         ex,
         style: GetWindowLongW(h, GWL_STYLE) as u32,
         owned: !owner.is_null(),
-        owner_vcl_proxy: owner_is_vcl_proxy(owner),
-        cloaked: cloaked != 0,
+        owner_proxy,
+        cloaked: out_of_sight(cloaked, || elsewhere(h)),
         skipped: SKIP.with_borrow(|s| s.contains(&h)),
         iconic: IsIconic(h) != 0,
         width: 0,
@@ -87,14 +134,14 @@ pub(crate) unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
         hung: false,
     };
     if !visible_listable(&facts) {
-        return 1;
+        return false;
     }
     let mut r: RECT = std::mem::zeroed();
-    if GetWindowRect(h, &mut r) != 0 && too_small(&WinFacts { width: r.right - r.left, height: r.bottom - r.top, ..facts }) {
-        return 1;
+    if GetWindowRect(h, &mut r) != 0 && too_small(&WinFacts { width: r.right - r.left, height: r.bottom - r.top, ..facts }) && !was_fullscreen(h) {
+        return false;
     }
-    (*(lp as *mut Vec<HWND>)).push(h);
-    1
+    super::shown::note(h);
+    true
 }
 
 /// Shared with `winrust_common::desktop` (Win+D) so taskbar, Alt+Tab, and Show Desktop apply one rule.
@@ -135,6 +182,7 @@ pub(crate) unsafe fn hidden_window_of(exe: &str) -> Option<(HWND, bool)> {
             (0, 0)
         };
         let owner = GetWindow(h, GW_OWNER);
+        let owner_proxy = !owner.is_null() && ex & WS_EX_APPWINDOW == 0 && owner_is_proxy(owner);
         let facts = WinFacts {
             class: &class,
             title: &title,
@@ -142,7 +190,7 @@ pub(crate) unsafe fn hidden_window_of(exe: &str) -> Option<(HWND, bool)> {
             ex,
             style: GetWindowLongW(h, GWL_STYLE) as u32,
             owned: !owner.is_null(),
-            owner_vcl_proxy: owner_is_vcl_proxy(owner),
+            owner_proxy,
             cloaked: cloaked != 0,
             skipped: SKIP.with_borrow(|s| s.contains(&h)),
             iconic: IsIconic(h) != 0,
@@ -152,6 +200,7 @@ pub(crate) unsafe fn hidden_window_of(exe: &str) -> Option<(HWND, bool)> {
         };
         let Some(score) = hidden_app_score(&facts) else { return 1; };
         let tray_main = is_tray_main_window(&facts);
+        if !tray_main && !super::shown::was_shown(h) { return 1; } // a helper form the app never shows
         if f.best.is_none_or(|(best, _, _)| score > best) {
             f.best = Some((score, h, tray_main));
         }

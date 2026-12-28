@@ -34,6 +34,7 @@ struct Glass {
     search: usize,
     fill: usize,
     float: usize,
+    kbd: usize,
     apps: Vec<String>,
     seen: Vec<(String, String)>,
     frame: u32,
@@ -62,6 +63,7 @@ impl Glass {
             search: 0,
             fill: 0,
             float: 0,
+            kbd: 0,
             apps: st::dock_apps(),
             seen: st::dock_seen(),
             frame: 0,
@@ -96,6 +98,7 @@ impl Glass {
         self.search = [0, 2, 1][(cfg.search as usize).min(2)]; // shown as Off, Icon, Pill
         self.fill = cfg.fill as usize;
         self.float = if cfg.float { 2 } else if cfg.shelf { 0 } else { 1 }; // shown as Notch, Hides, Stays
+        self.kbd = (cfg.kbd as usize).min(2);
         self.round = cfg.round as f32 / 100.0;
         self.font = if st::custom_ui_font().is_some() { 3 } else { (cfg.font as usize).min(3) };
         self.cfg = cfg;
@@ -110,6 +113,7 @@ impl Glass {
         self.cfg.fill = self.fill == 1;
         self.cfg.float = self.float == 2;
         self.cfg.shelf = self.float != 1;
+        self.cfg.kbd = self.kbd.min(2) as u8;
         self.cfg.round = (self.round * 100.0).round() as u8;
         let font_changed = self.cfg.font != self.font.min(3) as u8;
         self.cfg.font = self.font.min(3) as u8;
@@ -171,7 +175,7 @@ impl App for Glass {
             None => ctx.background().gradient(screen.expand(64.0), 0.0, hex(0x2A7F8C), hex(0xD07A2C), vec2(0.5, 0.5)), // the ring's own teal and amber
         }
 
-        let before = (self.cfg, self.tint, self.clarity, self.appearance, self.round, self.font, self.icon, self.accent, self.search, self.fill, self.float);
+        let before = (self.cfg, self.tint, self.clarity, self.appearance, self.round, self.font, self.icon, self.accent, self.search, self.fill, self.float, self.kbd);
         let bar = (self.screens.picked, self.screens.own, self.screens.parts);
         if self.welcome {
             self.welcome(ctx);
@@ -182,7 +186,7 @@ impl App for Glass {
             self.pick_screen(self.screens.picked); // another bar's settings on the pages: nothing to write
         } else if bar.1 != self.screens.own {
             self.set_own();
-        } else if before != (self.cfg, self.tint, self.clarity, self.appearance, self.round, self.font, self.icon, self.accent, self.search, self.fill, self.float) || bar.2 != self.screens.parts {
+        } else if before != (self.cfg, self.tint, self.clarity, self.appearance, self.round, self.font, self.icon, self.accent, self.search, self.fill, self.float, self.kbd) || bar.2 != self.screens.parts {
             if before.7 != self.accent {
                 write_accent(self.accent);
             }

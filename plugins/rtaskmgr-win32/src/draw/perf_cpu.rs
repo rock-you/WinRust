@@ -39,7 +39,7 @@ fn core_legend(kinds: &[CoreKind], dark: bool) -> Vec<(Rgb, &'static str)> {
     if kinds.contains(&CoreKind::LowPower) {
         out.push((
             series_color(3, dark),
-            t!("LP — сверхэкономичные", "LP — Low-power", ja: "LP — 低電力", pt: "LP — Baixo consumo", zh: "LP — 低功耗核", cs: "LP — Nízkoenergetická", es: "LP — Bajo consumo", de: "LP — Energiespar", fr: "LP — Basse conso", tr: "LP — Düşük güç", tw: "LP — 低功耗核心", ko: "LP — 저전력", uk: "LP — наднизького споживання", pl: "LP — o niskim poborze mocy"),
+            t!("LP — сверхэкономичные", "LP — Low-power", ja: "LP — 低電力", pt: "LP — Baixo consumo", zh: "LP — 低功耗核", cs: "LP — Nízkoenergetická", es: "LP — Bajo consumo", de: "LP — Energiesparend", fr: "LP — Basse conso", tr: "LP — Düşük güç", tw: "LP — 低功耗核心", ko: "LP — 저전력", uk: "LP — наднизького споживання", pl: "LP — o niskim poborze mocy"),
         ));
     }
     out

@@ -2,7 +2,8 @@
 //! Searching and installing take minutes, so they run in a thread; the window shows `state()`. Installing needs administrator
 //! rights (Windows says "access denied" otherwise, which is reported as such).
 //! Like the Settings app, the updates Windows installs by itself ("Available updates") are kept apart from the optional
-//! ones ("Optional updates": drivers, previews and the like), which are installed only when picked one by one (#335).
+//! ones ("Optional updates": drivers, previews and the like), which are installed only when picked, one by one or all at
+//! once, or with "Install all now" (#335).
 use std::sync::Mutex;
 use windows::{
     Win32::System::{
@@ -29,6 +30,14 @@ pub struct State {
     pub note: String,              // the result of the last action
 }
 
+/// What `install` installs.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Which {
+    Available, // what Windows would install by itself
+    Picked,    // the optional ones picked
+    All,       // both, whatever is picked
+}
+
 static STATE: Mutex<State> = Mutex::new(State { busy: None, found: None, picked: Vec::new(), note: String::new() });
 
 pub fn state() -> State {
@@ -47,6 +56,37 @@ pub fn pick(id: &str) {
         Some(i) => _ = s.picked.remove(i),
         None => s.picked.push(id.to_string()),
     });
+}
+
+/// Picks every optional update, or unpicks them when all are picked.
+pub fn pick_all() {
+    with(|s| s.picked = if s.all_picked() { Vec::new() } else { s.optional_ids() });
+}
+
+impl State {
+    fn optional_ids(&self) -> Vec<String> {
+        self.found.iter().flatten().filter(|f| f.optional).map(|f| f.id.clone()).collect()
+    }
+
+    /// Every optional update is picked (false when there is none).
+    pub fn all_picked(&self) -> bool {
+        let ids = self.optional_ids();
+        !ids.is_empty() && ids.iter().all(|id| self.picked.contains(id))
+    }
+
+    /// The optional updates that `which` installs, by id. `All` means the ones on the list at the click: `install` searches
+    /// again, and a driver that turns up only then was never shown to the user.
+    fn optional_for(&self, which: Which) -> Vec<String> {
+        match which {
+            Which::Available => Vec::new(),
+            Which::Picked => self.picked.clone(),
+            Which::All => self.optional_ids(),
+        }
+    }
+}
+
+fn wanted(f: &Found, which: Which, optional: &[String]) -> bool {
+    if f.optional { optional.contains(&f.id) } else { which != Which::Picked }
 }
 
 fn session() -> windows::core::Result<IUpdateSession> {
@@ -148,11 +188,10 @@ fn agrees(title: &str, terms: &str) -> bool {
     unsafe { MessageBoxW(std::ptr::null_mut(), wide(&text).as_ptr(), wide(title).as_ptr(), flags) == IDYES }
 }
 
-/// Downloads and installs the updates Windows would install by itself (`picked` false), or the optional ones picked.
-pub fn install(picked: bool, done: impl FnOnce() + Send + 'static) {
-    let ids = state().picked;
+/// Downloads and installs the updates of `which`.
+pub fn install(which: Which, done: impl FnOnce() + Send + 'static) {
+    let optional = state().optional_for(which);
     start(t!("Загрузка и установка обновлений…", "Downloading and installing updates…", ar: "جارٍ تنزيل التحديثات وتثبيتها…", ja: "更新プログラムをダウンロードしてインストールしています…", pt: "Baixando e instalando atualizações…", zh: "正在下载并安装更新…", es: "Descargando e instalando actualizaciones…", de: "Updates werden heruntergeladen und installiert …", fr: "Téléchargement et installation des mises à jour…", tr: "Güncellemeler indiriliyor ve yükleniyor…", tw: "正在下載並安裝更新…", uk: "Завантаження та встановлення оновлень…", pl: "Pobieranie i instalowanie aktualizacji…"), done, move || {
-        let wanted = |f: &Found| if picked { f.optional && ids.contains(&f.id) } else { !f.optional };
         let mut done_ids = Vec::new();
         let mut run = || -> windows::core::Result<String> {
             unsafe {
@@ -161,7 +200,7 @@ pub fn install(picked: bool, done: impl FnOnce() + Send + 'static) {
                 let found: IUpdateCollection = CoCreateInstance(&UpdateCollection, None, CLSCTX_INPROC_SERVER)?;
                 for i in 0..all.Count()? {
                     let u = all.get_Item(i)?;
-                    if let Some(f) = describe(&u).filter(|f| wanted(f)) {
+                    if let Some(f) = describe(&u).filter(|f| wanted(f, which, &optional)) {
                         if !u.EulaAccepted()?.as_bool() {
                             if !agrees(&f.title, &u.EulaText()?.to_string()) {
                                 continue;
@@ -209,4 +248,56 @@ pub fn install(picked: bool, done: impl FnOnce() + Send + 'static) {
             Err(e) => tf!("Не удалось установить: {}", "Could not install: {}", ar: "تعذّر التثبيت: {}", ja: "インストールできませんでした: {}", pt: "Não foi possível instalar: {}", zh: "无法安装：{}", es: "No se pudo instalar: {}", de: "Installation nicht möglich: {}", fr: "Impossible d’installer les mises à jour : {}", tr: "Yüklenemedi: {}", tw: "無法安裝：{}", uk: "Не вдалося встановити: {}", pl: "Nie udało się zainstalować: {}", err_text(&e)),
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn update(id: &str, optional: bool) -> Found {
+        Found { id: id.into(), title: id.into(), optional, driver: optional }
+    }
+
+    fn found() -> State {
+        State { found: Some(vec![update("security", false), update("driver", true), update("preview", true)]), ..Default::default() }
+    }
+
+    /// The updates of a later search that `which`, clicked in `s`, installs.
+    fn installs(s: &State, which: Which, later: &[Found]) -> Vec<String> {
+        let optional = s.optional_for(which);
+        later.iter().filter(|f| wanted(f, which, &optional)).map(|f| f.id.clone()).collect()
+    }
+
+    #[test]
+    fn each_button_installs_its_own_updates() {
+        let mut s = found();
+        let list = s.found.clone().unwrap();
+        s.picked = vec!["preview".into()];
+        assert_eq!(installs(&s, Which::Available, &list), ["security"]);
+        assert_eq!(installs(&s, Which::Picked, &list), ["preview"]);
+        assert_eq!(installs(&s, Which::All, &list), ["security", "driver", "preview"]);
+        s.picked.clear();
+        assert_eq!(installs(&s, Which::All, &list), ["security", "driver", "preview"], "nothing has to be picked");
+    }
+
+    #[test]
+    fn an_optional_update_the_list_did_not_show_is_not_installed() {
+        let s = found();
+        let mut later = s.found.clone().unwrap();
+        later.extend([update("firmware", true), update("defender", false)]);
+        assert_eq!(installs(&s, Which::All, &later), ["security", "driver", "preview", "defender"]);
+    }
+
+    #[test]
+    fn all_picked_needs_every_optional_update() {
+        let mut s = found();
+        assert!(!s.all_picked());
+        s.picked = vec!["driver".into()];
+        assert!(!s.all_picked());
+        s.picked = s.optional_ids();
+        assert_eq!(s.picked, ["driver", "preview"], "never one that Windows installs by itself");
+        assert!(s.all_picked());
+        assert!(!State::default().all_picked(), "not looked yet");
+        assert!(!State { found: Some(vec![update("security", false)]), ..Default::default() }.all_picked(), "none is optional");
+    }
 }

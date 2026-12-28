@@ -101,13 +101,14 @@ pub(crate) fn drifted(primary: Option<([i32; 4], [i32; 4])>, others: &[([i32; 4]
     drifted_edge(primary, others, Edge::from_top(top))
 }
 
-/// True when pointer `pt` calls an auto-hidden bar at `edge` of monitor `m` or keeps a `shown` bar `b` on screen.
-pub(crate) fn over_edge(m: [i32; 4], b: [i32; 4], (x, y): (i32, i32), shown: bool, edge: Edge) -> bool {
+/// True when pointer `(x, y)` calls an auto-hidden bar at `edge` of monitor `m` (within `edge_px`) or keeps a `shown` bar `b` on screen.
+pub(crate) fn over_edge(m: [i32; 4], b: [i32; 4], (x, y): (i32, i32), shown: bool, edge: Edge, edge_px: i32) -> bool {
+    let strip = edge_px.max(1);
     match edge {
-        Edge::Top => x >= b[0] && x < b[2] && (y == m[1] || (shown && y >= b[1] && y < b[3])),
-        Edge::Bottom => x >= b[0] && x < b[2] && (y == m[3] - 1 || (shown && y >= b[1] && y < b[3])),
-        Edge::Left => y >= b[1] && y < b[3] && (x == m[0] || (shown && x >= b[0] && x < b[2])),
-        Edge::Right => y >= b[1] && y < b[3] && (x == m[2] - 1 || (shown && x >= b[0] && x < b[2])),
+        Edge::Top => x >= b[0] && x < b[2] && ((y >= m[1] && y < m[1] + strip) || (shown && y >= b[1] && y < b[3])),
+        Edge::Bottom => x >= b[0] && x < b[2] && ((y >= m[3] - strip && y < m[3]) || (shown && y >= b[1] && y < b[3])),
+        Edge::Left => y >= b[1] && y < b[3] && ((x >= m[0] && x < m[0] + strip) || (shown && x >= b[0] && x < b[2])),
+        Edge::Right => y >= b[1] && y < b[3] && ((x >= m[2] - strip && x < m[2]) || (shown && x >= b[0] && x < b[2])),
     }
 }
 
@@ -176,27 +177,39 @@ mod tests {
     #[test]
     fn autohide_edge_hover_respects_all_four_edges_without_cross_monitor_leak() {
         let lb = bar_rect_edge(SIDE, 60, Edge::Left);
-        assert!(over_edge(SIDE, lb, (1920, 500), false, Edge::Left)); // exact left edge calls it
-        assert!(!over_edge(SIDE, lb, (1950, 500), false, Edge::Left)); // hidden: inside bar does not call it
-        assert!(over_edge(SIDE, lb, (1950, 500), true, Edge::Left)); // shown: keeps it
-        assert!(!over_edge(SIDE, lb, (1919, 500), false, Edge::Left)); // adjacent monitor to the left must not call it
-        assert!(!over_edge(SIDE, lb, (500, 500), true, Edge::Left));
+        assert!(over_edge(SIDE, lb, (1920, 500), false, Edge::Left, 4)); // exact left edge calls it
+        assert!(over_edge(SIDE, lb, (1923, 500), false, Edge::Left, 4)); // within strip (VR / remote pointer)
+        assert!(!over_edge(SIDE, lb, (1924, 500), false, Edge::Left, 4)); // past strip
+        assert!(!over_edge(SIDE, lb, (1950, 500), false, Edge::Left, 4)); // hidden: inside bar does not call it
+        assert!(over_edge(SIDE, lb, (1950, 500), true, Edge::Left, 4)); // shown: keeps it
+        assert!(!over_edge(SIDE, lb, (1919, 500), false, Edge::Left, 4)); // adjacent monitor to the left must not call it
+        assert!(!over_edge(SIDE, lb, (500, 500), true, Edge::Left, 4));
 
         let rb = bar_rect_edge(SIDE, 60, Edge::Right);
-        assert!(over_edge(SIDE, rb, (3839, 500), false, Edge::Right));
-        assert!(!over_edge(SIDE, rb, (3800, 500), false, Edge::Right));
-        assert!(over_edge(SIDE, rb, (3800, 500), true, Edge::Right));
-        assert!(!over_edge(SIDE, rb, (3840, 500), false, Edge::Right));
+        assert!(over_edge(SIDE, rb, (3839, 500), false, Edge::Right, 4));
+        assert!(over_edge(SIDE, rb, (3836, 500), false, Edge::Right, 4));
+        assert!(!over_edge(SIDE, rb, (3835, 500), false, Edge::Right, 4));
+        assert!(!over_edge(SIDE, rb, (3800, 500), false, Edge::Right, 4));
+        assert!(over_edge(SIDE, rb, (3800, 500), true, Edge::Right, 4));
+        assert!(!over_edge(SIDE, rb, (3840, 500), false, Edge::Right, 4));
 
         let tb = bar_rect_edge(SIDE, 48, Edge::Top);
-        assert!(over_edge(SIDE, tb, (2500, 0), false, Edge::Top));
-        assert!(!over_edge(SIDE, tb, (2500, 20), false, Edge::Top));
-        assert!(over_edge(SIDE, tb, (2500, 20), true, Edge::Top));
+        assert!(over_edge(SIDE, tb, (2500, 0), false, Edge::Top, 4));
+        assert!(over_edge(SIDE, tb, (2500, 3), false, Edge::Top, 4));
+        assert!(!over_edge(SIDE, tb, (2500, 4), false, Edge::Top, 4));
+        assert!(!over_edge(SIDE, tb, (2500, -1), false, Edge::Top, 4));
+        assert!(!over_edge(SIDE, tb, (2500, 20), false, Edge::Top, 4));
+        assert!(over_edge(SIDE, tb, (2500, 20), true, Edge::Top, 4));
+        assert!(over_edge(SIDE, tb, (2500, 0), false, Edge::Top, 0)); // clamps to 1 px
+        assert!(!over_edge(SIDE, tb, (2500, 1), false, Edge::Top, 0));
 
         let bb = bar_rect_edge(SIDE, 48, Edge::Bottom);
-        assert!(over_edge(SIDE, bb, (2500, 1279), false, Edge::Bottom));
-        assert!(!over_edge(SIDE, bb, (2500, 1250), false, Edge::Bottom));
-        assert!(over_edge(SIDE, bb, (2500, 1250), true, Edge::Bottom));
+        assert!(over_edge(SIDE, bb, (2500, 1279), false, Edge::Bottom, 4));
+        assert!(over_edge(SIDE, bb, (2500, 1276), false, Edge::Bottom, 4));
+        assert!(!over_edge(SIDE, bb, (2500, 1275), false, Edge::Bottom, 4));
+        assert!(!over_edge(SIDE, bb, (2500, 1250), false, Edge::Bottom, 4));
+        assert!(over_edge(SIDE, bb, (2500, 1250), true, Edge::Bottom, 4));
+        assert!(!over_edge(SIDE, bb, (2500, 1280), false, Edge::Bottom, 4));
     }
 
     #[test]

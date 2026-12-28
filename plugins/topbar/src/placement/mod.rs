@@ -14,20 +14,24 @@ thread_local! {
 
 /// Reserves a strip on the bar's screen edge so maximized windows stay clear of it.
 pub(super) unsafe fn place(hwnd: HWND) {
+    if hwnd.is_null() { return; } // startup's status refresh asks with BAR not stored yet: a null bar is no AppBar and must not shift the work area
     apply_opacity(hwnd);
+    if !explorer_appbar::enabled() && explorer_appbar::has_any() {
+        explorer_appbar::remove_all();
+        appbar_new(hwnd);
+    }
     let [mx, my, mr, mb] = barmon::rect();
-    let (cx, cy) = (mr - mx, mb - my);
+    let cy = mb - my;
+    let mon = [mx, my, mr, mb];
+    let edge = if vert() { if i18n::style::side() == i18n::style::Side::Left { workarea::Edge::Left } else { workarea::Edge::Right } } else if at_top() { workarea::Edge::Top } else { workarea::Edge::Bottom };
     // the bar has left another monitor: that monitor gets its whole work area back before the new one is reserved (one that
     // is unplugged or has another size now does not: its old size would go to the windows of the nearest monitor)
     let old = BAR_SCREEN.get();
     let old_own = BAR_OWN_WORK.get();
-    if old[2] > old[0] && old != [mx, my, mr, mb] && barmon::all().iter().any(|m| m.1 == old) {
+    if old[2] > old[0] && old != mon && !explorer_appbar::manages_monitor(old) && barmon::all().iter().any(|m| m.1 == old) {
         let r = tray::appbar::work_for(old, old);
         set_work_area(RECT { left: r[0], top: r[1], right: r[2], bottom: r[3] });
     }
-    let mut ab: APPBARDATA = zeroed();
-    ab.cbSize = size_of::<APPBARDATA>() as u32;
-    ab.hWnd = hwnd;
     // the reserved strip: the bar itself plus the dock's gap under it
     // the dock reserves nothing: maximized windows take the whole screen and the dock floats over them, unless "Windows stop
     // above the floating dock" is on (#1604)
@@ -35,42 +39,23 @@ pub(super) unsafe fn place(hwnd: HWND) {
     // (or, with "full screen" chosen in Oxid's settings, floats over them: mac::fit_app then sizes the exceptions)
     let over = if mac_dock() { mac::floats() } else { dock() && opt(Opt::DockSpace) == 0 };
     let strip = workarea::strip(bar_h(), dock_gap(), i18n::style::autohide() || over);
-    if vert() {
-        let left = i18n::style::side() == i18n::style::Side::Left;
-        ab.uEdge = if left { ABE_LEFT } else { ABE_RIGHT };
-        ab.rc = if left { RECT { left: mx, top: my, right: mx + strip, bottom: my + cy } } else { RECT { left: mx + cx - strip, top: my, right: mx + cx, bottom: my + cy } };
-        SHAppBarMessage(ABM_QUERYPOS, &mut ab);
-        if left { ab.rc.left = mx + sane_edge(ab.rc.left - mx, cx) } else { ab.rc.right = mx + cx - sane_edge(mx + cx - ab.rc.right, cx) }
-        if left { ab.rc.right = ab.rc.left + strip } else { ab.rc.left = ab.rc.right - strip }
-    } else if at_top() {
-        ab.uEdge = ABE_TOP;
-        ab.rc = RECT { left: mx, top: my, right: mx + cx, bottom: my + strip };
-        SHAppBarMessage(ABM_QUERYPOS, &mut ab);
-        ab.rc.top = my + sane_edge(ab.rc.top - my, cy);
-        ab.rc.bottom = ab.rc.top + strip;
+    let (own, skip_spi) = if explorer_appbar::enabled() && strip > 0 {
+        explorer_appbar::sync_bar(hwnd, CALLBACK, mon, edge, strip)
+            .map(|rc| (explorer_appbar::work_excluding_bar(mon, edge, rc), true))
+            .unwrap_or_else(|| (legacy_appbar(hwnd, mon, edge, strip), false))
+    } else if explorer_appbar::enabled() {
+        (mon, explorer_appbar::remove(hwnd))
     } else {
-        ab.uEdge = ABE_BOTTOM;
-        ab.rc = RECT { left: mx, top: my + cy - strip, right: mx + cx, bottom: my + cy };
-        SHAppBarMessage(ABM_QUERYPOS, &mut ab);
-        ab.rc.bottom = my + cy - sane_edge(my + cy - ab.rc.bottom, cy);
-        ab.rc.top = ab.rc.bottom - strip;
-    }
-    let ab_key = (ab.uEdge, ab.rc.left, ab.rc.top, ab.rc.right, ab.rc.bottom);
-    if LAST_APPBAR.replace(ab_key) != ab_key {
-        SHAppBarMessage(ABM_SETPOS, &mut ab);
-    }
-    // No explorer (rs-shell / rust-explorer): nobody handles appbars, so set the work area ourselves. Without it maximized
-    // windows slide under the bar and, covering the whole monitor, count as "fullscreen" and hide the bar.
-    // Also with Explorer: it does not always honour the appbar when its own taskbar is hidden (#89).
-    let own_work = if vert() { if ab.uEdge == ABE_LEFT { RECT { left: ab.rc.right, top: my, right: mx + cx, bottom: my + cy } } else { RECT { left: mx, top: my, right: ab.rc.left, bottom: my + cy } } } else if at_top() { RECT { left: mx, top: ab.rc.bottom, right: mx + cx, bottom: my + cy } } else { RECT { left: mx, top: my, right: mx + cx, bottom: ab.rc.top } };
-    let mon = [mx, my, mr, mb];
-    let own = [own_work.left, own_work.top, own_work.right, own_work.bottom];
+        (legacy_appbar(hwnd, mon, edge, strip), false)
+    };
     let eff = tray::appbar::work_for(mon, own);
     let work = RECT { left: eff[0], top: eff[1], right: eff[2], bottom: eff[3] };
     BAR_SCREEN.set(mon);
     BAR_OWN_WORK.set((own[0], own[1], own[2], own[3]));
     BAR_WORK.set((work.left, work.top, work.right, work.bottom));
-    set_work_area(work);
+    if !skip_spi {
+        set_work_area(work);
+    }
     let (x, w) = bar_x_w();
     // the dock has rounded corners, the other styles are a plain strip. DWM smooths them; a window region is a 1-bit mask
     // and left a staircase (#349), so the pill is only for Windows 10, which has no DWM rounding.
@@ -93,6 +78,18 @@ pub(super) unsafe fn place(hwnd: HWND) {
     if old != mon || old_own != (own[0], own[1], own[2], own[3]) {
         tray::appbar::notify_all();
     }
+}
+
+/// Legacy `SHAppBarMessage` positioning (used when WinSnap is off or Explorer rejects direct registration).
+unsafe fn legacy_appbar(hwnd: HWND, mon: [i32; 4], edge: workarea::Edge, strip: i32) -> [i32; 4] {
+    let r = explorer_appbar::edge_rect(mon, edge, strip);
+    let mut ab = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: hwnd, uEdge: explorer_appbar::edge_code(edge), rc: RECT { left: r[0], top: r[1], right: r[2], bottom: r[3] }, ..zeroed() };
+    SHAppBarMessage(ABM_QUERYPOS, &mut ab);
+    let c = explorer_appbar::clamp_queried_rect(mon, edge, strip, [ab.rc.left, ab.rc.top, ab.rc.right, ab.rc.bottom]);
+    ab.rc = RECT { left: c[0], top: c[1], right: c[2], bottom: c[3] };
+    let ab_key = (ab.uEdge, c[0], c[1], c[2], c[3]);
+    if LAST_APPBAR.replace(ab_key) != ab_key { SHAppBarMessage(ABM_SETPOS, &mut ab); }
+    explorer_appbar::work_excluding_bar(mon, edge, c)
 }
 
 /// Base work area on `mon` with only WinRust's own bar strip subtracted (before third-party AppBars).
@@ -184,8 +181,10 @@ pub(super) unsafe fn fix_work_area_drift(hwnd: HWND) {
         place(hwnd);
         return;
     }
-    if let Some(want) = cached_work(BAR_WORK.get()) {
-        set_work_area(want);
+    if !explorer_appbar::manages_hwnd(hwnd) {
+        if let Some(want) = cached_work(BAR_WORK.get()) {
+            set_work_area(want);
+        }
     }
     // the other monitors too: after a restart Explorer's hidden secondary taskbars gave their strips back after our bars
     // had claimed theirs, and only the primary was put right, so maximized windows went under the side bars for good
@@ -195,11 +194,15 @@ pub(super) unsafe fn fix_work_area_drift(hwnd: HWND) {
 /// Explorer and display changes can reset the work area after the bar has already claimed its edge.
 pub(super) unsafe fn work_area_drifted() -> bool {
     let Some(want) = cached_work(BAR_WORK.get()) else { return false };
-    let mut mi: MONITORINFO = zeroed();
-    mi.cbSize = size_of::<MONITORINFO>() as u32;
-    let hmon = MonitorFromRect(&want, MONITOR_DEFAULTTONEAREST);
-    let main = (GetMonitorInfoW(hmon, &mut mi) != 0)
-        .then_some(([want.left, want.top, want.right, want.bottom], [mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom]));
+    let main = if explorer_appbar::manages_hwnd(BAR.load(Relaxed) as HWND) {
+        None
+    } else {
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        let hmon = MonitorFromRect(&want, MONITOR_DEFAULTTONEAREST);
+        (GetMonitorInfoW(hmon, &mut mi) != 0)
+            .then_some(([want.left, want.top, want.right, want.bottom], [mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom]))
+    };
     second::drifted(main) // and every other monitor: a fullscreen app can reset one without touching the bar's (#601)
 }
 
@@ -247,6 +250,7 @@ pub(super) unsafe fn note_work_area_healthy() {
 }
 
 
+pub(crate) mod explorer_appbar;
 mod fit;
 mod unlock;
 

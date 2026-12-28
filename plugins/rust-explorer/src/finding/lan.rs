@@ -12,8 +12,8 @@ pub(crate) fn is_network_address(address: &str) -> bool {
     a.eq_ignore_ascii_case(NETWORK) || a.eq_ignore_ascii_case("NetworkPlacesFolder")
 }
 
-/// This PC and Network: pages of the program, not folders. Nothing can be made, pasted or dropped there.
-pub(crate) fn no_folder(p: &Path) -> bool { this_pc(p) || is_network(p) }
+/// This PC, Home and Network: pages of the program, not folders. Nothing can be made, pasted or dropped there.
+pub(crate) fn no_folder(p: &Path) -> bool { this_pc(p) || is_network(p) || is_home(p) }
 
 /// The computers among what the Network folder holds: routers, printers and media devices have no `\\name`.
 fn computers_of(names: impl Iterator<Item = String>) -> Vec<String> {

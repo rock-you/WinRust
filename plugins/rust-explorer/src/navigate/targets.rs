@@ -14,6 +14,7 @@ pub(crate) fn window_target() -> (PathBuf, Option<String>) {
     match namespace_target() {
         Some(t) if is_this_pc_address(&t) => (THIS_PC.into(), None),
         Some(t) if is_network_address(&t) => (NETWORK.into(), None),
+        Some(t) if is_home_address(&t) => (HOME.into(), None),
         _ => start_target(),
     }
 }
@@ -30,6 +31,7 @@ pub(crate) fn above(dir: &Path) -> PathBuf { up_target(dir).unwrap_or_else(|| TH
 
 pub(crate) fn label(dir: &Path) -> String {
     if this_pc(dir) { return pc_label().into(); }
+    if is_home(dir) { return home_label().into(); }
     if is_network(dir) { return ui::network_label().into(); }
     dir.file_name().map_or_else(|| dir.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
 }

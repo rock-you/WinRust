@@ -122,6 +122,7 @@ impl App {
             }
             ui.page = p;
             ui.scroll = 0.0;
+            ui.hscroll = 0.0;
             ui.sel = None;
             ui.search.clear();
             ui.rows.clear();

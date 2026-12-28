@@ -14,6 +14,9 @@ pub fn run() {
         let inst = GetModuleHandleW(ptr::null());
         let cls = w("RxBin");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(window::proc), hInstance: inst, lpszClassName: cls.as_ptr(), hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW), hIcon: LoadIconW(inst, 1 as _), hbrBackground: CreateSolidBrush(crate::ui::pal().bg), ..std::mem::zeroed() });
+        let mut at = POINT::default();
+        GetCursorPos(&mut at);
+        crate::ui::set_dpi(crate::ui::dpi_at(at.x, at.y)); // it opens on the pointer's monitor
         let p = winrust_common::place::centered(crate::ui::sc(1040), crate::ui::sc(640));
         let h = CreateWindowExW(0, cls.as_ptr(), w(title()).as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, p.x, p.y, p.w, p.h, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
         crate::ui::dark_title(h);
@@ -109,7 +112,7 @@ pub(super) unsafe fn apply(h: HWND) {
 
 /// The search box: borderless, in the window's font and colours, with a hint while empty.
 pub(super) unsafe fn style_edit(edit: HWND) {
-    SendMessageW(edit, WM_SETFONT, crate::ui::font(14, 400, crate::ui::ui_face()) as usize, 1);
+    SendMessageW(edit, WM_SETFONT, crate::ui::kept_font(14, 400, crate::ui::ui_face()) as usize, 1);
     let hint = w(t!("Поиск в корзине", "Search the Recycle Bin", ar: "البحث في سلة المحذوفات", ja: "ごみ箱を検索", pt: "Pesquisar na Lixeira", zh: "搜索回收站", es: "Buscar en la Papelera de reciclaje", de: "Papierkorb durchsuchen", fr: "Rechercher dans la Corbeille", tr: "Geri Dönüşüm Kutusu'nda ara", tw: "搜尋資源回收筒", uk: "Пошук у Кошику", pl: "Szukaj w Koszu"));
     SendMessageW(edit, 0x1501, 1, hint.as_ptr() as isize); // EM_SETCUEBANNER, shown while focused too
     let old = EDIT_BRUSH.replace(0);

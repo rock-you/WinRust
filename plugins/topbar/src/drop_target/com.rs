@@ -51,11 +51,10 @@ unsafe fn light(bar: HWND, h: i32) {
     }
 }
 
-/// The effect at `h` while the drag carries files: a file opens with the app under the button, a program or a
-/// shortcut pins itself, the Start button adds to Start. The empty space in between takes none of that (Windows
-/// 10's taskbar answers with the crossed cursor there, and so does this).
+/// The effect at `h` while the drag carries files: a file opens with the app under the button, empty bar space pins
+/// it, the Start button adds to Start, and tray slots refuse drops.
 fn effect_of(has: bool, h: i32) -> DROPEFFECT {
-    if has && h != NONE {
+    if has && (h == NONE || h >= 0) {
         DROPEFFECT_COPY
     } else {
         DROPEFFECT_NONE
@@ -87,7 +86,10 @@ impl BarDropT {
         }
         let quoted: Vec<String> = files.iter().map(|f| format!(r#""{f}""#)).collect();
         match h {
-            NONE => {} // empty space: nothing of a file's is to happen there
+            NONE => {
+                files.iter().for_each(|f| pin_exe(f, ""));
+                refresh_buttons();
+            }
             0 => {
                 for f in &files {
                     fly::start_pin(f);
@@ -96,7 +98,7 @@ impl BarDropT {
                     fly::toggle(fly::Kind::Start);
                 }
             }
-            _ => {
+            1.. => {
                 let (wins, pin) = BTNS.with_borrow(|b| b.get(h as usize).map(|b| (b.wins.clone(), b.pin))).unwrap_or_default();
                 // the pin's shortcut is the app to open with (its target and its own arguments), else the running
                 // app's exe
@@ -111,6 +113,7 @@ impl BarDropT {
                 let params = if args.is_empty() { joined } else { format!("{args} {joined}") };
                 open_as(&wide(&target), &wide(&params));
             }
+            _ => {}
         }
         press(if h == NONE { 0 } else { h });
         InvalidateRect(bar.0, null(), 0);

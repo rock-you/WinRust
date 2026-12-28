@@ -50,6 +50,30 @@ pub(crate) fn autoupdate_watch() -> Result<String, String> {
     if !internet_online() {
         return Ok("autoupdate watch: offline".into()); // the task only knows that some network is up
     }
+    if i18n::install::update_channel() == i18n::install::UpdateChannel::Developer {
+        // Developer channel is strictly anonymous and notify-only under SYSTEM (never calls GCM).
+        match dev_channel::probe_dev_outcome().map_err(|e| e.message()).inspect_err(|e| log(&format!("autoupdate watch (dev): {e}")))? {
+            dev_channel::DevProbeOutcome::UpdateAvailable(build) => remind(&format!("dev-{}", build.short_sha()), Some(schedule::AGAIN)),
+            dev_channel::DevProbeOutcome::RefreshPending(Some(id)) => {
+                log(&format!("autoupdate watch (dev): plugin refresh pending for Commit {}", id.short_sha()));
+                remind(&format!("dev-{}-refresh", id.short_sha()), Some(schedule::AGAIN));
+            }
+            dev_channel::DevProbeOutcome::RefreshPending(None) => {
+                log("autoupdate watch (dev): plugin refresh pending");
+                remind("dev-refresh", Some(schedule::AGAIN));
+            }
+            dev_channel::DevProbeOutcome::UpToDate => {}
+        }
+        return Ok(String::new());
+    }
+    if i18n::install::dev_wait_baseline().is_some() {
+        let Some(v) = probe().inspect_err(|e| log(&format!("autoupdate watch (wait-stable): {e}")))? else {
+            return Ok(String::new());
+        };
+        if !dev_channel::stable_allowed_by_wait(&v) {
+            return Ok(String::new());
+        }
+    }
     if i18n::install::notify_only_enabled() {
         if let Some(v) = probe_latest().inspect_err(|e| log(&format!("autoupdate watch: {e}")))? {
             remind(&v, Some(schedule::AGAIN));

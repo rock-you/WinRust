@@ -18,8 +18,8 @@ pub(crate) fn wifi_note(n: &wifi::Net) -> String {
     match (n.connected, &n.profile, n.sec) {
         (true, ..) => t!("Подключено  ·  правый клик: отключить, забыть", "Connected  ·  right click: disconnect, forget", ar: "متصل  ·  النقر بزر الماوس الأيمن: قطع الاتصال، النسيان", ja: "接続済み  ·  右クリック: 切断、削除", pt: "Conectado  ·  botão direito: desconectar, esquecer", zh: "已连接  ·  右键：断开、忘记", es: "Conectado  ·  clic derecho: desconectar, olvidar", de: "Verbunden  ·  Rechtsklick: trennen, entfernen", fr: "Connecté  ·  clic droit\u{00a0}: déconnecter ou oublier", tr: "Bağlı · sağ tık: bağlantıyı kes, unut", tw: "已連線  ·  按右鍵：中斷連線、忘記網路", uk: "Підключено  ·  правий клік: відключити, забути", pl: "Połączono  ·  prawy przycisk: rozłącz, zapomnij").into(),
         (_, Some(_), _) => t!("Сохранена", "Saved", ar: "محفوظة", ja: "保存済み", pt: "Salva", zh: "已保存", es: "Guardada", de: "Gespeichert", fr: "Enregistré", tr: "Kaydedildi", tw: "已儲存", uk: "Збережено", pl: "Zapisana").into(),
-        (_, _, None) if n.eap.is_some() => t!("Корпоративная (802.1X)  ·  имя и пароль", "Enterprise (802.1X)  ·  user name and password", ar: "المؤسسة (802.1X)  ·  اسم المستخدم وكلمة المرور", ja: "エンタープライズ (802.1X)  ·  ユーザー名とパスワード", pt: "Empresarial (802.1X)  ·  nome de usuário e senha", zh: "企业级 (802.1X)  ·  用户名和密码", es: "Empresarial (802.1X)  ·  nombre de usuario y contraseña", de: "Unternehmen (802.1X)  ·  Benutzername und Kennwort", fr: "Entreprise (802.1X)  ·  nom d’utilisateur et mot de passe", tr: "Kurumsal (802.1X) · kullanıcı adı ve parola", tw: "企業版 (802.1X)  ·  使用者名稱與密碼", uk: "Корпоративна (802.1X)  ·  ім'я та пароль", pl: "Firmowa (802.1X)  ·  nazwa użytkownika i hasło").into(),
-        (_, _, None) => t!("Корпоративная, сертификатом: не поддерживается", "Enterprise with certificates: not supported", ar: "شبكة المؤسسة بالشهادات: غير مدعومة", ja: "証明書を使うエンタープライズ: 非対応", pt: "Empresarial com certificados: sem suporte", zh: "证书认证的企业级网络：不支持", es: "Empresarial con certificados: no compatible", de: "Unternehmen mit Zertifikaten: nicht unterstützt", fr: "Entreprise avec certificats\u{00a0}: non pris en charge", tr: "Sertifikalı kurumsal ağ: desteklenmiyor", tw: "不支援使用憑證的企業網路", uk: "Корпоративна, із сертифікатом: не підтримується", pl: "Firmowa z certyfikatami: nieobsługiwana").into(),
+        (_, _, None) if n.eap.is_some() => t!("Корпоративная (802.1X)  ·  имя и пароль", "Enterprise (802.1X)  ·  user name and password", ar: "المؤسسة (802.1X)  ·  اسم المستخدم وكلمة المرور", ja: "エンタープライズ (802.1X)  ·  ユーザー名とパスワード", pt: "Empresarial (802.1X)  ·  nome de usuário e senha", zh: "企业级 (802.1X)  ·  用户名和密码", es: "Empresarial (802.1X)  ·  nombre de usuario y contraseña", de: "Unternehmensnetzwerk (802.1X)  ·  Benutzername und Kennwort", fr: "Entreprise (802.1X)  ·  nom d’utilisateur et mot de passe", tr: "Kurumsal (802.1X) · kullanıcı adı ve parola", tw: "企業版 (802.1X)  ·  使用者名稱與密碼", uk: "Корпоративна (802.1X)  ·  ім'я та пароль", pl: "Firmowa (802.1X)  ·  nazwa użytkownika i hasło").into(),
+        (_, _, None) => t!("Корпоративная, сертификатом: не поддерживается", "Enterprise with certificates: not supported", ar: "شبكة المؤسسة بالشهادات: غير مدعومة", ja: "証明書を使うエンタープライズ: 非対応", pt: "Empresarial com certificados: sem suporte", zh: "证书认证的企业级网络：不支持", es: "Empresarial con certificados: no compatible", de: "Unternehmensnetzwerk mit Zertifikaten: nicht unterstützt", fr: "Entreprise avec certificats\u{00a0}: non pris en charge", tr: "Sertifikalı kurumsal ağ: desteklenmiyor", tw: "不支援使用憑證的企業網路", uk: "Корпоративна, із сертифікатом: не підтримується", pl: "Firmowa z certyfikatami: nieobsługiwana").into(),
         (_, _, Some(Open | Owe)) => t!("Открытая сеть", "Open network", ar: "شبكة مفتوحة", ja: "オープン ネットワーク", pt: "Rede aberta", zh: "开放网络", es: "Red abierta", de: "Offenes Netzwerk", fr: "Réseau ouvert", tr: "Açık ağ", tw: "開放式網路", uk: "Відкрита мережа", pl: "Sieć otwarta").into(),
         (_, _, Some(s)) => {
             let kind = match s {
@@ -130,12 +130,13 @@ pub(crate) fn toggle_row(label: &str, key: &'static str, name: &'static str, on_
 }
 
 pub(crate) fn display_rows() -> Vec<Row> {
+    bright::probe_light_sensor(ping);
     // One read of the layout per refresh: each read enumerates every display device and its current mode.
-    display_rows_for(display::layout().len())
+    display_rows_for(display::layout().len(), bright::has_light_sensor())
 }
 
-/// The Display page for `monitors` attached displays.
-pub(super) fn display_rows_for(monitors: usize) -> Vec<Row> {
+/// The Display page for `monitors` attached displays and `sensor` ambient light sensor presence.
+pub(super) fn display_rows_for(monitors: usize, sensor: Option<bool>) -> Vec<Row> {
     let head = |s: &str| Row::Header(s.into());
     let multi = monitors > 1;
     let mut rows = vec![head(t!("Дисплеи", "Displays", ar: "الشاشات", ja: "ディスプレイ", pt: "Telas", zh: "显示器", es: "Pantallas", de: "Bildschirme", fr: "Écrans", tr: "Ekranlar", tw: "顯示器", ko: "디스플레이", uk: "Дисплеї", pl: "Ekrany"))];
@@ -155,6 +156,12 @@ pub(super) fn display_rows_for(monitors: usize) -> Vec<Row> {
     ]);
     if bright::level().is_some() {
         rows.push(Row::Slider(brightness_text().into(), Dial::Bright, None));
+    }
+    let adaptive = Row::Switch(t!("Адаптивная яркость", "Adaptive brightness", ar: "السطوع التكيفي", ja: "自動輝度調整", pt: "Brilho adaptável", zh: "自适应亮度", cs: "Adaptivní jas", es: "Brillo adaptable", de: "Adaptive Helligkeit", fr: "Luminosité adaptative", tr: "Uyarlanabilir parlaklık", tw: "自動調整亮度", ko: "자동 밝기 조절", uk: "Адаптивна яскравість", pl: "Jasność adaptacyjna").into(), adaptive_brightness_on, Op::AdaptiveBrightness);
+    if sensor == Some(false) {
+        rows.push(Row::Hint(Box::new(adaptive), t!("Датчик освещённости не найден", "No ambient light sensor detected", ar: "لم يتم العثور على مستشعر الإضاءة المحيطة", ja: "環境光センサーが検出されません", pt: "Nenhum sensor de luz ambiente detectado", zh: "未检测到环境光传感器", cs: "Nebyl nalezen senzor okolního světla", es: "No se detectó ningún sensor de luz ambiental", de: "Kein Umgebungslichtsensor erkannt", fr: "Aucun capteur de lumière ambiante détecté", tr: "Ortam ışığı sensörü algılanmadı", tw: "未偵測到環境光感應器", ko: "주변광 센서가 감지되지 않음", uk: "Датчик освітленості не знайдено", pl: "Nie wykryto czujnika światła otoczenia").into()));
+    } else {
+        rows.push(adaptive);
     }
     // the topbar's bar on a second display, or none there; the main display always keeps its own
     if multi && topbar_installed() {
@@ -192,7 +199,16 @@ pub(crate) fn sound_rows() -> Vec<Row> {
             rows.push(Row::Cycle(t!("Устройство вывода", "Output device", ja: "出力デバイス", pt: "Dispositivo de saída", zh: "输出设备", es: "Dispositivo de salida", de: "Ausgabegerät", fr: "Périphérique de sortie", tr: "Çıkış aygıtı", tw: "輸出裝置", ko: "출력 장치", uk: "Пристрій виводу", ar: "جهاز الإخراج", pl: "Urządzenie wyjściowe").into(), String::new, Op::AppOut(pid)));
         }
     }
+    push_advanced_sound_rows(&mut rows);
     rows
+}
+
+fn push_advanced_sound_rows(rows: &mut Vec<Row>) {
+    rows.extend([
+        Row::Header(t!("Дополнительно", "Advanced", ar: "متقدم", ja: "詳細設定", pt: "Avançado", zh: "高级", cs: "Pokročilé", es: "Avanzado", de: "Erweitert", fr: "Avancé", tr: "Gelişmiş", tw: "進階", ko: "고급", uk: "Додатково", pl: "Zaawansowane").into()),
+        Row::Item(t!("Дополнительные параметры звука…", "More sound settings…", ar: "المزيد من إعدادات الصوت…", ja: "サウンドの詳細設定…", pt: "Mais configurações de som…", zh: "更多声音设置…", cs: "Další nastavení zvuku…", es: "Más opciones de configuración de sonido…", de: "Weitere Soundeinstellungen …", fr: "Autres paramètres audio…", tr: "Diğer ses ayarları…", tw: "更多音效設定…", ko: "기타 소리 설정…", uk: "Додаткові параметри звуку…", pl: "Więcej ustawień dźwięku…").into(), "mmsys.cpl".into(), Cmd::ControlApplet("mmsys.cpl")),
+        Row::Item(t!("Параметры звука Windows…", "Windows sound settings…", ar: "إعدادات الصوت في Windows…", ja: "Windows のサウンド設定…", pt: "Configurações de som do Windows…", zh: "Windows 声音设置…", cs: "Nastavení zvuku Windows…", es: "Configuración de sonido de Windows…", de: "Windows-Soundeinstellungen …", fr: "Paramètres audio de Windows…", tr: "Windows ses ayarları…", tw: "Windows 音效設定…", ko: "Windows 소리 설정…", uk: "Параметри звуку Windows…", pl: "Ustawienia dźwięku Windows…").into(), String::new(), Cmd::NativeSettings(winrust_common::settings::native_uri("sound"))),
+    ]);
 }
 
 pub(crate) fn power_rows() -> Vec<Row> {
@@ -307,5 +323,15 @@ mod tests {
         push_wifi_rows(&mut without_portal, vec![wifi_net(true), wifi_net(false)], false);
         assert_eq!(without_portal.len(), 2);
         assert!(without_portal.iter().all(|r| !matches!(r, Row::Item(_, _, Cmd::Portal))));
+    }
+
+    #[test]
+    fn push_advanced_sound_rows_exposes_control_panel_and_native_sound_settings() {
+        let mut rows = vec![];
+        push_advanced_sound_rows(&mut rows);
+        assert_eq!(rows.len(), 3);
+        assert!(matches!(rows[0], Row::Header(_)));
+        assert!(matches!(rows[1], Row::Item(_, ref val, Cmd::ControlApplet("mmsys.cpl")) if val == "mmsys.cpl"));
+        assert!(matches!(rows[2], Row::Item(_, _, Cmd::NativeSettings("ms-settings:sound"))));
     }
 }

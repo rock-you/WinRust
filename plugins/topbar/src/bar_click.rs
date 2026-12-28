@@ -83,10 +83,13 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
         // WinRust Settings, as asked (#852); the bar's own settings are on right-click. Without it: the bar's.
         TOOLS if left => fly::toggle_click(fly::Kind::Tools),
         TOOLS => {}
-        GEAR => match winrust_settings().map(|exe| i18n::launch::program(&exe.to_string_lossy())) {
-            Some(true) => {}
-            _ => bar_settings(),
-        },
+        GEAR => {
+            AllowSetForegroundWindow(u32::MAX); // else it opens behind the window in front
+            match winrust_settings().map(|exe| i18n::launch::program(&exe.to_string_lossy())) {
+                Some(true) => {}
+                _ => bar_settings(),
+            }
+        }
         TAPP..=-900 => {
             let slot = (h - TAPP) as usize;
             if slot == 0 {
@@ -124,9 +127,10 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
                         if !p.file_manager {
                             p.target = fix_msix_pin(&p.lnk, &p.target).unwrap_or(std::mem::take(&mut p.target));
                         }
-                        (p.file_manager, p.lnk.clone(), p.target.clone())
+                        let direct = !p.args.is_empty() || pinmatch::pin_document(&p.target, &p.args).is_some();
+                        (p.file_manager, p.lnk.clone(), p.target.clone(), direct)
                     }));
-                    if let Some((manager, lnk, target)) = launch {
+                    if let Some((manager, lnk, target, direct)) = launch {
                         if mac_dock() {
                             // the Mac's launch bounce, until the app's window shows up
                             if let Some(p) = pin {
@@ -136,6 +140,8 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
                         if manager {
                             here::expect(""); // a folder window
                             if let Some(exe) = file_manager::replacement() { open_file_manager(&exe, false); }
+                        } else if direct {
+                            open(&lnk);
                         } else {
                             // a hidden main window is restored for apps that do not live in the tray (#1193); an app with
                             // a tray icon, a hidden helper or a Chromium/CEF frame is launched through its shortcut so it
@@ -188,14 +194,27 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
 /// The desktop is no window of an app: it runs in rust-explorer.exe (or explorer.exe) as the folder windows do, and a click
 /// on their button minimized it while it had the focus (#3403).
 fn can_infer_active_window(fg: HWND, desktop: bool, uncombined: bool, buttons: &[Btn]) -> bool {
-    !fg.is_null() && !desktop && !uncombined && !buttons.iter().any(|b| b.wins.contains(&fg))
+    // The bar shares its executable with the settings window, but must never be minimized in its place.
+    !fg.is_null() && !desktop && !uncombined && fg != BAR.load(Relaxed) as HWND && !second::is_bar(fg)
+        && !buttons.iter().any(|b| b.wins.contains(&fg))
 }
 
 /// Whether `fg` is a window of the app the button's `w` stands for (#2211): the same executable and, when a
 /// host process needs it to tell hosted apps apart, the same AppUserModelID — the rule the buttons group by
 /// (`grouping::same_app`). Read fresh rather than from the button's cached list, which is what can lag.
+/// A desktop window (Progman/WorkerW, e.g. rust-explorer's `rs-desktop`) is never the app in front: it
+/// becomes the foreground on a click on the wallpaper and shares rust-explorer.exe with the file manager,
+/// so the exe check alone minimized the desktop instead of restoring the file manager.
 unsafe fn same_app_window(fg: HWND, w: HWND) -> bool {
-    grouping::same_app(&exe_of(fg), &win_meta(fg).0, &exe_of(w), &win_meta(w).0)
+    !is_desktop_window(fg) && grouping::same_app(&exe_of(fg), &win_meta(fg).0, &exe_of(w), &win_meta(w).0)
+}
+
+/// Whether `h` is a shell desktop window (Explorer's Progman, the rs-desktop of `rust-explorer --desktop`, or a WorkerW).
+unsafe fn is_desktop_window(h: HWND) -> bool {
+    let mut buf = [0u16; 32];
+    let n = windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(h, buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
+    let cls = String::from_utf16_lossy(&buf[..n.min(buf.len())]).to_owned();
+    cls == "Progman" || cls == "WorkerW"
 }
 
 /// Which flyout a click on a system-tray icon opens.
@@ -251,6 +270,16 @@ mod window_click_tests {
         assert!(can_infer_active_window(foreground, false, false, &buttons));
         assert!(!can_infer_active_window(foreground, false, true, &buttons));
         assert!(!can_infer_active_window(null_mut(), false, false, &buttons));
+    }
+
+    #[test]
+    fn the_bar_is_never_the_active_window_of_its_settings_button() {
+        let buttons = [button(1usize as HWND, 0)];
+        let bar = 2usize as HWND;
+        second::BARS.with_borrow_mut(|bars| bars.push((bar, [0; 4])));
+        let inferred = can_infer_active_window(bar, false, false, &buttons);
+        second::BARS.with_borrow_mut(|bars| { bars.pop(); });
+        assert!(!inferred);
     }
 
     #[test]

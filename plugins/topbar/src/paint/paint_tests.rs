@@ -1,5 +1,6 @@
 use super::icons::{battery_color, charge_moves};
-use super::surface::{FrameBuf, frame_buffer, replace_dc_bitmap};
+use super::surface::{FrameBuf, frame_buffer, present, replace_dc_bitmap, take_background};
+use crate::BG_SNAP;
 use std::cell::Cell;
 use std::ptr::null_mut;
 use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetCurrentObject, GetDC, OBJ_BITMAP, ReleaseDC, SelectObject};
@@ -357,5 +358,31 @@ fn present_recovers_from_silent_opacity_switches_without_calling_layer() {
         DeleteDC(dc);
         ReleaseDC(w, wdc);
         DestroyWindow(w);
+    }
+}
+
+/// Two bars of different sizes: the smaller one asks a window for its icon, and the larger one paints before the answer.
+#[test]
+fn a_bar_painted_inside_another_bars_frame_leaves_its_background_alone() {
+    unsafe {
+        let scr = GetDC(null_mut());
+        let (upper, lower) = (Cell::new(FrameBuf::EMPTY), Cell::new(FrameBuf::EMPTY));
+        let (dc, bits) = frame_buffer(&upper, scr, 40, 20, true);
+        let (_, other) = frame_buffer(&lower, scr, 60, 30, true);
+        std::slice::from_raw_parts_mut(bits, 800).fill(0x0011_2233);
+        std::slice::from_raw_parts_mut(other, 1800).fill(0x0044_5566);
+        let bg = take_background(bits, 40, 20);
+        let inner = take_background(other, 60, 30);
+        assert_eq!(inner.len(), 1800);
+        BG_SNAP.set(inner);
+        assert!(bg.len() == 800 && bg.iter().all(|&p| p == 0x0011_2233), "the outer frame keeps its own background");
+        let gone = 1usize as windows_sys::Win32::Foundation::HWND; // no such window: nothing on the screen is repainted
+        let cr = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 40, bottom: 20 };
+        assert!(!present(gone, scr, dc, bits, &vec![0; 1800], cr, 102, true, 0), "a background of another size is refused");
+        frame_buffer(&upper, scr, 50, 20, true); // a resize inside the frame frees `bits`
+        assert!(!present(gone, scr, dc, bits, &bg, cr, 102, true, 0), "pixels that are gone are not touched");
+        upper.get().release();
+        lower.get().release();
+        ReleaseDC(null_mut(), scr);
     }
 }

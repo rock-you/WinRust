@@ -2,7 +2,7 @@
 //! queue is an ordinary sequence until the user runs a Sort by command again. Outliers (pinned icons) keep
 //! their own cells and never take part in the queue order. State lives in desktop-autosort.txt.
 
-use super::{Grid, names, pos, pos_file, save, set_pos, snapshot};
+use super::{Grid, names, pos, pos_file, save, set_pos, snapshot, spacing};
 use crate::*;
 use std::{collections::{HashMap, HashSet}, fs, path::PathBuf};
 
@@ -11,7 +11,20 @@ pub(crate) struct Rule { pub col: usize, pub asc: bool }
 impl Default for Rule { fn default() -> Self { Self { col: 0, asc: true } } }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Prefs { pub enabled: bool, pub rule: Rule, pub pins: HashMap<String, (i32, i32)>, pub manual: bool }
+pub(crate) struct Prefs {
+    pub enabled: bool, pub rule: Rule,
+    /// Outliers and their cells: px from the primary monitor's icon area, like the saved icon positions.
+    pub pins: HashMap<String, (i32, i32)>,
+    pub manual: bool,
+    /// The pins are from `pin` lines: columns and rows of the list's cells, from before monitors had cells of their own.
+    slots: bool,
+}
+impl Prefs {
+    /// Pins in columns and rows as px, `cell` being the list's cell size.
+    fn pins_in_px(&mut self, cell: (i32, i32)) {
+        if std::mem::take(&mut self.slots) { for p in self.pins.values_mut() { *p = (p.0.saturating_mul(cell.0), p.1.saturating_mul(cell.1)); } }
+    }
+}
 
 fn path() -> PathBuf { pos_file().with_file_name("desktop-autosort.txt") }
 
@@ -45,7 +58,9 @@ fn encode(p: &Prefs) -> String {
     s.push_str(if p.manual { "manual\t1\n" } else { "manual\t0\n" });
     let mut pins: Vec<_> = p.pins.iter().collect();
     pins.sort_by(|a, b| a.0.cmp(b.0));
-    for (name, &(x, y)) in pins { s.push_str(&format!("pin\t{x}\t{y}\t{name}\n")); }
+    // px under a word of their own: an older build skips these lines and does not take them for columns and rows
+    let word = if p.slots { "pin" } else { "pin-px" };
+    for (name, &(x, y)) in pins { s.push_str(&format!("{word}\t{x}\t{y}\t{name}\n")); }
     s
 }
 
@@ -61,11 +76,11 @@ fn parse(text: &str) -> Prefs {
                 let asc = f.next() == Some("1");
                 if let Some(col) = col.filter(|c| *c < 4) { p.rule = Rule { col, asc }; }
             }
-            Some("pin") => {
+            Some(word @ ("pin" | "pin-px")) => {
                 let x = f.next().and_then(|s| s.parse::<i32>().ok());
                 let y = f.next().and_then(|s| s.parse::<i32>().ok());
                 if let (Some(x), Some(y), Some(name)) = (x, y, f.next()) {
-                    if !name.is_empty() { p.pins.insert(name.to_owned(), (x, y)); }
+                    if !name.is_empty() { p.pins.insert(name.to_owned(), (x, y)); p.slots = word == "pin"; }
                 }
             }
             _ => {}
@@ -107,7 +122,7 @@ fn tail_order(queue: &[String], chosen_sorted: &[String]) -> Vec<String> {
 fn queue_from_layout(list: HWND, names: &[String], grid: &Grid, pins: &HashMap<String, (i32, i32)>) -> Vec<String> {
     let mut v: Vec<(usize, String)> = names.iter().enumerate()
         .filter(|(_, name)| !special(name) && !pins.contains_key(*name))
-        .filter_map(|(i, name)| grid.cell(pos(list, i)).and_then(|c| grid.cells.iter().position(|x| x == &c)).map(|slot| (slot, name.clone())))
+        .filter_map(|(i, name)| grid.cell(pos(list, grid, i)).and_then(|c| grid.cells.iter().position(|x| x == &c)).map(|slot| (slot, name.clone())))
         .collect();
     v.sort_by_key(|(slot, _)| *slot);
     v.into_iter().map(|(_, name)| name).collect()
@@ -117,9 +132,9 @@ fn queue_from_layout(list: HWND, names: &[String], grid: &Grid, pins: &HashMap<S
 fn fixed_cells(list: HWND, names: &[String], grid: &Grid, pins: &HashMap<String, (i32, i32)>) -> HashSet<(i32, i32)> {
     let mut out = HashSet::new();
     for (i, name) in names.iter().enumerate() {
-        if special(name) { if let Some(cell) = grid.cell(pos(list, i)) { out.insert(cell); } }
+        if special(name) { if let Some(cell) = grid.cell(pos(list, grid, i)) { out.insert(cell); } }
     }
-    for (name, cell) in pins { if names.contains(name) && grid.cells.contains(cell) { out.insert(*cell); } }
+    for (name, &at) in pins { if names.contains(name) { out.extend(grid.cell(at)); } }
     out
 }
 
@@ -132,17 +147,18 @@ fn queue_targets(grid: &Grid, queue: &[String], fixed: &HashSet<(i32, i32)>) -> 
 
 fn write_targets(list: HWND, names: &[String], grid: &Grid, targets: &HashMap<String, (i32, i32)>) -> bool {
     let before = snapshot(list).0;
-    for (i, name) in names.iter().enumerate() { if let Some(&cell) = targets.get(name) { set_pos(list, i, grid.at(cell)); } }
+    for (i, name) in names.iter().enumerate() { if let Some(&cell) = targets.get(name) { set_pos(list, grid, i, cell); } }
     snapshot(list).0 != before
 }
 
 /// After a desktop refresh: in rule mode the queue is sorted again; in ordinary sequence mode only its current order is kept.
 pub(crate) fn after_reload(list: HWND) {
-    let p = load();
+    let mut p = load();
     if !p.enabled { return; }
     let names = names();
     if names.is_empty() || put(list, LVM_GETITEMCOUNT, 0, 0) as usize != names.len() { return; }
     let grid = Grid::of(list);
+    p.pins_in_px(spacing(list));
     let queue = if p.manual { queue_from_layout(list, &names, &grid, &p.pins) } else {
         let rows: Vec<Row> = ST.with_borrow(|st| st.rows.clone());
         sorted_queue(&rows, p.rule, &p.pins)
@@ -163,9 +179,10 @@ pub(super) fn after_drop(list: HWND, selected: &[usize], targets: &[(i32, i32)])
     let chosen: Vec<String> = selected.iter().filter_map(|&i| names.get(i)).cloned().collect();
     if chosen.len() != k || chosen.iter().any(|name| special(name)) { return false; }
     let grid = Grid::of(list);
+    p.pins_in_px(spacing(list));
     let mut occupied = vec![false; grid.cells.len()];
     for i in 0..n {
-        if let Some(slot) = grid.cell(pos(list, i)).and_then(|c| grid.cells.iter().position(|x| x == &c)) { occupied[slot] = true; }
+        if let Some(slot) = grid.cell(pos(list, &grid, i)).and_then(|c| grid.cells.iter().position(|x| x == &c)) { occupied[slot] = true; }
     }
     let tail_hit = occupied.iter().position(|used| !*used)
         .is_some_and(|tail| targets.iter().any(|c| grid.cells.iter().position(|x| x == c) == Some(tail)));
@@ -191,13 +208,25 @@ pub(super) fn after_drop(list: HWND, selected: &[usize], targets: &[(i32, i32)])
     true
 }
 
+/// The line between the icons on `a` and `b`, one right above the other in the cells of their monitor: how far the pointer
+/// is from it, and its rectangle.
+fn gap_line(grid: &Grid, a: (i32, i32), b: (i32, i32), pointer: (i32, i32)) -> Option<(i32, [i32; 4])> {
+    let (cx, cy) = grid.area(a).cell_size();
+    if b != (a.0, a.1 + cy) { return None; }
+    let (x, y, dy) = (a.0 + cx / 2, b.1, (pointer.1 - b.1).abs());
+    if (pointer.0 - x).abs() > cx / 2 || dy > (cy / 4).max(8) { return None; }
+    let (hw, hh) = ((cx / 3).max(12), (cy / 30).max(2));
+    Some((dy, [x - hw, y - hh, x + hw, y + hh]))
+}
+
 /// Hovering the blank strip between two vertically adjacent queue icons gives an insertion state:
 /// boundary index i means insert before queue[i], plus a line rectangle in desktop coordinates.
 pub(super) fn insertion_mark(list: HWND, pointer: (i32, i32)) -> Option<(usize, [i32; 4])> {
-    let p = load();
+    let mut p = load();
     if !p.enabled { return None; }
     let names = names();
     let grid = Grid::of(list);
+    p.pins_in_px(spacing(list));
     let queue = queue_from_layout(list, &names, &grid, &p.pins);
     if queue.len() < 2 { return None; }
     let mut chosen = HashSet::new();
@@ -210,22 +239,15 @@ pub(super) fn insertion_mark(list: HWND, pointer: (i32, i32)) -> Option<(usize, 
     if chosen.is_empty() { return None; }
     let mut cells: HashMap<&str, (i32, i32)> = HashMap::new();
     for (i, name) in names.iter().enumerate() {
-        if let Some(cell) = grid.cell(pos(list, i)) { cells.insert(name.as_str(), cell); }
+        if let Some(cell) = grid.cell(pos(list, &grid, i)) { cells.insert(name.as_str(), cell); }
     }
-    let mut best: Option<(i32, usize, i32, i32)> = None;
+    let mut best: Option<(i32, usize, [i32; 4])> = None;
     for i in 1..queue.len() {
         if chosen.contains(&queue[i - 1]) || chosen.contains(&queue[i]) { continue; }
         let (Some(&a), Some(&b)) = (cells.get(queue[i - 1].as_str()), cells.get(queue[i].as_str())) else { continue; };
-        if a.0 != b.0 || b.1 != a.1 + 1 { continue; }
-        let (x, y) = (grid.at(a).0 + grid.cx / 2, grid.at(b).1);
-        let dy = (pointer.1 - y).abs();
-        if (pointer.0 - x).abs() <= grid.cx / 2 && dy <= (grid.cy / 4).max(8) && best.is_none_or(|(d, ..)| dy < d) {
-            best = Some((dy, i, x, y));
-        }
+        if let Some((dy, line)) = gap_line(&grid, a, b, pointer).filter(|&(dy, _)| best.is_none_or(|(d, ..)| dy < d)) { best = Some((dy, i, line)); }
     }
-    let (_, boundary, x, y) = best?;
-    let (hw, hh) = ((grid.cx / 3).max(12), (grid.cy / 30).max(2));
-    Some((boundary, [x - hw, y - hh, x + hw, y + hh]))
+    best.map(|(_, boundary, line)| (boundary, line))
 }
 
 /// Insert the chosen set (sorted among itself) at boundary, shifting the suffix; the queue becomes an ordinary sequence.
@@ -238,6 +260,7 @@ pub(super) fn after_insert(list: HWND, selected: &[usize], boundary: usize) -> b
     let chosen: Vec<String> = selected.iter().filter_map(|&i| names.get(i)).cloned().collect();
     if chosen.len() != k || chosen.iter().any(|name| special(name)) { return false; }
     let grid = Grid::of(list);
+    p.pins_in_px(spacing(list));
     let mut queue = queue_from_layout(list, &names, &grid, &p.pins);
     if boundary >= queue.len() { return false; }
     let chosen_set: HashSet<String> = chosen.iter().cloned().collect();
@@ -259,16 +282,55 @@ pub(super) fn after_insert(list: HWND, selected: &[usize], boundary: usize) -> b
 
 #[cfg(test)]
 mod tests {
+    use super::super::Area;
     use super::*;
 
     fn names(s: &str) -> Vec<String> { s.split_whitespace().map(str::to_owned).collect() }
-    fn grid() -> Grid { Grid::new(100, 90, &[(0, 0, 300, 270)]) }
+    /// One monitor of 3x3 cells of 100x90 px, and with `right` a second one right of it at that scale.
+    fn grid(right: Option<f32>) -> Grid {
+        let areas = [((0, 0, 300, 270), 1.0)].into_iter().chain(right.map(|s| ((300, 0, 700, 400), s)));
+        Grid::new((0, 0), 48, areas.map(|(a, s)| Area::new(a, (100, 90), s, 8)).collect())
+    }
 
     #[test]
     fn prefs_round_trip_with_manual_and_outliers() {
-        let p = Prefs { enabled: true, rule: Rule { col: 3, asc: false }, manual: true, pins: HashMap::from([("b.txt".into(), (2, 1)), ("a b".into(), (-1, 4))]) };
+        let p = Prefs { enabled: true, rule: Rule { col: 3, asc: false }, manual: true, pins: HashMap::from([("b.txt".into(), (200, 90)), ("a b".into(), (-100, 360))]), slots: false };
         assert_eq!(parse(&encode(&p)), p);
         assert_eq!(parse("enabled\t1\nrule\t99\t1\n"), Prefs { enabled: true, ..Prefs::default() });
+    }
+
+    #[test]
+    fn pins_in_columns_and_rows_keep_their_cells() {
+        // until the pins are converted they are written back as they were
+        let mut p = parse("# desktop-autosort v1\nenabled\t1\npin\t2\t1\tb.txt\npin\t-1\t4\ta b\n");
+        assert!(p.slots && encode(&p).contains("pin\t2\t1\tb.txt\n"));
+        assert_eq!(parse(&encode(&p)), p);
+        p.pins_in_px((100, 90));
+        assert_eq!(p.pins, HashMap::from([("b.txt".into(), (200, 90)), ("a b".into(), (-100, 360))]));
+        let again = p.clone();
+        p.pins_in_px((100, 90)); // px already
+        assert_eq!((&p, parse(&encode(&p))), (&again, again.clone()));
+        assert!(!encode(&p).contains("\npin\t"), "an older build would take px for columns and rows");
+        // the last column, moved left to be flush with the edge (#1459), was the next column
+        let g = Grid::new((0, 0), 48, vec![Area::new((0, 0, 290, 270), (100, 90), 1.0, 0)]);
+        assert_eq!(g.cell((2 * 100, 90)), Some((190, 90)));
+    }
+
+    #[test]
+    fn the_insertion_line_follows_the_monitors_cells() {
+        let g = grid(Some(1.5));
+        assert_eq!(gap_line(&g, (0, 0), (0, 90), (60, 95)), Some((5, [50 - 33, 90 - 3, 50 + 33, 90 + 3])));
+        // the monitor at 150 %: 150x135 cells from (300, 12)
+        assert_eq!(gap_line(&g, (300, 12), (300, 147), (440, 120)), Some((27, [375 - 50, 147 - 4, 375 + 50, 147 + 4])));
+        assert_eq!(gap_line(&g, (300, 12), (300, 147), (440, 113)), None); // too far from the line
+        assert_eq!(gap_line(&g, (0, 0), (0, 180), (50, 90)), None); // a free cell between them
+        assert_eq!(gap_line(&g, (0, 180), (100, 0), (50, 0)), None); // the next column
+    }
+
+    #[test]
+    fn the_queue_goes_on_in_the_cells_of_the_next_monitor() {
+        let got = queue_targets(&grid(Some(1.5)), &names("A B C D E F G H I J K L"), &HashSet::new()).unwrap();
+        for (n, c) in [("I", (200, 180)), ("J", (300, 12)), ("K", (300, 147)), ("L", (450, 12))] { assert_eq!(got[n], c); }
     }
 
     #[test]
@@ -282,10 +344,10 @@ mod tests {
 
     #[test]
     fn queue_slots_skip_system_and_outlier_cells() {
-        let g = grid();
-        let occupied = HashSet::from([(0, 0), (1, 1)]);
+        let g = grid(None);
+        let occupied = HashSet::from([(0, 0), (100, 90)]);
         let got = queue_targets(&g, &names("A B C D E F G"), &occupied).unwrap();
-        let want = [("A", (0, 1)), ("B", (0, 2)), ("C", (1, 0)), ("D", (1, 2)), ("E", (2, 0)), ("F", (2, 1)), ("G", (2, 2))];
+        let want = [("A", (0, 90)), ("B", (0, 180)), ("C", (100, 0)), ("D", (100, 180)), ("E", (200, 0)), ("F", (200, 90)), ("G", (200, 180))];
         for (n, c) in want { assert_eq!(got[n], c); }
     }
 

@@ -160,7 +160,7 @@ fn log_dir() -> PathBuf {
 }
 
 fn plan(od: bool, edge: bool, all: bool) {
-    println!("{}", t!("Пробный прогон: ничего не удаляется. --apply УДАЛЯЕТ НАВСЕГДА (отмены нет).\n", "Dry run: nothing is removed. --apply REMOVES it FOR GOOD (no undo).\n", ar: "التشغيل التجريبي: لا يُزال شيء. و--apply يزيله نهائيًا (بلا تراجع).\n", ja: "確認のみ: 何も削除されません。--apply で完全に削除されます (元に戻せません)。\n", pt: "Simulação: nada é removido. --apply REMOVE DEFINITIVAMENTE (não há como desfazer).\n", zh: "试运行：不会移除任何内容。--apply 会永久移除（无法撤销）。\n", es: "Simulación: no se quita nada. --apply lo QUITA PARA SIEMPRE (sin deshacer).\n", de: "Testlauf: Es wird nichts entfernt. --apply ENTFERNT ES DAUERHAFT (kein Rückgängigmachen).\n", fr: "Simulation : rien n’est supprimé. --apply SUPPRIME DÉFINITIVEMENT (sans possibilité d’annulation).\n", tr: "Deneme: hiçbir şey kaldırılmaz. --apply uygulamaları KALICI OLARAK SİLER (geri alınamaz).\n", tw: "試執行：不會移除任何項目。--apply 將永久移除（無法復原）。\n", uk: "Пробний прогін: нічого не видаляється. --apply ВИДАЛЯЄ НАЗАВЖДИ (скасувати неможливо).\n", pl: "Próba na sucho: nic nie zostanie usunięte. --apply USUWA TO NA ZAWSZE (bez cofania).\n"));
+    println!("{}", t!("Пробный прогон: ничего не удаляется. --apply УДАЛЯЕТ НАВСЕГДА (отмены нет).\n", "Dry run: nothing is removed. --apply REMOVES it FOR GOOD (no undo).\n", ar: "التشغيل التجريبي: لا يُزال شيء. و--apply يزيله نهائيًا (بلا تراجع).\n", ja: "確認のみ: 何も削除されません。--apply で完全に削除されます (元に戻せません)。\n", pt: "Simulação: nada é removido. --apply REMOVE DEFINITIVAMENTE (não há como desfazer).\n", zh: "试运行：不会移除任何内容。--apply 会永久移除（无法撤销）。\n", es: "Simulación: no se quita nada. --apply lo QUITA PARA SIEMPRE (sin deshacer).\n", de: "Testlauf: Es wird nichts entfernt. --apply ENTFERNT DIES DAUERHAFT (nicht rückgängig zu machen).\n", fr: "Simulation : rien n’est supprimé. --apply SUPPRIME DÉFINITIVEMENT (sans possibilité d’annulation).\n", tr: "Deneme: hiçbir şey kaldırılmaz. --apply uygulamaları KALICI OLARAK SİLER (geri alınamaz).\n", tw: "試執行：不會移除任何項目。--apply 將永久移除（無法復原）。\n", uk: "Пробний прогін: нічого не видаляється. --apply ВИДАЛЯЄ НАЗАВЖДИ (скасувати неможливо).\n", pl: "Próba na sucho: nic nie zostanie usunięte. --apply USUWA TO NA ZAWSZE (bez cofania).\n"));
     match found() {
         Ok(items) => {
             let (items, stay) = split(items, all);
@@ -253,7 +253,7 @@ Isto REMOVE os aplicativos acima DEFINITIVAMENTE, não há como desfazer. Digite
 这将永久删除上面的应用，无法撤销。输入 YES 继续: ", es: "
 Esto QUITARÁ las aplicaciones anteriores PARA SIEMPRE; no se puede deshacer. Escribe YES para continuar: ", tw: "
 這將永久移除上述應用程式，且無法復原。請輸入 YES 以繼續: ", uk: "
-Це НАЗАВЖДИ ВИДАЛИТЬ зазначені вище програми, скасувати дію неможливо. Введіть YES, щоб продовжити: ", de: "\nDadurch werden die Apps oben ENDGÜLTIG ENTFERNT, eine Rückgängigmachung gibt es nicht. Geben Sie YES ein, um fortzufahren: ", pl: "\nTo USUWA powyższe aplikacje NA ZAWSZE, bez możliwości cofnięcia. Wpisz YES, aby kontynuować: "));
+Це НАЗАВЖДИ ВИДАЛИТЬ зазначені вище програми, скасувати дію неможливо. Введіть YES, щоб продовжити: ", de: "\nDadurch werden die obigen Apps ENDGÜLTIG ENTFERNT; dies lässt sich nicht rückgängig machen. Geben Sie YES ein, um fortzufahren: ", pl: "\nTo USUWA powyższe aplikacje NA ZAWSZE, bez możliwości cofnięcia. Wpisz YES, aby kontynuować: "));
         let _ = std::io::stdout().flush();
         let mut line = String::new();
         let _ = std::io::stdin().read_line(&mut line);

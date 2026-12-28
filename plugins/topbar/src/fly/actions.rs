@@ -88,8 +88,9 @@ pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             SetCapture(FH.get());
             slide(FLY.get().unwrap_or(Kind::Quick), a, x, rect);
         }
-        Act::WifiMore => toggle_on(Kind::Wifi, second_bar()),
-        Act::BtMore => toggle_on(Kind::Bt, second_bar()),
+        Act::WifiMore => detail_header::open_wifi_from_quick(second_bar()),
+        Act::BtMore => detail_header::open_bt_from_quick(second_bar()),
+        Act::WifiBack | Act::BtBack => toggle_on(Kind::Quick, second_bar()),
         Act::BtSwitch => match BT_ON.get().or_else(crate::quick::bluetooth) {
             Some(on) => {
                 let next = !on;
@@ -248,15 +249,13 @@ pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             }
         }
         Act::Mute => toggle_mute(),
-        Act::Mixer => {
-            close();
-            open_mixer();
-        }
+        Act::Mixer => mixer::open(true, second_bar()),
         Act::Outputs => output_menu(true),
         Act::Menu(i) => pick_menu(i as usize),
         Act::MenuClose(i) => {
             close();
             MHEAD_ACT.take();
+            MBACK.take();
             if let Some(shut) = MCLOSE.take() {
                 shut(i as usize);
             }
@@ -264,10 +263,12 @@ pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         Act::MenuHead => {
             close_now(); // drop the menu at once so its fade does not sit over what the header opens (#713)
             MCLOSE.take();
+            MBACK.take();
             if let Some(act) = MHEAD_ACT.take() {
                 act();
             }
         }
+        Act::MenuBack => run_menu_back(),
         Act::Tool(key) => {
             close_now();
             crate::click(key, true, false);
@@ -288,6 +289,10 @@ pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 note(t!("Магазин модов работает вместе с поиском rust-search: установите его в WinRust", "The mod store comes with rust-search: install it from WinRust", ar: "يأتي متجر الإضافات مع rust-search: ثبّته من WinRust", ja: "MOD ストアは rust-search と一緒に動作します: WinRust でインストールしてください", pt: "A loja de mods vem com o rust-search: instale-o pela WinRust", zh: "模组商店需要 rust-search：请在 WinRust 中安装", es: "La tienda de mods viene con rust-search: instálalo desde WinRust", de: "Der Mod-Store gehört zu rust-search: Installieren Sie es über WinRust", fr: "La boutique de mods est fournie avec rust-search : installez-le depuis WinRust", tr: "Mod mağazası rust-search ile gelir; WinRust üzerinden yükle", tw: "模組商店隨附於 rust-search：請從 WinRust 安裝", uk: "Магазин модів працює разом із пошуком rust-search: встановіть його у WinRust", pl: "Sklep z modami jest częścią rust-search: zainstaluj go przez WinRust"));
             }
         }
-        other => actions_panel::run_panel_act(other, rect, x),
+        other => {
+            if !mixer::handle_act(other, rect, x) {
+                actions_panel::run_panel_act(other, rect, x);
+            }
+        }
     }
 }

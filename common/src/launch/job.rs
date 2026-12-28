@@ -25,10 +25,12 @@ use windows_sys::Win32::{
 };
 
 /// Starts this program again outside the scheduled task's job, with the same command line: true when the caller has to
-/// exit and leave the work to the new copy. False outside such a job, and for an elevated process: the copy would lose its
-/// admin rights (what an elevated bar opens leaves the job through `as_session_user`).
+/// exit and leave the work to the new copy. False outside such a job, and for an elevated process while UAC is on (the
+/// copy would lose its admin rights). When UAC is off (`EnableLUA = 0`), the session's `sihost.exe` / `explorer.exe`
+/// share the same elevated token, so an elevated caller can relaunch outside the job without losing rights (#3662).
 pub fn leave_job() -> bool {
-    if elevated() || !closed() {
+    let caller_elevated = elevated();
+    if !can_leave_job(caller_elevated, uac_disabled(), closed()) {
         return false;
     }
     let line = unsafe {
@@ -36,7 +38,33 @@ pub fn leave_job() -> bool {
         let len = (0..).take_while(|&i| *p.add(i) != 0).count();
         String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
     };
-    session_donors().into_iter().any(|pid| start_outside(pid, &line, false, None))
+    session_donors().into_iter().any(|pid| start_outside(pid, &line, false, None, caller_elevated))
+}
+
+/// True when UAC is explicitly disabled (`EnableLUA = 0`). Missing or unreadable values stay false (fail-closed).
+pub(super) fn uac_disabled() -> bool {
+    crate::reg::get_dword(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "EnableLUA") == Some(0)
+}
+
+pub(super) fn can_leave_job(caller_elevated: bool, uac_off: bool, in_closed_job: bool) -> bool {
+    in_closed_job && (!caller_elevated || uac_off)
+}
+
+/// Ensures `start_outside` never drops an elevated caller's rights or escalates an unelevated caller.
+pub(super) fn can_spawn_under(want_elevated: bool, donor_elevated: Option<bool>) -> bool {
+    donor_elevated == Some(want_elevated)
+}
+
+/// Checks whether `donor` may be used as a `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` parent: when `require_outside_job`
+/// is true, the donor must be confirmed outside every job; otherwise any job membership is allowed as long as elevation
+/// matches `want_elevated`.
+pub(super) fn can_spawn_with_parent(
+    require_outside_job: bool,
+    donor_in_job: Option<bool>,
+    want_elevated: bool,
+    donor_elevated: Option<bool>,
+) -> bool {
+    (!require_outside_job || donor_in_job == Some(false)) && can_spawn_under(want_elevated, donor_elevated)
 }
 
 /// This process is in a job its children cannot leave.
@@ -55,15 +83,34 @@ pub(super) fn closed() -> bool {
 
 /// Starts `line` as a child of the process `host`, with that one's token and outside our job. An `app` gets what
 /// CreateProcessWithTokenW gives one (a fresh environment, the user's folder, its own console); our own copy keeps ours,
-/// without a console window. False when nothing was started, also when `host` is in a job itself.
-pub(super) fn start_outside(host: u32, line: &str, app: bool, cwd: Option<&std::path::Path>) -> bool {
+/// without a console window. False when nothing was started, when `host` is in a job itself (unless `require_outside_job`
+/// is false), or when `host`'s token elevation does not match `want_elevated`.
+pub(super) fn start_under_parent(
+    host: u32,
+    line: &str,
+    app: bool,
+    cwd: Option<&std::path::Path>,
+    want_elevated: bool,
+    require_outside_job: bool,
+) -> bool {
     unsafe {
         let parent = OpenProcess(PROCESS_CREATE_PROCESS | PROCESS_QUERY_LIMITED_INFORMATION | READ_CONTROL, 0, host);
         if parent.is_null() {
             return false;
         }
         let mut inside = 0;
-        let started = if IsProcessInJob(parent, null_mut(), &mut inside) != 0 && inside == 0 { create_under(parent, line, app, cwd) } else { None };
+        let donor_in_job = (IsProcessInJob(parent, null_mut(), &mut inside) != 0).then_some(inside != 0);
+        let mut tok: HANDLE = null_mut();
+        let donor_elev = (OpenProcessToken(parent, TOKEN_QUERY, &mut tok) != 0).then(|| {
+            let e = super::session::token_elevation(tok);
+            CloseHandle(tok);
+            e
+        }).flatten();
+        let started = if can_spawn_with_parent(require_outside_job, donor_in_job, want_elevated, donor_elev) {
+            create_under(parent, line, app, cwd)
+        } else {
+            None
+        };
         CloseHandle(parent);
         if let Some(pi) = &started {
             CloseHandle(pi.hProcess);
@@ -73,25 +120,40 @@ pub(super) fn start_outside(host: u32, line: &str, app: bool, cwd: Option<&std::
     }
 }
 
-/// Gives the new program the access rules `parent` has. A process created under another parent gets that one's token, but the
-/// rules (integrity label, DACL) of its creator: below an elevated bar it could not open itself or change its own token, and
-/// the sandbox of Firefox-based browsers failed (#3373). A rule that cannot be copied stays as it was: the program still starts.
-unsafe fn share_access(parent: HANDLE, pi: &PROCESS_INFORMATION) {
+/// Starts `line` as a child of `host`, requiring `host` to be outside any job object.
+pub(super) fn start_outside(host: u32, line: &str, app: bool, cwd: Option<&std::path::Path>, want_elevated: bool) -> bool {
+    start_under_parent(host, line, app, cwd, want_elevated, true)
+}
+
+/// Gives the new program the access rules `parent` has. A process created under another parent or token gets that one's token,
+/// but can keep the rules (integrity label, DACL) of its elevated creator: below an elevated bar it could not open itself or
+/// change its own token, breaking Firefox-based sandboxes (#3373) and apps like Steam (#3966). A rule that cannot be copied
+/// stays as it was: the program still starts.
+pub(super) unsafe fn share_access(parent: HANDLE, pi: &PROCESS_INFORMATION) {
     unsafe {
         let copy = |from: HANDLE, to: HANDLE| {
             let what = DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
             let mut size = 0;
             GetKernelObjectSecurity(from, what, null_mut(), 0, &mut size);
+            if size == 0 {
+                return;
+            }
             let mut rules = vec![0usize; (size as usize).div_ceil(size_of::<usize>())]; // usize: a descriptor wants alignment
-            if GetKernelObjectSecurity(from, what, rules.as_mut_ptr().cast(), size, &mut size) != 0 {
-                SetKernelObjectSecurity(to, what, rules.as_mut_ptr().cast());
+            if GetKernelObjectSecurity(from, what, rules.as_mut_ptr().cast(), size, &mut size) != 0
+                && SetKernelObjectSecurity(to, what, rules.as_mut_ptr().cast()) == 0
+            {
+                // Apply DACL and label separately so a denied WRITE_OWNER does not drop the DACL.
+                SetKernelObjectSecurity(to, DACL_SECURITY_INFORMATION, rules.as_mut_ptr().cast());
+                SetKernelObjectSecurity(to, LABEL_SECURITY_INFORMATION, rules.as_mut_ptr().cast());
             }
         };
         copy(parent, pi.hProcess);
         copy(parent, pi.hThread);
         let (mut from, mut to): (HANDLE, HANDLE) = (null_mut(), null_mut());
         if OpenProcessToken(parent, READ_CONTROL, &mut from) != 0 {
-            if OpenProcessToken(pi.hProcess, WRITE_DAC | WRITE_OWNER, &mut to) != 0 {
+            if OpenProcessToken(pi.hProcess, WRITE_DAC | WRITE_OWNER, &mut to) != 0
+                || OpenProcessToken(pi.hProcess, WRITE_DAC, &mut to) != 0
+            {
                 copy(from, to);
                 CloseHandle(to);
             }
@@ -168,23 +230,68 @@ mod tests {
             let mut host: PROCESS_INFORMATION = std::mem::zeroed();
             assert_ne!(CreateProcessAsUserW(low, null(), line().as_mut_ptr(), null(), null(), 0, CREATE_SUSPENDED, null(), null(), &si, &mut host), 0);
 
-            let app = create_under(host.hProcess, "rundll32.exe", true, None);
-            let (mut process, mut thread, mut token): (HANDLE, HANDLE, HANDLE) = (null_mut(), null_mut(), null_mut());
-            if let Some(app) = &app {
-                assert_ne!(ImpersonateLoggedOnUser(low), 0);
-                process = OpenProcess(PROCESS_ALL_ACCESS, 0, app.dwProcessId);
-                thread = OpenThread(THREAD_ALL_ACCESS, 0, app.dwThreadId);
-                OpenProcessToken(process, TOKEN_ALL_ACCESS, &mut token);
-                RevertToSelf();
-                TerminateProcess(app.hProcess, 0);
+            let mut results = Vec::new();
+            for (label, app) in [
+                ("create_under", create_under(host.hProcess, "rundll32.exe", true, None)),
+                ("spawn_with_token", super::super::session::spawn_with_token(host.hProcess, low, "rundll32.exe", None)),
+            ] {
+                let (mut process, mut thread, mut token): (HANDLE, HANDLE, HANDLE) = (null_mut(), null_mut(), null_mut());
+                if let Some(app) = &app {
+                    assert_ne!(ImpersonateLoggedOnUser(low), 0);
+                    process = OpenProcess(PROCESS_ALL_ACCESS, 0, app.dwProcessId);
+                    thread = OpenThread(THREAD_ALL_ACCESS, 0, app.dwThreadId);
+                    OpenProcessToken(process, TOKEN_ALL_ACCESS, &mut token);
+                    RevertToSelf();
+                    TerminateProcess(app.hProcess, 0);
+                }
+                let opened = [process, thread, token].map(|h| !h.is_null());
+                for h in [process, thread, token].into_iter().chain(app.iter().flat_map(|a| [a.hProcess, a.hThread])) {
+                    if !h.is_null() {
+                        CloseHandle(h);
+                    }
+                }
+                results.push((label, app.is_some(), opened));
             }
             TerminateProcess(host.hProcess, 0);
-            let opened = [process, thread, token].map(|h| !h.is_null());
-            for h in [process, thread, token, host.hProcess, host.hThread, low, mine].into_iter().chain(app.iter().flat_map(|a| [a.hProcess, a.hThread])) {
+            for h in [host.hProcess, host.hThread, low, mine] {
                 CloseHandle(h);
             }
-            assert!(app.is_some());
-            assert_eq!(opened, [true; 3], "process, thread, token");
+            for (label, started, opened) in results {
+                assert!(started, "{label}");
+                assert_eq!(opened, [true; 3], "{label}: process, thread, token");
+            }
         }
+    }
+
+    #[test]
+    fn leave_job_policy_allows_elevated_relaunch_only_when_uac_is_off_and_donor_matches() {
+        // Not in a closed job: never relaunch regardless of elevation or UAC setting.
+        for caller_elev in [false, true] {
+            for uac_off in [false, true] {
+                assert!(!can_leave_job(caller_elev, uac_off, false));
+            }
+        }
+        // In a closed job: unelevated callers always escape; elevated callers only when UAC is disabled.
+        assert!(can_leave_job(false, false, true));
+        assert!(can_leave_job(false, true, true));
+        assert!(!can_leave_job(true, false, true));
+        assert!(can_leave_job(true, true, true));
+
+        // Donor elevation must match exactly (fail-closed on None or mismatch).
+        assert!(can_spawn_under(false, Some(false)));
+        assert!(!can_spawn_under(false, Some(true)));
+        assert!(!can_spawn_under(false, None));
+        assert!(can_spawn_under(true, Some(true)));
+        assert!(!can_spawn_under(true, Some(false)));
+        assert!(!can_spawn_under(true, None));
+
+        // Requiring outside-job enforces donor_in_job == Some(false); fallback outside a closed job allows any job state.
+        assert!(can_spawn_with_parent(true, Some(false), false, Some(false)));
+        assert!(!can_spawn_with_parent(true, Some(true), false, Some(false)));
+        assert!(!can_spawn_with_parent(true, None, false, Some(false)));
+        assert!(can_spawn_with_parent(false, Some(true), false, Some(false)));
+        assert!(can_spawn_with_parent(false, None, false, Some(false)));
+        assert!(!can_spawn_with_parent(false, Some(true), false, Some(true)));
+        assert!(!can_spawn_with_parent(false, Some(false), false, None));
     }
 }

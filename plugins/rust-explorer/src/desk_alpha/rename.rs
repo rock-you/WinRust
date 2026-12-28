@@ -4,7 +4,7 @@
 //! centred on the icon; the native EDIT is kept on the same rect so clicks and arrow keys line up with the text.
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
-use super::font::desktop_logfont;
+use super::font::desktop_logfont_for_dpi;
 use crate::w;
 use std::{cell::{Cell, RefCell}, ptr};
 
@@ -14,8 +14,8 @@ thread_local! {
     /// The drawn/client rect of the rename box: the list view may move its EDIT child while typing, so the
     /// compositor draws the box at this fixed rect and puts the native EDIT back on it.
     static BOX: RefCell<Option<RECT>> = const { RefCell::new(None) };
-    /// (icon centre x, label top, label wrap width, desktop width) of the item being renamed.
-    static ANCHOR: RefCell<Option<(i32, i32, i32, i32)>> = const { RefCell::new(None) };
+    /// (icon centre x, label top, label wrap width, desktop width, monitor DPI) of the item being renamed.
+    static ANCHOR: RefCell<Option<(i32, i32, i32, i32, u32)>> = const { RefCell::new(None) };
     static BLINK_ON: Cell<bool> = const { Cell::new(true) };
     static BLINK_TIMER: Cell<bool> = const { Cell::new(false) };
 }
@@ -24,6 +24,7 @@ pub(super) const BLINK_TIMER_ID: usize = 0x0D57;
 const BLINK_MS: u32 = 530;
 
 pub(super) fn box_rect() -> Option<RECT> { BOX.with_borrow(|b| *b) }
+pub(super) fn anchor_dpi() -> u32 { ANCHOR.with_borrow(|a| a.map_or_else(crate::ui::dpi_default, |(_, _, _, _, dpi)| dpi)) }
 pub(super) fn blink_on() -> bool { BLINK_ON.get() }
 pub(super) fn blink_toggle() { BLINK_ON.set(!BLINK_ON.get()); }
 pub(crate) fn reset_blink() { BLINK_ON.set(true); }
@@ -40,7 +41,7 @@ pub(super) unsafe fn blink_stop(list: HWND) {
 }
 
 unsafe fn box_for(lines: i32, line_h: i32) -> Option<RECT> {
-    let (cx, lbl_top, max_lbl_w, cw) = ANCHOR.with_borrow(|a| *a)?;
+    let (cx, lbl_top, max_lbl_w, cw, _) = ANCHOR.with_borrow(|a| *a)?;
     let (pad_x, pad_y) = (crate::ui::sc(8).max(6), crate::ui::sc(4).max(2));
     let box_w = (max_lbl_w + pad_x * 2).max(crate::ui::sc(64));
     let box_h = (line_h * lines.max(1) + pad_y * 2).max(crate::ui::sc(24));
@@ -53,8 +54,8 @@ unsafe fn box_for(lines: i32, line_h: i32) -> Option<RECT> {
 
 /// Recomputes the box for the current text (it grows by a line when the name wraps further) and returns it.
 pub(super) unsafe fn box_for_text(text: &str) -> Option<RECT> {
-    let (_, _, max_lbl_w, _) = ANCHOR.with_borrow(|a| *a)?;
-    let layout = super::edit_box::layout_edit_text(text, max_lbl_w)?;
+    let (_, _, max_lbl_w, _, dpi) = ANCHOR.with_borrow(|a| *a)?;
+    let layout = super::edit_box::layout_edit_text(text, max_lbl_w, dpi)?;
     box_for(layout.lines.len() as i32, layout.line_h)
 }
 
@@ -63,9 +64,10 @@ pub(super) unsafe fn box_for_text(text: &str) -> Option<RECT> {
 pub(crate) unsafe fn begin_rename(list: HWND, edit: HWND, item: usize, is_dir: bool, name: &str) {
     let shown = crate::shown_name(name, true);
     let (cw, anchor) = STATE.with_borrow(|s| {
-        (s.cw.max(1), s.items.iter().find(|it| it.idx == item).map(|it| (it.cx, it.lbl_top, it.max_lbl_w)))
+        (s.cw.max(1), s.items.iter().find(|it| it.idx == item).map(|it| (it.cx, it.lbl_top, it.max_lbl_w, it.m.dpi)))
     });
-    let lf = desktop_logfont();
+    let dpi = anchor.map_or_else(crate::ui::dpi_default, |(_, _, _, dpi)| dpi);
+    let lf = desktop_logfont_for_dpi(dpi);
     let hf = CreateFontIndirectW(&lf);
     if hf.is_null() {
         crate::ui::select_rename_stem(edit, is_dir, name);
@@ -75,7 +77,7 @@ pub(crate) unsafe fn begin_rename(list: HWND, edit: HWND, item: usize, is_dir: b
     SendMessageW(edit, WM_SETFONT, hf as usize, 1);
     if old != 0 && old != hf as isize { DeleteObject(old as HGDIOBJ); }
     let (cx, lbl_top, max_lbl_w) = match anchor {
-        Some((cx, top, w)) => (cx, top, w.max(24)),
+        Some((cx, top, w, _)) => (cx, top, w.max(24)),
         None => {
             let mut r = RECT { left: LVIR_ICON as i32, ..std::mem::zeroed() };
             if SendMessageW(list, LVM_GETITEMRECT, item, &mut r as *mut _ as isize) == 0 {
@@ -85,7 +87,7 @@ pub(crate) unsafe fn begin_rename(list: HWND, edit: HWND, item: usize, is_dir: b
             }
         }
     };
-    ANCHOR.with_borrow_mut(|a| *a = Some((cx, lbl_top, max_lbl_w, cw)));
+    ANCHOR.with_borrow_mut(|a| *a = Some((cx, lbl_top, max_lbl_w, cw, dpi)));
     let Some(er) = box_for_text(&shown) else { return; };
     reset_blink();
     crate::ui::EDIT_ROW.set(item as isize);

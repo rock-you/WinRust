@@ -18,11 +18,47 @@ fn grouped_keeps_leading_apps_out_of_open_folders() {
 }
 
 #[test]
+fn a_game_launchers_url_is_an_app_and_a_web_link_is_not() {
+    use super::catalog::url_starts_app;
+    let file = |url: &str| format!("[{{000214A0-0000-0000-C000-000000000046}}]\r\nProp3=19,0\r\n[InternetShortcut]\r\nIDList=\r\nURL={url}\r\nIconFile=C:\\game.ico\r\n");
+    for url in ["steam://rungameid/4080220", "com.epicgames.launcher://apps/Fortnite?action=launch&silent=true", "uplay://launch/1/0"] {
+        assert!(url_starts_app(&file(url)), "{url}");
+    }
+    for url in ["https://help.steampowered.com/", "HTTP://nodejs.org", "file:///C:/doc/index.html", "mailto:a@b.c", r"C:\doc\readme.txt", "readme", ""] {
+        assert!(!url_starts_app(&file(url)), "{url}");
+    }
+    assert!(!url_starts_app("URL=steam://rungameid/1")); // not in the shortcut's own section
+    assert!(!url_starts_app("[InternetShortcut]\n[Other]\nURL=steam://rungameid/1"));
+}
+
+#[test]
 fn hidden_search_returns_for_typing_and_ime() {
     assert!(search_visible(false, true, false));
     assert!(!search_visible(true, true, false));
     assert!(search_visible(true, false, false));
     assert!(search_visible(true, true, true));
+}
+
+#[test]
+fn kbd_button_visibility_and_search_row_symmetry() {
+    assert!(!kbd_button_visible(0, true));
+    assert!(kbd_button_visible(0, false));
+    assert!(kbd_button_visible(1, true));
+    assert!(kbd_button_visible(1, false));
+    assert!(!kbd_button_visible(2, true));
+    assert!(!kbd_button_visible(2, false));
+    assert!(is_physical_kbd_name(r"\\?\HID#VID_046D&PID_C31C#7&1234#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}"));
+    assert!(!is_physical_kbd_name(r"\\?\ROOT#TabTip#0000"));
+    assert!(!is_physical_kbd_name(r"\\?\ROOT#VirtualKeyboard#0000"));
+    assert!(!is_physical_kbd_name(""));
+    let (mag, fld, kbd) = mac_search_rects(500, true);
+    let kbd = kbd.unwrap();
+    assert_eq!(mag[0], 500 - kbd[2]); // matching left and right outer gutters
+    assert!(fld[2] < kbd[0]); // no overlap between field and button
+    assert_eq!(fld[0] - mag[2], kbd[0] - fld[2]); // matching inner gaps
+    let (mag_h, fld_h, kbd_h) = mac_search_rects(500, false);
+    assert!(kbd_h.is_none());
+    assert_eq!(mag_h[0], 500 - fld_h[2]); // field expands to the shared right gutter
 }
 
 #[test]
@@ -138,12 +174,15 @@ mod pinyin_tests {
         assert!(has("银行", "yinhang", "yh"));
         assert!(has("QQ音乐", "qqyinyue", "qqyy"));
         assert!(has("WPS 文字", "wpswenzi", "wpswz"));
+        assert!(has("音乐 Studio 2", "yinyuestudio2", "yystudio2"));
     }
 
     #[test]
     fn names_without_han_get_no_pinyin_keys() {
         assert!(pinyin_keys("Visual Studio Code").is_empty());
         assert!(pinyin_keys("7-Zip").is_empty());
+        assert!(pinyin_keys("Éditeur 💻 2026").is_empty());
+        assert!(pinyin_keys("").is_empty());
     }
 
     #[test]
@@ -153,4 +192,56 @@ mod pinyin_tests {
         assert_eq!(score_pre(full, ini, "wx", 2), Some(2));
         assert_eq!(score_pre(full, ini, "xin", 3), Some(3));
     }
+
+}
+
+#[test]
+fn dead_pins_are_pruned_and_live_or_uncertain_pins_stay() {
+    use super::pins_io::is_pin_gone_by;
+    use std::collections::HashSet;
+
+    let folder: HashSet<String> = ["microsoft.windowscalculator_8wekyb3d8bbwe!app".into()].into_iter().collect();
+    let gone_paths = [
+        r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Deleted.lnk",
+        r"C:\Program Files\Removed\removed.exe",
+        r"C:\Program Files\OldApp\old.exe",
+    ];
+    let is_gone = |p: &str| gone_paths.iter().any(|g| g.eq_ignore_ascii_case(p));
+    let lnk_target = |p: &str| match p {
+        r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Orphan.lnk" => r"C:\Program Files\Removed\removed.exe".into(),
+        r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Live.lnk" => r"C:\Program Files\Live\live.exe".into(),
+        _ => String::new(),
+    };
+    let app_path = |id: &str| (id == r"{6D809377}\OldApp\old.exe").then(|| r"C:\Program Files\OldApp\old.exe".into());
+    let pkg = |f: &str| f == "microsoft.windowscalculator_8wekyb3d8bbwe";
+    let check = |p: &str, ids: &HashSet<String>| is_pin_gone_by(p, ids, is_gone, lnk_target, app_path, pkg);
+
+    assert!(check(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Deleted.lnk", &folder));
+    assert!(check(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Orphan.lnk", &folder));
+    assert!(check(r"C:\Program Files\Removed\removed.exe", &folder));
+    assert!(check(r"shell:AppsFolder\{6D809377}\OldApp\old.exe", &folder));
+    assert!(check(r"shell:AppsFolder\Removed.App_12345!App", &folder));
+    assert!(check(r"SHELL:APPSFOLDER\Removed.App_12345!App", &folder));
+
+    assert!(!check(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Live.lnk", &folder));
+    assert!(!check(r"E:\Portable\tool.exe", &folder));
+    assert!(!check(r"\\server\share\tool.lnk", &folder));
+    assert!(!check(r"\\?\C:\Program Files\Removed\removed.exe", &folder));
+    assert!(!check(r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", &folder));
+    assert!(!check(r"shell:AppsFolder\Removed.App_12345!App", &HashSet::new()));
+    assert!(!check(r"shell:AppsFolder\Microsoft.Windows.Explorer", &folder));
+    assert!(!check(r"shell:RecycleBinFolder", &folder));
+    assert!(!check("ПриветМир", &folder));
+}
+
+#[test]
+fn duplicate_shortcut_names_collapse_to_one_app() {
+    use super::pins_io::pin_name_key;
+    let a = r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Simple Live.lnk";
+    let b = r"C:\Users\June\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\simple_live.lnk";
+    let c = r"C:\softwares\SimpleLive\simple_live_app.exe";
+    assert_eq!(pin_name_key(a), "simplelive");
+    assert_eq!(pin_name_key(a), pin_name_key(b));
+    assert_eq!(pin_name_key(a), pin_name_key(c));
+    assert_ne!(pin_name_key(r"C:\x\Chrome.lnk"), pin_name_key(r"C:\x\Chrome Beta.lnk"));
 }

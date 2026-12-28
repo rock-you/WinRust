@@ -54,6 +54,7 @@ pub(crate) unsafe fn item_menu(h: HWND, i: usize, k: usize, at: POINT) {
     // A mirrored folder refreshes on the next tick; item-sheet membership is reconciled against the filesystem too.
     if let Ok(sh::MenuChoice::Custom(id)) = sh::show(shell_host, &paths, &extra, Some(at), false) {
         if id == SHELL_RELEASE_ID { release_items(h, i, &selected); }
+        else if id == crate::MENU_OPEN_WITH && paths.len() == 1 { crate::openwith::open_with(shell_host, &paths[0]); }
     }
     }
 }
@@ -70,7 +71,7 @@ pub(crate) unsafe fn bg_menu(h: HWND, i: usize, at: POINT) {
     menu::sep(m);
     menu::item(m, M_MAP, "\u{E8B7}", t!("映射文件夹…", "Mirror a folder…", ja: "フォルダーを割り当て…", pt: "Espelhar pasta…", zh: "映射文件夹…", es: "Reflejar carpeta…", de: "Ordner spiegeln …", fr: "Refléter un dossier…", tr: "Klasör eşle…", tw: "映射資料夾…", ko: "폴더 미러…", pl: "Odzwierciedl folder…"), false);
     // Only a mapped folder can be restored. On an ordinary storage sheet this command would wipe its membership.
-    if is_mirror { menu::item(m, M_UNMAP, "\u{E892}", t!("恢复为收纳格", "Back to an items sheet", ja: "収納に戻す", pt: "Voltar a cerca", zh: "恢复为收纳格", es: "Volver a cerca", de: "Zurück zum Fence", fr: "Revenir à la fence", tr: "Çite dön", tw: "恢復為收納格", ko: "펜스로 돌아가기", pl: "Wróć do arkusza z elementami"), false); }
+    if is_mirror { menu::item(m, M_UNMAP, "\u{E892}", t!("恢复为收纳格", "Back to an items sheet", ja: "収納に戻す", pt: "Voltar a cerca", zh: "恢复为收纳格", es: "Volver a cerca", de: "Zurück zum Elementblatt", fr: "Revenir à la fence", tr: "Çite dön", tw: "恢復為收納格", ko: "펜스로 돌아가기", pl: "Wróć do arkusza z elementami"), false); }
     menu::sep(m);
     menu::item(m, M_ICONS, "\u{E8A9}", t!("图标视图", "Icons", ja: "アイコン", pt: "Ícones", zh: "图标视图", es: "Iconos", de: "Symbole", fr: "Icônes", tr: "Simgeler", tw: "圖示檢視", ko: "아이콘 보기", pl: "Ikony"), FENCES.lock().map(|f| f.get(i).is_some_and(|f| f.sheets.get(f.active).is_some_and(|s| s.view == View::Icons))).unwrap_or(false));
     menu::item(m, M_LIST, "\u{EA37}", t!("列表视图", "List", ja: "リスト", pt: "Lista", zh: "列表视图", es: "Lista", de: "Liste", fr: "Liste", tr: "Liste", tw: "清單檢視", ko: "목록 보기", pl: "Lista"), FENCES.lock().map(|f| f.get(i).is_some_and(|f| f.sheets.get(f.active).is_some_and(|s| s.view == View::List))).unwrap_or(false));

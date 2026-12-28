@@ -38,6 +38,59 @@ pub(in crate::fly) fn grouped_grid_nodes(w: i32, start_y: i32, entries: &[(usize
     (nodes, sections, y)
 }
 
+/// Buckets All-apps entries with `profile` (keeping expanded folder children in their parent's section)
+/// and lays out the grouped six-column grid.
+pub(super) fn grouped_grid_for_entries(
+    entries: &[all_list::AllListEntry<'_>],
+    profile: crate::start_index::Profile,
+    w: i32,
+    start_y: i32,
+) -> (Vec<StartNode>, Vec<(String, i32)>, i32) {
+    let mut current = String::new();
+    let mut bucketed = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if !entry.is_open_folder_child {
+            current = profile.letter_bucket(entry.name);
+        }
+        if current.is_empty() {
+            current = "#".to_string();
+        }
+        bucketed.push((entry.idx, current.clone()));
+    }
+    grouped_grid_nodes(w, start_y, &bucketed)
+}
+
+/// Lays out the single-column grouped All-apps list with `profile` letter headers and rail section anchors.
+pub(super) fn grouped_list_nodes(
+    entries: &[all_list::AllListEntry<'_>],
+    profile: crate::start_index::Profile,
+    content_w: i32,
+    start_y: i32,
+    indent: i32,
+) -> (Vec<StartNode>, Vec<(String, i32)>, i32) {
+    let mut nodes = Vec::with_capacity(entries.len() + 8);
+    let mut sections = Vec::new();
+    let mut y = start_y;
+    let mut last_bucket: Option<String> = None;
+    for entry in entries {
+        let mut left = 12;
+        if entry.is_open_folder_child {
+            left = list_row_left(left, indent, true);
+        } else {
+            let bucket = profile.letter_bucket(entry.name);
+            if last_bucket.as_deref() != Some(bucket.as_str()) {
+                nodes.push(StartNode::LetterHeader { label: bucket.clone(), top: y, bottom: y + LETTER_H });
+                sections.push((bucket.clone(), y));
+                y += LETTER_H;
+                last_bucket = Some(bucket);
+            }
+        }
+        nodes.push(StartNode::AppRow { idx: entry.idx, left, top: y, right: content_w - 12, bottom: y + LIST_H, tile: false });
+        y += LIST_H;
+    }
+    (nodes, sections, y)
+}
+
 /// Nearest tile in the requested direction, used by grouped grids where headers and short rows make arithmetic on the
 /// app index wrong. Selection ids are the same as in `move_start_sel`: pin index, or pin count + filtered app index.
 pub(super) fn grid_neighbor(layout: &StartLayout, cur: usize, wp: usize) -> Option<usize> {

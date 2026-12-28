@@ -195,7 +195,7 @@ impl App {
             Act::Exit => return self.quit(),
             Act::RelaunchAdmin => {
                 self.save_settings(); // the new instance reads them at start: same page, same columns
-                if sys::relaunch_as_admin("") {
+                if sys::relaunch_as_admin("--restart-admin") {
                     return self.quit();
                 }
                 return self.toast(t!("Запуск от имени администратора отменён", "Running as administrator was cancelled", ar: "أُلغي التشغيل كمسؤول", ja: "管理者としての実行がキャンセルされました", pt: "A execução como administrador foi cancelada", zh: "已取消以管理员身份运行", es: "Se canceló la ejecución como administrador", de: "Das Ausführen als Administrator wurde abgebrochen", fr: "Le lancement en tant qu’administrateur a été annulé", tr: "Yönetici olarak çalıştırma iptal edildi", tw: "已取消以系統管理員身分執行", uk: "Запуск від імені адміністратора скасовано", pl: "Anulowano uruchamianie jako administrator"));

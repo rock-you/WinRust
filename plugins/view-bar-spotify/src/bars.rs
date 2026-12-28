@@ -65,8 +65,14 @@ fn fullscreen(mon: HMONITOR, m: RECT) -> bool {
         let mut c = [0u16; 128];
         let n = GetClassNameW(f, &mut c) as usize;
         let shell = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "topbar", "topbar_second"].contains(&String::from_utf16_lossy(&c[..n]).as_str());
-        !shell && GetWindowLongW(f, GWL_STYLE) as u32 & WS_CAPTION.0 != WS_CAPTION.0
+        !shell && fullscreen_style(WINDOW_STYLE(GetWindowLongW(f, GWL_STYLE) as u32))
     }
+}
+
+/// With auto-hide, a maximized app can fill the monitor. Fullscreen video can
+/// stay maximized too, but drops both the caption and the sizing border.
+fn fullscreen_style(style: WINDOW_STYLE) -> bool {
+    !style.contains(WS_CAPTION) && !style.contains(WS_MAXIMIZE | WS_THICKFRAME)
 }
 
 /// So sobe a janela quando a barra passou para a frente dela, para nao cobrir menus.
@@ -202,7 +208,9 @@ pub fn single(name: PCWSTR) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::used;
+    use super::*;
+    mod fullscreen;
+
     #[test]
     fn finds_icons_and_ignores_gradient() {
         let (w, h) = (300usize, 36usize);

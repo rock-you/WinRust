@@ -18,7 +18,7 @@ fn mask(theme: u32, glyph: usize) -> Option<&'static [u8]> {
 }
 
 fn sound(level: i32, muted: bool) -> usize {
-    if muted || level == 0 { 5 } else if level < 34 { 6 } else if level < 67 { 7 } else { 8 }
+    if muted || level <= 0 { 5 } else if level < 34 { 6 } else if level < 67 { 7 } else { 8 }
 }
 
 fn power(pct: i32) -> usize {
@@ -30,13 +30,20 @@ pub(crate) unsafe fn speaker(dc: HDC, cx: i32, cy: i32, side: i32, ink: u32) -> 
     draw(dc, cx, cy, side, sound(level, muted), ink)
 }
 
+/// Panel speaker icon for an explicit volume level and mute state (used by per-app mixer rows).
+pub(crate) unsafe fn speaker_level(dc: HDC, rc: RECT, ink: u32, level: i32, muted: bool) {
+    if !panel_icon(dc, rc, ink, sound(level, muted), 19) {
+        text(dc, if muted || level <= 0 { "\u{E74F}" } else { "\u{E767}" }, rc, ink, DT_CENTER);
+    }
+}
+
 pub(crate) unsafe fn battery(dc: HDC, cx: i32, cy: i32, side: i32, ink: u32) -> bool {
     let (pct, ac) = BAT.get();
     if !ac { return draw(dc, cx, cy, side, power(pct), ink); }
     let theme = opt(Opt::SystemIcons);
     let side = if theme == 5 { side * 9 / 10 } else { side }.max(1);
     let ink = if crate::paint::battery_moves(pct, ac) {
-        mix(ink, pal().text, pulse(now_ms()))
+        mix(ink, icon_ink(), pulse(now_ms()))
     } else { ink };
     if theme == 0 {
         // Classic uses the native outline, including in Quick Settings.
@@ -90,7 +97,7 @@ fn plugged_mask(theme: u32, pct: i32) -> Option<[u8; AREA]> {
     Some(alpha)
 }
 
-pub(super) unsafe fn network(dc: HDC, cx: i32, cy: i32, side: i32, ink: u32) -> bool {
+pub(crate) unsafe fn network(dc: HDC, cx: i32, cy: i32, side: i32, ink: u32) -> bool {
     let id = match net() {
         Link::Wifi(q) => (arcs_lit(q) - 1) as usize,
         Link::Offline => 3,
@@ -249,6 +256,7 @@ mod tests {
     #[test]
     fn flags_override_numeric_levels() {
         assert_eq!(sound(95,true),5);
+        assert_eq!(sound(-1,false),5);
         assert_eq!([0,1,34,67].map(|v| sound(v,false)),[5,6,7,8]);
         assert_eq!([4,41,95].map(power),[9,10,11]);
     }

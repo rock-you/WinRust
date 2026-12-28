@@ -21,39 +21,56 @@ pub(super) fn cal_show_notifs(hide_opt: bool, mini: bool) -> bool {
     !mini && !hide_opt
 }
 
+pub(super) const NOTES_EMPTY_H: i32 = 74;
+
+/// Height of the Reminders block in logical px for `rows` reminders (shrinks in 30 px steps, capped at `REM_ROWS`).
+pub(super) fn rem_height(rows: usize) -> i32 {
+    REM_BASE_H + 30 * rows.min(REM_ROWS) as i32
+}
+
+/// Height of the Notifications block in logical px for `rows` notifications (full height while reading one).
+pub(super) fn notes_height(rows: usize, reading: bool) -> i32 {
+    if reading { NOTES_H } else if rows == 0 { NOTES_EMPTY_H } else { 40 + 56 * rows.min(crate::notif::ROWS) as i32 + 8 }
+}
+
 /// Vertical layout of the calendar flyout sections in logical px.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CalMetrics {
     pub(super) clock_h: i32,
     pub(super) rem_y: i32,
+    pub(super) rem_h: i32,
     pub(super) note_y: i32,
+    pub(super) note_h: i32,
     pub(super) total_h: i32,
     pub(super) show_clock: bool,
     pub(super) show_rem: bool,
     pub(super) show_notifs: bool,
 }
 
-pub(super) fn cal_metrics_for(show_clock_opt: bool, hide_rem: bool, hide_notifs: bool, mini: bool) -> CalMetrics {
+pub(super) fn cal_metrics_for(show_clock_opt: bool, hide_rem: bool, hide_notifs: bool, mini: bool, rem_rows: usize, note_rows: usize, reading_note: bool) -> CalMetrics {
     let clock_h = cal_clock_height(show_clock_opt, mini);
     let show_rem = cal_show_reminders(hide_rem, mini);
     let show_notifs = cal_show_notifs(hide_notifs, mini);
     let rem_y = clock_h + CAL_H;
-    let note_y = rem_y + if show_rem { REM_H } else { 0 };
-    let total_h = if mini {
-        mz(CAL_H)
-    } else {
-        note_y + if show_notifs { NOTES_H } else { 0 }
-    };
-    CalMetrics { clock_h, rem_y, note_y, total_h, show_clock: clock_h > 0, show_rem, show_notifs }
+    let rem_h = if show_rem { rem_height(rem_rows) } else { 0 };
+    let note_y = rem_y + rem_h;
+    let note_h = if show_notifs { notes_height(note_rows, reading_note) } else { 0 };
+    let total_h = if mini { mz(CAL_H) } else { note_y + note_h };
+    CalMetrics { clock_h, rem_y, rem_h, note_y, note_h, total_h, show_clock: clock_h > 0, show_rem, show_notifs }
 }
 
 pub(super) fn cal_metrics() -> CalMetrics {
-    cal_metrics_for(
-        crate::opt(Opt::CalClock) != 0,
-        crate::opt(Opt::CalNoReminders) != 0,
-        crate::opt(Opt::CalNoNotifs) != 0,
-        CAL_MINI.get(),
-    )
+    let (hide_rem, hide_notifs, mini) = (crate::opt(Opt::CalNoReminders) != 0, crate::opt(Opt::CalNoNotifs) != 0, CAL_MINI.get());
+    let rem_rows = if !mini && !hide_rem { rem_rows::in_view(pick_day()).0.len() } else { 0 };
+    let (note_rows, reading_note) = if !mini && !hide_notifs {
+        let list = crate::notif::LIST.lock().unwrap();
+        let n = list.as_ref().map_or(0, Vec::len);
+        let reading = READING.get().is_some_and(|id| list.as_ref().is_some_and(|l| l.iter().any(|x| x.id == id)));
+        (n, reading)
+    } else {
+        (0, false)
+    };
+    cal_metrics_for(crate::opt(Opt::CalClock) != 0, hide_rem, hide_notifs, mini, rem_rows, note_rows, reading_note)
 }
 
 pub(super) fn cal_clock_on() -> bool { cal_metrics().show_clock }
@@ -133,6 +150,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn arabic_weekday_initials_are_the_usual_narrow_ones() {
+        // Tests run in Russian and scripts/check-zh-tw.py needs literal arms, so read the source.
+        let body = include_str!("calendar.rs").split("fn weekday_initials").nth(1).unwrap();
+        let body = body.split("\n}").next().unwrap();
+        let ar: Vec<&str> = body.split("ar: \"").skip(1).filter_map(|s| s.split('"').next()).collect();
+        assert_eq!(ar, ["ن", "ث", "ر", "خ", "ج", "س", "ح"]);
+    }
+
+    #[test]
     fn clock_height_and_visibility_helpers_respect_mini_and_options() {
         assert_eq!(cal_clock_height(false, false), 0);
         assert_eq!(cal_clock_height(true, false), CAL_CLOCK_H);
@@ -152,32 +178,43 @@ mod tests {
 
     #[test]
     fn calendar_metrics_shrink_compactly_when_sections_are_hidden() {
-        let full = cal_metrics_for(false, false, false, false);
+        let full = cal_metrics_for(false, false, false, false, REM_ROWS, crate::notif::ROWS, false);
         assert_eq!((full.clock_h, full.rem_y, full.note_y, full.total_h), (0, CAL_H, CAL_H + REM_H, CAL_H + REM_H + NOTES_H));
 
-        let with_clock = cal_metrics_for(true, false, false, false);
+        // 0 reminders and 0 notifications drop the reserved blank rows.
+        let empty = cal_metrics_for(false, false, false, false, 0, 0, false);
+        assert_eq!((empty.rem_h, empty.note_h), (REM_BASE_H, NOTES_EMPTY_H));
+        assert_eq!(empty.total_h, CAL_H + REM_BASE_H + NOTES_EMPTY_H);
+        assert_eq!(rem_height(1) - rem_height(0), 30);
+        assert_eq!(rem_height(2) - rem_height(1), 30);
+        assert_eq!(rem_height(3), REM_H);
+        assert_eq!(rem_height(9), REM_H);
+        assert_eq!(notes_height(1, false), 40 + 56 + 8);
+        assert_eq!(notes_height(1, true), NOTES_H);
+
+        let with_clock = cal_metrics_for(true, false, false, false, REM_ROWS, crate::notif::ROWS, false);
         assert_eq!(with_clock.clock_h, CAL_CLOCK_H);
         assert_eq!(with_clock.rem_y, CAL_CLOCK_H + CAL_H);
         assert_eq!(with_clock.note_y, CAL_CLOCK_H + CAL_H + REM_H);
         assert_eq!(with_clock.total_h, CAL_CLOCK_H + CAL_H + REM_H + NOTES_H);
 
-        let clock_only = cal_metrics_for(true, true, true, false);
+        let clock_only = cal_metrics_for(true, true, true, false, 0, 0, false);
         assert_eq!(clock_only.total_h, CAL_CLOCK_H + CAL_H);
         assert!(!clock_only.show_rem && !clock_only.show_notifs && clock_only.show_clock);
 
-        let bare = cal_metrics_for(false, true, true, false);
+        let bare = cal_metrics_for(false, true, true, false, 0, 0, false);
         assert_eq!(bare.total_h, CAL_H);
 
-        let no_rem = cal_metrics_for(true, true, false, false);
+        let no_rem = cal_metrics_for(true, true, false, false, 0, crate::notif::ROWS, false);
         assert_eq!(no_rem.note_y, CAL_CLOCK_H + CAL_H);
         assert_eq!(no_rem.total_h, CAL_CLOCK_H + CAL_H + NOTES_H);
 
-        let no_notifs = cal_metrics_for(false, false, true, false);
-        assert_eq!(no_notifs.total_h, CAL_H + REM_H);
+        let no_notifs = cal_metrics_for(false, false, true, false, 2, 0, false);
+        assert_eq!(no_notifs.total_h, CAL_H + rem_height(2));
 
         // Mini mode ignores all three calendar options.
         let prev = CAL_MINI.replace(true);
-        let mini = cal_metrics_for(true, false, false, true);
+        let mini = cal_metrics_for(true, false, false, true, REM_ROWS, crate::notif::ROWS, false);
         assert_eq!((mini.clock_h, mini.show_clock, mini.show_rem, mini.show_notifs), (0, false, false, false));
         assert_eq!(mini.total_h, mz(CAL_H));
         CAL_MINI.set(prev);

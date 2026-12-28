@@ -6,7 +6,7 @@ use windows_sys::Win32::{
     Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*, GdiPlus::*},
     UI::{Controls::SetScrollInfo, WindowsAndMessaging::{GetClientRect, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE}},
 };
-use winrust_common::style::mix;
+use winrust_common::style::{mix, rgb, Pal};
 
 pub(crate) struct Theme {
     pub bg: u32,
@@ -23,10 +23,15 @@ pub(crate) struct Theme {
     pub square: bool,
 }
 
-pub(crate) fn theme() -> Theme {
-    let p = winrust_common::style::pal();
+/// Dark amber for conflict text and keycap outlines on light cards (WCAG AA >= 4.5:1 on white and hover).
+const WARN_LIGHT: u32 = rgb(157, 93, 0);
+
+fn warn_for(card: u32) -> u32 {
+    if prefers_dark_text(card) { WARN_LIGHT } else { winrust_common::style::WARN }
+}
+
+fn theme_for(p: &Pal, card: u32, square: bool) -> Theme {
     let up = |t: f32| mix(p.bg, p.text, t);
-    let card = winrust_common::style::card();
     Theme {
         bg: p.bg,
         side: up(0.03),
@@ -37,10 +42,14 @@ pub(crate) fn theme() -> Theme {
         accent: p.accent,
         fg: p.text,
         dim: p.dim,
-        warn: winrust_common::style::WARN,
+        warn: warn_for(card),
         bad: winrust_common::style::BAD,
-        square: winrust_common::style::style().square(),
+        square,
     }
+}
+
+pub(crate) fn theme() -> Theme {
+    theme_for(winrust_common::style::pal(), winrust_common::style::card(), winrust_common::style::style().square())
 }
 
 pub(super) unsafe fn shape(dc: HDC, r: RECT, color: u32, d: i32) {
@@ -180,4 +189,50 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     DeleteObject(bmp);
     DeleteDC(mem);
     EndPaint(hwnd, &ps);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winrust_common::style::{ALL, MAC_LIGHT, PALS, Style, WARN};
+
+    fn contrast_ratio(a: u32, b: u32) -> f64 {
+        let lum = |c: u32| {
+            let ch = |shift: u32| {
+                let s = ((c >> shift) & 0xFF) as f64 / 255.0;
+                if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * ch(0) + 0.7152 * ch(8) + 0.0722 * ch(16)
+        };
+        let (l1, l2) = (lum(a), lum(b));
+        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+    }
+
+    #[test]
+    fn warning_color_is_readable_on_light_cards_and_unchanged_in_dark_styles() {
+        // Avoid Style::Mac.light(), which reads glass.txt from disk; test Mac dark and MAC_LIGHT explicitly.
+        for (&s, p) in ALL.iter().zip(&PALS) {
+            let light = s != Style::Mac && s.light();
+            let card = if light { rgb(255, 255, 255) } else { mix(p.bg, p.text, 0.06) };
+            let t = theme_for(p, card, false);
+            if light {
+                assert_eq!(t.warn, WARN_LIGHT, "{}", s.name());
+                assert_ne!(t.warn, WARN, "{}", s.name());
+            } else {
+                assert_eq!(t.warn, WARN, "{}", s.name());
+            }
+            assert!(contrast_ratio(t.warn, t.card) >= 4.5, "{} card contrast", s.name());
+            assert!(contrast_ratio(t.warn, t.hover) >= 4.5, "{} hover contrast", s.name());
+        }
+
+        let mac_light = theme_for(&MAC_LIGHT, rgb(255, 255, 255), false);
+        assert_eq!(mac_light.warn, WARN_LIGHT);
+        assert!(contrast_ratio(mac_light.warn, mac_light.card) >= 4.5);
+        assert!(contrast_ratio(mac_light.warn, mac_light.hover) >= 4.5);
+
+        // Custom light cards on a dark style also switch to the dark warning color.
+        let custom_card = mix(rgb(255, 255, 255), rgb(24, 24, 24), 0.06);
+        assert_eq!(warn_for(custom_card), WARN_LIGHT);
+        assert!(contrast_ratio(warn_for(custom_card), custom_card) >= 4.5);
+    }
 }

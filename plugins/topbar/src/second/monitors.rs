@@ -108,7 +108,10 @@ pub(crate) unsafe fn drifted(primary: Option<([i32; 4], [i32; 4])>) -> bool {
         let barred: Vec<[i32; 4]> = all.iter().filter(|(.., d)| on && !hidden_display(&list, d)).map(|&(m, ..)| m).collect();
         let taskbars = taskbar_monitors();
         let others: Vec<_> = all.into_iter().filter_map(|(m, w, _)| {
-            if barred.contains(&m) { Some((tray::appbar::work_for(m, work_edge(m, strip(m, real_bar(m), edge), edge)), w)) }
+            if barred.contains(&m) {
+                (!crate::placement::explorer_appbar::manages_monitor(m))
+                    .then(|| (tray::appbar::work_for(m, work_edge(m, strip(m, real_bar(m), edge), edge)), w))
+            }
             else if workarea::free_monitor(m, &barred, &taskbars) { Some((tray::appbar::work_for(m, m), w)) }
             else { None }
         }).collect();
@@ -124,6 +127,7 @@ pub(crate) unsafe fn repair_work_areas() {
         let barred: Vec<_> = list.iter().map(|b| b.0).collect();
         if bars().iter().map(|b| b.1).ne(barred.iter().copied()) { sync(); return; }
         for (m, current) in list {
+            if crate::placement::explorer_appbar::manages_monitor(m) { continue; }
             let want = tray::appbar::work_for(m, work_edge(m, strip(m, real_bar(m), edge), edge));
             if current != want { set_work_area(rect(want)); }
         }
@@ -152,6 +156,7 @@ pub(crate) unsafe fn sync() {
             }).collect();
             BARS.set(made);
             for (w, _) in bars() {
+                ChangeWindowMessageFilterEx(w, CALLBACK, MSGFLT_ALLOW, null_mut());
                 crate::drop_target::install(w);
             }
         }
@@ -168,7 +173,11 @@ pub(crate) unsafe fn sync() {
             let b = real_bar(m);
             let (px, py) = if crate::mac_dock() { dock_anim::sync_home(w, b, m[3], IsWindowVisible(w) != 0) } else { (b[0], b[1]) };
             SetWindowPos(w, HWND_TOPMOST, px, py, b[2] - b[0], b[3] - b[1], SWP_NOACTIVATE);
-            set_work_area(rect(tray::appbar::work_for(m, work_edge(m, strip(m, b, edge), edge))));
+            let s = strip(m, b, edge);
+            let skip_spi = if crate::placement::explorer_appbar::enabled() {
+                if s > 0 { crate::placement::explorer_appbar::sync_bar(w, CALLBACK, m, edge, s).is_some() } else { crate::placement::explorer_appbar::remove(w) }
+            } else { false };
+            if !skip_spi { set_work_area(rect(tray::appbar::work_for(m, work_edge(m, s, edge)))); }
             InvalidateRect(w, null(), 0);
         }
         // Monitors without a WinRust bar and without a visible Explorer taskbar (the primary with the main bar on another
@@ -222,7 +231,8 @@ pub(crate) unsafe fn update(main: HWND) {
             let dock = crate::mac_dock();
             let b = if dock { dock::stands(w) } else { real_bar(m) };
             let hmon = MonitorFromPoint(POINT { x: (m[0] + m[2]) / 2, y: (m[1] + m[3]) / 2 }, MONITOR_DEFAULTTONEAREST);
-            let over = if dock { dock::over(m, b, (pt.x, pt.y), shown) || crate::shelf::under_at(w as isize, m, pt) } else { workarea::over_edge(m, b, (pt.x, pt.y), shown, edge) };
+            let edge_px = { let (mut dx, mut dy) = (96u32, 96u32); GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy); let s = SCALE.replace(dx as f32 / 96.0); let px = crate::edge::edge_px(); SCALE.set(s); px };
+            let over = if dock { dock::over(m, b, (pt.x, pt.y), shown) || crate::shelf::under_at(w as isize, m, pt) } else { workarea::over_edge(m, b, (pt.x, pt.y), shown, edge, edge_px) };
             let hides = match own::lend(own::id_of(m), |_, _| i18n::style::autohide_mode()) {
                 i18n::style::AutoHide::Always => true,
                 i18n::style::AutoHide::Smart => front_covers(w, b),
@@ -267,16 +277,19 @@ pub(crate) unsafe fn invalidate_widgets() {
 
 /// Removes the bars and gives their strips back.
 pub(crate) unsafe fn release() {
-    for (w, _) in BARS.take() {
+    let list = BARS.take();
+    let mut all_managed = !list.is_empty();
+    for (w, _) in list {
+        all_managed &= crate::placement::explorer_appbar::remove(w);
         crate::drop_target::uninstall(w);
         KEPT.with_borrow_mut(|k| k.remove(&(w as isize)));
-        dock::forget(w);
+        dock::forget(w); fades::forget(w);
         DestroyWindow(w);
         if let Some(slot) = FRAMES.with_borrow_mut(|frames| frames.remove(&w)) {
             slot.get().release();
         }
     }
-    restore_work_areas();
+    if !all_managed { restore_work_areas(); }
 }
 
 /// Also for `--restore`: a killed bar's strips are still reserved.

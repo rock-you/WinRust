@@ -16,14 +16,18 @@ pub(crate) fn load_and_show(h: HWND) {
     for i in idxs { show(h, i); }
 }
 
+/// The initial position is a virtual-screen point: the menu passes screen coordinates and `show` creates an owned popup.
+fn new_fence(n: usize, at: Option<Option<POINT>>) -> Fence {
+    let pt = at.flatten().unwrap_or(POINT { x: sc(160), y: sc(120) });
+    let (fw, fh) = (sc(320), sc(260));
+    let title = t!("收纳格", "Fence", ja: "収納", pt: "Cerca", zh: "收纳格", es: "Valla", de: "Fence", fr: "Fence", tr: "Çit", tw: "收納格", ko: "펜스", pl: "Zagroda").to_string();
+    Fence { sheets: vec![Sheet::new(&format!("{title} {}", n + 1))], active: 0, x: pt.x, y: pt.y, w: fw, h: fh, hwnd: std::cell::Cell::new(0), sel: std::cell::RefCell::new(Selection::default()) }
+}
+
 /// The background menu's "New fence": an empty items sheet near the pointer.
 pub(crate) fn create(h: HWND, at: Option<Option<POINT>>) {
     let n = FENCES.lock().map(|f| f.len()).unwrap_or(0);
-    let mut pt = at.flatten().unwrap_or(POINT { x: sc(160), y: sc(120) });
-    unsafe { ScreenToClient(h, &mut pt) };
-    let (fw, fh) = (sc(320), sc(260));
-    let title = t!("收纳格", "Fence", ja: "収納", pt: "Cerca", zh: "收纳格", es: "Valla", de: "Fence", fr: "Fence", tr: "Çit", tw: "收納格", ko: "펜스", pl: "Zagroda").to_string();
-    let fence = Fence { sheets: vec![Sheet::new(&format!("{title} {}", n + 1))], active: 0, x: pt.x, y: pt.y, w: fw, h: fh, hwnd: std::cell::Cell::new(0), sel: std::cell::RefCell::new(Selection::default()) };
+    let fence = new_fence(n, at);
     if let Ok(mut f) = FENCES.lock() { f.push(fence); }
     let i = FENCES.lock().map(|f| f.len() - 1).unwrap_or(0);
     show(h, i);
@@ -88,3 +92,26 @@ pub(crate) fn register_class() {
 /// Tells the desktop to relist its rows (a fence took or gave back names). The fence is an owned popup: the
 /// message goes to its owner, the desktop window.
 pub(crate) fn reload_desktop(h: HWND) { unsafe { let owner = GetWindow(h, GW_OWNER); if !owner.is_null() { let _ = PostMessageW(owner, WM_DESKCHANGED, 0, 0); } } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_fences_keep_screen_coordinates_through_persistence() {
+        for (x, y) in [(100, 500), (1200, -700), (-500, 100), (-400, -300), (0, 0)] {
+            let f = new_fence(0, Some(Some(POINT { x, y })));
+            assert_eq!((f.x, f.y), (x, y));
+            let saved = load_text(&save_text(&[f]));
+            assert_eq!((saved[0].x, saved[0].y), (x, y));
+        }
+    }
+
+    #[test]
+    fn new_fence_without_point_keeps_primary_screen_default() {
+        for at in [None, Some(None)] {
+            let f = new_fence(0, at);
+            assert_eq!((f.x, f.y), (sc(160), sc(120)));
+        }
+    }
+}

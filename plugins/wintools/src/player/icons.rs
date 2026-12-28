@@ -67,6 +67,29 @@ pub(super) fn speaker_icon(dc: HDC, rect: RECT, colour: u32, vol: f32) {
     }
 }
 
+/// A small trash can outline for deleting the current media file to the Recycle Bin.
+pub(super) fn trash_icon(dc: HDC, rect: RECT, colour: u32) {
+    let cx = (rect.left + rect.right) as f32 / 2.0;
+    let cy = (rect.top + rect.bottom) as f32 / 2.0;
+    let w = px(12) as f32;
+    let h = px(14) as f32;
+    let sw = (px(1) as f32).max(1.2);
+    let top = cy - h * 0.5;
+    let lid_y = top + h * 0.22;
+    let bot = cy + h * 0.5;
+    // handle and lid
+    g::line(dc, cx - w * 0.20, top, cx + w * 0.20, top, colour, sw);
+    g::line(dc, cx - w * 0.56, lid_y, cx + w * 0.56, lid_y, colour, sw);
+    // bin sides and bottom
+    let (l, rr) = (cx - w * 0.40, cx + w * 0.40);
+    g::line(dc, l, lid_y + sw * 0.8, l + w * 0.06, bot, colour, sw);
+    g::line(dc, rr, lid_y + sw * 0.8, rr - w * 0.06, bot, colour, sw);
+    g::line(dc, l + w * 0.06, bot, rr - w * 0.06, bot, colour, sw);
+    // inner ribs
+    g::line(dc, cx - w * 0.14, lid_y + h * 0.18, cx - w * 0.12, bot - h * 0.16, colour, sw * 0.85);
+    g::line(dc, cx + w * 0.14, lid_y + h * 0.18, cx + w * 0.12, bot - h * 0.16, colour, sw * 0.85);
+}
+
 /// The painted top bar: the menu titles, with a soft pill under the pointer or the open one.
 pub(super) fn paint_bar(dc: HDC, g: &Geom) {
     let c = pal();

@@ -1,5 +1,5 @@
-//! The song playing in Spotify, from Windows' media controls. Asked on a thread of its own: an answer that takes a while
-//! would hold up the animations.
+//! The song playing in Spotify or another of the `PLAYERS`, from Windows' media controls. Asked on a thread of its own: an
+//! answer that takes a while would hold up the animations.
 use crate::lyrics::{self, State, Track};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
@@ -54,8 +54,23 @@ fn publish(slot: &Mutex<Option<Song>>, track: &Track, state: State) {
     }
 }
 
-fn is_spotify(s: &Session) -> bool {
-    s.SourceAppUserModelId().is_ok_and(|id| id.to_string().to_lowercase().contains("spotify"))
+/// The players whose songs get lyrics, by a part of their id in Windows.
+const PLAYERS: [&str; 2] = ["spotify", "mystify"];
+
+fn is_player(id: &str) -> bool {
+    let id = id.to_lowercase();
+    PLAYERS.iter().any(|p| id.contains(p))
+}
+
+fn plays(s: &Session) -> bool {
+    s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|s| s == Status::Playing)
+}
+
+/// The player to follow: the one that plays, else the first one that is open.
+fn pick(all: impl IntoIterator<Item = Session>) -> Option<Session> {
+    let mut all: Vec<Session> = all.into_iter().filter(|s| s.SourceAppUserModelId().is_ok_and(|id| is_player(&id.to_string()))).collect();
+    let i = all.iter().position(plays).unwrap_or(0);
+    (i < all.len()).then(|| all.swap_remove(i))
 }
 
 /// The song, where it is (ms), and whether it plays.
@@ -65,6 +80,7 @@ fn look(s: &Session) -> Result<(Track, i64, bool)> {
     let since_1601 = SystemTime::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as i64) + 11_644_473_600_000;
     let age = (since_1601 - t.LastUpdatedTime()?.UniversalTime / 10_000).max(0); // the player said it that long ago
     let track = Track { artist: p.Artist()?.to_string(), title: p.Title()?.to_string(), len_ms: t.EndTime()?.Duration / 10_000 };
+    if track.title.is_empty() { return Err(windows::core::Error::empty()); } // not told yet: no song of its own
     Ok((track, t.Position()?.Duration / 10_000 + if playing { age } else { 0 }, playing))
 }
 
@@ -81,7 +97,7 @@ fn heard(slot: &mut Option<Song>, now: Instant, (track, pos_ms, playing): (Track
 pub fn toggle() {
     std::thread::spawn(|| {
         let all = Manager::RequestAsync().and_then(|a| a.join()).and_then(|m| m.GetSessions());
-        if let Some(s) = all.ok().and_then(|all| all.into_iter().find(is_spotify)) { let _ = s.TryTogglePlayPauseAsync().and_then(|a| a.join()); }
+        if let Some(s) = all.ok().and_then(pick) { let _ = s.TryTogglePlayPauseAsync().and_then(|a| a.join()); }
     });
 }
 
@@ -93,7 +109,7 @@ pub fn watch() {
         if all.is_none() {
             manager = Manager::RequestAsync().and_then(|a| a.join()).ok();
         }
-        match all.and_then(|all| all.into_iter().find(is_spotify)).map(|s| look(&s)) {
+        match all.and_then(pick).map(|s| look(&s)) {
             Some(Ok(seen)) => if let Some(track) = heard(&mut SONG.lock().unwrap(), Instant::now(), seen) {
                 std::thread::spawn(move || publish(&SONG, &track, lyrics::lrclib(&track)));
             },
@@ -139,6 +155,12 @@ mod tests {
         slot.as_mut().unwrap().state = State::Offline;
         let mut hear = |at| heard(&mut slot, start + ms(at), (track("stays"), 0, true)).is_some();
         assert!(!hear(30_000) && hear(30_750) && !hear(31_000)); // once more, half a minute after it was asked for
+    }
+
+    #[test]
+    fn only_known_players_are_followed() {
+        assert!(["Spotify.exe", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "Mystify.exe"].into_iter().all(is_player));
+        assert!(!["firefox.exe", "Chrome", ""].into_iter().any(is_player));
     }
 
     #[test]

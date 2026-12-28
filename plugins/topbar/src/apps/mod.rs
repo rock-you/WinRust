@@ -12,18 +12,44 @@ thread_local! {
 }
 
 
+mod alt_tab;
 mod exe;
 mod icons;
 mod process;
+mod shown;
 mod win_icon;
 mod msix;
 mod msix_id;
 mod winfilter;
 
+pub(crate) use alt_tab::alt_tab_windows;
 pub(crate) use exe::{exe_of, exe_raw, collect, hidden_window_of, app_has_tray_icon, expand_env, lnk_path, read_link, lnk_target};
 pub(crate) use winfilter::{hidden_pin_action, PinAction};
 use exe::resolve_cmd;
 pub(crate) use icons::{lnk_icon_at, lnk_icon, icon_px, labeled_icon_cap, item_icon, reload_icons};
+
+/// Reads an already-cached AUMID-keyed icon strictly from `EXE_ICONS` (`exe|aumid` exact suffix match).
+pub(crate) fn cached_aumid_exact(aumid_lower: &str) -> Option<HICON> {
+    if aumid_lower.is_empty() { return None; }
+    EXE_ICONS.with_borrow(|m| {
+        crate::notify_ui::app_icon::pick_unique(
+            m.iter()
+                .filter(|(k, v)| !v.is_null() && k.rsplit_once('|').is_some_and(|(_, id)| id == aumid_lower))
+                .map(|(_, &v)| v),
+        )
+    })
+}
+
+/// Reads an already-cached plain exe icon (no AUMID scope) matching exact normalized stem unambiguously.
+pub(crate) fn cached_stem_exact(app: &str) -> Option<HICON> {
+    EXE_ICONS.with_borrow(|m| {
+        crate::notify_ui::app_icon::pick_unique(
+            m.iter()
+                .filter(|(k, v)| !v.is_null() && !k.starts_with("relaunch:") && !k.contains('|') && crate::notify_ui::app_icon::exact_stem_matches(k, app))
+                .map(|(_, &v)| v),
+        )
+    })
+}
 use icons::msix_exe_icon;
 pub(crate) use process::{end_app, end_app_later};
 pub(crate) use win_icon::{is_app_frame, win_icon, store_frame_aumid, store_icon_at, proc_aumid};

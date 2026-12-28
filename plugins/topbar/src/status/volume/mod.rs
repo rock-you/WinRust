@@ -91,29 +91,31 @@ pub(crate) unsafe fn poll_volume() {
 }
 
 /// Applies a pending volume/output-device update from the Core Audio watcher.
-/// Returns `true` if `VOL` or `OUTPUT_NAME` actually changed.
-fn take_volume() -> bool {
+/// Returns `Some(device_changed)` if `VOL` or `OUTPUT_NAME` actually changed.
+fn take_volume() -> Option<bool> {
     let current_turn = TURN.load(Acquire);
     let current_vol = VOL.get();
-    let snap = OUTPUT_NAME.with_borrow(|name| {
-        HUB.lock().unwrap_or_else(|e| e.into_inner()).take(current_turn, current_vol, name)
-    });
-    let Some(snap) = snap else {
-        return false;
-    };
+    let (snap, device_changed) = OUTPUT_NAME.with_borrow(|name| {
+        let snap = HUB.lock().unwrap_or_else(|e| e.into_inner()).take(current_turn, current_vol, name)?;
+        let changed = snap.name != *name;
+        Some((snap, changed))
+    })?;
     VOL.set(snap.vol);
     OUTPUT_NAME.set(snap.name);
-    true
+    Some(device_changed)
 }
 
-/// Handles `VOLUME_READ` on the bar's UI thread: updates bar icon, open Volume/Quick Settings slider, visible OSD,
-/// and Dynamic Island immediately.
+/// Handles `VOLUME_READ` on the bar's UI thread: updates bar icon, open Volume/Quick Settings/Mixer slider,
+/// visible OSD, and Dynamic Island immediately.
 pub(crate) unsafe fn handle_volume_read(hwnd: HWND) {
-    if !take_volume() {
+    let Some(device_changed) = take_volume() else {
         return;
-    }
+    };
     repaint_if_changed(hwnd, false);
-    if matches!(fly::open_kind(), Some(fly::Kind::Volume | fly::Kind::Quick)) {
+    if matches!(fly::open_kind(), Some(fly::Kind::Volume | fly::Kind::Quick | fly::Kind::Mixer)) {
+        if device_changed && fly::is_open(fly::Kind::Mixer) {
+            fly::refresh_mixer();
+        }
         fly::invalidate();
     }
     if popups::tip_is_osd() {

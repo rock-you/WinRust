@@ -46,9 +46,19 @@ pub(crate) fn record_and_apply(path: &Path, e: Entry, op: impl FnOnce() -> Resul
     res
 }
 
-fn ucpd_soft(name: &str, err: String, on_soft: &mut dyn FnMut(&str, Result<(), String>)) -> Result<(), String> {
-    // UCPD denies this cosmetic value: never block uninstall (#299)
-    if !name.eq_ignore_ascii_case("SearchboxTaskbarMode") {
+fn is_ucpd_protected(key: &str, name: &str) -> bool {
+    name.eq_ignore_ascii_case("SearchboxTaskbarMode")
+        || name.eq_ignore_ascii_case("TaskbarDa")
+        || key.split('\\').any(|seg| seg.eq_ignore_ascii_case("UserChoice") || seg.eq_ignore_ascii_case("UserChoiceLatest"))
+}
+
+fn is_access_denied(err: &str) -> bool {
+    err.contains("(os error 5)")
+}
+
+fn ucpd_soft(key: &str, name: &str, err: String, on_soft: &mut dyn FnMut(&str, Result<(), String>)) -> Result<(), String> {
+    // UCPD denies protected cosmetic/default-app values with ERROR_ACCESS_DENIED: never block uninstall (#299)
+    if !is_ucpd_protected(key, name) || !is_access_denied(&err) {
         return Err(err);
     }
     on_soft(name, Err(err));
@@ -67,10 +77,10 @@ pub(crate) fn restore_with(
             if matches!(read_reg(key, name), Ok(None)) {
                 Ok(())
             } else {
-                ucpd_soft(name, e, &mut on_soft)
+                ucpd_soft(key, name, e, &mut on_soft)
             }
         }),
-        Entry::Reg { key, name, old: Some((ty, d)) } => run_cmd("reg", &["add", key, "/v", name, "/t", ty, "/d", d, "/f"]).or_else(|e| ucpd_soft(name, e, &mut on_soft)),
+        Entry::Reg { key, name, old: Some((ty, d)) } => run_cmd("reg", &["add", key, "/v", name, "/t", ty, "/d", d, "/f"]).or_else(|e| ucpd_soft(key, name, e, &mut on_soft)),
         // stripped builds may have lost the service since: nothing to restore
         Entry::Svc { name, mode } => run_cmd("sc.exe", &["config", name, "start=", mode]).or_else(|e| if run_cmd("sc.exe", &["query", name]).is_err() { Ok(()) } else { Err(e) }),
     }
@@ -152,24 +162,24 @@ mod tests {
             |prog, args| {
                 assert_eq!(prog, "reg");
                 assert_eq!(args, ["delete", SB_KEY, "/v", "SearchboxTaskbarMode", "/f"]);
-                Err("ERROR: Access is denied.".into())
+                Err("reg delete: Access is denied. (os error 5)".into())
             },
             |_, _| Ok(Some(("REG_DWORD".into(), "0".into()))),
             |what, r| warnings.push((what.to_string(), r)),
         );
         assert_eq!(res, Ok(()));
-        assert_eq!(warnings, vec![("SearchboxTaskbarMode".into(), Err("ERROR: Access is denied.".into()))]);
+        assert_eq!(warnings, vec![("SearchboxTaskbarMode".into(), Err("reg delete: Access is denied. (os error 5)".into()))]);
 
-        // Also soft-warns when reg_get itself fails to confirm absence, and matches case-insensitively.
+        // Also soft-warns when reg_get itself fails to confirm absence, and matches case-insensitively on os error 5.
         let mut warnings = Vec::new();
         let res = restore_with(
             &reg(SB_KEY, "searchboxtaskbarmode", None),
-            |_, _| Err("denied".into()),
+            |_, _| Err("reg delete: Access is denied. (os error 5)".into()),
             |_, _| Err("read denied".into()),
             |what, r| warnings.push((what.to_string(), r)),
         );
         assert_eq!(res, Ok(()));
-        assert_eq!(warnings, vec![("searchboxtaskbarmode".into(), Err("denied".into()))]);
+        assert_eq!(warnings, vec![("searchboxtaskbarmode".into(), Err("reg delete: Access is denied. (os error 5)".into()))]);
     }
 
     #[test]
@@ -219,22 +229,22 @@ mod tests {
             |prog, args| {
                 assert_eq!(prog, "reg");
                 assert_eq!(args, ["add", SB_KEY, "/v", "SearchboxTaskbarMode", "/t", "REG_DWORD", "/d", "2", "/f"]);
-                Err("denied".into())
+                Err("reg add: Access is denied. (os error 5)".into())
             },
             |_, _| panic!("reg_get must not run on old: Some"),
             |what, r| warnings.push((what.to_string(), r)),
         );
         assert_eq!(res, Ok(()));
-        assert_eq!(warnings, vec![("SearchboxTaskbarMode".into(), Err("denied".into()))]);
+        assert_eq!(warnings, vec![("SearchboxTaskbarMode".into(), Err("reg add: Access is denied. (os error 5)".into()))]);
 
         let mut warnings = Vec::new();
         let res = restore_with(
             &reg(SH_KEY, "Debugger", Some(("REG_SZ", "old.exe"))),
-            |_, _| Err("denied".into()),
+            |_, _| Err("reg add: Access is denied. (os error 5)".into()),
             |_, _| panic!("reg_get must not run on old: Some"),
             |what, r| warnings.push((what.to_string(), r)),
         );
-        assert_eq!(res, Err("denied".into()));
+        assert_eq!(res, Err("reg add: Access is denied. (os error 5)".into()));
         assert!(warnings.is_empty());
     }
 
@@ -353,7 +363,7 @@ mod tests {
                 entry,
                 |prog, args| {
                     if prog == "reg" && args.contains(&"SearchboxTaskbarMode") {
-                        Err("ERROR: Access is denied.".into())
+                        Err("reg delete: Access is denied. (os error 5)".into())
                     } else {
                         Ok(())
                     }
@@ -368,7 +378,7 @@ mod tests {
             reg(SH_KEY, "Debugger", None),
             Entry::Svc { name: "WSearch".into(), mode: "delayed-auto".into() },
         ]);
-        assert_eq!(warnings, vec![("SearchboxTaskbarMode".into(), Err("ERROR: Access is denied.".into()))]);
+        assert_eq!(warnings, vec![("SearchboxTaskbarMode".into(), Err("reg delete: Access is denied. (os error 5)".into()))]);
         let _ = fs::remove_file(path);
     }
 
@@ -416,5 +426,117 @@ mod tests {
         assert!(!jpath.exists());
         assert!(!jdir.exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ucpd_soft_matches_exact_values_and_full_segments_only_on_access_denied() {
+        const ADV_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+        const UC_KEY: &str = r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice";
+        const UCL_KEY: &str = r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoiceLatest\ProgId";
+
+        // Exact protected entries soften on ERROR_ACCESS_DENIED (locale-independent `(os error 5)`).
+        for (key, name, err) in [
+            (ADV_KEY, "TaskbarDa", "reg add: Acceso denegado. (os error 5)"),
+            (ADV_KEY, "taskbarda", "reg add: Отказано в доступе. (os error 5)"),
+            (UC_KEY, "ProgId", "reg add: Access is denied. (os error 5)"),
+            (UCL_KEY, "ProgId", "reg delete: Access is denied. (os error 5)"),
+            (r"HKCU\Software\Classes\.pdf\userchoice", "Hash", "reg add: Zugriffsverletzung (os error 5)"),
+        ] {
+            let mut warnings = Vec::new();
+            let res = restore_with(
+                &reg(key, name, Some(("REG_SZ", "EdgeHTM"))),
+                |_, _| Err(err.into()),
+                |_, _| panic!("reg_get must not run on old: Some"),
+                |what, r| warnings.push((what.to_string(), r)),
+            );
+            assert_eq!(res, Ok(()), "expected soft-warn for {key}\\{name}");
+            assert_eq!(warnings, vec![(name.into(), Err(err.into()))]);
+        }
+
+        // Non-access-denied errors remain hard errors even on UCPD entries.
+        for (key, name) in [(SB_KEY, "SearchboxTaskbarMode"), (ADV_KEY, "TaskbarDa"), (UC_KEY, "ProgId")] {
+            let mut warnings = Vec::new();
+            let err = "reg add: sharing violation (os error 32)";
+            let res = restore_with(
+                &reg(key, name, Some(("REG_DWORD", "1"))),
+                |_, _| Err(err.into()),
+                |_, _| panic!("reg_get must not run on old: Some"),
+                |what, r| warnings.push((what.to_string(), r)),
+            );
+            assert_eq!(res, Err(err.into()), "non-access-denied must stay hard for {key}\\{name}");
+            assert!(warnings.is_empty());
+        }
+
+        // Prefix/suffix lookalikes are NOT matched (closed full-segment set only).
+        for (key, name) in [
+            (r"HKCU\Software\Test\MyUserChoice", "ProgId"),
+            (r"HKCU\Software\Test\UserChoiceFoo", "ProgId"),
+            (r"HKCU\Software\Test\UserChoiceLatestExtra", "ProgId"),
+            (ADV_KEY, "UserChoice"),
+            (ADV_KEY, "UserChoiceFoo"),
+            (ADV_KEY, "MyUserChoice"),
+            (ADV_KEY, "TaskbarDaExtra"),
+        ] {
+            let mut warnings = Vec::new();
+            let err = "reg add: Access is denied. (os error 5)";
+            let res = restore_with(
+                &reg(key, name, Some(("REG_SZ", "val"))),
+                |_, _| Err(err.into()),
+                |_, _| panic!("reg_get must not run on old: Some"),
+                |what, r| warnings.push((what.to_string(), r)),
+            );
+            assert_eq!(res, Err(err.into()), "lookalike {key}\\{name} must stay hard");
+            assert!(warnings.is_empty());
+        }
+    }
+
+    #[test]
+    fn ucpd_journal_coherence_forward_fail_not_recorded_and_rollback_continues() {
+        const ADV_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+        const UC_KEY: &str = r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice";
+
+        // Forward direction: a UCPD write that fails with ERROR_ACCESS_DENIED is truncated out of the journal,
+        // so a later rollback never tries to restore an unapplied change.
+        let path = temp_journal("");
+        record_and_apply(&path, Entry::Svc { name: "WSearch".into(), mode: "delayed-auto".into() }, || Ok(())).unwrap();
+        let err = record_and_apply(&path, reg(ADV_KEY, "TaskbarDa", Some(("REG_DWORD", "1"))), || {
+            Err("reg add: Access is denied. (os error 5)".into())
+        });
+        assert!(err.is_err());
+        assert_eq!(entries_at(&path).unwrap(), vec![Entry::Svc { name: "WSearch".into(), mode: "delayed-auto".into() }]);
+        let _ = fs::remove_file(path);
+
+        // Rollback direction: when old: Some hits UCPD ERROR_ACCESS_DENIED, it soft-warns and playback finishes remaining entries.
+        let content = format!(
+            "svc|WSearch|delayed-auto\nreg|{UC_KEY}|ProgId|REG_SZ|MSEdgeHTM\nreg|{ADV_KEY}|TaskbarDa|REG_DWORD|1\n"
+        );
+        let path = temp_journal(&content);
+        let mut order = Vec::new();
+        let mut warnings = Vec::new();
+        play_back_with(&path, |entry| {
+            order.push(entry.clone());
+            restore_with(
+                entry,
+                |prog, args| {
+                    if prog == "reg" && (args.contains(&"TaskbarDa") || args.contains(&UC_KEY)) {
+                        Err("reg add: Access is denied. (os error 5)".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+                |_, _| Ok(None),
+                |what, r| warnings.push((what.to_string(), r)),
+            )
+        })
+        .unwrap();
+        assert_eq!(order, vec![
+            reg(ADV_KEY, "TaskbarDa", Some(("REG_DWORD", "1"))),
+            reg(UC_KEY, "ProgId", Some(("REG_SZ", "MSEdgeHTM"))),
+            Entry::Svc { name: "WSearch".into(), mode: "delayed-auto".into() },
+        ]);
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(warnings[0].0, "TaskbarDa");
+        assert_eq!(warnings[1].0, "ProgId");
+        let _ = fs::remove_file(path);
     }
 }

@@ -67,6 +67,10 @@ pub(crate) struct St {
     pub(crate) text: Vec<u16>,
     pub(crate) pending_input: Option<u16>,
     pub(crate) results: Vec<String>,
+    pub(crate) missing: Vec<char>,
+    pub(crate) needs_install: bool,
+    pub(crate) checking_drives: bool,
+    pub(crate) room: i32,
     pub(crate) recent: bool, // `results` is the search history (empty query), not an answer to a query
     pub(crate) top: usize, // first visible result
     pub(crate) sel: usize,
@@ -104,6 +108,12 @@ pub(crate) struct St {
 /// A slower answer than this does not act on the Enter: the user may have given up on it.
 const ENTER_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 impl St {
+    pub(crate) fn card_position(&mut self, work: RECT) -> (i32, i32) {
+        let y = work.top + (work.bottom - work.top) / 5;
+        self.room = work.bottom - y;
+        (work.left + (work.right - work.left - (W as f32 * self.scale) as i32) / 2, y)
+    }
+
     /// Enter on the selected row: Some = open it now, None = wait, the rows are not those of the typed text yet.
     pub(crate) fn press_enter(&mut self, ctrl: bool, now: Instant) -> Option<bool> {
         if self.ta == 0.0 {
@@ -140,6 +150,16 @@ pub(crate) fn argb(c: Rgb) -> u32 {
 /// Asks every drive's service, in drive order; a drive whose service is down or busy is skipped.
 pub(crate) fn ask(q: &str) -> Vec<String> {
     winrust_common::search::ask_all(q)
+}
+
+/// Asks every drive's service; if nothing matched, retries with the query flipped to the opposite keyboard layout.
+pub(crate) fn ask_with_layout(q: &str) -> Vec<String> {
+    let found = ask(q);
+    if !found.is_empty() {
+        return found;
+    }
+    let flipped = winrust_common::search::flip_layout(q);
+    if flipped == q { found } else { ask(&flipped) }
 }
 
 pub(crate) fn is_app(path: &str) -> bool {
@@ -188,14 +208,14 @@ pub(crate) fn run_labels(line: &str, src: Option<run::Src>) -> (String, String) 
 
 pub(crate) fn target_height(s: &St) -> f32 {
     let p = |v: i32| v as f32 * s.scale;
-    let rows = s.results.len().clamp(1, MAX_ROWS) as i32;
+    let rows = s.results.len().clamp(1, drives::rows(s)) as i32;
     let base = p(history_h(s)) + if s.text.is_empty() && s.results.is_empty() { p(INPUT_H) } else { p(INPUT_H + PAD + rows * ROW_H + if s.results.is_empty() { PAD } else { FOOT_H }) };
     if s.purge.is_some() {
         p(history_h(s)+INPUT_H + PAD + PANEL_H)
     } else if let Some(m) = &s.menu {
         base.max(p(history_h(s)+INPUT_H + PAD + MENU_PAD * 2 + m.len as i32 * MENU_ITEM_H + 6))
     } else {
-        base
+        base + if drives::visible(s) { p(FOOT_H + PAD) } else { 0.0 }
     }
 }
 
@@ -224,6 +244,26 @@ mod tests {
         let mut s = St { results: vec![r"C:\old.txt".into(), r"C:\old2.txt".into()], ta: 1.0, ..St::default() };
         s.set_stale(true);
         s
+    }
+
+    #[test]
+    fn missing_drive_notice_has_its_own_space_even_when_a_shortcut_matches() {
+        for results in [vec![], vec![r"C:\Examples\Budget.xlsb.lnk".to_string()]] {
+            let mut s = St { scale: 1.5, results, text: "Budget xlsb".encode_utf16().collect(), ..St::default() };
+            let normal = target_height(&s);
+            s.missing = vec!['D'];
+            assert!(target_height(&s) >= normal + FOOT_H as f32 * s.scale);
+            s.run = true;
+            assert_eq!(target_height(&s), normal);
+            s.run = false;
+            s.rename = Some("Budget.xlsb.lnk".into());
+            assert_eq!(target_height(&s), normal);
+            s.rename = None;
+            s.text.clear();
+            let recent = target_height(&s);
+            s.missing.clear();
+            assert_eq!(target_height(&s), recent);
+        }
     }
 
     #[test]

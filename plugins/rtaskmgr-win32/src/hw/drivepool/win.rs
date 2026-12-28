@@ -13,7 +13,7 @@ use winapi::{
 use super::{
     DiscoveredMember, DiscoveredPool, DiskExtent, PoolTopology, StorageTopology, VolumeSummary,
     assign_pool_members, disk_formatted_bytes, is_ignored_dir, is_pool_disk, is_pool_fs, is_poolpart_name,
-    parse_disk_extents, parse_volume_letters, pool_display_model,
+    parse_disk_extents, parse_volume_letters, pool_display_model, split,
 };
 use crate::hw::{disk::{ioctl, open_device, query_disk_model}, wide};
 
@@ -65,6 +65,33 @@ fn volume_extents(guid_path: &str) -> Vec<DiskExtent> {
     if ok { parse_disk_extents(&out) } else { vec![] }
 }
 
+fn striped(guid_path: &str) -> bool {
+    const IOCTL_VOLUME_LOGICAL_TO_PHYSICAL: u32 = 0x0056_0020;
+    let Some(h) = open_device(guid_path.trim_end_matches('\\')) else { return false };
+    let result = alternates(|offset| {
+        let mut out = [0u8; 8 + 16];
+        if !ioctl(h, IOCTL_VOLUME_LOGICAL_TO_PHYSICAL, &offset.to_le_bytes(), &mut out) || out[..4] != 1u32.to_le_bytes() {
+            return None;
+        }
+        Some(u32::from_le_bytes(out[8..12].try_into().unwrap()))
+    });
+    unsafe { CloseHandle(h) };
+    result
+}
+
+fn alternates(mut disk: impl FnMut(i64) -> Option<u32>) -> bool {
+    let Some(first) = disk(0) else { return false };
+    let mut changed = false;
+    for kb in (32..1024).step_by(32) {
+        let Some(n) = disk(kb * 1024) else { return false };
+        if n == first && changed {
+            return true;
+        }
+        changed |= n != first;
+    }
+    false
+}
+
 /// Lists direct child directory names under `dir_with_bs` (non-recursive).
 fn list_subdirs(dir_with_bs: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -106,7 +133,7 @@ pub fn enumerate_fixed_volumes() -> Vec<VolumeSummary> {
             let (total_bytes, free_bytes) = volume_space(&guid_path);
             let fs_name = volume_fs_name(&guid_path);
             let extents = volume_extents(&guid_path);
-            vols.push(VolumeSummary { guid_path, letters, fs_name, total_bytes, free_bytes, extents });
+            vols.push(VolumeSummary { guid_path, letters, fs_name, total_bytes, free_bytes, extents, striped: false });
         }
         if unsafe { FindNextVolumeW(h, buf.as_mut_ptr(), buf.len() as u32) } == 0 {
             break;
@@ -119,7 +146,7 @@ pub fn enumerate_fixed_volumes() -> Vec<VolumeSummary> {
 /// Discovers per-disk formatted capacities and any StableBit DrivePool pools + member disks.
 /// Performs zero `PoolPart.*` directory scans when no DrivePool pool disk/volume exists.
 pub fn discover_topology() -> StorageTopology {
-    let volumes = enumerate_fixed_volumes();
+    let mut volumes = enumerate_fixed_volumes();
     let mut disk_nums: Vec<u32> = volumes.iter().flat_map(|v| v.extents.iter().map(|e| e.disk_number)).collect();
     disk_nums.sort_unstable();
     disk_nums.dedup();
@@ -128,7 +155,7 @@ pub fn discover_topology() -> StorageTopology {
     let models: HashMap<u32, String> = disk_nums.iter().map(|&n| (n, query_disk_model(n))).collect();
     let mut pool_vol_indices = Vec::new();
     let mut discovered_pools = Vec::new();
-    for (idx, v) in volumes.iter().enumerate() {
+    for (idx, v) in volumes.iter_mut().enumerate() {
         let pool_ext = v.extents.iter().find(|e| models.get(&e.disk_number).is_some_and(|m| is_pool_disk(m)));
         if pool_ext.is_some() || is_pool_fs(&v.fs_name) {
             let disk_number = pool_ext.map(|e| e.disk_number).or_else(|| v.extents.first().map(|e| e.disk_number));
@@ -142,10 +169,13 @@ pub fn discover_topology() -> StorageTopology {
                 free: v.free_bytes,
                 root_dirs: vec![],
             });
+        } else if split::candidate(v) {
+            v.striped = striped(&v.guid_path);
         }
     }
+    let split = split::groups(&volumes, &pool_vol_indices);
     if discovered_pools.is_empty() {
-        return StorageTopology { formatted_by_disk, pools: vec![] };
+        return StorageTopology { formatted_by_disk, pools: split };
     }
 
     let multi_pool = discovered_pools.len() > 1;
@@ -189,12 +219,39 @@ pub fn discover_topology() -> StorageTopology {
         }
     }
 
-    let assigned = assign_pool_members(&discovered_pools, &members);
+    StorageTopology { formatted_by_disk, pools: combine(discovered_pools, &members, split) }
+}
+
+fn combine(discovered_pools: Vec<DiscoveredPool>, members: &[DiscoveredMember], split: Vec<PoolTopology>) -> Vec<PoolTopology> {
+    let assigned = assign_pool_members(&discovered_pools, members);
     let mut pools: Vec<PoolTopology> = discovered_pools
         .into_iter()
         .zip(assigned)
-        .map(|(p, members)| PoolTopology { disk_number: p.disk_number, model: p.model, letters: p.letters, capacity: p.capacity, free: p.free, members })
+        .map(|(p, members)| PoolTopology { layout: None, disk_number: p.disk_number, model: p.model, letters: p.letters, capacity: p.capacity, free: p.free, members })
         .collect();
+    pools.extend(split);
     pools.sort_by(|a, b| a.letters.cmp(&b.letters).then_with(|| a.disk_number.cmp(&b.disk_number)));
-    StorageTopology { formatted_by_disk, pools }
+    pools
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stripes_return_to_the_first_disk() {
+        assert!(alternates(|offset| Some(4 + ((offset / 65536) % 2) as u32)));
+        assert!(!alternates(|offset| Some(if offset < 65536 { 4 } else { 5 })));
+        assert!(!alternates(|_| None));
+    }
+
+    #[test]
+    fn raid_does_not_change_single_drivepool_assignment() {
+        let pool = DiscoveredPool { letters: "H:".into(), ..Default::default() };
+        let member = DiscoveredMember { disk_number: 1, ..Default::default() };
+        let raid = PoolTopology { letters: "Z:".into(), layout: Some(split::Layout::Raid0), members: vec![4, 5], ..Default::default() };
+        let pools = combine(vec![pool], &[member], vec![raid.clone()]);
+        assert_eq!(pools[0].members, [1]);
+        assert_eq!(pools[1], raid);
+    }
 }

@@ -168,13 +168,27 @@ pub(super) fn wait(n: u32, mut done: impl FnMut() -> bool) {
 /// runs the Run keys and the Startup folder again otherwise (a second Chrome window each time Settings opened). The keys
 /// are volatile: they go with the session.
 pub fn mark_autostart_done() {
+    suppress_passes(&["RunStuffHasBeenRun", "StartupHasBeenRun"]);
+}
+
+/// ShellAppRuntime needs only the Run marker, even if the overlay has not yet handled startup.
+pub fn suppress_runtime_run() {
+    suppress_passes(&["RunStuffHasBeenRun"]);
+}
+
+fn suppress_passes(names: &[&str]) {
     use windows_sys::Win32::System::{Registry::*, RemoteDesktop::ProcessIdToSessionId};
     let mut sid = 0u32;
-    unsafe { ProcessIdToSessionId(std::process::id(), &mut sid) };
-    for name in ["RunStuffHasBeenRun", "StartupHasBeenRun"] {
+    if unsafe { ProcessIdToSessionId(std::process::id(), &mut sid) } == 0 { return; }
+    for name in names {
         let key = w(&format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\{sid}\{name}"));
         let mut h: HKEY = std::ptr::null_mut();
-        if unsafe { RegCreateKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, std::ptr::null(), REG_OPTION_VOLATILE, KEY_WRITE, std::ptr::null(), &mut h, std::ptr::null_mut()) } == 0 {
+        let mut disposition = 0;
+        if unsafe { RegCreateKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, std::ptr::null(), REG_OPTION_VOLATILE, KEY_WRITE, std::ptr::null(), &mut h, &mut disposition) } == 0 {
+            // Keep any marker Explorer already made intact.
+            if disposition == REG_CREATED_NEW_KEY {
+                unsafe { RegSetValueExW(h, w(super::AUTOSTART_SUPPRESSED).as_ptr(), 0, REG_DWORD, 1u32.to_le_bytes().as_ptr(), 4) };
+            }
             unsafe { RegCloseKey(h) };
         }
     }

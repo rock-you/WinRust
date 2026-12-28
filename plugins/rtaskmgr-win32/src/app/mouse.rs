@@ -46,13 +46,16 @@ impl App {
                         if lay.cols.get(i - 1).and_then(|&c| cols.get(c)).is_none_or(|c| c.w == 0.0) {
                             continue; // гибкая колонка занимает остаток — тянуть её границу нечего
                         }
-                        if (x - lay.col_x[i]).abs() <= tol {
+                        if lay.border(i).is_some_and(|b| (x - b).abs() <= tol) { // not the border of a column scrolled out of sight
                             return Hit::ColResize(i);
                         }
                     }
-                    return lay.col_x.windows(2).position(|b| x >= b[0] && x < b[1]).map_or(Hit::None, Hit::Header);
+                    return lay.col_at(x).map_or(Hit::None, Hit::Header);
                 }
                 if lay.rows_area.contains(x, y) {
+                    if self.over_hbar(lay, x, y) {
+                        return Hit::HBar;
+                    }
                     let content = ui.rows.len() as f64 * (ROW_H * self.scale).round();
                     if content > lay.rows_area.h() as f64 && x >= lay.rows_area.r - (10.0 * self.scale) as i32 {
                         return Hit::VBar;
@@ -84,7 +87,7 @@ impl App {
     /// The tip of the cell under the mouse: why a process is suspicious, or the whole text of a cell that is cut.
     fn cell_tip(&self, hwnd: HWND, ui: &Ui, lay: &Lay, row: usize, x: i32) -> Option<String> {
         let row = ui.rows.get(row)?;
-        let p = (0..lay.cols.len()).find(|&p| x >= lay.col_x[p] && x < lay.col_x[p + 1])?;
+        let p = lay.col_at(x)?;
         let c = lay.cols[p];
         if ui.page == Page::Processes && c == columns(ui.page).len() - 1 && !row.tip.is_empty() {
             return Some(row.tip.clone());
@@ -98,7 +101,7 @@ impl App {
             ReleaseDC(hwnd, dc);
             w
         };
-        (need > lay.col_x[p + 1] - lay.col_x[p]).then(|| tip_text(text))
+        (need > lay.col_w[p]).then(|| tip_text(text))
     }
 
     // ================= события мыши/клавиатуры =================
@@ -135,7 +138,7 @@ impl App {
             }
         }
         let hit = self.hit_test(&ui, x, y);
-        let mut redraw = hit != ui.hit;
+        let mut redraw = hit != ui.hit || self.hbar_move(&mut ui, x);
         ui.hit = hit;
         if let Some((sy, s0)) = ui.drag {
             if let Some(lay) = ui.lay.clone() {

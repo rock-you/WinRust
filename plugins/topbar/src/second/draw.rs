@@ -51,17 +51,18 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         }
     }
     winrust_common::dwrite::begin_text_frame(dc, cr.right, cr.bottom);
-    if per_pixel { BG_SNAP.with(|s| background(bits, cr.right, cr.bottom, &mut s.borrow_mut())); }
+    let bg = if per_pixel { take_background(bits, cr.right, cr.bottom) } else { Vec::new() };
 
-    if vert() {
+    fades::with(hwnd, || if vert() {
         vertical::paint_vert(hwnd, dc, cr, [f_txt, f_small, f_glyph, f_bold]);
     } else {
         paint_horiz(hwnd, dc, cr, [f_txt, f_small, f_glyph, f_bold]);
-    }
+    });
 
     winrust_common::dwrite::finish_text_frame();
     if per_pixel {
-        BG_SNAP.with(|s| present(hwnd, wdc, dc, bits, s.borrow().as_slice(), cr, alpha, per_pixel, crate::dim::amount(hwnd)));
+        present(hwnd, wdc, dc, bits, &bg, cr, alpha, per_pixel, crate::dim::amount(hwnd));
+        BG_SNAP.set(bg);
     } else {
         present(hwnd, wdc, dc, bits, &[], cr, alpha, per_pixel, crate::dim::amount(hwnd));
     }
@@ -93,13 +94,15 @@ unsafe fn paint_horiz(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
                 fill(dc, r, mix(pal().bg, pal().accent, 0.4), rad);
             } else if act {
                 fill(dc, r, mix(pal().active, pal().accent, 0.12), rad);
-            } else if hot == i as i32 {
-                fill(dc, r, pal().hover, rad);
-            } else if labeled {
-                fill(dc, r, mix(pal().bg, pal().text, 0.05), rad);
+            } else {
+                let rest = if labeled { mix(pal().bg, pal().text, 0.05) } else { pal().bg };
+                if rest != pal().bg {
+                    fill(dc, r, rest, rad);
+                }
+                glow(dc, i as i32, hot == i as i32, r, rest, pal().hover, rad);
             }
             if i == 0 {
-                crate::paint::start_logo(dc, r, 0.0, 0.0);
+                crate::paint::start_logo(dc, r, hv(0, hot == 0), 0.0);
                 continue;
             }
             let ic = match b.pin {
@@ -138,9 +141,7 @@ unsafe fn paint_horiz(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let left = side.tray_x(cr.right, k);
             RECT { left, top, right: left + side.cell, bottom: bot }
         };
-        if hot == CHEV {
-            fill(dc, cell(0), tray::hover::color(), sc(8));
-        }
+        glow(dc, CHEV, hot == CHEV, cell(0), pal().bg, tray::hover::color(), sc(8));
         text(dc, if at_top() { "⌄" } else { "⌃" }, cell(0), pal().dim, DT_CENTER);
         let size = sc(crate::tray::tray_px());
         TAPPS.with_borrow(|t| {
@@ -158,9 +159,7 @@ unsafe fn paint_horiz(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
 
     if side.clock {
         let cb = RECT { left: cr.right - side.clock_w, top, right: cr.right - sc(6), bottom: bot };
-        if hot == CLOCK {
-            fill(dc, cb, tray::hover::color(), sc(8));
-        }
+        glow(dc, CLOCK, hot == CLOCK, cb, pal().bg, tray::hover::color(), sc(8));
         let (tm, dt) = clock_texts();
         SelectObject(dc, f_bold);
         text(dc, &tm, RECT { bottom: if dt.is_empty() { cb.bottom } else { mid + sc(1) }, ..cb }, pal().text, DT_CENTER);

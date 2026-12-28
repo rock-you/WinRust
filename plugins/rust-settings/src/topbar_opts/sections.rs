@@ -89,9 +89,9 @@ pub(super) fn choices(id: u8) -> (Vec<String>, Option<usize>) {
             t!("Выкл.", "Off", ar: "إيقاف", ja: "オフ", pt: "Desativado", zh: "完全关闭", es: "Desactivado", tw: "完全關閉", uk: "Вимк.", fr: "Désactivé", de: "Aus", tr: "Kapalı", pl: "Wył.").into(),
         ], Some(read_opt("topbar-attention.txt").min(2) as usize)),
         11 => (vec![
-            t!("Полоска", "Pill", ar: "كبسولة", ja: "ピル", pt: "Pílula", zh: "短条", es: "Cápsula", tw: "短條", uk: "Смужка", fr: "Pastille", de: "Pille", tr: "Hap", pl: "Pigułka").into(),
+            t!("Полоска", "Pill", ar: "كبسولة", ja: "ピル", pt: "Pílula", zh: "短条", es: "Cápsula", tw: "短條", uk: "Смужка", fr: "Pastille", de: "Streifen", tr: "Hap", pl: "Pigułka").into(),
             t!("Точка", "Dot", ar: "نقطة", ja: "ドット", pt: "Ponto", zh: "圆点", es: "Punto", tw: "圓點", uk: "Крапка", fr: "Point", de: "Punkt", tr: "Nokta", pl: "Kropka").into(),
-            t!("Широкая", "Wide", ar: "واسع", ja: "ワイド", pt: "Larga", zh: "长条", es: "Amplio", tw: "寬條", uk: "Широка", fr: "Large", de: "Weit", tr: "Geniş", pl: "Szeroki").into(),
+            t!("Широкая", "Wide", ar: "واسع", ja: "ワイド", pt: "Larga", zh: "长条", es: "Amplio", tw: "寬條", uk: "Широка", fr: "Large", de: "Breit", tr: "Geniş", pl: "Szeroki").into(),
             t!("Нет", "None", ar: "لا شيء", ja: "なし", pt: "Nenhuma", zh: "无", es: "No hay", tw: "無", uk: "Немає", fr: "Aucun", de: "Keine", tr: "Yok", pl: "Brak").into(),
         ], Some(read_opt("topbar-indicator-style.txt").min(3) as usize)),
         12 => {
@@ -147,10 +147,14 @@ pub(super) fn choices(id: u8) -> (Vec<String>, Option<usize>) {
             t!("Выкл.", "Off", ja: "オフ", pt: "Desativada", zh: "关闭", cs: "Vypnuto", es: "Desactivada", de: "Aus", fr: "Désactivée", tr: "Kapalı", tw: "關閉", ko: "끔", uk: "Вимк.", pl: "Wył.").into(),
         ], Some(super::hide_slide_index(read_opt(super::HIDE_SLIDE_FILE)))),
         30 => (vec![
-            t!("Как в теме", "Follow theme", ja: "テーマに従う", pt: "Seguir tema", zh: "跟随主题", cs: "Podle motivu", es: "Seguir tema", de: "Wie Design", fr: "Selon le thème", tr: "Temaya göre", tw: "跟隨佈景主題", ko: "테마에 따름", uk: "Як у темі", pl: "Zgodnie z motywem").into(),
+            t!("Как в теме", "Follow theme", ja: "テーマに従う", pt: "Seguir tema", zh: "跟随主题", cs: "Podle motivu", es: "Seguir tema", de: "Design folgen", fr: "Selon le thème", tr: "Temaya göre", tw: "跟隨佈景主題", ko: "테마에 따름", uk: "Як у темі", pl: "Zgodnie z motywem").into(),
             t!("Windows 10", "Windows 10", ja: "Windows 10", pt: "Windows 10", zh: "Windows 10", cs: "Windows 10", es: "Windows 10", de: "Windows 10", fr: "Windows 10", tr: "Windows 10", tw: "Windows 10", ko: "Windows 10", uk: "Windows 10", pl: "Windows 10").into(),
             t!("Windows 11", "Windows 11", ja: "Windows 11", pt: "Windows 11", zh: "Windows 11", cs: "Windows 11", es: "Windows 11", de: "Windows 11", fr: "Windows 11", tr: "Windows 11", tw: "Windows 11", ko: "Windows 11", uk: "Windows 11", pl: "Windows 11").into(),
         ], Some(start_logo_index(read_opt("topbar-start-icon.txt")))),
+        32 => (vec![
+            t!("Справа", "Right", ar: "يمين", ja: "右", pt: "Direita", zh: "右侧", es: "Derecha", de: "Rechts", fr: "Droite", tr: "Sağ", tw: "右側", ko: "오른쪽", uk: "Справа").into(),
+            t!("Слева", "Left", ar: "يسار", ja: "左", pt: "Esquerda", zh: "左侧", es: "Izquierda", de: "Links", fr: "Gauche", tr: "Sol", tw: "左側", ko: "왼쪽", uk: "Зліва").into(),
+        ], Some(read_opt("topbar-notify-side.txt").min(1) as usize)),
         _ => super::editors::extra_choices(id).unwrap_or((vec![], None)),
     }
 }
@@ -192,6 +196,7 @@ pub(super) fn choose(id: u8, i: usize) {
         25 => { let f = clock_format(); set_clock_format(ClockFormat { date: i.min(3) as u8, ..f }); }
         29 => write_opt(super::HIDE_SLIDE_FILE, if i <= 2 { i as u32 } else { 0 }, 0),
         30 => write_opt("topbar-start-icon.txt", match i { 1 => 1, 2 => 2, _ => 0 }, 0),
+        32 => write_opt("topbar-notify-side.txt", i.min(1) as u32, 0),
         _ => { super::editors::extra_choose(id, i); }
     }
 }
@@ -248,7 +253,7 @@ pub(super) fn rows_for(view: super::cards::TopbarView) -> Vec<Row> {
                 Row::Header(t!("Значки и индикаторы", "Icons & indicators", ar: "الأيقونات والمؤشرات", zh: "图标与指示器", tw: "圖示與指示器", es: "Iconos e indicadores", ja: "アイコンとインジケーター", pt: "Ícones e indicadores", uk: "Значки та індикатори", fr: "Icônes et repères", de: "Symbole und Markierungen", tr: "Simgeler ve göstergeler", pl: "Ikony i wskaźniki").into()),
                 ch_h::<6>(t!("Значки кнопок навигации", "Navigation button icons", ar: "أيقونات أزرار التنقل", ja: "ナビゲーションボタンのアイコン", pt: "Ícones de navegação", zh: "导航按钮图标", es: "Iconos de navegación", tw: "導覽按鈕圖示", uk: "Значки кнопок навігації", fr: "Icônes des boutons de navigation", de: "Symbole der Navigationsschaltflächen", tr: "Gezinti düğmesi simgeleri", pl: "Ikony przycisków nawigacji"),
                     t!("Пуск, Поиск и Представление задач", "Start, Search and Task View buttons", ar: "أزرار ابدأ والبحث وعرض المهام", zh: "开始、搜索与任务视图按钮", tw: "開始、搜尋與工作檢視按鈕", es: "Botones de Inicio, Buscar y Vista de tareas", ja: "スタート・検索・タスクビュー", pt: "Iniciar, Busca e Visão de Tarefas", uk: "Пуск, Пошук і Подання завдань", fr: "Boutons Démarrer, Recherche et Affichage des tâches", de: "Schaltflächen für Start, Suche und Aufgabenansicht", tr: "Başlat, Arama ve Görev Görünümü düğmeleri", pl: "Przyciski Start, Szukaj i Widok zadań")),
-                ch_h::<30>(t!("Логотип кнопки «Пуск»", "Start button logo", ja: "スタート ボタンのロゴ", pt: "Logotipo do botão Iniciar", zh: "开始按钮图标", cs: "Logo tlačítka Start", es: "Logotipo del botón Inicio", de: "Start-Schaltflächenlogo", fr: "Logo du bouton Démarrer", tr: "Başlat düğmesi logosu", tw: "「開始」按鈕圖示", ko: "시작 버튼 로고", uk: "Логотип кнопки «Пуск»", pl: "Logo przycisku Start"),
+                ch_h::<30>(t!("Логотип кнопки «Пуск»", "Start button logo", ja: "スタート ボタンのロゴ", pt: "Logotipo do botão Iniciar", zh: "开始按钮图标", cs: "Logo tlačítka Start", es: "Logotipo del botón Inicio", de: "Logo der Start-Schaltfläche", fr: "Logo du bouton Démarrer", tr: "Başlat düğmesi logosu", tw: "「開始」按鈕圖示", ko: "시작 버튼 로고", uk: "Логотип кнопки «Пуск»", pl: "Logo przycisku Start"),
                     t!("Меняет только значок кнопки; меню «Пуск» и его действие остаются прежними", "Changes only the button artwork; Start menu and click behavior stay the same", ja: "ボタンのロゴのみ変更し、スタート メニューやクリック動作は変えません", pt: "Altera apenas o ícone do botão; o menu Iniciar e o clique continuam iguais", zh: "仅更改按钮图案，不影响开始菜单和点击行为", cs: "Mění jen vzhled tlačítka; nabídka Start i chování při kliknutí zůstávají stejné", es: "Solo cambia el diseño del botón; el menú Inicio y el clic siguen igual", de: "Ändert nur das Symbol; Startmenü und Klickverhalten bleiben unverändert", fr: "Modifie uniquement le logo du bouton\u{00A0}; le menu Démarrer et le clic restent identiques", tr: "Yalnızca düğme logosunu değiştirir; Başlat menüsü ve tıklama davranışı aynı kalır", tw: "僅變更按鈕圖案，開始功能表與點擊行為維持不變", ko: "버튼 로고만 변경하며 시작 메뉴와 클릭 동작은 그대로 유지됩니다", uk: "Змінює лише зображення кнопки; меню «Пуск» і клік залишаються без змін", pl: "Zmienia tylko grafikę przycisku; menu Start i działanie kliknięcia pozostają bez zmian")),
                 ch::<7>(t!("Значки трея", "Tray icons", ar: "أيقونات منطقة الإعلام", ja: "トレイ アイコン", pt: "Ícones da bandeja", zh: "托盘图标", es: "Iconos de la bandeja", tw: "系統匣圖示", uk: "Значки трея", fr: "Icônes de notification", de: "Infobereichsymbole", tr: "Sistem tepsisi simgeleri", pl: "Ikony zasobnika")),
                 ch_h::<8>(t!("Значки программ", "App icon size", ar: "حجم أيقونة التطبيق", ja: "アプリのアイコン サイズ", pt: "Tamanho dos ícones", zh: "应用图标大小", es: "Tamaño de iconos", tw: "應用程式圖示大小", uk: "Розмір значків програм", fr: "Taille des icônes d’applications", de: "Größe der App-Symbole", tr: "Uygulama simgesi boyutu", pl: "Rozmiar ikon aplikacji"),

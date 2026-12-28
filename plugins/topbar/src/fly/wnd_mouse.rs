@@ -23,7 +23,7 @@ unsafe fn power_menu_at(hw: HWND, mut at: POINT, open: impl FnOnce(i32)) {
 pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind, x: i32, y: i32) -> LRESULT {
     match msg {
         WM_MOUSEMOVE => {
-            if start_bar::drag(hw, y) {
+            if start_bar::drag(hw, y, wp & 1 != 0) {
                 return 0;
             }
             handle_group_rename_move(hw, wp, x);
@@ -56,8 +56,12 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                 }
             }
             if DRAG.get() != 0 {
-                let want = if DRAG.get() == 1 { Act::VolSlide } else { Act::BrightSlide };
-                let changed = rects(k).into_iter().find(|(_, a)| *a == want).is_some_and(|(rc, a)| slide(k, a, x, rc));
+                let changed = if DRAG.get() == 3 {
+                    mixer::drag_move(x)
+                } else {
+                    let want = if DRAG.get() == 1 { Act::VolSlide } else { Act::BrightSlide };
+                    rects(k).into_iter().find(|(_, a)| *a == want).is_some_and(|(rc, a)| slide(k, a, x, rc))
+                };
                 if changed {
                     InvalidateRect(hw, null(), 0);
                 }
@@ -109,6 +113,7 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                         PIN_DRAG.set(Some(PinDrag { src: PinDragSrc::Member { group: og.idx, member }, down: (x, y), cur: (x, y), active: false, dirty: false }));
                     }
                 } else {
+                    if let Act::StartLetter(i) = a { start_bar::press_letter(hw, i, rc); }
                     run_act(a, rc, x);
                 }
             } else if k == Kind::Start && GetActiveWindow() == hw && GetFocus().is_null() {
@@ -174,7 +179,9 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
             }
         }
         WM_LBUTTONUP => {
+            let letter = start_bar::held_letter().is_some();
             if start_bar::release(hw) {
+                if letter { OVER.set(act_at(k, x, y).map(|(_, a)| a)); }
                 return 0;
             }
             end_group_rename_drag();
@@ -199,6 +206,9 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
             }
             let d = DRAG.replace(0);
             if d != 0 {
+                if d == 3 {
+                    mixer::drag_end(); // clear drag state before ReleaseCapture triggers WM_CAPTURECHANGED
+                }
                 ReleaseCapture();
                 if d == 2 {
                     set_brightness(BRIGHT.get());
@@ -221,12 +231,18 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
             } else if k == Kind::Volume {
                 let steps = crate::bar_input::wheel_notches(i32::MIN, wp);
                 if steps != 0 { add_volume(2 * steps); InvalidateRect(hw, null(), 0); repaint_bar(); }
-            } else if k == Kind::Start {
+            } else if k == Kind::Mixer {
+                mixer::wheel(hw, delta);
+            } else if k == Kind::Start && start_bar::held_letter().is_none() {
                 wheel_start(hw, delta);
             }
         }
-        winrust_common::touch::WM_GESTURENOTIFY if k == Kind::Start => {
+        winrust_common::touch::WM_GESTURENOTIFY if matches!(k, Kind::Start | Kind::Mixer) => {
             winrust_common::touch::allow_vertical_pan(hw);
+            return DefWindowProcW(hw, msg, wp, lp);
+        }
+        winrust_common::touch::WM_GESTURE if k == Kind::Mixer => {
+            if mixer::touch_pan(hw, lp) { return 0; }
             return DefWindowProcW(hw, msg, wp, lp);
         }
         winrust_common::touch::WM_GESTURE if k == Kind::Start => {

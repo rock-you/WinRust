@@ -3,11 +3,11 @@ use crate::*;
 
 pub(super) const ROW: i32 = 20; // a line of the preview
 
-pub(super) struct Lay { pub modes: [RECT; 2], pub pills: [RECT; 2], pub preview: RECT, pub problem: RECT, pub cancel: RECT, pub rename: RECT }
+pub(super) struct Lay { pub modes: [RECT; 2], pub pills: [RECT; 2], pub preview: RECT, pub problem: RECT, pub cancel: RECT, pub rename: RECT, row: i32 }
 
 impl Lay {
     /// How many lines the preview has room for.
-    pub fn lines(&self) -> usize { ((self.preview.bottom - self.preview.top) / ui::sc(ROW)) as usize }
+    pub fn lines(&self) -> usize { ((self.preview.bottom - self.preview.top) / self.row) as usize }
 }
 
 /// The lines of the preview: the first one and their number. When not all `total` fit, the last line is for "and N more".
@@ -28,7 +28,7 @@ pub(super) fn lay(w: i32, h: i32, replace: bool) -> Lay {
     let cancel = r(rename.left - gap - bw, rename.top, rename.left - gap, bottom);
     let problem = r(pad, rename.top - ui::sc(30), w - pad, rename.top - ui::sc(8));
     let preview = r(pad, pills[usize::from(replace)].bottom + ui::sc(12), w - pad, problem.top - ui::sc(4));
-    Lay { modes, pills, preview, problem, cancel, rename }
+    Lay { modes, pills, preview, problem, cancel, rename, row: ui::sc(ROW) }
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ type ShUnlockShared = unsafe extern "system" fn(*mut core::ffi::c_void) -> i32;
 
 /// Decoded `WM_COPYDATA` (`dwData == 0`) payload from `shell32!SHAppBarMessage` (`APPBARMSGDATAV2`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct AppBarMsg {
+pub(crate) struct AppBarMsg {
     pub cb_size: u32, pub hwnd: isize, pub callback: u32, pub edge: u32,
     pub rc: [i32; 4], pub lparam: i64, pub message: u32, pub shared: usize, pub pid: u32,
 }
@@ -32,7 +32,7 @@ thread_local! {
 
 /// Parses `APPBARMSGDATAV2` in both x64 (`>= 0x40` bytes: 8-byte handle at `0x30`, pid at `0x38`) and
 /// WoW64 (`0x34..0x40` bytes: 4-byte handle at `0x2C`, pid at `0x30`). `APPBARDATAV2` is `0x28` bytes in both.
-pub(super) fn parse_appbar_msg(d: &[u8]) -> Option<AppBarMsg> {
+pub(crate) fn parse_appbar_msg(d: &[u8]) -> Option<AppBarMsg> {
     if d.len() < 0x34 { return None; }
     let u = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
     let i = |o: usize| i32::from_le_bytes(d[o..o + 4].try_into().unwrap());
@@ -255,7 +255,7 @@ unsafe fn monitor_rect_from(hmon: HMONITOR) -> [i32; 4] {
     if GetMonitorInfoW(hmon, &mut mi) != 0 { let r = mi.rcMonitor; [r.left, r.top, r.right, r.bottom] } else { barmon::rect() }
 }
 impl AppBarHost for LiveHost {
-    fn is_own_bar(&self, hwnd: isize) -> bool { let h = hwnd as HWND; !h.is_null() && (hwnd == BAR.load(Relaxed) || second::is_bar(h)) }
+    fn is_own_bar(&self, hwnd: isize) -> bool { let h = hwnd as HWND; !h.is_null() && (hwnd == BAR.load(Relaxed) || hwnd == OWN_APPBAR.load(Relaxed) || second::is_bar(h)) }
     fn monitor_of(&self, rc: [i32; 4]) -> [i32; 4] { unsafe { monitor_rect_from(MonitorFromRect(&RECT { left: rc[0], top: rc[1], right: rc[2], bottom: rc[3] }, MONITOR_DEFAULTTONEAREST)) } }
     fn primary_mon(&self) -> [i32; 4] { unsafe { monitor_rect_from(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)) } }
     fn own_work(&self, mon: [i32; 4]) -> [i32; 4] { unsafe { placement::own_work_for(mon) } }

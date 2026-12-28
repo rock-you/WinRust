@@ -218,43 +218,35 @@ pub fn friendly_update_error(raw: &str) -> String {
     raw.trim().to_string()
 }
 
+fn parse_manifest_http_response(ok: bool, stdout: &str, stderr: &str) -> Result<String, String> {
+    let (body, code) = stdout.rsplit_once("\n__HTTP__").map_or((stdout, 0), |(b, c)| (b, c.trim().parse::<u16>().unwrap_or(0)));
+    if code == 429 || code == 403 { return Err(friendly_update_error(&format!("GitHub HTTP {code} rate limit"))); }
+    if code == 404 { return Err(friendly_update_error("HTTP 404")); }
+    if code >= 500 { return Err(friendly_update_error(&format!("HTTP {code}"))); }
+    if !ok || (code != 0 && code >= 400) {
+        let msg = if !stderr.trim().is_empty() { stderr.trim().to_string() } else { format!("HTTP {code} {body}") };
+        return Err(friendly_update_error(&msg));
+    }
+    parse_manifest_version(body).ok_or_else(|| friendly_update_error(if !body.trim().is_empty() { body } else { "invalid manifest response" }))
+}
+
+/// Fetches the latest Stable release version from `manifest.txt` over stdout (no temp files or state writes).
+pub fn latest_stable_version() -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    if !RELEASES_FIT_CPU { return Err(no_release_for_cpu()); }
+    let url = format!("{RELEASE_BASE}/latest/download/manifest.txt");
+    let out = std::process::Command::new(crate::launch::system_program("curl.exe"))
+        .args(["-q", "-sSL", "--retry", "1", "--max-time", "15", "-w", "\n__HTTP__%{http_code}", &url])
+        .creation_flags(0x0800_0000).output().map_err(|e| friendly_update_error(&e.to_string()))?;
+    parse_manifest_http_response(out.status.success(), &String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
+}
+
 /// Checks GitHub's latest release `manifest.txt` without administrator privileges.
 /// Strictly read-only (for showing whether an update is available before prompting UAC).
 /// Full Ed25519 signature + SHA-256 verification still runs in the elevated updater before applying anything.
 pub fn check_latest_unelevated(installed_ver: &str) -> Result<Option<String>, String> {
-    use std::os::windows::process::CommandExt;
-    if !RELEASES_FIT_CPU {
-        return Err(no_release_for_cpu());
-    }
-    let url = format!("{RELEASE_BASE}/latest/download/manifest.txt");
-    let out = std::process::Command::new(crate::launch::system_program("curl.exe"))
-        .args(["-q", "-sSL", "--retry", "1", "--max-time", "15", "-w", "\n__HTTP__%{http_code}", &url])
-        .creation_flags(0x0800_0000)
-        .output()
-        .map_err(|e| friendly_update_error(&e.to_string()))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let (body, code) = match stdout.rsplit_once("\n__HTTP__") {
-        Some((b, c)) => (b, c.trim().parse::<u16>().unwrap_or(0)),
-        None => (stdout.as_ref(), 0),
-    };
-    if code == 429 || code == 403 {
-        return Err(friendly_update_error(&format!("GitHub HTTP {code} rate limit")));
-    }
-    if code == 404 {
-        return Err(friendly_update_error("HTTP 404"));
-    }
-    if code >= 500 {
-        return Err(friendly_update_error(&format!("HTTP {code}")));
-    }
-    if !out.status.success() || (code != 0 && code >= 400) {
-        let msg = if !stderr.trim().is_empty() { stderr.trim().to_string() } else { format!("HTTP {code} {body}") };
-        return Err(friendly_update_error(&msg));
-    }
-    let Some(latest) = parse_manifest_version(body) else {
-        return Err(friendly_update_error(if !body.trim().is_empty() { body } else { "invalid manifest response" }));
-    };
-    let Some(cur) = parse_ver(installed_ver.trim()) else {
+    let latest = latest_stable_version()?;
+    if parse_ver(installed_ver.trim()).is_none() {
         return Err(t!(
             "Версия установленного WinRust не найдена.",
             "Installed WinRust version not found.", ar: "لم يتم العثور على إصدار WinRust المثبت.",
@@ -268,9 +260,11 @@ pub fn check_latest_unelevated(installed_ver: &str) -> Result<Option<String>, St
             tw: "找不到已安裝的 WinRust 版本。",
             ko: "설치된 WinRust 버전을 찾을 수 없습니다.", uk: "Версію встановленого WinRust не знайдено.", pl: "Nie znaleziono zainstalowanej wersji WinRust."
         ).into());
-    };
-    let new_v = parse_ver(&latest).ok_or_else(|| format!("Invalid version: {latest}"))?;
-    let newer = (new_v > cur).then_some(latest.clone());
+    }
+    let wait = super::dev_wait_baseline();
+    let has_dev = wait.is_some() && super::installed_dev_build().is_some();
+    let offered = super::stable_release_offered(&latest, Some(installed_ver.trim()), wait.as_deref(), has_dev, super::update_channel());
+    let newer = offered.then_some(latest);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let note = match &newer {
         Some(v) => format!("Update available: {v}"),

@@ -1,4 +1,5 @@
 use super::*;
+use crate::shotup::Expiry;
 fn px(v: i32, scale: f32) -> i32 {
     ((v as f32) * scale.max(1.0)).round() as i32
 }
@@ -133,6 +134,7 @@ pub(crate) fn selection_layout(
             (SelAction::Pin, false),
             (SelAction::Edit, false),
             (SelAction::Save, false),
+            (SelAction::Upload, false),
             (SelAction::Ocr, false),
             (SelAction::Copy, true),
         ] {
@@ -208,6 +210,43 @@ pub(crate) fn selection_layout(
         x = r.right + if has_sep { sep } else { gap };
     }
     SelBarLayout { bar, items, seps, above }
+}
+
+/// The upload button's dropdown: a row for each expiry, below the toolbar (above when there is no room).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct UploadMenuLayout {
+    pub menu: Rect,
+    pub items: [(Expiry, Rect); 4],
+}
+
+pub(crate) fn upload_menu_layout(anchor: Rect, bounds: Rect, scale: f32) -> UploadMenuLayout {
+    let pad = px(6, scale);
+    let gap = px(2, scale);
+    let item_h = px(32, scale);
+    let w = px(160, scale);
+    let h = pad * 2 + item_h * 4 + gap * 3;
+    let margin = px(4, scale);
+    let menu_gap = px(8, scale);
+    let max_left = (bounds.right - w - margin).max(bounds.left + margin);
+    let left = (anchor.right - w).clamp(bounds.left + margin, max_left);
+    let below = anchor.bottom + menu_gap;
+    let above = anchor.top - menu_gap - h;
+    let top = if below + h <= bounds.bottom - margin {
+        below
+    } else if above >= bounds.top + margin {
+        above
+    } else {
+        below.clamp(bounds.top + margin, (bounds.bottom - h - margin).max(bounds.top + margin))
+    };
+    let menu = Rect { left, top, right: left + w, bottom: top + h };
+    let mut items = [(Expiry::H1, Rect::default()); 4];
+    let mut y = top + pad;
+    for (i, e) in Expiry::ALL.into_iter().enumerate() {
+        let r = Rect { left: left + pad, top: y, right: left + w - pad, bottom: y + item_h };
+        items[i] = (e, r);
+        y = r.bottom + gap;
+    }
+    UploadMenuLayout { menu, items }
 }
 
 /// Position and dynamic width of the `W × H` size tag.

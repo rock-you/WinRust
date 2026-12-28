@@ -22,6 +22,7 @@ struct Jobs {
     next_id: AtomicU32,
     error: Mutex<Option<String>>,
     stop: AtomicBool,
+    low_io: bool,
 }
 
 enum ReadError { Os(u32), TooMany, Stopped }
@@ -161,6 +162,9 @@ fn worker(jobs: &Jobs, label: &str) -> (Vec<WalkEnt>, Vec<u8>) {
             if dir == ROOT { stop_with(jobs, format!("cannot open {label} (error {})", unsafe { GetLastError() })); }
         } else {
             let h = Handle(h);
+            if jobs.low_io {
+                let _ = io_prio::set_very_low_io_priority(h.0);
+            }
             match read_dir(jobs, h.0, &mut buf, dir, &path, &mut ents, &mut names, &mut scratch, &mut children, &mut next, &mut end) {
                 Ok(()) | Err(ReadError::Stopped) => {}
                 Err(ReadError::Os(err)) => stop_with(jobs, format!("cannot list {label} (error {err})")),
@@ -182,7 +186,12 @@ fn worker(jobs: &Jobs, label: &str) -> (Vec<WalkEnt>, Vec<u8>) {
 }
 
 /// Walks `root_path` (NUL-terminated UTF-16 `\\?\...` path) and builds an `Index` matching the NTFS layout.
+#[cfg(test)]
 pub(crate) fn walk_root(root_path: Vec<u16>, label: &str, threads: usize) -> Result<Index, String> {
+    walk_root_with_io(root_path, label, threads, false)
+}
+
+fn walk_root_with_io(root_path: Vec<u16>, label: &str, threads: usize, low_io: bool) -> Result<Index, String> {
     let jobs = Jobs {
         queue: Mutex::new(vec![(ROOT, root_path)]),
         ready: Condvar::new(),
@@ -190,6 +199,7 @@ pub(crate) fn walk_root(root_path: Vec<u16>, label: &str, threads: usize) -> Res
         next_id: AtomicU32::new(1),
         error: Mutex::new(None),
         stop: AtomicBool::new(false),
+        low_io,
     };
     let threads = threads.max(1);
     let mut batches = Vec::with_capacity(threads);
@@ -229,10 +239,18 @@ pub(crate) fn walk_root(root_path: Vec<u16>, label: &str, threads: usize) -> Res
 }
 
 pub(crate) fn scan_drive(drive: char) -> Result<Index, String> {
+    scan_drive_with_io(drive, false)
+}
+
+pub(crate) fn scan_drive_bg(drive: char) -> Result<Index, String> {
+    scan_drive_with_io(drive, true)
+}
+
+fn scan_drive_with_io(drive: char, low_io: bool) -> Result<Index, String> {
     let root: Vec<u16> = format!("\\\\?\\{drive}:\\").encode_utf16().chain([0]).collect();
     let avail = thread::available_parallelism().map_or(4, |n| n.get());
     let threads = walk_threads(avail, drive_seeks(drive));
-    walk_root(root, &format!("{drive}:\\"), threads)
+    walk_root_with_io(root, &format!("{drive}:\\"), threads, low_io)
 }
 
 #[cfg(test)]
@@ -272,9 +290,11 @@ mod tests {
 
         let seq = walk_root(wide_root(&dir), "test", 1).unwrap();
         let par = walk_root(wide_root(&dir), "test", 4).unwrap();
+        let bg = walk_root_with_io(wide_root(&dir), "test", 2, true).unwrap();
         let _ = fs::remove_dir_all(&vroot);
 
         assert_eq!(all_paths(&seq, 'E'), all_paths(&par, 'E'));
+        assert_eq!(all_paths(&seq, 'E'), all_paths(&bg, 'E'));
         assert_eq!(query(&par, 'E', &["engine.rs".into()], &[]).0, vec![r"E:\src\core\engine.rs"]);
         assert_eq!(query(&par, 'E', &["отчёт".into(), "日本語".into()], &[]).0, vec![r"E:\docs\Отчёт-日本語.md"]);
 

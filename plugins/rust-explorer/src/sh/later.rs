@@ -1,45 +1,119 @@
 //! Pictures Windows makes later. The first request for one in a cloud folder (OneDrive) is answered with "still being made", also for
-//! a file that is on the disk; the shell tells when it is there. Until then, or without that message, the row has its type's icon.
+//! a file that is on the disk; the shell tells when it is there. Until then, or without that message, the row shows its shared
+//! high-DPI icon from `thumbicons` without allocating duplicate per-row fallback bitmaps (#3040).
 
 use std::{path::{Path, PathBuf}, sync::Mutex};
-use windows::{core::*, Win32::{Foundation::*, Graphics::Gdi::HBITMAP, System::Com::CoTaskMemFree, UI::Shell::{Common::ITEMIDLIST, *}}};
+use windows::{core::*, Win32::{Foundation::*, Graphics::Gdi::HBITMAP, System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize}, UI::Shell::{Common::ITEMIDLIST, *}}};
 use super::fileop::wide;
 
-/// WTS_E_EXTRACTIONPENDING
+/// WTS_E_EXTRACTIONPENDING / WTS_E_FAILEDEXTRACTION / WTS_E_EXTRACTIONTIMEDOUT
 const STILL_MADE: HRESULT = HRESULT(0x8004_B205_u32 as i32);
+const FAILED_EXTRACTION: HRESULT = HRESULT(0x8004_B200_u32 as i32);
+
+/// Outcome of requesting a genuine Shell thumbnail for a file or folder.
+pub(super) enum ThumbFetch {
+    Image(HBITMAP),
+    /// Cloud / delayed thumbnail provider signaled `WTS_E_EXTRACTIONPENDING`; `WM_PICTURE` will arrive when ready.
+    Pending,
+    /// Definitive miss: no Shell thumbnail provider/bitmap exists for this item (safe to negatively cache).
+    NoThumb,
+    /// Transient I/O, locking, or timeout error (must NOT poison the negative cache).
+    Transient,
+}
+
+/// True when `hr` definitively means the Shell has no thumbnail handler for this item
+/// (leaves `E_INVALIDARG`/`S_FALSE` out so size-specific or transient handler rejections can retry).
+pub(super) fn is_definitive_no_thumb(hr: HRESULT) -> bool {
+    matches!(hr, FAILED_EXTRACTION | E_NOTIMPL | E_NOINTERFACE | REGDB_E_CLASSNOTREG)
+}
 
 /// The folders listened to for the listing `era`, with the shell's number for each.
 struct Heard { era: u32, dirs: Vec<(PathBuf, u32)> }
 static HEARD: Mutex<Heard> = Mutex::new(Heard { era: 0, dirs: Vec::new() });
 
-/// Reads the picture of `path`, a row of listing `era`; its type's icon when there is none, or none yet. Without
-/// THUMBNAILONLY the shell gives that icon for a picture it is still making and does not say so.
-pub(super) unsafe fn make(f: &IShellItemImageFactory, t: i32, main: isize, era: u32, path: &Path) -> Option<HBITMAP> {
-    let size = SIZE { cx: t, cy: t };
+/// True when `bmp` is at least `t` px on its longer edge (rejects stale smaller cached thumbnails from prior zooms).
+unsafe fn fits_requested_size(bmp: HBITMAP, t: i32) -> bool {
+    let mut bm: windows_sys::Win32::Graphics::Gdi::BITMAP = unsafe { std::mem::zeroed() };
+    let ok = unsafe { windows_sys::Win32::Graphics::Gdi::GetObjectW(bmp.0 as _, size_of_val(&bm) as i32, &mut bm as *mut _ as _) != 0 };
+    ok && (bm.bmWidth >= t || bm.bmHeight.abs() >= t)
+}
+
+/// The picture of `path`, at most `t` pixels on a side. `make`: None only looks into Windows' thumbnail cache, else
+/// real thumbnail extraction runs (`SIIGBF_THUMBNAILONLY`).
+pub(super) unsafe fn picture(path: &Path, t: i32, make: Option<(isize, u32)>) -> ThumbFetch {
     unsafe {
-        f.GetImage(size, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY).or_else(|e| {
-            if e.code() == STILL_MADE { listen(main, era, path); }
-            f.GetImage(size, SIIGBF_RESIZETOFIT)
-        }).ok()
+        let norm = PathBuf::from(path.to_string_lossy().replace('/', "\\"));
+        let Ok(f) = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide(&norm).as_ptr()), None) else {
+            return ThumbFetch::Transient;
+        };
+        if let Some((main, era)) = make { return make_thumb(&f, t, main, era, path); }
+        let Ok(bmp) = f.GetImage(SIZE { cx: t, cy: t }, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY) else {
+            return ThumbFetch::Transient; // cache miss -> caller upgrades to `make = true`
+        };
+        if fits_requested_size(bmp, t) { return ThumbFetch::Image(bmp); }
+        windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp.0 as _);
+        ThumbFetch::Transient
     }
 }
 
-/// `main` gets WM_PICTURE when a picture in the folder of `path` is there. Only folders with such pictures are listened to.
-fn listen(main: isize, era: u32, path: &Path) {
-    let Some(dir) = path.parent() else { return };
+/// Requests only a real thumbnail (`SIIGBF_THUMBNAILONLY`) for `path` in listing `era`.
+/// Registers pending identity before subscribing, verifies subscription succeeded, and rechecks the cache once
+/// afterward (requiring full requested size) to close the race between `GetImage` and `SHChangeNotifyRegister`.
+unsafe fn make_thumb(f: &IShellItemImageFactory, t: i32, main: isize, era: u32, path: &Path) -> ThumbFetch {
+    let size = SIZE { cx: t, cy: t };
+    match unsafe { f.GetImage(size, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY) } {
+        Ok(bmp) => ThumbFetch::Image(bmp),
+        Err(e) if e.code() == STILL_MADE => {
+            if !crate::wm::LISTING.is_live(era) { return ThumbFetch::Transient; }
+            crate::listing::pictures::mark_pending_later(era, path);
+            if !listen(main, era, path) { return ThumbFetch::Transient; }
+            if let Ok(bmp) = unsafe { f.GetImage(size, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY) } {
+                if unsafe { fits_requested_size(bmp, t) } { return ThumbFetch::Image(bmp); }
+                unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp.0 as _); }
+            }
+            ThumbFetch::Pending
+        }
+        Err(e) if is_definitive_no_thumb(e.code()) => ThumbFetch::NoThumb,
+        Err(_) => ThumbFetch::Transient,
+    }
+}
+
+/// The picture of `path`, at most `size` on a side. While the shell still makes it: a smaller one it has already, if any, and `main`
+/// hears when the right one is there. A file that is only in the cloud (not `here`) is not read for it, nor for an icon. Blocks.
+pub fn image_so_far(path: &Path, size: i32, here: bool, main: isize, era: u32) -> Option<isize> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let size = SIZE { cx: size, cy: size };
+        let bmp = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide(&path.to_path_buf()).as_ptr()), None).and_then(|f| {
+            f.GetImage(size, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY).or_else(|e| {
+                let later = e.code() == STILL_MADE;
+                if later { listen(main, era, path); }
+                f.GetImage(size, if here && !later { SIIGBF_RESIZETOFIT } else { SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY })
+            })
+        });
+        CoUninitialize();
+        bmp.ok().map(|b| b.0 as isize)
+    }
+}
+
+/// `main` gets WM_PICTURE when a picture in the folder of `path` is there. Generation-scoped so a stale worker
+/// never deregisters listeners belonging to the live listing era; returns `true` iff subscription is active.
+fn listen(main: isize, era: u32, path: &Path) -> bool {
+    let Some(dir) = path.parent() else { return false };
     let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
+    if !crate::wm::LISTING.is_live(era) { return false; }
     if heard.era != era {
         heard.era = era;
         heard.dirs.retain(|(d, id)| d == dir || unsafe { !SHChangeNotifyDeregister(*id).as_bool() });
     }
-    if heard.dirs.iter().any(|(d, _)| d == dir) { return; }
+    if heard.dirs.iter().any(|(d, _)| d == dir) { return true; }
     let mut pidl = std::ptr::null_mut();
     unsafe {
-        if SHParseDisplayName(PCWSTR(wide(&dir.to_path_buf()).as_ptr()), None, &mut pidl, 0, None).is_err() { return; }
+        if SHParseDisplayName(PCWSTR(wide(&dir.to_path_buf()).as_ptr()), None, &mut pidl, 0, None).is_err() { return false; }
         let entry = SHChangeNotifyEntry { pidl, fRecursive: false.into() };
         let id = SHChangeNotifyRegister(HWND(main as _), SHCNRF_ShellLevel | SHCNRF_NewDelivery, SHCNE_UPDATEITEM.0 as i32, crate::wm::WM_PICTURE, 1, &entry);
         CoTaskMemFree(Some(pidl as _));
-        if id != 0 { heard.dirs.push((dir.to_path_buf(), id)); }
+        if id != 0 { heard.dirs.push((dir.to_path_buf(), id)); true } else { false }
     }
 }
 
@@ -55,5 +129,36 @@ pub unsafe fn picture_path(wp: usize, lp: isize) -> Option<PathBuf> {
         let path = name.to_string().ok().map(PathBuf::from);
         CoTaskMemFree(Some(name.0 as _));
         path
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fits_requested_size_rejects_undersized_cached_bitmaps() {
+        use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+        unsafe {
+            let small = CreateBitmap(48, 48, 1, 32, std::ptr::null());
+            let wide_ok = CreateBitmap(256, 128, 1, 32, std::ptr::null());
+            let tall_ok = CreateBitmap(128, 256, 1, 32, std::ptr::null());
+            assert!(!fits_requested_size(HBITMAP(small as _), 256));
+            assert!(fits_requested_size(HBITMAP(wide_ok as _), 256));
+            assert!(fits_requested_size(HBITMAP(tall_ok as _), 256));
+            DeleteObject(small as _);
+            DeleteObject(wide_ok as _);
+            DeleteObject(tall_ok as _);
+        }
+    }
+
+    #[test]
+    fn definitive_no_thumb_excludes_size_specific_or_transient_codes() {
+        assert!(is_definitive_no_thumb(FAILED_EXTRACTION));
+        assert!(is_definitive_no_thumb(E_NOTIMPL));
+        assert!(is_definitive_no_thumb(E_NOINTERFACE));
+        assert!(is_definitive_no_thumb(REGDB_E_CLASSNOTREG));
+        assert!(!is_definitive_no_thumb(E_INVALIDARG));
+        assert!(!is_definitive_no_thumb(S_FALSE));
     }
 }

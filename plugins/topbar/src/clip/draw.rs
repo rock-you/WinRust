@@ -263,7 +263,7 @@ pub(super) unsafe fn draw_stroke(dc: HDC, src: HDC, stroke: &Stroke, ox: i32, oy
 
 pub(super) fn current_top_bar(s: &St) -> TopBarLayout {
     let elapsed = s.open_at.elapsed().as_secs_f32() * 1000.0;
-    let dy = ui::anim_offset(elapsed, TOP_ANIM_MS, -(24.0 * s.scale).round() as i32);
+    let dy = ui::anim_offset(elapsed, TOP_ANIM_MS, -(24.0 * s.top_scale).round() as i32);
     s.top_bar.offset_y(dy)
 }
 
@@ -287,3 +287,13 @@ pub(super) fn current_sel_bar(s: &St) -> Option<SelBarLayout> {
     Some(sb.offset_y(dy))
 }
 
+pub(super) fn current_upload_menu(s: &St) -> Option<ui::UploadMenuLayout> {
+    if !s.upload_menu {
+        return None;
+    }
+    let sel = s.sel?;
+    let sb = current_sel_bar(s)?;
+    let anchor = ui::sel_action_rect(&sb, SelAction::Upload)?;
+    let (bounds, _) = sel_bounds(s, sel);
+    Some(ui::upload_menu_layout(anchor, bounds, s.scale))
+}

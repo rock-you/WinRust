@@ -457,55 +457,35 @@ pub fn gpu_percent(delta_100ns: u64, wall_100ns: u64) -> Option<f64> {
     Some((delta_100ns as f64 / wall_100ns as f64 * 100.0).clamp(0.0, 100.0))
 }
 
+/// The resident query for engine RunningTime, opened once: a wildcard path is accepted by PdhAddEnglishCounterW
+/// (the topbar's Utilization Percentage has worked this way for a long time), so there is no enumeration and no
+/// per-instance counter each tick — those cost several milliseconds on the window's thread with a GPU busy.
+static RUNNING_Q: std::sync::OnceLock<Option<(usize, usize)>> = std::sync::OnceLock::new();
+
 pub fn gpu_engine_running() -> Option<Vec<GpuEngines>> {
     use windows_sys::Win32::System::Performance::*;
-    unsafe {
-        let mut q: PDH_HQUERY = null_mut();
+    let &Some((q, counter)) = RUNNING_Q.get_or_init(|| unsafe {
+        let (mut q, mut c) = (null_mut(), null_mut());
         if PdhOpenQueryW(null(), 0, &mut q) != 0 {
             return None;
         }
-        let obj = wide("GPU Engine");
-        // two calls: the length query (PDH_MORE_DATA sets it), then the multi-sz instance list
-        let mut ilen: u32 = 0;
-        let st = PdhEnumObjectItemsW(null(), null(), obj.as_ptr(), null_mut(), &mut 0, null_mut(), &mut ilen, PERF_DETAIL_WIZARD, 0);
-        if st != 0 && st != PDH_MORE_DATA {
+        let path = wide(r"\GPU Engine(*)\RunningTime");
+        if PdhAddEnglishCounterW(q, path.as_ptr(), 0, &mut c) != 0 {
             PdhCloseQuery(q);
             return None;
         }
-        let mut inst = vec![0u16; ilen as usize];
-        let st = PdhEnumObjectItemsW(null(), null(), obj.as_ptr(), null_mut(), &mut 0, inst.as_mut_ptr(), &mut ilen, PERF_DETAIL_WIZARD, 0);
-        if st != 0 {
-            PdhCloseQuery(q);
+        Some((q as usize, c as usize))
+    }) else { return None };
+    unsafe {
+        if PdhCollectQueryData(q as _) != 0 {
             return None;
         }
-        // one counter per instance; wildcard paths are not supported by PdhAddEnglishCounterW, so every
-        // instance gets its exact path
-        let mut counters: Vec<(u32, PDH_HCOUNTER)> = Vec::new();
-        for name in inst.split(|c| *c == 0).filter(|s| !s.is_empty()) {
-            let Some(pid) = instance_pid(&String::from_utf16_lossy(name)) else { continue };
-            let path = wide(&format!("\\GPU Engine({})\\RunningTime", String::from_utf16_lossy(name)));
-            let mut hc: PDH_HCOUNTER = null_mut();
-            if PdhAddEnglishCounterW(q, path.as_ptr(), 0, &mut hc) != 0 {
-                continue;
-            }
-            counters.push((pid, hc));
-        }
-        if counters.is_empty() {
-            PdhCloseQuery(q);
-            return None;
-        }
-        if PdhCollectQueryData(q) != 0 {
-            PdhCloseQuery(q);
-            return None;
-        }
+        // per-process sum of the engines' raw RunningTime (100 ns), like the per-instance query before it
         let mut out: Vec<GpuEngines> = Vec::new();
         let mut by_pid: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
-        for (pid, hc) in counters {
-            let mut v: PDH_FMT_COUNTERVALUE = std::mem::zeroed();
-            if PdhGetFormattedCounterValue(hc, PDH_FMT_LARGE, null_mut(), &mut v) != 0 || v.CStatus != 0 {
-                continue;
-            }
-            let running = v.Anonymous.largeValue as u64;
+        for (name, running) in running_array(counter) {
+            let Some(pid) = instance_pid(&name) else { continue };
+            let running = running as u64;
             match by_pid.get(&pid).copied() {
                 Some(idx) => {
                     out[idx].engines += 1;
@@ -517,9 +497,39 @@ pub fn gpu_engine_running() -> Option<Vec<GpuEngines>> {
                 }
             }
         }
-        PdhCloseQuery(q);
         out.sort_by(|a, b| b.running_100ns.cmp(&a.running_100ns));
         (!out.is_empty()).then_some(out)
+    }
+}
+
+/// (instance name, LARGE raw value) of a wildcard counter: the PDH_MORE_DATA sizing round trip of perf's
+/// array reader, kept local so the two stay independent.
+fn running_array(counter: usize) -> Vec<(String, i64)> {
+    use windows_sys::Win32::System::Performance::*;
+    unsafe {
+        let (mut size, mut count) = (0u32, 0u32);
+        let rc = PdhGetFormattedCounterArrayW(counter as _, PDH_FMT_LARGE, &mut size, &mut count, null_mut());
+        if rc != PDH_MORE_DATA || size == 0 {
+            return vec![];
+        }
+        let mut buf = vec![0u64; size as usize / 8 + 8]; // u64 — выравнивание под структуры
+        let items = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
+        if PdhGetFormattedCounterArrayW(counter as _, PDH_FMT_LARGE, &mut size, &mut count, items) != 0 {
+            return vec![];
+        }
+        (0..count as usize)
+            .filter_map(|i| {
+                let it = &*items.add(i);
+                if it.szName.is_null() || it.FmtValue.CStatus != 0 {
+                    return None;
+                }
+                let mut n = 0;
+                while *it.szName.add(n) != 0 {
+                    n += 1;
+                }
+                Some((String::from_utf16_lossy(std::slice::from_raw_parts(it.szName, n)), it.FmtValue.Anonymous.largeValue))
+            })
+            .collect()
     }
 }
 

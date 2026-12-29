@@ -9,6 +9,11 @@ fn wide(s: &str) -> Vec<u16> {
 
 struct Counter(PDH_HCOUNTER);
 
+// SAFETY: Perf owns raw PDH handles, but they are used from one thread at a time — created in the warm
+// thread (warm.rs) and from then on only collected and read by the window's thread. A hand-off, never
+// shared access, and PDH itself allows a query to move between threads.
+unsafe impl Send for Perf {}
+
 pub struct Perf {
     query: PDH_HQUERY,
     disk_time: Option<Counter>,
@@ -185,7 +190,9 @@ impl Perf {
             ..Default::default()
         };
         let (mut by_type, mut by_pid_type): (HashMap<String, f64>, HashMap<(u32, String), f64>) = Default::default();
-        for (name, v) in Self::array(&self.gpu_eng) {
+        // the biggest counter set is read once and serves both the per-process and the per-adapter passes
+        let gpu_eng = Self::array(&self.gpu_eng);
+        for (name, v) in &gpu_eng {
             let pid = name.strip_prefix("pid_").and_then(|r| r.split('_').next()).and_then(|p| p.parse::<u32>().ok());
             let ty = name.rsplit("engtype_").next().unwrap_or("").to_string();
             *by_type.entry(ty.clone()).or_default() += v;
@@ -204,8 +211,8 @@ impl Perf {
 
         // те же данные по каждому адаптеру (LUID)
         let mut per_type: HashMap<((u32, i32), String), f64> = HashMap::new();
-        for (name, v) in Self::array(&self.gpu_eng) {
-            if let Some(l) = parse_luid(&name) {
+        for (name, v) in &gpu_eng {
+            if let Some(l) = parse_luid(name) {
                 let ty = name.rsplit("engtype_").next().unwrap_or("").to_string();
                 *per_type.entry((l, ty)).or_default() += v;
             }

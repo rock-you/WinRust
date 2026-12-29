@@ -22,6 +22,7 @@ mod sys;
 mod typeahead;
 mod ui;
 mod unlock;
+mod warm;
 
 use app::*;
 use data::*;
@@ -209,6 +210,9 @@ fn main() {
         sys::start_real_taskmgr(&args[1..].join(" "), false);
         return;
     }
+    // тяжёлая подготовка запуска (адаптеры GPU/NPU, счётчики PDH, статические сведения) уходит в поток сразу,
+    // пока строится окно: иначе первый кадр ждёт её конца — сотни мс, на медленном ПК секунды
+    let warm = warm::start();
     // Без прав администратора диспетчер не закроет защищённые процессы (Malwarebytes и т.п.): перезапускаемся через
     // задачу планировщика — с правами и без UAC. "--tray" передаём файлом: у задачи нет аргументов.
     let tray_flag = store::dir().join("tray.flag");
@@ -361,7 +365,7 @@ fn main() {
         tray,
         tray_icon,
         icon_big,
-        data: RefCell::new(Data::new(cfg.clone())),
+        data: RefCell::new(Data::new_warm(cfg.clone(), warm)),
         ui: RefCell::new(ui),
         fonts: Fonts::new(scale),
         scale,
@@ -401,6 +405,14 @@ fn main() {
 
     let a = app.clone();
     let _raw = nwg::bind_raw_event_handler(&app.win.handle, 0x10000, move |hwnd, msg, w, l| -> Option<isize> {
+        // the panic net, same contract as the other programs' window procedures: a panic in the paint or a
+        // mouse handler is logged by the hook to crash.log, the window and the process live on, the event is dropped
+        netted(|| event(&a, hwnd, msg, w, l, activate_msg)).flatten()
+    })
+    .unwrap();
+
+    /// The window's raw messages (paint, mouse, keys, hotkeys); runs through `netted`.
+    fn event(a: &app::App, hwnd: winapi::shared::windef::HWND, msg: u32, w: usize, l: isize, activate_msg: u32) -> Option<isize> {
         match msg {
             WM_PAINT => {
                 a.paint(hwnd);
@@ -539,11 +551,16 @@ fn main() {
             }
             _ => None,
         }
-    })
-    .unwrap();
+    }
 
     let a = app.clone();
     let _h = nwg::full_bind_event_handler(&app.win.handle, move |evt, data, handle| {
+        // the same panic net: one panic in a timer, tray or menu handler must not end the process
+        let _ = netted(|| ui_event(&a, evt, data, handle));
+    });
+
+    /// The nwg-dispatched events (timer, tray, search field, menus); runs through `netted`.
+    fn ui_event(a: &app::App, evt: nwg::Event, data: nwg::EventData, handle: nwg::ControlHandle) {
         use nwg::Event as E;
         match evt {
             E::OnWindowClose => {
@@ -575,7 +592,7 @@ fn main() {
             }
             _ => {}
         }
-    });
+    }
     // started by a hotkey or another process: Windows may keep it behind the app in front (#272)
     if app.win.visible() {
         if let Some(h) = app.win.handle.hwnd() {
@@ -592,11 +609,11 @@ fn main() {
         }
         match w as u32 {
             13 => {
-                a.run_command();
+                let _ = netted(|| a.run_command());
                 Some(0)
             }
             27 => {
-                a.close_run_dialog();
+                let _ = netted(|| a.close_run_dialog());
                 Some(0)
             }
             _ => None,
@@ -604,6 +621,12 @@ fn main() {
     })
     .unwrap();
     nwg::dispatch_thread_events();
+}
+
+/// The panic net for the nwg event handlers: a panic (the hook has logged it to crash.log) must not unwind
+/// through nwg's `extern "system"` callbacks — that ends the process. The event is simply dropped.
+fn netted<T>(f: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
 }
 
 fn enable_file_drop(hwnd: winapi::shared::windef::HWND) {

@@ -205,6 +205,10 @@ pub struct Data {
     /// Зависшие окна: (PID, заголовок)
     pub hung: Vec<(u32, String)>,
     pub leaks: crate::leaks::LeakTracker,
+    /// Фоновая подготовка запуска (адаптеры, счётчики PDH, статические сведения), пока не подошла.
+    pub(crate) warm: Option<std::sync::mpsc::Receiver<crate::warm::WarmInit>>,
+    /// Читающий автозагрузку поток; результат забирается ближайшим тактом.
+    startup_rx: Option<std::sync::mpsc::Receiver<Vec<startup::Item>>>,
     start_instant: Instant,
 }
 
@@ -218,6 +222,8 @@ pub fn group_key(name: &str) -> String {
 }
 
 impl Data {
+    /// Синхронная сборка (тесты): адаптеры и счётчики читает сам, до возвращения.
+    #[cfg(test)]
     pub fn new(cfg: store::Settings) -> Data {
         let is_admin = sys::is_admin();
         let mut d = Data::new_inner(cfg, is_admin);
@@ -229,6 +235,18 @@ impl Data {
             .into_iter()
             .map(|a| NpuState { adapter: a, util: 0.0, series: VecDeque::new() })
             .collect();
+        d.perf = perf::Perf::new();
+        d.sysinfo = perf::static_info();
+        d.battery = hw::battery_info();
+        d
+    }
+
+    /// Сборка окна: адаптеры и счётчики считает фоновый поток (`warm`), а `refresh` забирает готовое
+    /// очередным тактом: на UI-потоке это сотни миллисекунд, на медленном ПК — секунды (#1790).
+    pub fn new_warm(cfg: store::Settings, warm_rx: std::sync::mpsc::Receiver<crate::warm::WarmInit>) -> Data {
+        let is_admin = sys::is_admin();
+        let mut d = Data::new_inner(cfg, is_admin);
+        d.warm = Some(warm_rx);
         d.battery = hw::battery_info();
         d
     }
@@ -264,9 +282,9 @@ impl Data {
             sig: suspect::SigCache::new(),
             susp_info: HashMap::new(),
             net: HashMap::new(),
-            perf: perf::Perf::new(),
+            perf: None, // приходит из `warm`; пока его нет, `sample` просто пустой
             sample: perf::Sample::default(),
-            sysinfo: perf::static_info(),
+            sysinfo: perf::SysInfo::default(),
             meminfo: perf::MemInfo::default(),
             res: ResCache::new(),
             cpu_total: 0.0,
@@ -304,12 +322,29 @@ impl Data {
             intr_pct: 0.0,
             hung: vec![],
             leaks: crate::leaks::LeakTracker::default(),
+            warm: None,
+            startup_rx: None,
             start_instant: Instant::now(),
         }
     }
 
+    /// Список автозагрузки: реестр, задачи, службы и папки — на медленном диске это секунды, поэтому чтение
+    /// идёт в отдельном потоке, а готовый список забирается очередным тактом страницы (запрос один раз за раз,
+    /// повторный — только когда предыдущий дошёл).
     pub fn load_startup(&mut self) {
-        self.startup = startup::list();
+        if self.startup_rx.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.startup_rx = Some(rx);
+            std::thread::spawn(move || {
+                let _ = tx.send(startup::list());
+            });
+        }
+        if let Some(rx) = self.startup_rx.as_ref() {
+            if let Ok(items) = rx.try_recv() {
+                self.startup = items;
+                self.startup_rx = None;
+            }
+        }
     }
 
     pub fn load_history(&mut self) {
@@ -339,6 +374,7 @@ impl Data {
         self.prev = Instant::now();
         // whole seconds this tick stands for (rules and history count seconds, not ticks); the remainder carries over, so
         // 0.5 s ticks count one second every other tick rather than one per tick
+        self.take_warm(); // фоновая подготовка запуска подошла: адаптеры и счётчики
         self.sec_carry += dt;
         let step = self.sec_carry.floor() as u32;
         self.sec_carry -= step as f64;

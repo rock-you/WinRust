@@ -1766,6 +1766,9 @@ fn address_text(path: &Path) -> String {
     if this_pc(path) { pc_label().into() } else { path.to_string_lossy().into_owned() }
 }
 
+/// The window title's name of a place: a drive root reads like the pane's row; the address box stays typeable.
+fn title_text(path: &Path) -> String { ui::place_label(path).unwrap_or_else(|| address_text(path)) }
+
 fn window_target() -> (PathBuf, Option<String>) {
     if namespace_target_from(&winrust_common::launch::args().collect::<Vec<_>>()).as_deref().is_some_and(is_this_pc_address) { (THIS_PC.into(), None) } else { start_target() }
 }
@@ -1798,6 +1801,7 @@ fn drive_at(i: isize) -> Option<PathBuf> {
 
 fn label(dir: &PathBuf) -> String {
     if this_pc(dir) { return pc_label().into(); }
+    if let Some(t) = ui::place_label(dir) { return t; } // a drive root or a UNC leaf: the friendly name, not the raw data
     dir.file_name().map_or_else(|| dir.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
 }
 
@@ -1935,7 +1939,7 @@ fn load_pane_impl(h: HWND, pane: usize, dir: PathBuf, reselect: Vec<PathBuf>, re
         return;
     }
     if focused && !desk() {
-        unsafe { SetWindowTextW(h, w(&address_text(&dir)).as_ptr()) }; // where we are going, before the rows are in
+        unsafe { SetWindowTextW(h, w(&title_text(&dir)).as_ptr()) }; // where we are going, before the rows are in
         let edit = ST.with_borrow(|st| st.edit);
         unsafe { SetWindowTextW(edit, w(&address_text(&dir)).as_ptr()) };
     }
@@ -2056,7 +2060,7 @@ fn load_failed(h: HWND, pane: usize, dir: PathBuf) {
     extras::set_notice(tf!("Не удалось открыть {}", "Could not open {}", ja: "{} を開けませんでした", pt: "Não foi possível abrir {}", zh: "无法打开 {}", es: "No se pudo abrir {}", de: "„{}“ ließ sich nicht öffnen", fr: "Impossible d’ouvrir {}", tr: "{} açılamadı", tw: "無法開啟 {}", ko: "{} 을(를) 열 수 없습니다", dir.to_string_lossy()));
     unsafe { ui::status_dirty(h); SetTimer(h, 12, 6200, None); }
     if focused && !desk() {
-        unsafe { SetWindowTextW(h, w(&address_text(&old)).as_ptr()) };
+        unsafe { SetWindowTextW(h, w(&title_text(&old)).as_ptr()) };
         let edit = ST.with_borrow(|st| st.edit);
         unsafe { SetWindowTextW(edit, w(&address_text(&old)).as_ptr()) };
     }

@@ -1158,6 +1158,19 @@ pub fn drive_text(root: &str, column: i32) -> String {
     }))
 }
 
+/// A place's friendly name for a tab or the window title, None for a plain folder: a drive root reads like the
+/// pane's row ("System (C:)") instead of "C:\", and a UNC path names its leaf — `file_name` of `\\wsl.localhost\Debian\`
+/// is None, because everything up to the share is the prefix.
+pub(crate) fn place_label(dir: &Path) -> Option<String> {
+    let s = dir.to_str()?;
+    let b = s.as_bytes();
+    if b.len() == 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' {
+        let t = drive_text(s, 0); // the pane's inventory's title; empty before it is built
+        return (!t.is_empty()).then_some(t);
+    }
+    s.starts_with(r"\\").then(|| s.trim_end_matches('\\').rsplit('\\').find(|n| !n.is_empty()).map(String::from))?
+}
+
 pub fn nav_init(h: HWND) {
     NAVWND.set(h as isize);
     let home = PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default());
@@ -1532,5 +1545,22 @@ mod nav_tests {
         // too narrow for two: one pane (None) — the mode waits for a wider window
         assert_eq!(split_widths(599, 300, 500), None);
         assert_eq!(split_widths(600, 300, 500), Some((300, 300)));
+    }
+
+    #[test]
+    fn a_drive_root_reads_like_its_pane_row_in_the_tab_and_title() {
+        use super::{DRIVES, Drive, SIID_DRIVEFIXED};
+        // no pane inventory yet: the bare path stays, a plain folder and a UNC leaf still name themselves
+        assert_eq!(crate::label(&std::path::PathBuf::from(r"D:\")), r"D:\");
+        assert_eq!(crate::title_text(std::path::Path::new(r"C:\Windows")), r"C:\Windows");
+        assert_eq!(crate::label(&std::path::PathBuf::from(r"C:\Windows\Fonts")), "Fonts");
+        assert_eq!(crate::label(&std::path::PathBuf::from(r"\\wsl.localhost\Debian\")), "Debian");
+        assert_eq!(crate::label(&std::path::PathBuf::from(r"\\server")), "server");
+        DRIVES.set(vec![Drive { root: r"C:\".into(), title: "System (C:)".into(), kind: "Local disk", cap: None, icon: SIID_DRIVEFIXED }]);
+        assert_eq!(crate::label(&std::path::PathBuf::from(r"C:\")), "System (C:)");
+        assert_eq!(crate::title_text(std::path::Path::new(r"C:\")), "System (C:)");
+        // the root compare is exact: a lowercased typed path keeps the bare path until it is navigated again
+        assert_eq!(crate::label(&std::path::PathBuf::from(r"c:\")), r"c:\");
+        DRIVES.take();
     }
 }

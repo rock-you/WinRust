@@ -2,7 +2,8 @@ use crate::*;
 
 const AUMID: &str = "WinRust.Updater";
 const AUMID_KEY: &str = r"HKCU\Software\Classes\AppUserModelId\WinRust.Updater";
-const PROTO_KEY: &str = r"HKCU\Software\Classes\winrust-update";
+const PROTO_KEY_U: &str = r"HKCU\Software\Classes\winrust-update";
+const PROTO_KEY_M: &str = r"HKLM\Software\Classes\winrust-update";
 
 fn xml_esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
@@ -67,25 +68,35 @@ fn register_toast() {
     let cmd = toast_command();
     let _ = run("reg", &["add", AUMID_KEY, "/v", "DisplayName", "/t", "REG_SZ", "/d", "WinRust Updater", "/f"]);
     let _ = run("reg", &["add", AUMID_KEY, "/v", "ShowInSettings", "/t", "REG_DWORD", "/d", "1", "/f"]);
-    let _ = run("reg", &["add", PROTO_KEY, "/ve", "/t", "REG_SZ", "/d", "URL:WinRust Update", "/f"]);
-    let _ = run("reg", &["add", PROTO_KEY, "/v", "URL Protocol", "/t", "REG_SZ", "/d", "", "/f"]);
-    let _ = run("reg", &["add", &format!(r"{PROTO_KEY}\shell\open\command"), "/ve", "/t", "REG_SZ", "/d", &cmd, "/f"]);
+    // The protocol handler lives in HKLM whenever this process can put it there (an install or the elevated
+    // updater paths): a handler under HKCU could be repointed by any program of the same user, and a toast
+    // click or a web page's `winrust-update://` link would then start that program instead. HKCU stays only
+    // where nothing elevated ever registered (a portable updater run), and an older HKCU copy is removed once
+    // HKLM holds the handler — HKCU would shadow it.
+    let proto = if out("reg", &["query", PROTO_KEY_M]).is_ok() || winrust_common::launch::elevated() { PROTO_KEY_M } else { PROTO_KEY_U };
+    let _ = run("reg", &["add", proto, "/ve", "/t", "REG_SZ", "/d", "URL:WinRust Update", "/f"]);
+    let _ = run("reg", &["add", proto, "/v", "URL Protocol", "/t", "REG_SZ", "/d", "", "/f"]);
+    let _ = run("reg", &["add", &format!(r"{proto}\shell\open\command"), "/ve", "/t", "REG_SZ", "/d", &cmd, "/f"]);
+    if proto == PROTO_KEY_M {
+        let _ = run("reg", &["delete", PROTO_KEY_U, "/f"]);
+    }
 }
 
 /// Keeps an existing `winrust-update://` protocol registration pointing at `rust-settings.exe` when Settings is
 /// installed, or at `WinRust Updater.exe` when Settings is removed.
 pub(crate) fn refresh_toast_if_registered() {
-    if out("reg", &["query", PROTO_KEY]).is_ok() {
+    if out("reg", &["query", PROTO_KEY_M]).is_ok() || out("reg", &["query", PROTO_KEY_U]).is_ok() {
         register_toast();
     }
 }
 
 pub(crate) fn unregister_toast() {
     let _ = run("reg", &["delete", AUMID_KEY, "/f"]);
-    let _ = run("reg", &["delete", PROTO_KEY, "/f"]);
+    let _ = run("reg", &["delete", PROTO_KEY_M, "/f"]);
+    let _ = run("reg", &["delete", PROTO_KEY_U, "/f"]);
     if let Ok(session) = init() {
         let _ = run("reg", &["delete", &i18n::reg::for_user(AUMID_KEY, &session.sid), "/f"]);
-        let _ = run("reg", &["delete", &i18n::reg::for_user(PROTO_KEY, &session.sid), "/f"]);
+        let _ = run("reg", &["delete", &i18n::reg::for_user(PROTO_KEY_U, &session.sid), "/f"]);
     }
 }
 

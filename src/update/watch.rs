@@ -224,7 +224,9 @@ pub(super) fn spawn_notify_in_console_session(exe: &Path, version: &str) -> bool
             CloseHandle(prim);
             return false;
         }
-        let mut cmd = wide(&format!("\"{}\" --notify {}", exe.display(), version));
+        // the version is argv-quoted: it normally holds only [A-Za-z0-9.-], but that invariant lives far away
+        // (the manifest parser), and the command line here must not depend on it
+        let mut cmd = wide(&format!("\"{}\" --notify {}", exe.display(), winrust_common::launch::quoted_arg(version)));
         let mut si: STARTUPINFOW = zeroed();
         si.cb = size_of::<STARTUPINFOW>() as u32;
         let desktop = wide(r"winsta0\default");

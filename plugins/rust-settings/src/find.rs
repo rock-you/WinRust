@@ -52,6 +52,12 @@ fn rank(words: &[&str], label: &str, section: &str, page: &str) -> Option<u8> {
     (own > 0 && words.iter().all(|w| label.contains(w) || around.contains(w))).then_some(2)
 }
 
+/// Ranks a row by its label (1 or 2) or, failing that, by its hint text (3).
+fn row_rank(words: &[&str], row: &Row, name: &str, section: &str, page: &str) -> Option<u8> {
+    let hint = if let Row::Hint(_, text) = row { text.as_str() } else { "" };
+    rank(words, name, section, page).or_else(|| (!hint.is_empty()).then(|| rank(words, hint, name, page).map(|_| 3)).flatten())
+}
+
 /// A line the search found: the row `name` under the header `section` of a page. Both are empty for the page itself; on the
 /// Security page `name` is the title of a sub-page.
 #[derive(Debug, PartialEq)]
@@ -82,9 +88,7 @@ pub(super) fn hits_with(pages: &[Page], query: &str, visible: impl Fn(usize) -> 
                 }
                 for row in rows {
                     let Some(name) = label(row) else { continue };
-                    let hint = if let Row::Hint(_, text) = row { text.as_str() } else { "" };
-                    let hinted = || rank(&words, hint, name, &pg.title).map(|_| 3); // only its explanation has the words
-                    if let Some(n) = rank(&words, name, card, &pg.title).or_else(hinted) {
+                    if let Some(n) = row_rank(&words, row, name, card, &pg.title) {
                         hits.push((n, Hit { page, section: card.clone(), name: name.into() }));
                     }
                 }
@@ -99,7 +103,7 @@ pub(super) fn hits_with(pages: &[Page], query: &str, visible: impl Fn(usize) -> 
             if matches!(row, Row::Header(_)) {
                 section = "";
             }
-            if let Some(n) = rank(&words, l, section, &pg.title) {
+            if let Some(n) = row_rank(&words, row, l, section, &pg.title) {
                 hits.push((n, Hit { page, section: section.into(), name: l.into() }));
             }
             if let Row::Header(h) = row {
@@ -259,5 +263,20 @@ mod tests {
         let hits = hits_with(&wall, &fit_name, |_| true);
         assert!(hits.iter().any(|h| h.page == WALL_PAGE && h.name == fit_name));
         assert!(place(&wall[WALL_PAGE].rows, &hits[0].section, &fit_name).is_some());
+    }
+
+    #[test]
+    fn hints_are_searchable_on_every_page_and_rank_after_label_matches() {
+        let mut v = pages();
+        v[0].rows[1] = Row::Hint(Box::new(Row::Info("Refresh rate".into(), "60 Hz".into())), "Higher Hz makes motion smoother".into());
+        v[1].rows.push(Row::Info("Smoother audio".into(), "on".into()));
+        let hits = hits_with(&v, "smoother", |_| true);
+        assert_eq!(hits, [
+            Hit { page: 1, section: "Input".into(), name: "Smoother audio".into() },
+            Hit { page: 0, section: "Selected display".into(), name: "Refresh rate".into() },
+        ]);
+        let combined = hits_with(&v, "display motion", |_| true);
+        assert_eq!(combined, [Hit { page: 0, section: "Selected display".into(), name: "Refresh rate".into() }]);
+        assert_eq!(place(&v[0].rows, "Selected display", "Refresh rate"), Some(1));
     }
 }

@@ -147,14 +147,20 @@ mod tests {
         let right_hidden = super::RECT { left: 5120, top: 0, right: 5210, bottom: 2160 };
         let sec_right = super::RECT { left: 5120, top: 0, right: 5210, bottom: 2160 };
         let sec_left = super::RECT { left: -1920, top: 0, right: -1830, bottom: 1080 };
-        assert_eq!(super::bar_side_strips(Side::Left, false, left, 5120), (90, 0));
-        assert_eq!(super::bar_side_strips(Side::Left, false, left_mid, 5120), (90, 0));
-        assert_eq!(super::bar_side_strips(Side::Left, false, left_hidden, 5120), (90, 0));
-        assert_eq!(super::bar_side_strips(Side::Right, false, right, 5120), (0, 90));
-        assert_eq!(super::bar_side_strips(Side::Right, false, right_hidden, 5120), (0, 90));
-        assert_eq!(super::bar_side_strips(Side::Left, true, left, 5120), (0, 0));
-        assert_eq!(super::bar_side_strips(Side::Left, false, sec_right, 5120), (0, 0));
-        assert_eq!(super::bar_side_strips(Side::Left, false, sec_left, 5120), (0, 0));
+        assert_eq!(super::bar_side_strips(Side::Left, false, left, (5120, 2160)), (90, 0));
+        assert_eq!(super::bar_side_strips(Side::Left, false, left_mid, (5120, 2160)), (90, 0));
+        assert_eq!(super::bar_side_strips(Side::Left, false, left_hidden, (5120, 2160)), (90, 0));
+        assert_eq!(super::bar_side_strips(Side::Right, false, right, (5120, 2160)), (0, 90));
+        assert_eq!(super::bar_side_strips(Side::Right, false, right_hidden, (5120, 2160)), (0, 90));
+        assert_eq!(super::bar_side_strips(Side::Left, true, left, (5120, 2160)), (0, 0));
+        assert_eq!(super::bar_side_strips(Side::Left, false, sec_right, (5120, 2160)), (0, 0));
+        assert_eq!(super::bar_side_strips(Side::Left, false, sec_left, (5120, 2160)), (0, 0));
+
+        // A narrower monitor stacked above or below overlaps the primary's x range (#3630).
+        let above = super::RECT { left: 440, top: -1080, right: 500, bottom: 0 };
+        let below = super::RECT { left: 2940, top: 1440, right: 3000, bottom: 2520 };
+        assert_eq!(super::bar_side_strips(Side::Left, false, above, (3440, 1440)), (0, 0));
+        assert_eq!(super::bar_side_strips(Side::Right, false, below, (3440, 1440)), (0, 0));
     }
 
     #[test]
@@ -185,6 +191,7 @@ mod tests {
         assert!(super::parse_place("").is_none());
         assert_eq!(super::parse_sort("1 0\n"), Some((1, false)));
         assert_eq!(super::parse_sort("3 1"), Some((3, true)));
+        assert_eq!(super::parse_sort("4 1"), Some((4, true)));
         assert!(super::parse_sort("9 1").is_none() && super::parse_sort("").is_none());
     }
 
@@ -249,10 +256,10 @@ mod tests {
         let _ = fs::remove_dir_all(real[0].parent().unwrap());
     }
 
-    /// By hand (needs the real shell): `cargo test -p rust-explorer system_zip -- --ignored --nocapture`.
+    /// By hand (needs the real shell): `cargo test -p rust-explorer shell_menu_dump -- --ignored --nocapture`.
     #[test]
     #[ignore]
-    fn system_zip_is_not_in_the_menu() {
+    fn shell_menu_dump() {
         sh::init();
         let f = std::env::temp_dir().join("rx-menu-dump.txt");
         std::fs::write(&f, "x").unwrap();
@@ -261,12 +268,11 @@ mod tests {
         println!("{}", menu.join("
 "));
         assert!(menu.iter().any(|l| l.contains("Se&nd to") || l.contains("Send to") || l.contains("&Delete") || l.contains("Delete")), "the menu is there");
-        if let Some(n) = sh::system_zip_name() { assert!(!menu.iter().any(|l| l.trim().starts_with(&n)), "{n} should be gone"); }
     }
 
     use super::*;
 
-    fn r(name: &str, dir: bool, size: u64, time: u64) -> Row { Row { display_date: None, name: name.into(), dir, size, time, icon: -1, thumb: -2 , hdr: false, grp: -1 } }
+    fn r(name: &str, dir: bool, size: u64, time: u64) -> Row { Row { avail: 0, display_date: None, name: name.into(), dir, size, time, icon: -1, thumb: -2 , hdr: false, grp: -1 } }
     #[test]
     fn port_display_date_sort_reverts_to_disk_order() {
         let mut rows = [r("one", true, 0, 10), r("two", true, 0, 20)];
@@ -363,6 +369,18 @@ mod tests {
         assert_eq!(names(&v), ["A", "a.txt", "b.txt"]);
         sort_rows(&mut v, 1, true, None); // oldest first
         assert_eq!(names(&v), ["A", "b.txt", "a.txt"]);
+    }
+
+    #[test]
+    fn availability_column_sorts_by_state_with_folders_first() {
+        let mut v = vec![r("pinned.txt", false, 0, 0), r("cloud.txt", false, 0, 0), r("local.txt", false, 0, 0), r("plain.txt", false, 0, 0), r("Folder", true, 0, 0)];
+        v[0].avail = crate::availability::ALWAYS;
+        v[1].avail = crate::availability::ONLINE;
+        v[2].avail = crate::availability::LOCAL;
+        sort_rows(&mut v, 4, true, None);
+        assert_eq!(names(&v), ["Folder", "plain.txt", "cloud.txt", "local.txt", "pinned.txt"]);
+        sort_rows(&mut v, 4, false, None);
+        assert_eq!(names(&v), ["Folder", "pinned.txt", "local.txt", "cloud.txt", "plain.txt"]);
     }
 
     #[test]

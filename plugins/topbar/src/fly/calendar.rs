@@ -48,11 +48,11 @@ pub(super) fn note_cards(list: &[crate::notif::Note], w: i32) -> impl Iterator<I
         .take(crate::notif::ROWS).enumerate().map(move |(i, n)| {
             let top = cm.note_y + 40 + 56 * i as i32;
             let bottom = if reading.is_some() { cm.note_y + cm.note_h - 10 } else { top + 50 };
-            (n, r(14, top, w - 14, bottom), r(w - 48, top + 8, w - 20, top + 36))
+            (n, side_r(w, 14, top, w - 14, bottom), side_r(w, w - 48, top + 8, w - 20, top + 36))
         })
 }
 /// Monday-first column of the 1st, and the days in month `m` of year `y`.
-pub(super) fn cal_grid(y: i32, m: i32) -> (i32, i32) {
+pub(crate) fn cal_grid(y: i32, m: i32) -> (i32, i32) {
     let t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
     let yy = if m < 3 { y - 1 } else { y };
     let first = ((yy + yy / 4 - yy / 100 + yy / 400 + t[m as usize - 1] + 1) % 7 + 6) % 7;
@@ -97,7 +97,13 @@ mod tests {
     }
 }
 
-/// The day the reminders are for: the one clicked in the month, else today.
+/// The calendar's today, for its mark, the count of days and the keys: by the bar's clock, which may have a UTC offset of its own.
+pub(super) fn cal_today() -> (i32, i32, i32) {
+    let t = unsafe { display_now() };
+    (t.wYear as i32, t.wMonth as i32, t.wDay as i32)
+}
+
+/// The day the reminders are for: the one clicked in the month, else today by the system's clock, which they go off by.
 pub(super) fn pick_day() -> (i32, i32, i32) {
     let p = SELDAY.get();
     if p.0 == 0 { let n = crate::rem::now(); (n.0, n.1, n.2) } else { p }
@@ -123,22 +129,22 @@ pub(super) fn day_heading(picked: (i32, i32, i32), day: Option<&crate::days::Day
 }
 
 /// The input pill, its Add button, and the delete button of reminder row `i`.
-pub(super) fn rem_input(w: i32) -> RECT { let y = cal_metrics().rem_y; r(16, y + 38, w - 108, y + 68) }
+pub(super) fn rem_input(w: i32) -> RECT { let y = cal_metrics().rem_y; side_r(w, 16, y + 38, w - 108, y + 68) }
 
-pub(super) fn rem_add(w: i32) -> RECT { let y = cal_metrics().rem_y; r(w - 66, y + 38, w - 16, y + 68) }
+pub(super) fn rem_add(w: i32) -> RECT { let y = cal_metrics().rem_y; side_r(w, w - 66, y + 38, w - 16, y + 68) }
 
-pub(super) fn rem_del(w: i32, i: i32) -> RECT { let y = cal_metrics().rem_y; r(w - 44, y + 74 + 30 * i, w - 18, y + 100 + 30 * i) }
+pub(super) fn rem_del(w: i32, i: i32) -> RECT { let y = cal_metrics().rem_y; side_r(w, w - 44, y + 74 + 30 * i, w - 18, y + 100 + 30 * i) }
 
 /// The repeat button at the right of the title: its glyph alone, or how the reminder being typed repeats.
-pub(super) fn rem_every(w: i32) -> RECT { let y = cal_metrics().rem_y; r(if every_label(REM_EVERY.get()).is_empty() { w - 44 } else { w - 122 }, y + 6, w - 16, y + 34) }
+pub(super) fn rem_every(w: i32) -> RECT { let y = cal_metrics().rem_y; side_r(w, if every_label(REM_EVERY.get()).is_empty() { w - 44 } else { w - 122 }, y + 6, w - 16, y + 34) }
 
 pub(super) fn every_label(e: crate::rem::Every) -> &'static str {
-    use crate::rem::Every;
     match e {
-        Every::Once => "",
-        Every::Day => t!("Ежедневно", "Daily", ar: "يوميًا", ja: "毎日", pt: "Diário", zh: "每天", es: "Diario", de: "Täglich", fr: "Chaque jour", tr: "Her gün", tw: "每天", ko: "매일", uk: "Щодня", pl: "Codziennie"),
-        Every::Week => t!("Еженедельно", "Weekly", ar: "أسبوعيًا", ja: "毎週", pt: "Semanal", zh: "每周", es: "Semanal", de: "Wöchentlich", fr: "Chaque semaine", tr: "Her hafta", tw: "每週", ko: "매주", uk: "Щотижня", pl: "Co tydzień"),
-        Every::Month(_) => t!("Ежемесячно", "Monthly", ar: "شهريًا", ja: "毎月", pt: "Mensal", zh: "每月", es: "Mensual", de: "Monatlich", fr: "Chaque mois", tr: "Her ay", tw: "每月", ko: "매월", uk: "Щомісяця", pl: "Co miesiąc"),
+        crate::rem::Every::Once => "",
+        crate::rem::Every::Day => t!("Ежедневно", "Daily", ar: "يوميًا", ja: "毎日", pt: "Diário", zh: "每天", es: "Diario", de: "Täglich", fr: "Chaque jour", tr: "Her gün", tw: "每天", ko: "매일", uk: "Щодня", pl: "Codziennie"),
+        crate::rem::Every::Weekday => t!("По будням", "Weekdays", ar: "أيام العمل", ja: "平日", pt: "Dias úteis", zh: "工作日", cs: "Všední dny", es: "Entre semana", de: "Werktags", fr: "En semaine", tr: "Hafta içi", tw: "平日", ko: "평일", uk: "У будні", pl: "Dni robocze"),
+        crate::rem::Every::Week => t!("Еженедельно", "Weekly", ar: "أسبوعيًا", ja: "毎週", pt: "Semanal", zh: "每周", es: "Semanal", de: "Wöchentlich", fr: "Chaque semaine", tr: "Her hafta", tw: "每週", ko: "매주", uk: "Щотижня", pl: "Co tydzień"),
+        crate::rem::Every::Month(_) => t!("Ежемесячно", "Monthly", ar: "شهريًا", ja: "毎月", pt: "Mensal", zh: "每月", es: "Mensual", de: "Monatlich", fr: "Chaque mois", tr: "Her ay", tw: "每月", ko: "매월", uk: "Щомісяця", pl: "Co miesiąc"),
     }
 }
 
@@ -181,7 +187,7 @@ pub(super) fn lunar_day(y: i32, m: i32, d: i32, traditional: bool) -> Option<Str
 
 /// Today's full lunar date, shown in the header while the current month is open.
 pub(super) fn lunar_today(y: i32, m: i32, traditional: bool) -> Option<String> {
-    let n = crate::rem::now();
+    let n = cal_today();
     if (n.0, n.1) != (y, m) { return None; }
     let l = crate::lunar::from_solar(n.0, n.1 as u32, n.2 as u32)?;
     Some(crate::lunar::full_label(&l, traditional))
@@ -259,7 +265,6 @@ pub(super) unsafe fn wheel_notes(hw: HWND, mut pt: POINT, delta: i16) {
 }
 
 pub(super) fn refresh_calendar() -> bool {
-    let n = crate::rem::now();
     let picked = pick_day();
     let month = CAL.get();
     let mini = CAL_MINI.get();
@@ -280,7 +285,7 @@ pub(super) fn refresh_calendar() -> bool {
         })
     };
     let next = CalendarPage {
-        month, today: (n.0, n.1, n.2), picked, mini, layout: (cm.clock_h, cm.show_rem, cm.show_notifs, cm.total_h), scale: sc(96),
+        month, today: cal_today(), picked, mini, layout: (cm.clock_h, cm.show_rem, cm.show_notifs, cm.total_h), scale: sc(96),
         every: REM_EVERY.get(),
         marks: if !cm.show_rem && !mini { 0 } else { crate::rem::marked_days(month) },
         days: crate::days::of_month(month),

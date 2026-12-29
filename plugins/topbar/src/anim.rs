@@ -199,7 +199,7 @@ unsafe fn set_hi_res_timer(on: bool) {
     type TimePeriod = unsafe extern "system" fn(u32) -> u32;
     static FNS: std::sync::OnceLock<(Option<TimePeriod>, Option<TimePeriod>)> = std::sync::OnceLock::new();
     let (begin, end) = *FNS.get_or_init(|| {
-        let dll = LoadLibraryW(wide("winmm.dll").as_ptr());
+        let dll = winrust_common::load_system_dll("winmm.dll");
         if dll.is_null() {
             return (None, None);
         }

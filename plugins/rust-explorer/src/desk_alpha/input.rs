@@ -167,6 +167,7 @@ unsafe fn apply_item_sel(list: HWND, mut want_fn: impl FnMut(&ItemLayout) -> boo
 }
 
 pub(super) unsafe extern "system" fn desk_list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    if let Some(r) = super::msg_guard::guard(m, wp, lp) { return r; }
     let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
     match m {
         WM_NCCALCSIZE => return 0, // desktop icon view spans the full virtual screen; never reserve scrollbar non-client strips

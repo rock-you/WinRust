@@ -2,7 +2,7 @@
 use super::*;
 pub(crate) use super::channel_logic::DevProbeOutcome;
 pub(super) use super::channel_logic::{
-    did_apply_newer_stable, evaluate_dev_probe, expected_plugin_marker,
+    did_apply_newer_stable, evaluate_dev_probe, evaluate_signed_dev_probe, expected_plugin_marker,
     parse_embedded_dev_build, pending_in as plugins_refresh_pending_in,
     record_manual_build_in, retry_installed_apply_in, run_restore_stage2_in,
     run_stage2_with_dev_backup_in, write_plugin_markers_in,
@@ -29,8 +29,10 @@ pub(crate) fn set_channel(channel: UpdateChannel) -> Result<String, String> {
     run("reg", &["add", ARP, "/v", UPDATE_CHANNEL_VALUE, "/t", "REG_DWORD", "/d", &val, "/f"])?;
     if channel == UpdateChannel::Developer {
         let _ = run("reg", &["delete", ARP, "/v", DEV_WAIT_BASELINE_VALUE, "/f"]);
+        if let Err(e) = dev_install::sync_watch_task() { log(&format!("set_channel sync_watch_task: {e}")); }
         return Ok(t!("Канал обновлений: Developer", "Update channel: Developer", ar: "قناة التحديث: المطور", ja: "更新チャンネル: 開発者", pt: "Canal de atualização: Desenvolvedor", zh: "更新频道：开发者", cs: "Kanál aktualizací: Vývojář", es: "Canal de actualización: Desarrollador", de: "Update-Kanal: Entwickler", fr: "Canal de mise à jour : Développeur", tr: "Güncelleme kanalı: Geliştirici", tw: "更新頻道：開發者", ko: "업데이트 채널: 개발자", uk: "Канал оновлень: Developer", pl: "Kanał aktualizacji: Deweloper").into());
     }
+    if let Err(e) = dev_install::sync_watch_task() { log(&format!("set_channel sync_watch_task: {e}")); }
     Ok(t!("Канал обновлений: Stable", "Update channel: Stable", ar: "قناة التحديث: مستقر", ja: "更新チャンネル: 安定版", pt: "Canal de atualização: Estável", zh: "更新频道：稳定版", cs: "Kanál aktualizací: Stable", es: "Canal de actualización: Estable", de: "Update-Kanal: Stable", fr: "Canal de mise à jour : Stable", tr: "Güncelleme kanalı: Kararlı", tw: "更新頻道：穩定版", ko: "업데이트 채널: 안정판", uk: "Канал оновлень: Stable", pl: "Kanał aktualizacji: Stable").into())
 }
 
@@ -41,6 +43,7 @@ pub(crate) fn wait_for_next_stable(baseline: &str) -> Result<String, String> {
     }
     run("reg", &["add", ARP, "/v", UPDATE_CHANNEL_VALUE, "/t", "REG_DWORD", "/d", "0", "/f"])?;
     run("reg", &["add", ARP, "/v", DEV_WAIT_BASELINE_VALUE, "/t", "REG_SZ", "/d", baseline.trim(), "/f"])?;
+    if let Err(e) = dev_install::sync_watch_task() { log(&format!("wait_for_next_stable sync_watch_task: {e}")); }
     let _ = write_dev_update_state(now_secs(), None, &format!("Waiting for Stable newer than {}", baseline.trim()));
     Ok(tf!("Ожидание следующего стабильного выпуска после {}", "Waiting for next Stable release after {}", ar: "بانتظار الإصدار المستقر التالي بعد {}", ja: "{} の次の安定版リリースを待機中", pt: "Aguardando próxima versão Estável após {}", zh: "正在等待 {} 之后的下一个稳定版", cs: "Čekání na další vydání Stable po {}", es: "Esperando la próxima versión Estable tras {}", de: "Warten auf nächstes Stable-Release nach {}", fr: "En attente de la prochaine version Stable après {}", tr: "{} sonrasındaki Kararlı sürüm bekleniyor", tw: "將等待 {} 之後的下一個穩定版發行", ko: "{} 이후 다음 안정판 릴리스 대기 중", uk: "Очікування наступного стабільного випуску після {}", pl: "Oczekiwanie na kolejne wydanie Stable po {}", baseline.trim()))
 }
@@ -100,6 +103,9 @@ pub(crate) fn return_to_stable(approved_ver: &str) -> Result<String, String> {
     let res = combine_outcomes(r, own);
     match &res {
         Ok(m) => {
+            if PLUGINS.iter().any(|p| (p.installed)()) {
+                let _ = dev_install::sync_watch_task();
+            }
             log(&format!("autoupdate return-stable: {m}"));
             save_state(None, "Up to date");
         }
@@ -165,17 +171,47 @@ pub(crate) fn probe_dev_outcome() -> Result<DevProbeOutcome, DevError> {
         return Ok(DevProbeOutcome::RefreshPending(installed));
     }
     let arch = Arch::current().ok_or(DevError::UnsupportedArch)?;
+    // Prefer the Ed25519-signed rolling `dev` pre-release when a signing key is configured.
+    match dev_install::probe_signed_dev(arch) {
+        Ok(Some(m)) => {
+            return match evaluate_signed_dev_probe(installed.as_ref(), &m, false) {
+                DevProbeOutcome::SignedAvailable(m) => {
+                    let meta = dev_updates::DevBuild {
+                        run_id: m.run_id, run_number: m.run_number, commit_sha: m.commit_sha.clone(), arch: m.arch,
+                        artifact_id: 0, artifact_name: m.asset_name.clone(), size_bytes: 0, sha256: m.sha256.clone(),
+                        download_url: m.asset_url(), expires_at: None,
+                    };
+                    let _ = i18n::install::write_dev_update_state_signed(now_secs(), Some(&meta), true, &format!("Commit {} available (signed)", m.short_sha()));
+                    Ok(DevProbeOutcome::SignedAvailable(m))
+                }
+                DevProbeOutcome::RefreshPending(id) => {
+                    let _ = write_dev_update_state(now_secs(), None, "Plugin refresh pending");
+                    Ok(DevProbeOutcome::RefreshPending(id))
+                }
+                _ => {
+                    let _ = write_dev_update_state(now_secs(), None, "Up to date");
+                    Ok(DevProbeOutcome::UpToDate)
+                }
+            };
+        }
+        Ok(None) => {}
+        Err(e) => {
+            let err = DevError::InvalidResponse(e);
+            let _ = write_dev_update_state(now_secs(), None, &err.message());
+            return Err(err);
+        }
+    }
     match dev_updates::discover_latest(arch, &WinHttpClient) {
         Ok(build) => match evaluate_dev_probe(installed.as_ref(), &build, false) {
             DevProbeOutcome::UpdateAvailable(b) => {
-                let _ = write_dev_update_state(now_secs(), Some(&b), &format!("Commit {} available", b.short_sha()));
+                let _ = i18n::install::write_dev_update_state_signed(now_secs(), Some(&b), false, &format!("Commit {} available", b.short_sha()));
                 Ok(DevProbeOutcome::UpdateAvailable(b))
             }
             DevProbeOutcome::RefreshPending(id) => {
                 let _ = write_dev_update_state(now_secs(), None, "Plugin refresh pending");
                 Ok(DevProbeOutcome::RefreshPending(id))
             }
-            DevProbeOutcome::UpToDate => {
+            _ => {
                 let _ = write_dev_update_state(now_secs(), None, "Up to date");
                 Ok(DevProbeOutcome::UpToDate)
             }

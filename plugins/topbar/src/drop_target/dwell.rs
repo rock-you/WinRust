@@ -130,10 +130,13 @@ pub(crate) unsafe fn poll() {
 }
 
 /// Timer 45 on the bar (armed by `rest_bring`): the drag has rested on one app button, so its first window comes
-/// forward. `DRAG_HIT` is fresh here: DragOver answers until the drag leaves, and DragLeave kills this timer.
+/// forward, or on the Show desktop strip, so the desktop comes into reach. `DRAG_HIT` is fresh here: DragOver answers until the drag leaves, and DragLeave kills this timer.
 pub(crate) unsafe fn bring_rest(bar: *mut std::ffi::c_void) {
     KillTimer(bar, 45);
     let h = DRAG_HIT.get();
+    if h == SHOWDESK {
+        winrust_common::desktop::show();
+    }
     if h < 1 {
         return;
     }
@@ -168,16 +171,20 @@ pub(super) unsafe fn raise_drag_picture() {
     }
 }
 
+/// The button that cancels a drag over the bar is down right now.
+pub(super) unsafe fn cancel_held() -> bool {
+    let vk = if opt(Opt::DragCancel) == 1 { VK_MBUTTON } else { VK_RBUTTON };
+    GetAsyncKeyState(vk as i32) < 0
+}
+
 /// The cancel button over the bar (`Opt::DragCancel`: the right one by default, the middle one or never as
 /// chosen in Bar settings → Windows). The drag loop holds the mouse, so a press never reaches the bar as a
 /// message: it is polled here on the tick, and a press ends the drag the way Esc does — the key is sent for it.
 unsafe fn cancel_check() {
-    let set = opt(Opt::DragCancel);
-    if set == 2 {
+    if opt(Opt::DragCancel) == 2 {
         return; // the cancel is off
     }
-    let vk = if set == 1 { VK_MBUTTON } else { VK_RBUTTON };
-    if GetAsyncKeyState(vk as i32) >= 0 {
+    if !cancel_held() {
         CANCEL_FRESH.set(true); // the button is up: its next press is a real one
         return;
     }

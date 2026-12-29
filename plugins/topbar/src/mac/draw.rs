@@ -103,7 +103,7 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     });
     RestoreDC(dc, saved);
     let apps_right = if n > 1 { (a0 + (n - 1) * l.bw).min(apps_limit) } else { a0 - divider_room() };
-    divider(dc, apps_right + divider_room() / 2, h);
+    if crate::opt(crate::Opt::NoTrayLine) == 0 { divider(dc, apps_right + divider_room() / 2, h); }
 
     drop(_a);
     let _r = liquid::Span::new("    right");
@@ -135,14 +135,14 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
         }
     });
     SelectObject(dc, f_txt);
-    draw_widgets(dc, &l, top, bot);
+    draw_widgets(dc, &l, top, bot, bar_alpha());
     paint_power(dc, &l, hot, f_glyph, |s, len| RECT { left: s, top, right: s + len, bottom: bot });
     let tb = RECT { left: l.sys.0, top, right: l.sys.1, bottom: bot };
     let (st, vink) = status();
     wash(dc, cell(tb.left, st.lang), lit(LANG, hot == LANG), sc(8));
     let grp = RECT { left: tb.left + st.pill, top, right: tb.right, bottom: bot };
     let has_grp = net_slot() > 0 || vol_slot() > 0 || BAT.get().0 >= 0 || st.dev_n > 0;
-    let tg = hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I | DEV_I) || fly::is_open(fly::Kind::Quick));
+    let tg = hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I | DEV_I) || fly::is_open(fly::Kind::Quick) || fly::is_open(fly::Kind::Mixer));
     if has_grp { wash(dc, grp, tg * 0.1 + press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)).max(press_t(DEV_I)) * 0.07, sc(8)); }
     SelectObject(dc, f_small);
     if st.lang > 0 { paint_language(dc, cell(tb.left, st.lang), mix(ink, pal().dim, 0.3)); }

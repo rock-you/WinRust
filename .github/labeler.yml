@@ -66,6 +66,7 @@ i18n:
           - 'README.*.md'
           - 'ROADMAP.*.md'
           - 'scripts/check-zh-tw.py'
+          - 'scripts/check-zh-cn.py'
 
 documentation:
   - changed-files:

@@ -132,6 +132,17 @@ pub(super) fn match_window_mgmt_hook(table: &i18n::shortcuts::Table, cur: u32, v
     None
 }
 
+/// Default Win+Q closes the foreground window, but yields to any other global action the user explicitly bound
+/// to that chord (e.g. `search.win_s = Win+Q`): the launcher skips Win global hotkeys while the bar runs, so
+/// shadowing it here would silently retarget the user's configured search. An explicit close remap wins on its chord.
+pub(super) fn matches_close_foreground(table: &sc::Table, cur: u32, vk: u32) -> bool {
+    let configured = table[Action::BarCloseWindow as usize];
+    configured.matches(cur, vk)
+        && (configured != Action::BarCloseWindow.default()
+            || !sc::ALL.iter().any(|&a| a != Action::BarCloseWindow && a.global()
+                && table[a as usize] != a.default() && table[a as usize].matches(cur, vk)))
+}
+
 pub(super) fn matches_win_q_fallback(table: &i18n::shortcuts::Table, cur: u32, vk: u32) -> bool {
     use i18n::shortcuts::{self as sc, Action};
     vk == 0x51
@@ -193,7 +204,18 @@ pub(super) fn held_after(held: u32, vk: u32, down: bool) -> u32 {
 
 /// The Alt keys Windows still holds down although their release already went by.
 pub(super) fn stuck_alt(seen: u8, system: u8) -> u8 {
-    system & !seen
+    let mut stuck = system & !seen;
+    if seen != 0 { stuck &= !4; }
+    stuck
+}
+
+/// System Alt state as recovery bits: LAlt (1), RAlt (2), and generic `VK_MENU` (4) when neither L/R key reports
+/// down. Windows keeps the generic `VK_MENU` state set by injected Alt-down apart from L/R; an L/R release or
+/// L/R-only recovery never clears it, so a game that exits fullscreen mid-injection leaves every key Alt+key (#4387).
+/// Windows can set generic `VK_MENU` just before L/R for a real press, so bit 4 is only reported when L/R are up.
+pub(super) fn alt_system_bits(lmenu_down: bool, rmenu_down: bool, generic_down: bool) -> u8 {
+    let lr = lmenu_down as u8 | (rmenu_down as u8) << 1;
+    lr | ((generic_down && lr == 0) as u8) << 2
 }
 
 /// Tracks LAlt (1) and RAlt (2) from events the hook sees.
@@ -209,10 +231,18 @@ pub(super) fn win_recovery_mask(seen: u8, system: u8, remote_fg: bool) -> u8 {
 }
 
 /// Stuck Alt keys to release on a non-Alt key-down, skipping AltGr (`Ctrl+RAlt`), remote desktop, and active Alt+Tab.
+/// Generic `VK_MENU` (4) is also masked under Ctrl: Windows may set it just before RAlt for a real AltGr chord.
 pub(super) fn alt_recovery_mask(seen: u8, system: u8, ctrl_down: bool, remote_fg: bool, switching: bool) -> u8 {
     if remote_fg || switching { return 0; }
     let stuck = stuck_alt(seen, system);
-    if ctrl_down { stuck & !2 } else { stuck }
+    if ctrl_down { stuck & !(2 | 4) } else { stuck }
+}
+
+/// `(vk, extended)` releases for the bits `alt_recovery_mask` returns: LAlt (1), RAlt (2), generic Alt (4).
+pub(super) fn alt_release_targets(stuck: u8) -> impl Iterator<Item = (u16, bool)> {
+    [(1, VK_LMENU, false), (2, VK_RMENU, true), (4, VK_MENU, false)]
+        .into_iter()
+        .filter_map(move |(bit, vk, ext)| (stuck & bit != 0).then_some((vk, ext)))
 }
 
 /// Only swallow a key-down during stuck-modifier recovery when a synthetic release was actually queued and the key

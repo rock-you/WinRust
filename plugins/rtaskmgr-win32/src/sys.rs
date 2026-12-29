@@ -1234,7 +1234,7 @@ pub fn write_minidump_verified(pid: u32, birth: Option<u64>, dest: &std::path::P
     use winapi::um::libloaderapi::GetProcAddress;
     use winapi::um::winnt::{PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
 
-    let dll = winrust_common::sys_dll("dbghelp.dll") as winapi::shared::minwindef::HMODULE;
+    let dll = winrust_common::load_system_dll("dbghelp.dll") as winapi::shared::minwindef::HMODULE;
     if dll.is_null() {
         return Err("dbghelp.dll unavailable".into());
     }

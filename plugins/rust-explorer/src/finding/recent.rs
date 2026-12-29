@@ -91,7 +91,7 @@ fn existing(found: Vec<(PathBuf, u64)>) -> Vec<(PathBuf, u64, u64)> {
 fn rows_from(mut found: Vec<(PathBuf, u64, u64)>) -> Vec<Row> {
     found.sort_by_key(|f| std::cmp::Reverse(f.1));
     found.truncate(MOST);
-    found.into_iter().map(|(p, time, size)| Row { display_date: None, name: p.to_string_lossy().into_owned(), dir: false, size, time, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect()
+    found.into_iter().map(|(p, time, size)| Row { avail: 0, display_date: None, name: p.to_string_lossy().into_owned(), dir: false, size, time, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect()
 }
 
 /// Local recent files for the Home page (skips offline remote paths so opening a new tab never stalls).

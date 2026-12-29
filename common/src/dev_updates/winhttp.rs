@@ -29,7 +29,7 @@ unsafe extern "system" {
     fn WinHttpCloseHandle(h: *mut c_void) -> i32;
 }
 
-struct Handle(*mut c_void);
+pub(super) struct Handle(pub(super) *mut c_void);
 impl Drop for Handle {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -139,7 +139,7 @@ fn last_err(prefix: &str) -> DevError {
     DevError::Network(format!("{prefix} (winhttp error {code})"))
 }
 
-unsafe fn query_status_and_headers(req: *mut c_void) -> Result<(u16, Vec<(String, String)>), DevError> {
+pub(super) unsafe fn query_status_and_headers(req: *mut c_void) -> Result<(u16, Vec<(String, String)>), DevError> {
     unsafe {
         let mut code = 0u32;
         let mut clen = size_of::<u32>() as u32;
@@ -164,7 +164,7 @@ unsafe fn query_status_and_headers(req: *mut c_void) -> Result<(u16, Vec<(String
     }
 }
 
-unsafe fn open_request(url: &ParsedUrl, extra_headers: &[&str], token: Option<&Token>) -> Result<(Handle, Handle, Handle), DevError> {
+pub(super) unsafe fn open_request(url: &ParsedUrl, extra_headers: &[&str], token: Option<&Token>) -> Result<(Handle, Handle, Handle), DevError> {
     unsafe {
         let agent = wide("winrust-dev-updater/1.0");
         let session = Handle(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, null(), null(), 0));
@@ -206,7 +206,7 @@ unsafe fn open_request(url: &ParsedUrl, extra_headers: &[&str], token: Option<&T
     }
 }
 
-unsafe fn read_body_to_writer(req: *mut c_void, max_bytes: u64, dst: &mut dyn Write) -> Result<u64, DevError> {
+pub(super) unsafe fn read_body_to_writer(req: *mut c_void, max_bytes: u64, dst: &mut dyn Write) -> Result<u64, DevError> {
     unsafe {
         let mut total = 0u64;
         let mut chunk = vec![0u8; 64 * 1024];

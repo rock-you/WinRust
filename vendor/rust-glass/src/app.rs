@@ -220,6 +220,19 @@ pub(crate) fn run_ui(
     }
 }
 
+/// Maximum consecutive surface acquisition failures before pausing redraws
+/// until a window event (resize, focus, scale change) arrives.
+const MAX_SURFACE_RETRIES: u32 = 4;
+
+/// Returns the backoff delay for the `failures`-th consecutive surface
+/// acquisition error (1-based), or `None` once retries are exhausted.
+fn surface_retry_delay(failures: u32) -> Option<Duration> {
+    if failures == 0 || failures > MAX_SURFACE_RETRIES {
+        return None;
+    }
+    Some(Duration::from_millis(16u64 << (failures - 1)))
+}
+
 /// Picks the surface format, preferring non-sRGB 8-bit formats.
 fn pick_surface_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat> {
     formats
@@ -281,8 +294,9 @@ struct Host<A: App> {
     images: Vec<ImageUpload>,
     redraw: bool,
     was_animating: bool,
+    surface_failures: u32,
     error: Option<String>,
-    /// When the app asked for a frame with `request_repaint_after`.
+    /// Next scheduled wake-up time, set by `request_repaint_after` or surface retry backoff.
     wake_at: Option<Instant>,
     peaks: Peaks,
     trace: Option<Trace>,
@@ -311,6 +325,7 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         images: Vec::new(),
         redraw: true,
         was_animating: false,
+        surface_failures: 0,
         error: None,
         wake_at: None,
         peaks: Peaks::default(),
@@ -445,19 +460,25 @@ impl<A: App> Host<A> {
 
         use wgpu::CurrentSurfaceTexture as C;
         let frame = match live.surface.get_current_texture() {
-            C::Success(t) => t,
+            C::Success(t) => {
+                self.surface_failures = 0;
+                t
+            }
             C::Suboptimal(t) => {
+                self.surface_failures = 0;
                 // Use it now, reconfigure on the next frame.
                 live.config.width = 0;
                 t
             }
             C::Outdated | C::Lost => {
                 live.surface.configure(&live.gpu.device, &live.config);
-                self.redraw = true;
+                self.schedule_surface_retry();
                 return;
             }
             _ => {
-                self.redraw = !live.window.is_minimized().unwrap_or(false);
+                if !live.window.is_minimized().unwrap_or(false) {
+                    self.schedule_surface_retry();
+                }
                 return;
             }
         };
@@ -508,6 +529,14 @@ impl<A: App> Host<A> {
         self.sync_window_theme();
     }
 
+    /// Schedules a bounded backoff retry after a surface acquisition failure.
+    fn schedule_surface_retry(&mut self) {
+        self.surface_failures = self.surface_failures.saturating_add(1);
+        if let Some(delay) = surface_retry_delay(self.surface_failures) {
+            self.wake_at = Some(Instant::now() + delay);
+        }
+    }
+
     /// A dark title bar on a dark theme, and the title bar colors of the
     /// options.
     fn sync_window_theme(&mut self) {
@@ -542,7 +571,10 @@ impl<A: App> Host<A> {
                     }
                 }
                 HostCommand::OpenUrl(u) => open_url(&u),
-                HostCommand::Close => el.exit(),
+                HostCommand::Close => {
+                    self.app.close_requested(&mut self.ctx);
+                    el.exit();
+                }
                 HostCommand::Hide => {
                     if let Some(l) = &self.live {
                         l.window.set_visible(false);
@@ -732,10 +764,22 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             }
             WindowEvent::Ime(Ime::Preedit(t, c)) => self.events.push(Event::Preedit(t, c)),
             WindowEvent::Ime(Ime::Disabled) => self.events.push(Event::Preedit(String::new(), None)),
-            WindowEvent::Focused(f) => self.events.push(Event::Focus(f)),
+            WindowEvent::Focused(f) => {
+                if f {
+                    self.surface_failures = 0;
+                }
+                self.events.push(Event::Focus(f));
+            }
             WindowEvent::DroppedFile(p) => self.app.file_dropped(&mut self.ctx, &p),
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {}
-            WindowEvent::Occluded(false) | WindowEvent::ThemeChanged(_) => {}
+            WindowEvent::Resized(s) => {
+                if s.width > 0 && s.height > 0 {
+                    self.surface_failures = 0;
+                }
+            }
+            WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Occluded(false) => {
+                self.surface_failures = 0;
+            }
+            WindowEvent::ThemeChanged(_) => {}
             _ => dirty = false,
         }
         self.redraw |= dirty;
@@ -825,5 +869,16 @@ mod tests {
             pick_surface_format(&[wgpu::TextureFormat::Bgra8UnormSrgb]),
             Some(wgpu::TextureFormat::Bgra8UnormSrgb),
         );
+    }
+
+    #[test]
+    fn surface_retry_delay_backs_off_and_caps_retries() {
+        assert_eq!(surface_retry_delay(0), None);
+        assert_eq!(surface_retry_delay(1), Some(Duration::from_millis(16)));
+        assert_eq!(surface_retry_delay(2), Some(Duration::from_millis(32)));
+        assert_eq!(surface_retry_delay(3), Some(Duration::from_millis(64)));
+        assert_eq!(surface_retry_delay(4), Some(Duration::from_millis(128)));
+        assert_eq!(surface_retry_delay(5), None);
+        assert_eq!(surface_retry_delay(u32::MAX), None);
     }
 }

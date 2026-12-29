@@ -1,12 +1,12 @@
 //! A player per display and the D3D11 device they share.
 
-use super::{WM_LOADED, wide};
+use super::{WM_LOADED, host::{Host, surface_rect_in_host, surface_styles}, wide};
 use std::{ptr::null, ptr::null_mut};
 use windows::Win32::{Foundation::HMODULE, Graphics::{Direct3D::*, Direct3D11::*}, Media::MediaFoundation::*, System::Com::*};
 use windows_core::{BSTR, Interface, implement};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
-    Graphics::Gdi::ScreenToClient,
+    Graphics::Gdi::ClientToScreen,
     System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
     UI::WindowsAndMessaging::*,
 };
@@ -43,15 +43,21 @@ pub(super) struct Surface {
 
 impl Surface {
     /// Falls back to an engine with a device of its own when it will not take the shared one (another card, perhaps).
-    pub(super) fn new(host: HWND, display: Display, video: String, dxgi: Option<&IMFDXGIDeviceManager>) -> windows_core::Result<Surface> {
-        let (l, t, r, b) = display.rect;
+    pub(super) fn new(host: Host, display: Display, video: String, dxgi: Option<&IMFDXGIDeviceManager>) -> windows_core::Result<Surface> {
         unsafe {
-            let mut at = POINT { x: l, y: t };
-            ScreenToClient(host, &mut at);
+            let parent = host.parent();
+            let mut origin = POINT { x: 0, y: 0 };
+            ClientToScreen(parent, &mut origin);
+            let (x, y, w, h) = surface_rect_in_host(display.rect, (origin.x, origin.y));
+            let (ex_style, style) = surface_styles(host.is_raised());
             let class = wide("WinRustWallpaper");
-            let hwnd = CreateWindowExW(0, class.as_ptr(), null(), WS_CHILD, at.x, at.y, r - l, b - t, host, null_mut(), GetModuleHandleW(null()), null());
+            let hwnd = CreateWindowExW(ex_style, class.as_ptr(), null(), style, x, y, w, h, parent, null_mut(), GetModuleHandleW(null()), null());
             if hwnd.is_null() {
                 return Err(windows_core::Error::from_thread());
+            }
+            if host.is_raised() {
+                SetLayeredWindowAttributes(hwnd, 0, 0xFF, LWA_ALPHA);
+                SetWindowPos(hwnd, host.defview().unwrap_or(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
             let made = engine(hwnd, &video, dxgi).map(|e| (e, dxgi.is_some())).or_else(|e| match dxgi {
                 Some(_) => {

@@ -29,7 +29,7 @@ pub(super) fn query_pipes(drives: &[char], q: &str) -> Option<Hits> {
             if line.starts_with("... ") { hits.more = format!(", {}", line.trim_start_matches("... ")); continue; }
             if in_recycle_bin(line) { continue; }
             let m = fs::metadata(line).ok();
-            hits.rows.push(row(line.to_string(), m.as_ref()));
+            hits.rows.push(row_at(line.to_string(), Path::new(line), m.as_ref()));
         }
     }
     indexed.then_some(hits)
@@ -105,7 +105,10 @@ fn matches_in(dir: &Path, q: &str) -> Option<(Vec<(usize, String)>, bool)> {
 
 fn hit(path: &str) -> Option<Row> {
     let m = fs::symlink_metadata(path).ok()?; // of a link itself, as a walk sees it
-    let mut r = row(path.to_string(), Some(&m));
+    // follow a link whose target can be read (like listing/rows.rs); a broken one keeps its own metadata,
+    // and row_at's cloud tag check reports it as no availability rather than a placeholder
+    let m = if m.is_symlink() || m.file_attributes() & 0x400 != 0 { fs::metadata(path).ok().unwrap_or(m) } else { m };
+    let mut r = row_at(path.to_string(), Path::new(path), Some(&m));
     r.dir = m.file_attributes() & 0x10 != 0; // FILE_ATTRIBUTE_DIRECTORY
     if r.dir { r.size = SIZE_UNKNOWN; }
     Some(r)

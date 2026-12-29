@@ -123,6 +123,7 @@ pub fn fetch(url: &str) -> Option<String> {
     let o = std::process::Command::new(curl)
         .args(["-q", "-fsSLg", "--max-redirs", "0", "--max-time", "15", "--max-filesize", "16777216", "--proto", "=https", "--proto-redir", "=https",
             "-o", body.to_string_lossy().as_ref(), "-w", "%{url_effective}", "--", url])
+        .args(crate::proxy::curl_args())
         .creation_flags(0x0800_0000).output().ok()?;
     let text = std::fs::read_to_string(&body).ok();
     let _ = std::fs::remove_file(&body);
@@ -142,7 +143,7 @@ fn same_host(a: &str, b: &str) -> bool {
 pub fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
     use std::os::windows::process::CommandExt;
     let curl = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
-    let o = std::process::Command::new(curl).args(["-q", "-fsSLg", "--max-redirs", "5", "--max-time", "120", "--proto", "=https", url]).creation_flags(0x0800_0000).output().ok()?;
+    let o = std::process::Command::new(curl).args(["-q", "-fsSLg", "--max-redirs", "5", "--max-time", "120", "--proto", "=https", url]).args(crate::proxy::curl_args()).creation_flags(0x0800_0000).output().ok()?;
     o.status.success().then_some(o.stdout)
 }
 

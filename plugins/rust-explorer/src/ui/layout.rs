@@ -174,7 +174,7 @@ pub unsafe fn clear_remote_tab_drag(_h: HWND) {
 }
 
 pub(crate) fn hit(l: &Layout, x: i32, y: i32) -> i32 {
-    for (i, c) in l.close.iter().enumerate() { if inside(c, x, y) && l.tabs.len() > 1 { return CLOSE + i as i32; } }
+    for (i, c) in l.close.iter().enumerate() { if inside(c, x, y) { return CLOSE + i as i32; } }
     for (i, t) in l.tabs.iter().enumerate() { if inside(t, x, y) { return TAB + i as i32; } }
     for (k, r) in [(BACK, &l.back), (FWD, &l.fwd), (UP, &l.up), (RELOAD, &l.reload), (NEW, &l.new), (SEARCH, &l.search), (VIEW, &l.view), (SIDE, &l.side), (MORE, &l.more), (TABS_PREV, &l.tabs_prev), (TABS_NEXT, &l.tabs_next), (PLUS, &l.plus)] {
         if inside(r, x, y) { return k; }
@@ -227,6 +227,6 @@ pub fn place_edit(chrome: HWND) {
             sc(16)
         };
         MoveWindow(edit, p.left + sc(40), (p.top + p.bottom - eh) / 2, (p.right - p.left - sc(40) - right_pad).max(0), eh, 1);
-        if GetFocus() != edit { ShowWindow(edit, SW_HIDE); } // the path parts are painted instead until the pill is clicked
+        if GetFocus() != edit && !crate::edits::keep_edit_open() { ShowWindow(edit, SW_HIDE); } // the path parts are painted instead until the pill is clicked
     }
 }

@@ -24,10 +24,28 @@ pub(in crate::fly) unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
 /// Start menu catalog are eligible. A user-writable pin list (`topbar-start.txt`) is never trusted for elevation,
 /// so a tampered pin cannot launch an arbitrary planted executable with the bar's high token.
 pub(in crate::fly) fn safe_admin_target(path: &str) -> Option<(Vec<u16>, String)> {
-    if lock_apps().iter().any(|a| a.path_str.eq_ignore_ascii_case(path)) {
+    admin_target_in(&lock_apps(), path)
+}
+
+/// The menu's existing exact path whitelist, excluding entries added only by pinned search.
+fn admin_target_in(apps: &[AppEntry], path: &str) -> Option<(Vec<u16>, String)> {
+    if apps.iter().any(|a| a.admin_eligible() && a.path_str.eq_ignore_ascii_case(path)) {
         return Some((wide(path), path.to_string()));
     }
     None
+}
+
+#[test]
+fn search_only_pins_do_not_expand_administrator_eligibility() {
+    let catalog = AppEntry::new("Ordinary App".into(), wide("ordinary.lnk"), false);
+    let mut pin = AppEntry::new("Pinned App".into(), wide("pinned.lnk"), true);
+    pin.pin_search = true;
+    assert!(catalog.admin_eligible());
+    assert!(!pin.admin_eligible());
+    let apps = [catalog, pin];
+    assert!(admin_target_in(&apps, "ORDINARY.LNK").is_some());
+    assert!(admin_target_in(&apps, "pinned.lnk").is_none());
+    assert!(admin_target_in(&apps, "unknown.lnk").is_none());
 }
 
 /// The same menu for the app `ai` of APPS: a row of the list, or a tile of the favourites over it (macOS style).

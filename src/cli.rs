@@ -213,6 +213,11 @@ pub(crate) fn cli(args: &[String]) -> i32 {
         ["autoupdate", "watch"] => autoupdate_watch(),
         ["autoupdate", "notify", "on"] => set_notify_only(true),
         ["autoupdate", "notify", "off"] => set_notify_only(false),
+        ["autoupdate", "channel", "stable"] => set_channel(i18n::install::UpdateChannel::Stable),
+        ["autoupdate", "channel", "dev"] => set_channel(i18n::install::UpdateChannel::Developer),
+        ["autoupdate", "channel", "wait-stable", ver] => wait_for_next_stable(ver),
+        ["autoupdate", "return-stable", ver] => return_to_stable(ver),
+        words @ ["autoupdate", "dev-auto" | "dev-notify" | "dev-check" | "dev-apply" | "dev-install-unsigned", ..] => update::dev_cli(words),
         #[cfg(debug_assertions)]
         ["--debug-check"] => {
             let online = internet_online();

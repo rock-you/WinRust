@@ -80,9 +80,8 @@ pub(super) fn quick_menu(h: HWND, paths: &[PathBuf], extra: &[(u32, &str)], shor
         }
         reuse(MENU_WALLPAPER, "\u{E7F4}");
         for i in 0..WALLPAPER_SCREENS as u32 { reuse(MENU_WALLPAPER_SCREEN + i, "\u{E7F4}"); }
-        if link_tgt.is_some() {
-            add(MENU_LOCATION, "\u{E838}", t!("Открыть расположение файла", "Open file location", ar: "فتح موقع الملف", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在的位置", es: "Abrir ubicación del archivo", de: "Dateispeicherort öffnen", fr: "Ouvrir l’emplacement du fichier", tw: "開啟檔案位置", uk: "Відкрити розташування файлу", pl: "Otwórz lokalizację pliku"));
-        }
+        reuse(MENU_LOCATION, "\u{E838}");
+        reuse(MENU_LOCATION_WIN, "\u{E8A7}");
         menu::sep(m);
         add(MENU_CUT, "\u{E8C6}", t!("Вырезать", "Cut", ar: "قص", ja: "切り取り", pt: "Recortar", zh: "剪切", es: "Cortar", de: "Ausschneiden", fr: "Couper", tw: "剪下", uk: "Вирізати", pl: "Wytnij"));
         add(MENU_COPY, "\u{E8C8}", t!("Копировать", "Copy", ar: "نسخ", ja: "コピー", pt: "Copiar", zh: "复制", es: "Copiar", de: "Kopieren", fr: "Copier", tr: "Kopyala", tw: "複製", uk: "Копіювати", pl: "Kopiuj"));
@@ -93,7 +92,7 @@ pub(super) fn quick_menu(h: HWND, paths: &[PathBuf], extra: &[(u32, &str)], shor
             add(MENU_SHORTCUT_DESKTOP, "\u{E71B}", send_to_desktop_label());
         }
         reuse(MENU_RENAME, "\u{E8AC}");
-        add(MENU_DELETE, "\u{E74D}", t!("Удалить", "Delete", ar: "حذف", ja: "削除", pt: "Excluir", zh: "删除", es: "Eliminar", de: "Löschen", fr: "Supprimer", tr: "Sil", tw: "刪除", uk: "Видалити", pl: "Usuń"));
+        menu::item_key(m, MENU_DELETE as usize, "\u{E74D}", delete_label(), 'D');
         menu::sep(m);
         reuse(MENU_EXTRACT, "\u{E896}");
         reuse(MENU_ZIP, "\u{E8B7}");
@@ -112,6 +111,9 @@ pub(super) fn quick_menu(h: HWND, paths: &[PathBuf], extra: &[(u32, &str)], shor
 }
 
 pub(super) fn rename_label() -> &'static str { t!("Переименовать", "Rename", ar: "إعادة تسمية", ja: "名前の変更", pt: "Renomear", zh: "重命名", es: "Cambiar nombre", de: "Umbenennen", fr: "Renommer", tr: "Yeniden adlandır", tw: "重新命名", ko: "이름 바꾸기", uk: "Перейменувати", pl: "Zmień nazwę") }
+
+/// Windows 10's Delete row: the Chinese menus show its key as "(D)"; pressing D while the menu is open deletes.
+pub(super) fn delete_label() -> &'static str { t!("Удалить", "Delete", ar: "حذف", ja: "削除", pt: "Excluir", zh: "删除(D)", es: "Eliminar", de: "Löschen", fr: "Supprimer", tr: "Sil", tw: "刪除(D)", uk: "Видалити", pl: "Usuń") }
 
 /// WinRust's own Start pins cover shortcut and program entries; the bar reloads its list when Start opens.
 fn is_start_pin_candidate(path: &Path) -> bool {
@@ -180,6 +182,13 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
         extra.insert(1, (MENU_CODE, code_label()));
     }
     let searching = ui::searching();
+    let loc_target = location_target(dir, paths, searching, ui::recent());
+    if loc_target.is_some() {
+        let mut loc = vec![(MENU_LOCATION, open_location_label())];
+        if !desk() { loc.push((MENU_LOCATION_WIN, open_location_new_window_label())); }
+        let idx = extra.iter().position(|(id, _)| *id == MENU_OPEN_TAB).map_or(0, |i| i + 1);
+        extra.splice(idx..idx, loc);
+    }
     let own = paths.first().map_or(dir, |p| item_folder(dir, p, searching));
     let here = match paths { [p] if p.is_dir() => p.as_path(), _ => own };
     if console_dir(here) {
@@ -247,7 +256,10 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
             if mutates { record_unsupported(); }
             after_job(h);
         }
-        Ok(sh::MenuChoice::Custom(MENU_LOCATION)) => if let Some(t) = link_target(&paths[0]) { show_in_folder(&t) },
+        Ok(sh::MenuChoice::Custom(MENU_LOCATION)) => if let Some(t) = loc_target {
+            if desk() { show_in_folder(&t) } else { open_location_in_tab(h, &t) }
+        },
+        Ok(sh::MenuChoice::Custom(MENU_LOCATION_WIN)) => if let Some(t) = loc_target { show_in_new_window(&t) },
         Ok(sh::MenuChoice::Custom(MENU_CALC_SIZE)) => {
             let items = ST.with_borrow(|st| folder_names_for(dir, &st.rows, paths));
             if !items.is_empty() { folder_sizes(h, dir.to_path_buf(), items, None); }
@@ -279,8 +291,8 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
             jobs::zip(h as isize, paths.to_vec(), dest);
         }
         Ok(sh::MenuChoice::Custom(MENU_EXTRACT)) => _ = jobs::extract(h as isize, paths.iter().map(|p| (p.clone(), item_folder(dir, p, searching).to_path_buf())).collect()),
+        Ok(sh::MenuChoice::EmptyBin) => recycle::empty_from_menu(h),
         Ok(sh::MenuChoice::Dismissed) | Err(_) => {} // keep the selection when no command ran
         _ => after_job(h),
     }
 }
-

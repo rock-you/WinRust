@@ -45,7 +45,48 @@ impl Area {
 /// icons take them. A cell is its top left corner in px from `o`, the origin(); `icon_w` is the width of the list's icons.
 pub(super) struct Grid { pub(super) o: (i32, i32), icon_w: i32, areas: Vec<Area>, pub(super) cells: Vec<(i32, i32)> }
 
+/// Coordinates in the layout file are pixels. Only a single primary grid has an unambiguous
+/// origin for turning those pixels back into columns and rows across a live display switch.
+#[derive(Clone, Copy)]
+pub(super) enum LayoutGrid { Single(Area), Multiple }
+
+impl LayoutGrid {
+    /// A packed desktop that loses rows needs to wrap as a whole. Sending each displaced
+    /// icon to the nearest hole leaves a staircase along the bottom. Only wrap an exact
+    /// prefix in column order, so gaps and manually placed groups keep their positions.
+    pub(super) fn wrap_columns(self, old: &mut std::collections::HashMap<String, (i32, i32)>, grid: &Grid) -> bool {
+        let (Self::Single(from), Self::Single(_)) = (self, grid.layout_grid()) else { return false; };
+        if old.len() > grid.cells.len() { return false; }
+        let available = grid.cells.iter().take_while(|p| p.0 == 0).count();
+        let rows = old.values().filter(|p| p.0 == 0).count();
+        if available == 0 || rows <= available { return false; }
+        let mut order: Vec<_> = old.values_mut().collect();
+        order.sort_unstable_by_key(|p| **p);
+        if !order.iter().enumerate().all(|(i, p)| {
+            let slot = ((i / rows) as i32 * from.cx, (i % rows) as i32 * from.cy);
+            from.distance(**p) == 0 && **p == from.snap(slot)
+        }) { return false; }
+        for (p, &cell) in order.into_iter().zip(&grid.cells) { *p = cell; }
+        true
+    }
+
+    pub(super) fn project(self, p: (i32, i32), target: Self) -> (i32, i32) {
+        let (Self::Single(from), Self::Single(to)) = (self, target) else { return p; };
+        if from.cell_size() == to.cell_size() || from.distance(p) != 0 || from.snap(p) != p { return p; }
+        // Count the rightmost column at its lattice position before applying the new edge.
+        let (x, y) = from.slot(p);
+        to.snap(((x / from.cx).saturating_mul(to.cx), (y / from.cy).saturating_mul(to.cy)))
+    }
+}
+
 impl Grid {
+    pub(super) fn layout_grid(&self) -> LayoutGrid {
+        match self.areas.as_slice() {
+            [a] => LayoutGrid::Single(*a),
+            _ => LayoutGrid::Multiple,
+        }
+    }
+
     pub(super) fn new(o: (i32, i32), icon_w: i32, areas: Vec<Area>) -> Grid {
         let mut cells = vec![];
         for a in &areas {
@@ -77,18 +118,37 @@ impl Grid {
             || (i64::from(x) + i64::from(a.cx / 2) <= i64::from(a.r)
                 && i64::from(y) + i64::from(a.cy / 2) <= i64::from(a.b)))).then_some((x, y))
     }
+    /// A partial right column can still work, but a saved row must leave room for its label.
+    pub(super) fn visible_cell(&self, p: (i32, i32), minimum: i32) -> Option<(i32, i32)> {
+        self.loose_cell(p).filter(|&c| {
+            let a = self.area(c);
+            c.1.saturating_add(desk_metrics::scaled(minimum, a.scale)) <= a.b
+        })
+    }
     /// The cell of its monitor's lattice that holds a position, for a click (#1763); `cell` rounds, for an icon's corner.
     pub(super) fn under(&self, (x, y): (i32, i32)) -> (i32, i32) {
         let a = self.area((x, y));
         a.snap((x.saturating_sub(a.cx / 2), y.saturating_sub(a.cy / 2)))
     }
-    /// The nearest cell after moving the icon on `cell` by (dx, dy), and its monitor. The icon's middle decides: on another
-    /// monitor the cells can have another size.
-    pub(super) fn moved(&self, (x, y): (i32, i32), (dx, dy): (i32, i32)) -> (&Area, (i32, i32)) {
+    /// The nearest cell after moving the icon on `cell` by (dx, dy), and its monitor. When dragging a single icon by
+    /// its label the pointer can cross a monitor edge before the centre. Groups still move by each cell's centre.
+    fn moved(&self, (x, y): (i32, i32), (dx, dy): (i32, i32), pointer: Option<(i32, i32)>) -> (&Area, (i32, i32)) {
         let from = self.area((x, y));
         let mid = (x.saturating_add(dx + from.cx / 2), y.saturating_add(dy + from.cy / 2));
-        let to = self.area(mid);
+        let to = pointer.and_then(|p| self.areas.iter().find(|a| a.distance(p) == 0)).unwrap_or_else(|| self.area(mid));
         (to, to.snap((mid.0 - to.cx / 2, mid.1 - to.cy / 2)))
+    }
+    /// Assign target cells in selection order. This one function drives both the live drag preview and the final drop,
+    /// so the painted positions and the committed positions cannot diverge.
+    pub(super) fn placed_targets(&self, cells: &[(i32, i32)], from: (i32, i32), at: (i32, i32), taken: &mut HashSet<(i32, i32)>) -> Vec<(i32, i32)> {
+        let pointer = (cells.len() == 1).then_some((at.0 - self.o.0, at.1 - self.o.1));
+        cells.iter().map(|&cell| {
+            let (area, want) = self.moved(cell, (at.0 - from.0, at.1 - from.1), pointer);
+            let c = Some(want).filter(|c| area.distance(*c) == 0 && self.cells.contains(c) && !taken.contains(c))
+                .unwrap_or_else(|| self.free(taken, Some((area, want))));
+            taken.insert(c);
+            c
+        }).collect()
     }
     /// Free cell nearest to a wished one on monitor `a`, counted in its cells; on another monitor only when `a` is full. With
     /// no wish the first free one going down the columns, like Windows.
@@ -122,7 +182,6 @@ impl Grid {
 #[cfg(test)]
 mod tests {
     use super::{Area, Grid};
-    use super::super::placed_targets;
     use crate::desk_metrics::{label_cell_extra, relative_scale, scaled};
     use std::collections::{HashMap, HashSet};
 
@@ -134,6 +193,93 @@ mod tests {
     /// Monitors at the window's scale with cells of any size: one cell size for all, as on main.
     fn single(cx: i32, cy: i32, areas: &[(i32, i32, i32, i32)]) -> Grid {
         Grid::new((0, 0), 48, areas.iter().map(|&a| Area::new(a, (cx, cy), 1.0, 8)).collect())
+    }
+
+    #[test]
+    fn saved_half_row_must_fit_the_label_on_its_own_monitor() {
+        let grid = same_scale(&[(0, 0, 450, 315), (500, 0, 1000, 720)]);
+        assert_eq!(grid.visible_cell((0, 270), 85), None);
+        assert_eq!(grid.visible_cell((500, 270), 85), Some((500, 270)));
+        assert_eq!(grid.visible_cell((400, 180), 85), Some((400, 180)));
+        let restored = same_scale(&[(0, 0, 450, 360)]);
+        assert_eq!(restored.visible_cell((0, 270), 85), Some((0, 270)));
+    }
+
+    #[test]
+    fn packed_columns_wrap_in_saved_order_when_eleven_rows_become_nine() {
+        let monitor = single(80, 92, &[(0, 0, 1920, 1032)]);
+        let panel = single(160, 186, &[(0, 0, 2880, 1704)]);
+        let source = monitor.layout_grid();
+        let saved: HashMap<_, _> = (0..114).map(|i| (i.to_string(), (i / 11 * 80, i % 11 * 92))).collect();
+        let mut visible = saved.clone();
+        assert!(source.wrap_columns(&mut visible, &panel));
+        for i in 0..114 {
+            assert_eq!(visible[&i.to_string()], (i / 9 * 160, i % 9 * 186));
+        }
+        let mut restored = saved.clone();
+        assert!(!source.wrap_columns(&mut restored, &monitor));
+        assert_eq!(restored, saved);
+    }
+
+    #[test]
+    fn wrapping_needs_a_packed_layout_and_room_on_one_monitor() {
+        let source = single(80, 92, &[(0, 0, 1920, 1032)]).layout_grid();
+        let mut old: HashMap<_, _> = (0..114).map(|i| (i.to_string(), (i / 11 * 80, i % 11 * 92))).collect();
+        let tiny = single(80, 92, &[(0, 0, 800, 850)]);
+        let two = single(80, 92, &[(0, 0, 1920, 850), (-1920, 0, 0, 850)]);
+        assert!(!source.wrap_columns(&mut old, &tiny));
+        assert!(!source.wrap_columns(&mut old, &two));
+        let short = single(80, 92, &[(0, 0, 1920, 850)]);
+        assert!(source.wrap_columns(&mut old.clone(), &short));
+        old.remove("21");
+        let before = old.clone();
+        assert!(!source.wrap_columns(&mut old, &short));
+        assert_eq!(old, before);
+    }
+
+    #[test]
+    fn live_display_switch_keeps_columns_and_rows_in_both_directions() {
+        let panel = single(160, 186, &[(0, 0, 2880, 1700)]);
+        let monitor = single(80, 92, &[(0, 0, 1920, 1040)]);
+        let (high, low) = (panel.layout_grid(), monitor.layout_grid());
+        let mut taken = HashSet::new();
+        for col in 0..13 {
+            for row in 0..9 {
+                let p = (col * 160, row * 186);
+                let q = (col * 80, row * 92);
+                assert_eq!(monitor.loose_cell(high.project(p, low)), Some(q));
+                assert!(taken.insert(q));
+                assert_eq!(panel.cell(low.project(q, high)), Some(p));
+                assert_eq!(high.project(p, high), p);
+            }
+        }
+    }
+
+    #[test]
+    fn projection_keeps_gaps_and_uses_the_existing_fallback_for_displaced_icons() {
+        let wide = single(100, 90, &[(0, 0, 490, 360)]);
+        let small = single(80, 80, &[(0, 0, 320, 320)]);
+        let (a, b) = (wide.layout_grid(), small.layout_grid());
+        assert_eq!(a.project((200, 270), b), (160, 240));
+        let edge = a.project((390, 90), b);
+        assert_eq!(edge, (320, 80));
+        assert_eq!(small.loose_cell(edge), None);
+        assert_eq!(small.fallback(&HashSet::new(), Some(edge)), (240, 80));
+        // A partial append on the smaller screen goes back into the saved grid.
+        assert_eq!(b.project((240, 80), a), (300, 90));
+        assert_eq!(a.project((300, 90), b), (240, 80));
+    }
+
+    #[test]
+    fn ambiguous_saved_pixels_are_not_rescaled() {
+        let a = single(160, 186, &[(0, 0, 2880, 1700)]).layout_grid();
+        let b = single(80, 92, &[(0, 0, 1920, 1040)]).layout_grid();
+        let both = single(80, 92, &[(0, 0, 1920, 1040), (-1920, 0, 0, 1040)]).layout_grid();
+        for p in [(-160, 186), (161, 186), (3200, 0), (0, 99)] {
+            assert_eq!(a.project(p, b), p);
+        }
+        assert_eq!(both.project((160, 186), a), (160, 186));
+        assert_eq!(a.project((160, 186), both), (160, 186));
     }
 
     #[test]
@@ -281,11 +427,11 @@ mod tests {
         // the middle of the big cell (117, 147) over the middle of the small one: 4 columns and 2 rows into the right monitor
         let small = (2560 + 4 * 78, 8 + 2 * 98);
         let d = ((small.0 + 39) - (117 + 58), (small.1 + 49) - (147 + 73));
-        assert_eq!(g.moved((117, 147), d).1, small);
-        assert_eq!(g.moved(small, (-d.0, -d.1)).1, (117, 147)); // and back
+        assert_eq!(g.moved((117, 147), d, None).1, small);
+        assert_eq!(g.moved(small, (-d.0, -d.1), None).1, (117, 147)); // and back
         // two neighbors keep apart, and a taken cell is not used twice
         let mut taken: HashSet<_> = [small].into();
-        let to = placed_targets(&g, &[(117, 147), (117, 294)], d.0, d.1, &mut taken);
+        let to = g.placed_targets(&[(117, 147), (117, 294)], (0, 0), d, &mut taken);
         assert!(to.iter().all(|c| g.cells.contains(c) && c.0 >= 2560) && taken.len() == 3, "{to:?}");
     }
 
@@ -330,22 +476,43 @@ mod tests {
     }
 
     #[test]
+    fn dragging_by_the_label_to_the_top_of_the_monitor_below() {
+        let mut g = single(78, 98, &[(0, 0, 2560, 1424), (320, 1432, 2240, 2472)]);
+        g.o = (8, 8);
+        // The pointer is 5 px inside the lower work area, but the cell centre is still above it.
+        let (from, at) = ((8 + 39, 8 + 60), (8 + 819, 8 + 1437));
+        let mut taken = HashSet::new();
+        assert_eq!(g.placed_targets(&[(0, 0)], from, at, &mut taken), [(780, 1470)]);
+        let next = g.placed_targets(&[(0, 0)], from, at, &mut taken)[0];
+        assert!(next.1 >= 1432 && next != (780, 1470));
+    }
+
+    #[test]
+    fn the_cell_under_the_centre_can_belong_to_the_other_monitor() {
+        let mut g = single(78, 98, &[(0, 0, 1920, 1372), (0, 1372, 1920, 2452)]);
+        g.o = (8, 8);
+        // Grab above the centre and move upward. Only the pointer has crossed the edge.
+        let (from, at) = ((8 + 39, 8 + 1470 + 24), (8 + 39, 8 + 1367));
+        assert_eq!(g.placed_targets(&[(0, 1470)], from, at, &mut HashSet::new()), [(0, 1274)]);
+        assert_eq!(g.placed_targets(&[(0, 1470), (0, 1568)], from, at, &mut HashSet::new()), [(0, 1372), (0, 1470)]);
+    }
+
+    #[test]
     fn a_drop_on_a_taken_cell_stays_on_that_monitor() {
         for g in [1.0, 1.25, 1.5, 2.0].into_iter().flat_map(pairs) {
             let a = g.areas[1];
             for c in second(&g) {
                 // an icon of the primary with its middle on the middle of the taken cell
-                let d = (c.0 + a.cx / 2 - 78 / 2, c.1 + a.cy / 2 - 98 / 2);
-                let to = placed_targets(&g, &[(0, 0)], d.0, d.1, &mut [c].into())[0];
+                let to = g.placed_targets(&[(0, 0)], (39, 49), (c.0 + a.cx / 2, c.1 + a.cy / 2), &mut [c].into())[0];
                 assert!(a.distance(to) == 0 && (to.0 - c.0).abs() + (to.1 - c.1).abs() <= a.cx.max(a.cy), "{c:?} at {}: {to:?}", a.scale);
             }
         }
         // the first column of a 200 % monitor
         let g = &pairs(2.0)[0];
-        assert_eq!(placed_targets(g, &[(0, 0)], 2560 + 78 - 39, 16 + 98 - 49, &mut [(2560, 16)].into()), [(2560, 212)]);
+        assert_eq!(g.placed_targets(&[(0, 0)], (39, 49), (2560 + 78, 16 + 98), &mut [(2560, 16)].into()), [(2560, 212)]);
         // a monitor at the window's scale whose edge cuts a column: dropped on that strip
         let g = &pairs(1.0)[0];
-        assert_eq!(placed_targets(g, &[(0, 0)], 2565 - 39, 0, &mut HashSet::new()), [(2574, 0)]);
+        assert_eq!(g.placed_targets(&[(0, 0)], (39, 49), (2565, 49), &mut HashSet::new()), [(2574, 0)]);
     }
 
     #[test]
@@ -479,7 +646,7 @@ mod tests {
                 for p in (-200..2800).step_by(47).flat_map(|x| (-150..1650).step_by(67).map(move |y| (x, y))) {
                     assert_eq!(g.cell(p), m.cell(p).map(|c| m.at(c)), "{cx}x{cy} cells, at {p:?}");
                     let on_main = m.cell(p).filter(|c| !taken.contains(c)).unwrap_or_else(|| m.free(&taken, m.nearest(p)));
-                    let here = placed_targets(&g, &[(0, 0)], p.0, p.1, &mut taken_px)[0];
+                    let here = g.placed_targets(&[(0, 0)], (0, 0), p, &mut taken_px)[0];
                     assert_eq!(here, m.at(on_main), "{cx}x{cy} cells, dropped at {p:?}");
                     taken_px.remove(&here);
                 }
@@ -500,8 +667,7 @@ mod tests {
             assert_eq!(g.cell((l + 20 * 117, top)), Some((l + 2340, top)), "monitor at {l}");
             assert_eq!(g.cell((edge + 60, top + 147)), Some((edge, top + 147)), "monitor at {l}");
             // an icon of the primary dropped on the taken last column goes to the column before it, on that monitor
-            let d = (edge + 58 - 39, top + 73 - 49);
-            assert_eq!(placed_targets(&g, &[(0, 0)], d.0, d.1, &mut [(edge, top)].into()), [(l + 2340, top)], "monitor at {l}");
+            assert_eq!(g.placed_targets(&[(0, 0)], (39, 49), (edge + 58, top + 73), &mut [(edge, top)].into()), [(l + 2340, top)], "monitor at {l}");
         }
         // the other way round: a 150 % window and a 2560 px monitor at 100 % right of the primary. Its 78 px cells leave 64 px,
         // too little, though the window's 117 px cells would leave enough
@@ -527,7 +693,7 @@ mod tests {
                 for c in on {
                     assert_eq!(g.cell(c), Some(c), "{cell} px cells at {scale} on {width} px from {l}");
                     assert!(c.0 >= second.l && c.0 + second.cx <= second.r, "{cell} px cells at {scale} on {width} px from {l}");
-                    assert_eq!((g.icon_cell(g.cell_icon(c)), g.moved(c, (0, 0)).1), (c, c), "{cell} px cells at {scale} on {width} px from {l}");
+                    assert_eq!((g.icon_cell(g.cell_icon(c)), g.moved(c, (0, 0), None).1), (c, c), "{cell} px cells at {scale} on {width} px from {l}");
                 }
             }
         }

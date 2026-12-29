@@ -199,10 +199,14 @@ pub(crate) unsafe fn next_lang(bar: HWND, back: bool) {
     }
     if let Some(tip) = tip {
         KillTimer(bar, 7);
-        if !own && next != cur.0 {
+        let layout_asked = !own && next != cur.0;
+        if layout_asked {
             set_lang(bar, next); // activating the service alone leaves the layout of another program as it was
         }
-        tip.activate();
+        if !tip.activate() && !layout_asked && !own {
+            // ActivateProfile failed: arm timer 7 so the layout request is retried, or Explorer's switcher takes the key
+            set_lang(bar, next);
+        }
         refresh_lang();
     } else if own {
         ActivateKeyboardLayout(next, 0);

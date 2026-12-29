@@ -31,7 +31,7 @@ pub(in crate::fly) fn rest() {
 /// Moves the weeks on to this moment.
 pub(in crate::fly) fn step() -> Glide {
     let month = CAL.get();
-    let to = top_week(month) as f64;
+    let to = top_week(month, week_rule().first_day) as f64;
     let (pos, now) = (POS.get(), Instant::now());
     let old = SHOWN.replace(month);
     if pos.is_nan() || !winrust_common::motion::enabled() || crate::opt(Opt::CalJump) != 0 {
@@ -60,14 +60,26 @@ pub(in crate::fly) fn glide(pos: f64, to: f64, dt: f64) -> f64 {
     if left.abs() < 0.01 { to } else { to - left }
 }
 
-/// The week the month's grid begins with: Monday first, counted from the one of 1970-01-01.
-pub(in crate::fly) fn top_week((y, m): (i32, i32)) -> i32 {
-    (crate::lunar::days_from_civil(y, m as u32, 1) + 3).div_euclid(7)
+/// The week the month's grid begins with. Its days start on `first_day` (0 = Monday .. 6 = Sunday, `week_rule`).
+pub(in crate::fly) fn top_week((y, m): (i32, i32), first_day: i32) -> i32 {
+    (crate::lunar::days_from_civil(y, m as u32, 1) + 3 - first_day).div_euclid(7)
 }
 
-/// The day number (days since 1970-01-01) of the Monday of `week`.
-pub(in crate::fly) fn week_day(week: i32) -> i32 {
-    week * 7 - 3
+/// The day number (days since 1970-01-01) `week` starts with.
+pub(in crate::fly) fn week_day(week: i32, first_day: i32) -> i32 {
+    week * 7 - 3 + first_day
+}
+
+/// The column of the month's 1st in the grid.
+pub(in crate::fly) fn column((y, m): (i32, i32), first_day: i32) -> i32 {
+    (cal_grid(y, m).0 - first_day).rem_euclid(7)
+}
+
+/// The weekday initials over the columns.
+pub(in crate::fly) fn header(first_day: i32) -> [&'static str; 7] {
+    let mut days = weekday_initials();
+    days.rotate_left(first_day as usize);
+    days
 }
 
 /// The date of a day number.
@@ -89,14 +101,40 @@ mod tests {
     fn weeks_and_dates_agree_with_the_month_grid() {
         assert_eq!(day_date(0), (1970, 1, 1));
         for (y, m) in [(1601, 1), (1970, 1), (2024, 2), (2026, 3), (2026, 12), (2027, 2), (9999, 12)] {
-            let (first, dim) = cal_grid(y, m);
-            let monday = week_day(top_week((y, m)));
-            assert_eq!(day_date(monday + first), (y, m, 1));
-            assert_eq!(day_date(monday + first + dim - 1), (y, m, dim));
-            assert_eq!(crate::lunar::days_from_civil(y, m as u32, dim as u32), monday + first + dim - 1);
-            let before = if m == 1 { 31 } else { cal_grid(y, m - 1).1 };
-            assert_eq!(day_date(monday + first - 1).2, before); // the grey day left of the 1st
+            let dim = cal_grid(y, m).1;
+            for first_day in 0..7 {
+                let (first, start) = (column((y, m), first_day), week_day(top_week((y, m), first_day), first_day));
+                assert!((0..7).contains(&first));
+                assert!((0..7).all(|i| header(first_day)[i as usize] == weekday_initials()[(start + i + 3).rem_euclid(7) as usize]));
+                assert_eq!((start + 3).rem_euclid(7), first_day); // 1970-01-01 was a Thursday
+                assert_eq!(day_date(start + first), (y, m, 1));
+                assert_eq!(day_date(start + first + dim - 1), (y, m, dim));
+                assert_eq!(crate::lunar::days_from_civil(y, m as u32, dim as u32), start + first + dim - 1);
+                let before = if m == 1 { 31 } else { cal_grid(y, m - 1).1 };
+                assert_eq!(day_date(start + first - 1).2, before); // the grey day left of the 1st
+            }
         }
+    }
+
+    #[test]
+    fn a_row_starts_on_the_regions_first_day_and_has_one_week_number() {
+        let rows = |month, first_day, first_week| -> Vec<_> {
+            let start = week_day(top_week(month, first_day), first_day);
+            (0..6).map(|row| {
+                let number = |day| { let (y, m, d) = day_date(day); crate::week::number(y, m, d, crate::week::Rule { first_day, first_week }) };
+                let first = start + 7 * row;
+                assert!((1..7).all(|i| number(first + i) == number(first)));
+                (day_date(first), number(first))
+            }).collect()
+        };
+        // Germany: Monday, the first week with four days. 28 December 2026 to 3 January 2027 is week 53
+        assert_eq!(rows((2026, 12), 0, 2)[..2], [((2026, 11, 30), 49), ((2026, 12, 7), 50)]);
+        assert_eq!(rows((2027, 1), 0, 2)[..2], [((2026, 12, 28), 53), ((2027, 1, 4), 1)]);
+        // the United States: Sunday, the week with 1 January. 27 December 2026 to 2 January 2027 is week 1
+        assert_eq!(rows((2026, 12), 6, 0)[..5], [((2026, 11, 29), 49), ((2026, 12, 6), 50), ((2026, 12, 13), 51), ((2026, 12, 20), 52), ((2026, 12, 27), 1)]);
+        assert_eq!(rows((2027, 1), 6, 0)[..2], [((2026, 12, 27), 1), ((2027, 1, 3), 2)]);
+        // Egypt: Saturday
+        assert_eq!(rows((2027, 1), 5, 0)[..2], [((2026, 12, 26), 1), ((2027, 1, 2), 2)]);
     }
 
     #[test]

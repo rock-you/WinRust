@@ -22,6 +22,10 @@ pub(super) const ID_RESTART_ALL: usize = 5;
 pub(super) const ID_NOTIFY: usize = 6;
 pub(super) const ID_DEV: usize = 7;
 pub(super) const ID_VER_LINK: usize = 8;
+pub(super) const ID_DEV_AUTO: usize = 9;
+pub(super) const ID_DEV_NOTIFY: usize = 10;
+pub(super) const ID_DEV_COMMIT: usize = 11;
+pub(super) const ID_DEV_FOLDER: usize = 12;
 pub(super) const ID_ROW_BASE: usize = 100;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,7 +49,11 @@ pub(super) struct State {
     pub(super) auto_on: bool,
     pub(super) notify_on: bool,
     pub(super) dev_on: bool,
+    pub(super) dev_auto_on: bool,
+    pub(super) dev_notify_on: bool,
     pub(super) dev_build: Option<i18n::dev_updates::DevBuild>,
+    pub(super) dev_manifest: Option<i18n::dev_updates::DevManifest>,
+    pub(super) dev_zip: Option<std::path::PathBuf>,
     pub(super) retry_refresh: bool,
     pub(super) epoch: u64,
     // Single clean progress bar (shown while updating or restarting, matching WinRust Setup).
@@ -145,7 +153,7 @@ pub(super) fn cancel_pending_asks() {
     }
 }
 
-pub(super) fn hit_at(x: i32, y: i32, restart_mode: bool, prog_active: bool, comp_count: usize, busy: bool) -> Option<usize> {
+pub(super) fn hit_at(x: i32, y: i32, restart_mode: bool, prog_active: bool, comp_count: usize, busy: bool, dev_on: bool) -> Option<usize> {
     let s = SCALE.get();
     let lx = x as f32 / s;
     let ly = y as f32 / s;
@@ -165,14 +173,14 @@ pub(super) fn hit_at(x: i32, y: i32, restart_mode: bool, prog_active: bool, comp
     } else if inside(btn_update()) {
         return Some(ID_UPDATE);
     }
-    if inside(row_auto()) {
-        return Some(ID_AUTO);
-    }
-    if inside(row_notify()) {
-        return Some(ID_NOTIFY);
-    }
-    if inside(super::channel::row_dev()) {
-        return Some(ID_DEV);
+    if dev_on {
+        if let Some(id) = super::dev_panel::hit_dev(lx, ly, prog_active) {
+            return Some(id);
+        }
+    } else {
+        if inside(row_auto()) { return Some(ID_AUTO); }
+        if inside(row_notify()) { return Some(ID_NOTIFY); }
+        if inside(super::channel::row_dev()) { return Some(ID_DEV); }
     }
     if restart_mode {
         let vis = comp_count.min(max_visible_rows(prog_active));

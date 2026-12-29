@@ -11,6 +11,7 @@ use super::*;
 
 pub(crate) mod anim;
 mod api;
+pub(crate) mod native;
 pub(crate) mod app_icon;
 mod cache;
 mod card;

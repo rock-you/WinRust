@@ -31,6 +31,13 @@ pub(crate) fn main_icon_bounds(client: RECT, along: i32) -> RECT {
     RECT { left, top, right: left + size, bottom: top + size }
 }
 
+pub(crate) fn slot_bounds(client: RECT, start: i32, slot: usize, grid: Option<Rows>) -> RECT {
+    match grid {
+        Some(g) => g.icon(start, slot, sc(tray_px())),
+        None => main_icon_bounds(client, start + sc(24) * slot as i32),
+    }
+}
+
 pub(crate) fn overflow_icon_bounds(slot: usize, cols: usize) -> RECT {
     let size = fly_px(tray_px());
     let left = fly_px(8) + (slot % cols) as i32 * fly_px(FCELL) + fly_px(19) - size / 2;
@@ -56,10 +63,9 @@ unsafe fn drawn_icon_bounds(index: usize) -> Option<RECT> {
     let slot = bar_idx().iter().position(|&i| i == index);
     let bar = BAR.load(Relaxed) as HWND;
     let main = client_bounds(bar).and_then(|client| {
-        let axis = if vert() { client.bottom } else { client.right };
-        let tray_start = layout(axis).apps.0;
-        let along = tray_start + sc(24) * slot.map_or(0, |i| tray_slot(i, chevron_shown()) as i32);
-        screen_bounds(bar, main_icon_bounds(client, along))
+        let tray_start = client_layout(client).apps.0;
+        let grid = side_titles().then(|| Rows::side(client.right, tray_count()));
+        screen_bounds(bar, slot_bounds(client, tray_start, slot.map_or(0, |i| tray_slot(i, chevron_shown())), grid))
     });
     let fly = TRAYFLY.get();
     let overflow = if slot.is_none() && IsWindowVisible(fly) != 0 {

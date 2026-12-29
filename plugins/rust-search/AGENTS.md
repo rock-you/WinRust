@@ -60,6 +60,8 @@ uninitialization on worker exit (#2891). The fifth merge left unported: the inpu
 watchdog, the timer pacing and `at` keying, a leading `*` that anchors a name suffix (#1387), the calculator's full-width digits,
 percent terms and precedence, the Ukrainian count forms, and the gone recent files. The seventh merge (156 commits past c0e43e7e, 2026-12-28) ported the opposite keyboard layout retry into `quick.rs` (`common::search::flip_layout`, EN/RU queries, #3868, with its test) and left unported: drive coverage and the repair task (`coverage.rs`, `repair/`, the `--add-index` CLI), very-low I/O priority background scans and sequential snapshot I/O (`io_prio.rs` and the unwired `ntfs.rs`, #3951), showing unindexed local drives and adding one from search (#3811), the store window's retry button and scrollbar (`store_win/{wnd,paint}.rs`, `store_scroll.rs`), Start search keys skipped for names with no pinyin reading (#4045), and DeskGrid joining the store index (`common` carries the catalog line; the fork's store window shows it).
 
+Upstream changes of the eighth merge (181 commits past b407cb12, 2026-12-29) not ported: configurable up/down and context-menu shortcuts in the store (#4292 - store_input.rs plus the pending_high chord state; the field merged unused into the fork's store_win.rs and was removed again), the folder source (search/folders.rs), the launcher's key handling split (bin/rs-launcher/keys.rs), and the installer's cleanup split (install/cleanup.rs). Upstream's updates to the unwired store_win/{paint,wnd}.rs, bin/rs-launcher/* and mods_rt/kb.rs merged in place.
+
 ## Mods
 
 `.rhai` mods run in a sandbox (`script.rs` and `script/{host,engine}.rs` decide what they may do); `.txt` mods (`common/src/mods.rs`) can run any command.

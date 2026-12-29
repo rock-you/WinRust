@@ -1,5 +1,7 @@
 //! Core Audio endpoint selection shared by Settings and the bar. The caller initializes COM.
 #![allow(non_snake_case)] // the method names of the COM interface below
+pub mod app_out;
+pub mod name;
 use std::ffi::c_void;
 use windows::{
     Win32::{
@@ -19,6 +21,49 @@ fn enumerator() -> Option<IMMDeviceEnumerator> {
 
 pub fn default_device(mic: bool) -> Option<IMMDevice> {
     unsafe { enumerator()?.GetDefaultAudioEndpoint(if mic { eCapture } else { eRender }, eConsole).ok() }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndpointState { Active, Disabled, Unplugged, Missing }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endpoint {
+    pub id: String,
+    pub name: String,
+    pub default: bool,
+    pub state: EndpointState,
+}
+
+fn endpoint_state(state: windows::Win32::Media::Audio::DEVICE_STATE) -> EndpointState {
+    use windows::Win32::Media::Audio::{DEVICE_STATE_DISABLED, DEVICE_STATE_UNPLUGGED};
+    if state == DEVICE_STATE_ACTIVE { EndpointState::Active }
+    else if state == DEVICE_STATE_DISABLED { EndpointState::Disabled }
+    else if state == DEVICE_STATE_UNPLUGGED { EndpointState::Unplugged }
+    else { EndpointState::Missing }
+}
+
+/// All endpoints for the mixer, including those hidden from the active-device picker.
+pub fn endpoints(mic: bool) -> Option<Vec<Endpoint>> {
+    use windows::Win32::Media::Audio::{DEVICE_STATE, DEVICE_STATEMASK_ALL};
+    let e = enumerator()?;
+    let flow = if mic { eCapture } else { eRender };
+    let cur = unsafe { e.GetDefaultAudioEndpoint(flow, eConsole).ok() }.and_then(|d| dev_id(&d));
+    let col = unsafe { e.EnumAudioEndpoints(flow, DEVICE_STATE(DEVICE_STATEMASK_ALL)).ok()? };
+    let mut list = Vec::new();
+    for i in 0..unsafe { col.GetCount().ok()? } {
+        let Ok(d) = (unsafe { col.Item(i) }) else { continue };
+        let Some(id) = dev_id(&d) else { continue };
+        let Ok(state) = (unsafe { d.GetState() }) else { continue };
+        list.push(Endpoint { default: Some(&id) == cur.as_ref(), name: dev_name(&d), id, state: endpoint_state(state) });
+    }
+    Some(list)
+}
+
+/// Change only the Windows Sound control panel's endpoint visibility. Never disable the hardware.
+pub fn set_enabled(id: &str, enabled: bool) -> bool {
+    let Ok(pc) = (unsafe { CoCreateInstance::<_, IPolicyConfig>(&POLICY_CONFIG_CLIENT, None, CLSCTX_ALL) }) else { return false };
+    let w: Vec<u16> = id.encode_utf16().chain([0]).collect();
+    unsafe { pc.SetEndpointVisibility(PCWSTR(w.as_ptr()), i32::from(enabled)).is_ok() }
 }
 
 pub struct Dev {
@@ -130,8 +175,8 @@ pub fn playing() -> Option<std::collections::HashSet<u32>> {
 }
 
 // The system's own switch of the default device. It has no documented API: this is the COM class Windows' sound panel and every
-// third-party switcher use (PolicyConfigClient); only the one method SetDefaultEndpoint is called, the rest are placeholders
-// that keep the vtable in place.
+// third-party switcher use (PolicyConfigClient); we use SetDefaultEndpoint, SetEndpointVisibility and SetPropertyValue. The other methods
+// keep the vtable in place.
 #[windows::core::interface("f8679f50-850a-41cf-9c72-430f290290c8")]
 unsafe trait IPolicyConfig: windows::core::IUnknown {
     fn GetMixFormat(&self, dev: PCWSTR, fmt: *mut *mut c_void) -> HRESULT;

@@ -26,7 +26,12 @@ fn w(s: &str) -> Vec<u16> {
 }
 
 /// The names of a key's subkeys, read natively (empty when it has none or cannot be opened).
-pub fn subkeys(path: &str) -> Vec<String> {
+pub fn subkeys(path: &str) -> Vec<String> { subkeys_up_to(path, u32::MAX) }
+
+/// True if the first subkey can be enumerated. False for empty, missing or unreadable keys.
+pub fn has_subkeys(path: &str) -> bool { !subkeys_up_to(path, 1).is_empty() }
+
+fn subkeys_up_to(path: &str, limit: u32) -> Vec<String> {
     use windows_sys::Win32::System::Registry::*;
     let Some((root, sub)) = split(path) else { return vec![] };
     let mut out = vec![];
@@ -36,7 +41,7 @@ pub fn subkeys(path: &str) -> Vec<String> {
         if RegOpenKeyExW(root, sub.as_ptr(), 0, KEY_READ, &mut k) != 0 {
             return out;
         }
-        for i in 0.. {
+        for i in 0..limit {
             let mut len = name.len() as u32;
             if RegEnumKeyExW(k, i, name.as_mut_ptr(), &mut len, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) != 0 {
                 break;
@@ -231,6 +236,11 @@ pub fn set_str_err(path: &str, name: &str, value: &str, expand: bool) -> Result<
     set_value(path, name, if expand { REG_EXPAND_SZ } else { REG_SZ }, &bytes)
 }
 
+/// Writes an empty REG_NONE value natively (used for `OpenWithProgids` entries).
+pub fn set_none_err(path: &str, name: &str) -> Result<(), u32> {
+    set_value(path, name, windows_sys::Win32::System::Registry::REG_NONE, &[])
+}
+
 /// Writes a REG_SZ value natively (`name` "" = the key's default value). true when the write worked.
 pub fn set_text(path: &str, name: &str, value: &str) -> bool {
     set_str_err(path, name, value, false).is_ok()
@@ -422,6 +432,8 @@ mod tests {
         assert_eq!(query_typed(k, "exp"), Ok(Some(("REG_EXPAND_SZ".into(), "%SystemRoot%\\cmd.exe".into()))));
         assert_eq!(set_str_err(sub, "", "default-val", false), Ok(()));
         assert_eq!(query_typed(sub, ""), Ok(Some(("REG_SZ".into(), "default-val".into()))));
+        assert!(has_subkeys(k));
+        assert!(!has_subkeys(sub), "a value alone does not make a key expandable");
         assert_eq!(delete_tree(k), Ok(()));
         assert!(!exists(k, None));
         assert_eq!(delete_tree(k), Ok(()), "deleting an already missing tree succeeds");

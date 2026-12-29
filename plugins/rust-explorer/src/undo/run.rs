@@ -65,6 +65,7 @@ fn perform_undo(h: HWND, action: &UndoAction) -> UndoOutcome {
         UndoAction::Move(pairs) => move_back(h, pairs),
         UndoAction::Renames(pairs) => rename_many(h, pairs, true),
         UndoAction::Copy(items) => super::copies::undo(h, items),
+        UndoAction::Packed(archive) => super::copies::undo_packed(h, archive),
         UndoAction::Layout { before, .. } => match layouts::apply_snapshot(before) {
             Ok(()) => done(action.clone()),
             Err(e) => failed(action.clone(), e),
@@ -107,6 +108,7 @@ fn perform_redo(h: HWND, action: &UndoAction) -> UndoOutcome {
         UndoAction::Move(pairs) => move_forward(h, pairs),
         UndoAction::Renames(pairs) => rename_many(h, pairs, false),
         UndoAction::Copy(pairs) => copy_forward(h, pairs),
+        UndoAction::Packed(_) => noop(),
         UndoAction::Layout { after, .. } => match layouts::apply_snapshot(after) {
             Ok(()) => done(action.clone()),
             Err(e) => failed(action.clone(), e),

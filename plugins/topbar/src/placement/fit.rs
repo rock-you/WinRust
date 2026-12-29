@@ -1,4 +1,6 @@
 use super::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 type FitAttempt = (isize, [i32; 4], [i32; 4], [i32; 4]);
 
@@ -43,11 +45,33 @@ pub(crate) fn trim_reserved_edges(outer: [i32; 4], visible: [i32; 4], screen: [i
     r
 }
 
+/// If `fg` is already zoomed, check it directly; otherwise (e.g. while an always-on-top overlay holds focus),
+/// find the frontmost visible, non-topmost, non-cloaked maximized window underneath.
+unsafe fn frontmost_zoomed(fg: HWND) -> HWND {
+    if !fg.is_null() && IsWindowVisible(fg) != 0 && IsIconic(fg) == 0 && IsZoomed(fg) != 0 {
+        return fg;
+    }
+    let mut cur = GetTopWindow(null_mut());
+    for _ in 0..64 {
+        if cur.is_null() { break; }
+        if IsWindowVisible(cur) != 0 && IsIconic(cur) == 0 && IsZoomed(cur) != 0
+            && GetWindowLongW(cur, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0
+        {
+            let mut cloaked = 0u32;
+            DwmGetWindowAttribute(cur, 14, &mut cloaked as *mut _ as _, 4);
+            if cloaked == 0 { return cur; }
+        }
+        cur = GetWindow(cur, GW_HWNDNEXT);
+    }
+    null_mut()
+}
+
 /// Some apps maximize themselves using cached monitor bounds even after the correct work area was published.
-/// Check the foreground window on the existing timer so maximizing in place needs no extra WinEvent hook.
+/// Check the foreground window (or the frontmost maximized window beneath an overlay) on the existing timer.
 pub(crate) unsafe fn keep_maximized_clear_of_bar(w: HWND) {
+    let w = frontmost_zoomed(w);
     let candidate = || {
-        if w.is_null() || IsWindowVisible(w) == 0 || IsIconic(w) != 0 || IsZoomed(w) == 0 {
+        if w.is_null() {
             return None;
         }
         let mut mi: MONITORINFO = zeroed();
@@ -143,10 +167,30 @@ pub(crate) fn workspace(work: RECT, monitor: RECT) -> RECT {
     RECT { left: work.left - dx, top: work.top - dy, right: work.right - dx, bottom: work.bottom - dy }
 }
 
+#[derive(Clone, Copy)]
+struct NormalRestore {
+    pid: u32,
+    original: [i32; 4],
+    clamped: [i32; 4],
+    restorable: bool,
+}
+
+thread_local! {
+    static NORMAL_RESTORE: RefCell<HashMap<isize, NormalRestore>> = RefCell::new(HashMap::new());
+}
+
+fn rect_array(r: RECT) -> [i32; 4] { [r.left, r.top, r.right, r.bottom] }
+
+fn fits_rect(r: [i32; 4], area: RECT) -> bool {
+    r[2] > r[0] && r[3] > r[1] && r[0] >= area.left && r[1] >= area.top && r[2] <= area.right && r[3] <= area.bottom
+}
+
 /// A window maximized while the work area was the whole monitor keeps that size as its restore rectangle, so
 /// restoring it later leaves it past the screen edge and under the bar (#268). Clamp a maximized window's normal
 /// placement into its monitor's work area; the next restore then lands inside it. Only maximized windows: a
 /// borderless fullscreen game or a window spanning monitors is not zoomed and is left alone.
+/// A clamp caused by a display change or a remote session shrinking the work area is temporary: the original restore
+/// rectangle is remembered and put back once the work area can hold it again.
 pub(crate) unsafe fn fit_normal(w: HWND) {
     if IsWindowVisible(w) == 0 || IsIconic(w) != 0 || IsZoomed(w) == 0 || IsHungAppWindow(w) != 0 {
         return;
@@ -163,7 +207,60 @@ pub(crate) unsafe fn fit_normal(w: HWND) {
     if GetWindowPlacement(w, &mut wp) == 0 {
         return;
     }
-    if clamp_rect(&mut wp.rcNormalPosition, workspace(mi.rcWork, mi.rcMonitor)) {
+    let ws = workspace(mi.rcWork, mi.rcMonitor);
+    let cur = rect_array(wp.rcNormalPosition);
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(w, &mut pid);
+    let settling = DISPLAY_AT.get() != 0 && now_ms().saturating_sub(DISPLAY_AT.get()) < 3000;
+    let hw = w as isize;
+    let mut next: Option<[i32; 4]> = None;
+    NORMAL_RESTORE.with(|cell| {
+        let mut map = cell.borrow_mut();
+        if map.get(&hw).is_some_and(|e| e.pid != pid) { map.remove(&hw); }
+        if let Some(e) = map.get_mut(&hw) {
+            let restore = e.restorable && e.original != cur && fits_rect(e.original, ws);
+            if cur == e.clamped {
+                if restore {
+                    next = Some(e.original);
+                    e.clamped = e.original;
+                }
+                return;
+            }
+            if fits_rect(cur, ws) {
+                if settling && restore {
+                    next = Some(e.original); // Windows rescaled it back with the display: put the pre-change rect back
+                    e.clamped = e.original;
+                } else if settling {
+                    e.clamped = cur; // rescaled during a display change: keep the pre-change restore rectangle
+                } else {
+                    e.original = cur;
+                    e.clamped = cur;
+                    e.restorable = true;
+                }
+                return;
+            }
+            let mut r = RECT { left: cur[0], top: cur[1], right: cur[2], bottom: cur[3] };
+            if clamp_rect(&mut r, ws) {
+                let c = rect_array(r);
+                if !e.restorable { e.original = cur; e.restorable = true; }
+                e.clamped = c;
+                next = Some(c);
+            }
+            return;
+        }
+        let mut r = RECT { left: cur[0], top: cur[1], right: cur[2], bottom: cur[3] };
+        if fits_rect(cur, ws) {
+            if map.len() >= 256 { map.retain(|k, _| unsafe { IsWindow(*k as HWND) } != 0); }
+            map.insert(hw, NormalRestore { pid, original: cur, clamped: cur, restorable: !settling });
+        } else if clamp_rect(&mut r, ws) {
+            let c = rect_array(r);
+            if map.len() >= 256 { map.retain(|k, _| unsafe { IsWindow(*k as HWND) } != 0); }
+            map.insert(hw, NormalRestore { pid, original: cur, clamped: c, restorable: true });
+            next = Some(c);
+        }
+    });
+    if let Some(r) = next {
+        wp.rcNormalPosition = RECT { left: r[0], top: r[1], right: r[2], bottom: r[3] };
         wp.showCmd = 8; // SW_SHOWNA: SW_SHOWMAXIMIZED would steal the focus
         wp.flags |= 4; // WPF_ASYNCWINDOWPLACEMENT: a busy app must not stall the bar
         let _ = SetWindowPlacement(w, &wp);

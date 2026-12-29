@@ -8,17 +8,23 @@ What each plugin changes in Windows and how that is undone. Used by the window a
 | File | What |
 |---|---|
 | `mod.rs` | helpers (`out`, `run`, `child_command`, `soft`, `log`, `reg_dword`, `reg_str`), the embedded payload (`with_payload`), `install_plugin`, `uninstall_plugin`, `rollback` |
-| `winreg.rs`, `owned.rs`, `sweep.rs` | native Win32 registry calls replacing `reg.exe`/`sc.exe` (#3467), ownership checks preserving unrelated files on uninstall/rollback (#3419), leftover sweep (#3353) |
+| `winreg.rs`, `sweep.rs` | native Win32 registry calls replacing `reg.exe`/`sc.exe` (#3467), leftover sweep (#3353) |
 | `journal.rs`, `journal/ops.rs` | `Journal`: writes the old value down before every change (`set_reg`, services, files); uninstall replays it (`ops.rs`: `install-journal` test target) |
 | `session.rs` | whose HKCU to write when UAC was answered by another administrator |
 | `put.rs` | copies an unpacked exe into place (test target) |
-| `search.rs` | rust-search: service task, Alt+Space launcher, disables Windows Search unless its switch (`KeepWindowsSearch`) keeps it |
+| `stage_dir.rs` | the payload staging folder name under `%ProgramFiles%\WinRust` and its sweep shape (test target) |
+| `stage.rs`, `staging.rs` | staging folder upkeep: plain-`home` check, leftover sweeps (current and legacy names), fresh folder per run; per-target `.new`/`.old*` bookkeeping (test target) |
+| `search.rs` | rust-search: service task, Alt+Space launcher, disables Windows Search (`SearchUI.exe` / `SearchApp.exe` / `SearchHost.exe` by Windows build) unless `KeepWindowsSearch` keeps it |
 | `taskmgr.rs` | rtaskmgr-win32: IFEO Debugger for `taskmgr.exe`, rs-du next to it |
-| `topbar.rs` | topbar, reshell hotkeys, PowerShell profile block (`profile.ps1`) |
+| `topbar.rs` | topbar, reshell hotkeys, PowerShell profile block (`profile.ps1`), optional journal-backed HKLM Feeds/Widgets policy (`EnableFeeds` / `AllowNewsAndInterests`, deleted on uninstall if absent beforehand) |
 | `explorer/` | rust-explorer as folder handler and (with rs-shell) shell (`mod.rs`, `service_trim.rs`, `folder_bindings.rs`, `folder_backup.rs`, `service_control.rs`, `service_state.rs`, `dword_snapshot.rs`, `guests.rs`) |
-| `tools/` | wiztree, photoview, rust-settings, debloat, purge, wintools: one exe each in its own Program Files folder (`mod.rs` shared helpers, `wintools.rs`, `apps.rs`) |
+| `tools/` | wiztree, photoview, rust-settings, debloat, purge, wintools: one exe each in its own Program Files folder (`mod.rs` shared helpers, `assoc.rs` Default Apps/`SHChangeNotify`, `wintools.rs`, `apps.rs`) |
 | `wintools_links.rs` | the Start menu shortcut names of the wintools tools in every UI language (`wintools-links` test target; the shortcuts themselves are made by `wintools-link.ps1`) |
 | `trial.rs` | topbar trial: runs for a while, then the taskbar is put back |
+
+The ownership-check helpers live in `common/src/install/owned.rs` now (upstream moved them in the eighth merge); the
+`install-owned` test target points there. This fork does not take `lyrics.rs` (upstream's Rusty lyrics installer): the
+fork's payload carries no `rusty-lyrics.exe`, and `install/topbar.rs` skips `lyrics_install`.
 
 ## Rules
 

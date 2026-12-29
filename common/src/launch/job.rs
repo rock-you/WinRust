@@ -42,7 +42,7 @@ pub fn leave_job() -> bool {
 }
 
 /// True when UAC is explicitly disabled (`EnableLUA = 0`). Missing or unreadable values stay false (fail-closed).
-pub(super) fn uac_disabled() -> bool {
+pub fn uac_disabled() -> bool {
     crate::reg::get_dword(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "EnableLUA") == Some(0)
 }
 

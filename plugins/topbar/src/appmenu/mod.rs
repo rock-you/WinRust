@@ -28,6 +28,8 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
         Start,
         Monitor,
         AlwaysOnTop,
+        MinimizeAll,
+        RestoreAll,
         Close,
         Kill,
         Color,
@@ -149,6 +151,13 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
         if GetSystemMetrics(SM_CMONITORS) > 1 {
             items.push((fly::MItem::new(t!("На следующий монитор", "Move to the next monitor", ar: "نقل إلى الشاشة التالية", ja: "次のモニターへ移動", pt: "Mover para o próximo monitor", zh: "移到下一个显示器", es: "Mover al siguiente monitor", de: "Auf den nächsten Monitor", fr: "Déplacer vers l’écran suivant", tr: "Sonraki ekrana taşı", tw: "移至下一個顯示器", uk: "На наступний монітор", pl: "Przenieś na następny monitor")), A::Monitor));
         }
+        let (show_min, show_restore) = group::window_actions(&wins);
+        if show_min {
+            items.push((fly::MItem::new(t!("Свернуть все окна", "Minimize all windows", ar: "تصغير كل النوافذ", ja: "すべてのウィンドウを最小化", pt: "Minimizar todas as janelas", zh: "最小化所有窗口", es: "Minimizar todas las ventanas", de: "Alle Fenster minimieren", fr: "Réduire toutes les fenêtres", tr: "Tüm pencereleri küçült", tw: "將所有視窗最小化", uk: "Згорнути всі вікна", cs: "Minimalizovat všechna okna", ko: "모든 창 최소화", pl: "Zminimalizuj wszystkie okna")), A::MinimizeAll));
+        }
+        if show_restore {
+            items.push((fly::MItem::new(t!("Восстановить все окна", "Restore all windows", ar: "استعادة كل النوافذ", ja: "すべてのウィンドウを元に戻す", pt: "Restaurar todas as janelas", zh: "还原所有窗口", es: "Restaurar todas las ventanas", de: "Alle Fenster wiederherstellen", fr: "Restaurer toutes les fenêtres", tr: "Tüm pencereleri geri yükle", tw: "還原所有視窗", uk: "Відновити всі вікна", cs: "Obnovit všechna okna", ko: "모든 창 복원", pl: "Przywróć wszystkie okna")), A::RestoreAll));
+        }
         let close = fly::MItem::new(if wins.len() > 1 { t!("Закрыть все окна", "Close all windows", ar: "إغلاق كل النوافذ", ja: "すべてのウィンドウを閉じる", pt: "Fechar todas as janelas", zh: "关闭所有窗口", es: "Cerrar todas las ventanas", de: "Alle Fenster schließen", fr: "Fermer toutes les fenêtres", tr: "Tüm pencereleri kapat", tw: "關閉所有視窗", uk: "Закрити всі вікна", cs: "Zavřít všechna okna", ko: "모든 창 닫기", pl: "Zamknij wszystkie okna") } else { t!("Закрыть окно", "Close window", ar: "إغلاق النافذة", ja: "ウィンドウを閉じる", pt: "Fechar janela", zh: "关闭窗口", es: "Cerrar ventana", de: "Fenster schließen", fr: "Fermer la fenêtre", tr: "Pencereyi kapat", tw: "關閉視窗", uk: "Закрити вікно", cs: "Zavřít okno", ko: "창 닫기", pl: "Zamknij okno") }).hint("Alt+F4");
         let close = if opt(Opt::NoKill) == 0 {
             items.push((fly::MItem::new(t!("Завершить процесс", "End process", ar: "إنهاء العملية", ja: "プロセスを終了", pt: "Finalizar processo", zh: "结束进程", es: "Finalizar proceso", de: "Prozess beenden", fr: "Terminer le processus", tr: "İşlemi sonlandır", tw: "結束處理程序", uk: "Завершити процес", cs: "Ukončit proces", ko: "프로세스 종료", pl: "Zakończ proces")).danger().sep(), A::Kill));
@@ -197,7 +206,7 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
                     None if lnk.is_empty() && relaunch.is_some() => relaunch.iter().for_each(|r| pin_relaunch(r)),
                     None if lnk.is_empty() && manager.is_some() => pin_exe(&launch, ""),
                     None if lnk.is_empty() && store.is_some() => pin_store_app(store.as_deref().unwrap_or_default()),
-                    None if lnk.is_empty() => pin_exe(&exe, &proc_args(first_pid, &exe)),
+                    None if lnk.is_empty() => pin_window(first_pid, &exe),
                     None => {}
                 }
                 refresh_buttons(); // the buttons hold indices into PINS: a stale one would index past the end on the next paint
@@ -220,6 +229,8 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
             Some(A::Start) => fly::start_toggle(&launch),
             Some(A::Monitor) => wins.iter().for_each(|&w| next_monitor(w)),
             Some(A::AlwaysOnTop) => always_on_top::set_windows(&wins, !always_on_top::all_topmost(&wins)),
+            Some(A::MinimizeAll) => group::minimize_all(&wins),
+            Some(A::RestoreAll) => group::restore_all(&wins),
             Some(A::Color) => if let Some(c) = settings::ask_color(hwnd, mark_colors(|m| m.get(&exe).copied()).unwrap_or(pal().accent)) { set_mark_color(&exe, Some(c)) },
             Some(A::NoColor) => set_mark_color(&exe, None),
             Some(A::Jump(j)) => {
@@ -264,6 +275,7 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
 
 
 mod drag_hook;
+mod group;
 mod monitor;
 
 pub(crate) use drag_hook::drag_watch;

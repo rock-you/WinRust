@@ -7,6 +7,7 @@ pub enum Every {
     #[default]
     Once,
     Day,
+    Weekday,
     Week,
     Month(i32), // the day of the month it was set for: `at` has an earlier one in a shorter month
 }
@@ -34,6 +35,7 @@ pub(super) fn occurs(r: &Rem, day: Day) -> bool {
     match r.every {
         Every::Once => day == start,
         Every::Day => day >= start,
+        Every::Weekday => day >= start && (days(day) + 3).rem_euclid(7) < 5,
         Every::Week => day >= start && (days(day) - days(start)) % 7 == 0,
         Every::Month(d) => day >= start && day.2 == d.min(month_days(day.0, day.1)), // the 31st: the last day of a shorter month
     }

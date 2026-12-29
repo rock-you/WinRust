@@ -247,7 +247,7 @@ pub fn elevated() -> bool {
 pub fn start_shell_explorer() -> std::io::Result<()> {
     // rs-shell's stand-in shell (#242) would keep the shell window and stop Explorer from taking the desktop (#498)
     pids("ShellAppRuntime.exe").into_iter().for_each(kill);
-    crate::launch::executable_args(std::path::Path::new(r"C:\Windows\explorer.exe"), &[]).then_some(()).ok_or_else(|| std::io::Error::other("explorer.exe was not started"))
+    crate::launch::executable_args(std::path::Path::new(&crate::launch::system_program("explorer.exe")), &[]).then_some(()).ok_or_else(|| std::io::Error::other("explorer.exe was not started"))
 }
 
 #[cfg(test)]

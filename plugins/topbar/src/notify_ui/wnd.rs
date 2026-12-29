@@ -164,7 +164,7 @@ unsafe fn allow_card(card: &ToastCard) -> bool {
     } else {
         let bar = BAR.load(Relaxed) as HWND;
         let fs_now = FULLSCREEN.load(Relaxed) || (!bar.is_null() && fullscreen_now(bar)) || quns_exclusive_fullscreen();
-        opt(Opt::NoToasts) == 0 && !quiet::on() && !fs_now && notif::quns_allows_toast(notif::current_quns())
+        crate::toast_enabled(opt(Opt::NoToasts)) && !quiet::on() && !fs_now && notif::quns_allows_toast(notif::current_quns())
     }
 }
 

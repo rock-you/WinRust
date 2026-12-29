@@ -4,7 +4,7 @@ use crate::w;
 use std::ptr;
 use windows_sys::Win32::{
     Foundation::{FreeLibrary, HWND},
-    System::LibraryLoader::{GetProcAddress, LoadLibraryW},
+    System::LibraryLoader::GetProcAddress,
     UI::Controls::{PFTASKDIALOGCALLBACK, TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TDCBF_CANCEL_BUTTON,
         TDF_ALLOW_DIALOG_CANCELLATION, TDF_USE_COMMAND_LINKS},
 };
@@ -29,7 +29,7 @@ pub(super) fn choose(owner: HWND, title: &str, heading: &str, content: &str, lab
 pub(super) fn show(config: &TASKDIALOGCONFIG) -> Result<(i32, bool), String> {
     type Dialog = unsafe extern "system" fn(*const TASKDIALOGCONFIG, *mut i32, *mut i32, *mut i32) -> i32;
     unsafe {
-        let lib = LoadLibraryW(w("comctl32.dll").as_ptr());
+        let lib = winrust_common::load_system_dll("comctl32.dll");
         if lib.is_null() { return Err(std::io::Error::last_os_error().to_string()); }
         let (mut id, mut checked) = (0, 0);
         let hr = GetProcAddress(lib, c"TaskDialogIndirect".as_ptr().cast()).map(|f| {

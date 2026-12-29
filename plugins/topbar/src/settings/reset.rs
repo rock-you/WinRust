@@ -15,7 +15,7 @@ pub(super) unsafe fn reset_section(h: HWND, s: usize) {
     match s {
         0 => {
             st::Theme { name: String::new(), style: Style::Normal, colors: [u32::MAX; 8], opacity: 100 }.apply();
-            off!(Opt::PreviewGlass, Opt::DimIdle, Opt::DimStrength, Opt::DimDelay, Opt::FlatBar);
+            off!(Opt::PreviewGlass, Opt::DimIdle, Opt::DimStrength, Opt::DimDelay, Opt::FlatBar, Opt::OpaqueMaximized, Opt::NoTrayLine);
             relook(false);
             second::invalidate();
         }
@@ -65,7 +65,7 @@ pub(super) unsafe fn reset_section(h: HWND, s: usize) {
         }
         6 => {
             crate::clip::toolbar::reset();
-            off!(Opt::NoSnip, Opt::ShotAlways, Opt::PrtScRegion, Opt::PrtScWindows, Opt::ShotNoClip, Opt::ShotNoFile, Opt::ShotFormat, Opt::ShotQuality, Opt::ShotKey, Opt::ShotLens, Opt::ColorRgb, Opt::ShotHint, Opt::ShotAutoCopy, Opt::RecNoSound, Opt::RecMic);
+            off!(Opt::NoSnip, Opt::ShotAlways, Opt::PrtScRegion, Opt::PrtScWindows, Opt::ShotNoClip, Opt::ShotNoFile, Opt::ShotFormat, Opt::ShotQuality, Opt::ShotKey, Opt::ShotLens, Opt::ColorRgb, Opt::ShotHint, Opt::ShotAutoCopy, Opt::RecNoSound, Opt::RecMic, Opt::RecAutoCopy);
         }
         7 => {
             // the default is Windows' own display language: the choice file goes away, the reload follows Windows

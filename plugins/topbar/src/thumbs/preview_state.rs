@@ -169,7 +169,7 @@ pub(super) fn strip_flags(cards: &[PreviewCard], tb: &[Vec<TbButton>]) -> Vec<bo
     media_flags(cards).iter().zip(tb).map(|(&m, t)| m || !t.is_empty()).collect()
 }
 
-fn pv_window_hwnds(cards: &[PreviewCard]) -> Vec<HWND> {
+pub(super) fn pv_window_hwnds(cards: &[PreviewCard]) -> Vec<HWND> {
     cards.iter().filter_map(PreviewCard::window_hwnd).collect()
 }
 

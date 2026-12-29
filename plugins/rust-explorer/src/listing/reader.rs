@@ -80,6 +80,7 @@ pub(crate) fn go(h: HWND, dir: PathBuf) { go_then(h, dir, || ()); }
 
 /// `go`, and `then` once the folder is on screen.
 pub(crate) fn go_then(h: HWND, dir: PathBuf, then: impl FnOnce() + 'static) {
+    crate::edits::close_if_inactive();
     let dir = folder_path::normalize(dir);
     if is_network(&dir) { return front(h, dir, Box::new(then)); } // Windows looks for computers for seconds: the page says so meanwhile
     let here = |then: Box<dyn FnOnce()>| { load(h, dir.clone()); if cur_dir() == dir { then(); } };
@@ -258,6 +259,7 @@ fn opened(h: HWND, o: Opened) {
         }
     }
     then_of(o.request)();
+    if !desk() { crate::startup::drain_pending_select(h); }
 }
 
 #[cfg(test)]
@@ -315,7 +317,7 @@ mod tests {
     fn failed_refresh_after_cache_clear_unstrands_pending_thumbnails_and_icons() {
         let _list_lock = wm::LISTING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = PathBuf::from(r"C:\FailedRefresh");
-        let row = |name: &str, thumb: i32, icon: i32| Row { display_date: None, name: name.into(), dir: false, size: 1, time: 1, icon, thumb, hdr: false, grp: -1 };
+        let row = |name: &str, thumb: i32, icon: i32| Row { avail: 0, display_date: None, name: name.into(), dir: false, size: 1, time: 1, icon, thumb, hdr: false, grp: -1 };
         let prev = ST.with_borrow_mut(|st| {
             let old = (st.dir.clone(), std::mem::take(&mut st.rows), st.list);
             st.dir = dir.clone();

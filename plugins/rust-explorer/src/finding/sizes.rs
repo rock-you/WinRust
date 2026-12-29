@@ -25,6 +25,10 @@ pub(crate) fn cancel_dir_sizes() {
 pub(crate) const AUTO_SIZE_MAX_DIRS: usize = 5_000;
 pub(super) const MAX_QUEUED_CHUNKS: usize = 128;
 
+pub(crate) fn everything_sizes_enabled() -> bool {
+    winrust_common::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "IndexSizes") == Some(1)
+}
+
 pub(crate) fn should_auto_calc_folder_sizes(
     auto_on: bool,
     thumbs: bool,
@@ -32,8 +36,9 @@ pub(crate) fn should_auto_calc_folder_sizes(
     searching: bool,
     can_calc: bool,
     drive_root: bool,
+    indexed: bool,
 ) -> bool {
-    auto_on && !thumbs && !minimized && !searching && can_calc && !drive_root
+    auto_on && !thumbs && !minimized && !searching && can_calc && (!drive_root || indexed)
 }
 
 pub(super) fn dir_count_within_limit(seen: &AtomicUsize, added: usize, max_dirs: Option<usize>) -> bool {
@@ -128,7 +133,14 @@ pub(crate) fn can_calc_folder_sizes(dir: &Path) -> bool {
 pub(crate) fn folder_sizes(h: HWND, dir: PathBuf, items: Vec<(String, u64)>, max_dirs: Option<usize>) {
     // a running copy or delete job is using the disks: do not add folder-size walks on top of it
     if items.is_empty() || !can_calc_folder_sizes(&dir) { return; }
-    if smart::enabled() { return smart::schedule(h, dir, items, max_dirs); }
+    // Recheck the actual queued directory and strategy, even if the view or setting changed.
+    let index_only = !allow_walk(&dir, max_dirs.is_some());
+    if smart::enabled() {
+        if index_only { return; }
+        return smart::schedule(h, dir, items, max_dirs);
+    }
+    let use_index = everything_sizes_enabled();
+    if index_only && !use_index { return; }
     if jobs::busy() { return; }
     static DIRSIZE_POOL: OnceLock<Arc<Pool>> = OnceLock::new();
     let pool = DIRSIZE_POOL.get_or_init(|| {
@@ -163,6 +175,8 @@ pub(crate) fn folder_sizes(h: HWND, dir: PathBuf, items: Vec<(String, u64)>, max
                                     continue;
                                 }
                             }
+                            // An unavailable or incomplete index must never trigger a whole-drive walk.
+                            if !allow_walk(&dir, flight.capped) { continue; }
                             // Probing the volume can block. Keep it off the UI thread and skip HDDs before stat-ing subfolders.
                             if jobs::seek_penalty(&dir) { continue; }
                             if !use_index && !walkable(&folder) { continue; }
@@ -189,7 +203,6 @@ pub(crate) fn folder_sizes(h: HWND, dir: PathBuf, items: Vec<(String, u64)>, max
     let dir = Arc::new(dir);
     let era = dir_size_era();
     let capped = max_dirs.is_some();
-    let use_index = winrust_common::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "IndexSizes") == Some(1);
     let mut queued = Vec::new();
     for (name, time) in items {
         if claim_inflight(era, &name, time, capped) {
@@ -251,6 +264,10 @@ fn post_size(era: u32, hw: usize, name: &str, time: u64, bytes: u64) {
     let _ = wm::DIRSIZE.post(hw as isize, (era, name.to_string(), time, bytes));
 }
 
+fn allow_walk(dir: &Path, automatic: bool) -> bool {
+    !automatic || !is_drive_root(dir)
+}
+
 fn lookup_size(path: &std::path::Path) -> Option<u64> {
     let results = crate::everything::query(&format!("folder:wfn:\"{}\"", path.to_str()?), 1, true, 1)?;
     matching_size(path, results)
@@ -267,6 +284,16 @@ fn matching_size(path: &std::path::Path, results: crate::everything::Results) ->
 mod index_tests {
     use super::*;
     use std::{env, fs, time::Duration};
+    #[test]
+    fn automatic_root_index_misses_never_walk() {
+        for root in [r"C:\", r"F:\"] {
+            let dir = Path::new(root);
+            assert!(!allow_walk(dir, true));
+            assert!(allow_walk(dir, false));
+            assert!(allow_walk(&dir.join("child"), true));
+        }
+    }
+
     #[test]
     fn port_index_rejects_missing_ambiguous_and_unrelated_results() {
         let path = std::path::Path::new(r"C:\target");

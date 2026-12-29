@@ -1,7 +1,7 @@
 //! Background Start menu shortcut and UWP app discovery.
 
 use super::*;
-use super::catalog::{Shown, replaced_by_wintools, shown_like_windows, url_starts_app, windows_tools};
+use super::catalog::{Shown, program, replaced_by_wintools, shown_like_windows, url_starts_app, windows_tools};
 use super::layout::has_exe_suffix;
 use super::catalog::catalog;
 use super::layout::BORN;
@@ -241,6 +241,7 @@ pub fn load_apps() {
             }
         });
     }
+    v.iter_mut().for_each(|a| a.program = program(&a.path_str, links.get(&a.path)));
     *LNK_SEEN.lock().unwrap() = Some(links);
     v.sort_unstable_by(|a, b| crate::start_index::compare_names(&a.name, &b.name));
     v.dedup_by(|a, b| a.lower == b.lower);
@@ -258,7 +259,7 @@ pub fn load_apps() {
     // Only what was not there before: queueing the whole list again made the first Start after a minute reload every icon
     // and repaint itself whole for each of them, in the middle of its own animation.
     let mut apps = APPS.lock().unwrap();
-    let same = apps.len() == v.len() && apps.iter().zip(&v).all(|(a, b)| a.name == b.name && a.path == b.path);
+    let same = apps.len() == v.len() && apps.iter().zip(&v).all(|(a, b)| a.name == b.name && a.path == b.path && a.program == b.program);
     let had: HashSet<&[u16]> = apps.iter().map(|a| a.path.as_slice()).collect();
     let warm: Vec<Vec<u16>> = v.iter().filter(|a| !a.is_group && !had.contains(a.path.as_slice())).map(|a| a.path.clone()).collect();
     if !same {

@@ -1,5 +1,5 @@
 //! The text of a file for the content search: plain text (UTF-8, UTF-16, the ANSI code page and Windows-1251), Office
-//! Open XML (.docx/.xlsx/.pptx are zip files; Windows has no filter for them without Office), and PDF and old Office
+//! Open XML and OpenDocument (zip files; Windows has no filter for them without Office), and PDF, RTF and old Office
 //! through the filters Windows ships for its own indexer (IFilter).
 use std::{
     ffi::c_void,
@@ -29,8 +29,9 @@ const MAX_TEXT: usize = 32 << 20;
 pub fn text(path: &str) -> Option<String> {
     let ext = Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let t = match ext.as_str() {
-        "docx" | "xlsx" | "pptx" => ooxml(&fs::read(path).ok()?)?,
+        "docx" | "docm" | "xlsx" | "xlsm" | "pptx" | "pptm" | "odt" | "ods" | "odp" => ooxml(&fs::read(path).ok()?)?,
         "pdf" | "doc" | "xls" | "ppt" => apart(path)?,
+        "rtf" if fs::read(path).ok()?.starts_with(b"{\\rtf") => apart(path)?, // the filter makes up text for anything else
         _ => plain(&fs::read(path).ok()?),
     };
     Some(t.to_lowercase())
@@ -152,7 +153,7 @@ fn ooxml_with_budget(zip: &[u8], mut budget: usize) -> Option<String> {
         let name = std::str::from_utf8(zip.get(name_start..name_end)?).unwrap_or("");
         at = name_end.checked_add(skip)?;
         let sheet = name.strip_prefix("xl/worksheets/").is_some_and(|n| n.ends_with(".xml") && !n.contains('/'));
-        let wanted = sheet || name == "word/document.xml" || name == "xl/sharedStrings.xml" || (name.starts_with("ppt/slides/slide") && name.ends_with(".xml"));
+        let wanted = sheet || name == "word/document.xml" || name == "content.xml" || name == "xl/sharedStrings.xml" || (name.starts_with("ppt/slides/slide") && name.ends_with(".xml"));
         if wanted {
             parts.push((sheet, method, size, unpacked, local));
         }
@@ -193,8 +194,11 @@ fn ooxml_with_budget(zip: &[u8], mut budget: usize) -> Option<String> {
 fn strip_tags(xml: &str, out: &mut String) {
     for (i, piece) in xml.split('<').enumerate() {
         let (tag, text) = if i == 0 { ("", piece) } else { piece.split_once('>').unwrap_or((piece, "")) };
-        if matches!(tag, "/w:p" | "/a:p" | "/si" | "w:tab/" | "w:br/") {
+        if matches!(tag, "/w:p" | "/a:p" | "/si" | "w:tab/" | "w:br/" | "/text:p" | "/text:h" | "text:tab/" | "text:line-break/") {
             out.push('\n');
+        } else if tag == "text:s/" || tag.starts_with("text:s ") {
+            let n = tag.split('"').nth(1).and_then(|n| n.parse().ok()).unwrap_or(1);
+            out.extend(std::iter::repeat_n(' ', n.min(16))); // fewer than the tag has letters: the text stays within the budget
         }
         // Decode named and numeric references once, so &amp;#233; stays literal.
         out.push_str(&quick_xml::escape::unescape(text).unwrap_or_else(|_| text.into()));
@@ -343,6 +347,48 @@ mod tests {
         assert_eq!(ooxml(&doc).unwrap(), "Годовой & отчёт\n");
         assert_eq!(ooxml(b"not a zip"), None);
         assert_eq!(ooxml(&doc[..doc.len() - 30]), None);
+    }
+
+    #[test]
+    fn opendocument_text_keeps_words_whole_and_lines_apart() {
+        let body = concat!(
+            r#"<office:text><text:h text:outline-level="1">Title</text:h><text:p text:style-name="P1">Го<text:span text:style-name="T1">довой</text:span> &amp; отчёт</text:p>"#,
+            r#"<text:p>tab<text:tab/>stop<text:line-break/>line. <text:s/>two<text:s text:c="3"/>three<text:soft-page-break/>same</text:p>"#,
+            r#"<table:table-cell office:value="1234.5"><text:p>1 234,50</text:p></table:table-cell><table:table-cell><text:p>next</text:p></table:table-cell></office:text>"#,
+        );
+        assert_eq!(ooxml(&zip("content.xml", body.as_bytes())).as_deref(), Some("Title\nГодовой & отчёт\ntab\nstop\nline.  two   threesame\n1 234,50\nnext\n"));
+        assert_eq!(ooxml(&zip("Object 1/content.xml", body.as_bytes())).as_deref(), Some(""), "a chart's own data");
+    }
+
+    #[test]
+    fn opendocument_cannot_grow_past_the_budget() {
+        let bomb = "<text:s text:c=\"4000000000\"/>".repeat(1000);
+        let doc = zip("content.xml", bomb.as_bytes());
+        assert!((1000..=bomb.len()).contains(&ooxml(&doc).unwrap().len()));
+        assert_eq!(ooxml_with_budget(&doc, bomb.len() - 1), None);
+    }
+
+    #[test]
+    fn opendocument_and_macro_files_are_read_by_their_extension() {
+        let dir = std::env::temp_dir().join(format!("winrust-extract-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (text_p, word) = ("<text:p>Needle</text:p>", "<w:p><w:t>Needle</w:t></w:p>");
+        let mut found = Vec::new();
+        for (ext, part, body) in [
+            ("odt", "content.xml", text_p), ("ods", "content.xml", text_p), ("ODP", "content.xml", text_p), ("docm", "word/document.xml", word),
+            ("xlsm", "xl/sharedStrings.xml", "<si><t>Needle</t></si>"), ("pptm", "ppt/slides/slide1.xml", "<a:p><a:t>Needle</a:t></a:p>"),
+        ] {
+            let path = dir.join(format!("a.{ext}"));
+            fs::write(&path, zip(part, body.as_bytes())).unwrap();
+            found.push((ext, text(path.to_str().unwrap())));
+        }
+        let not_rtf = dir.join("a.rtf");
+        fs::write(&not_rtf, "Needle\n").unwrap();
+        found.push(("rtf", text(not_rtf.to_str().unwrap())));
+        fs::remove_dir_all(&dir).unwrap();
+        for (ext, got) in found {
+            assert_eq!(got.as_deref(), Some("needle\n"), "{ext}");
+        }
     }
 
     #[test]

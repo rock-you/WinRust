@@ -59,6 +59,19 @@ pub(crate) fn in_seen_order(wins: &mut [HWND]) {
     SEEN.with_borrow(|s| wins.sort_by_key(|&w| s.iter().position(|&x| x == w as isize)));
 }
 
+/// In never-combine mode, a pin keeps its first window; later windows appear individually beside it.
+fn split_pin_button(btns: &mut Vec<Btn>, anchors: &mut Vec<(DragButton, DragButton)>, i: usize, w: HWND) {
+    let meta_icon = unsafe { win_meta(w).1 };
+    let pin_icon = PINS.with_borrow(|p| p.get(i).map_or(null_mut(), |x| x.icon));
+    let icon = if meta_icon.is_null() { pin_icon } else { meta_icon };
+    btns.push(Btn { pin: None, wins: vec![w], icon, mon: 0, title: unsafe { win_title(w) } });
+    PINS.with_borrow(|p| {
+        if let Some(p) = p.get(i) {
+            anchors.push((DragButton::Window(w as isize), DragButton::Pin(p.lnk.clone())));
+        }
+    });
+}
+
 pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
     SEEN.with_borrow_mut(|s| note_seen(s, &wins.iter().map(|&w| w as isize).collect::<Vec<_>>()));
     let split = uncombine();
@@ -86,9 +99,13 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
         let exe = unsafe { exe_of(w) };
         if active && unsafe { file_manager::window(w, &exe) } {
             if let Some(i) = manager {
-                btns[1 + i].wins.push(w);
-                // labels mode: the file manager's folder path (#1037), or under Win7 the app's own name
-                if split || win7() { btns[1 + i].title = unsafe { win7_label(btns[1 + i].pin, w) }; }
+                if split && !btns[1 + i].wins.is_empty() {
+                    split_pin_button(&mut btns, &mut anchors, i, w);
+                } else {
+                    btns[1 + i].wins.push(w);
+                    if split { btns[1 + i].title = unsafe { win_title(w) }; }
+                    else if win7() { btns[1 + i].title = unsafe { win7_label(btns[1 + i].pin, w) }; }
+                }
             } else { loose.push(w); }
             continue;
         }
@@ -114,17 +131,7 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
                     btns[1 + i].title = unsafe { win_title(w) };
                 }
             }
-            Some(i) => {
-                let meta_icon = unsafe { win_meta(w).1 };
-                let pin_icon = PINS.with_borrow(|p| p.get(i).map_or(null_mut(), |x| x.icon));
-                let icon = if meta_icon.is_null() { pin_icon } else { meta_icon };
-                btns.push(Btn { pin: None, wins: vec![w], icon, mon: 0, title: unsafe { win_title(w) } });
-                PINS.with_borrow(|p| {
-                    if let Some(p) = p.get(i) {
-                        anchors.push((DragButton::Window(w as isize), DragButton::Pin(p.lnk.clone())));
-                    }
-                });
-            }
+            Some(i) => split_pin_button(&mut btns, &mut anchors, i, w),
             None => loose.push(w),
         }
     }
@@ -290,3 +297,7 @@ fn button_order_looks_each_key_up_once_and_keeps_ties_in_place() {
     let scans: usize = ids.iter().enumerate().filter(|&(_, &i)| i != 5 && i != 9).map(|(at, _)| at + 1).sum();
     assert_eq!(eqs.get(), scans + order.len());
 }
+
+#[cfg(test)]
+#[path = "build_tests.rs"]
+mod build_tests;

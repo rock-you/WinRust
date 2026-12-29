@@ -10,7 +10,7 @@ mod save;
 pub(crate) use save::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Section { Quick, Drives, Network }
+pub enum Section { Quick, Drives, Devices, Network }
 
 thread_local! { static FOLDED: Cell<u8> = const { Cell::new(0) }; }
 
@@ -82,6 +82,15 @@ pub fn nav_init(h: HWND) {
     if !section_folded(Section::Drives) {
         v.extend(drives.iter().filter(|d| d.icon != SIID_DRIVENET).map(drive_item));
     }
+    let devices = crate::sh::portable_device_list();
+    if !devices.is_empty() {
+        v.push(head(Section::Devices, devices_label()));
+        if !section_folded(Section::Devices) {
+            for d in &devices {
+                v.push(NavItem { title: d.name.clone(), path: d.path.clone(), glyph: "\u{E8EA}", cap: None, sec: None });
+            }
+        }
+    }
     v.push(head(Section::Network, network_label()));
     if !section_folded(Section::Network) {
         v.push(NavItem { title: t!("Компьютеры в сети", "Network computers", ar: "أجهزة الشبكة", ja: "ネットワークのコンピューター", pt: "Computadores da rede", zh: "网络计算机", cs: "Počítače v síti", es: "Equipos de la red", de: "Netzwerkcomputer", fr: "Ordinateurs du réseau", tr: "Ağdaki bilgisayarlar", tw: "網路電腦", ko: "네트워크 컴퓨터", uk: "Комп'ютери в мережі", pl: "Komputery w sieci").into(), path: crate::NETWORK.into(), glyph: "\u{E968}", cap: None, sec: None });
@@ -89,13 +98,11 @@ pub fn nav_init(h: HWND) {
         for d in wsl_distros() {
             v.push(NavItem { path: PathBuf::from(format!(r"\\wsl.localhost\{d}\")), title: d, glyph: "\u{E756}", cap: None, sec: None });
         }
-        if !crate::sh::portable_devices().is_empty() {
-            v.push(NavItem { title: crate::sh::PORTABLE.into(), path: PathBuf::from(crate::sh::PORTABLE), glyph: "\u{E8EA}", cap: None, sec: None }); // cell phone glyph
-        }
         v.push(NavItem { title: t!("Подключить сетевой диск…", "Map network drive…", ar: "تعيين محرك أقراص الشبكة…", ja: "ネットワーク ドライブの割り当て…", pt: "Mapear unidade de rede…", zh: "映射网络驱动器…", es: "Conectar a unidad de red…", fr: "Connecter un lecteur réseau…", ko: "네트워크 드라이브 연결…", tw: "連線網路磁碟機…", uk: "Підключити мережевий диск…", de: "Netzlaufwerk verbinden…", pl: "Mapuj dysk sieciowy…").into(), path: PathBuf::from(MAPDRIVE), glyph: "\u{E710}", cap: None, sec: None });
     }
     set_save_row(&mut v, place_to_save().is_some());
     DRIVES.set(drives);
+    DEVICES.set(devices);
     nav_icons::ask_again();
     PIN_COUNT.set(pin_count);
     NAV.with_borrow_mut(|n| *n = v);
@@ -109,14 +116,17 @@ mod tests {
     fn sections_fold_independently() {
         set_section_folded(Section::Drives, true);
         assert!(section_folded(Section::Drives));
-        assert!(!section_folded(Section::Quick) && !section_folded(Section::Network));
+        assert!(!section_folded(Section::Quick) && !section_folded(Section::Devices) && !section_folded(Section::Network));
         set_section_folded(Section::Quick, true);
         set_section_folded(Section::Drives, false);
-        assert!(section_folded(Section::Quick) && !section_folded(Section::Drives) && !section_folded(Section::Network));
+        assert!(section_folded(Section::Quick) && !section_folded(Section::Drives) && !section_folded(Section::Devices) && !section_folded(Section::Network));
+        set_section_folded(Section::Devices, true);
+        assert!(section_folded(Section::Devices) && !section_folded(Section::Network));
         set_section_folded(Section::Network, true);
-        assert!(section_folded(Section::Quick) && section_folded(Section::Network));
+        assert!(section_folded(Section::Quick) && section_folded(Section::Devices) && section_folded(Section::Network));
         set_section_folded(Section::Quick, false);
+        set_section_folded(Section::Devices, false);
         set_section_folded(Section::Network, false);
-        assert!(!section_folded(Section::Quick) && !section_folded(Section::Drives) && !section_folded(Section::Network));
+        assert!(!section_folded(Section::Quick) && !section_folded(Section::Drives) && !section_folded(Section::Devices) && !section_folded(Section::Network));
     }
 }

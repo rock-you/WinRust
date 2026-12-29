@@ -167,3 +167,40 @@ pub fn gcm_missing_spec(git_missing: bool) -> DialogSpec {
         ],
     }
 }
+
+pub fn unsigned_install_spec(short_sha: &str, run_number: u64, sha256_short: &str) -> DialogSpec {
+    DialogSpec {
+        title: "WinRust".into(),
+        brand: "WinRust".into(),
+        heading: tf!("Установить неподписанную сборку Commit {short_sha}?", "Install unsigned build Commit {short_sha}?", ar: "تثبيت الإصدار غير الموقّع Commit {short_sha}؟", ja: "未署名ビルド Commit {short_sha} をインストールしますか？", pt: "Instalar build não assinada Commit {short_sha}?", zh: "安装未签名构建 Commit {short_sha}？", cs: "Nainstalovat nepodepsané sestavení Commit {short_sha}?", es: "¿Instalar compilación sin firmar Commit {short_sha}?", de: "Unsignierten Build Commit {short_sha} installieren?", fr: "Installer la version non signée Commit {short_sha} ?", tr: "İmzasız derleme Commit {short_sha} yüklensin mi?", tw: "要安裝未簽章建置 Commit {short_sha} 嗎？", ko: "서명되지 않은 빌드 Commit {short_sha}을(를) 설치하시겠습니까?", uk: "Встановити непідписану збірку Commit {short_sha}?", pl: "Zainstalować niepodpisaną kompilację Commit {short_sha}?"),
+        body: tf!(
+            "Сборка Commit {short_sha} (запуск #{run_number}, SHA-256 {sha256_short}…) не имеет подписи издателя Ed25519.",
+            "Build Commit {short_sha} (run #{run_number}, SHA-256 {sha256_short}…) does not carry a publisher Ed25519 signature.",
+            ar: "الإصدار Commit {short_sha} (تشغيل #{run_number}، SHA-256 {sha256_short}…) لا يحمل توقيع ناشر Ed25519.",
+            ja: "ビルド Commit {short_sha} (実行 #{run_number}、SHA-256 {sha256_short}…) には発行元 Ed25519 署名がありません。",
+            pt: "A build Commit {short_sha} (execução #{run_number}, SHA-256 {sha256_short}…) não possui assinatura Ed25519 do editor.",
+            zh: "构建 Commit {short_sha}（运行 #{run_number}，SHA-256 {sha256_short}…）没有发布者 Ed25519 签名。",
+            cs: "Sestavení Commit {short_sha} (běh #{run_number}, SHA-256 {sha256_short}…) nemá podpis vydavatele Ed25519.",
+            es: "La compilación Commit {short_sha} (ejecución #{run_number}, SHA-256 {sha256_short}…) no tiene firma Ed25519 del editor.",
+            de: "Build Commit {short_sha} (Lauf #{run_number}, SHA-256 {sha256_short}…) hat keine Ed25519-Herausgebersignatur.",
+            fr: "La version Commit {short_sha} (exécution #{run_number}, SHA-256 {sha256_short}…) n’a pas de signature Ed25519.",
+            tr: "Commit {short_sha} derlemesi (çalıştırma #{run_number}, SHA-256 {sha256_short}…) yayıncı Ed25519 imzasına sahip değil.",
+            tw: "建置 Commit {short_sha}（執行 #{run_number}，SHA-256 {sha256_short}…）沒有發行者 Ed25519 簽章。",
+            ko: "빌드 Commit {short_sha}(실행 #{run_number}, SHA-256 {sha256_short}…)에는 게시자 Ed25519 서명이 없습니다.",
+            uk: "Збірка Commit {short_sha} (запуск #{run_number}, SHA-256 {sha256_short}…) не має підпису видавця Ed25519.",
+            pl: "Kompilacja Commit {short_sha} (przebieg #{run_number}, SHA-256 {sha256_short}…) nie ma podpisu wydawcy Ed25519."
+        ),
+        bullets: vec![
+            t!("Проверены только репозиторий HuhDept/WinRust, main, build.yml, коммит и SHA-256 из GitHub Actions.", "Only HuhDept/WinRust repository, main branch, build.yml, commit, and GitHub Actions SHA-256 integrity were checked.", ar: "تم التحقق فقط من مستودع HuhDept/WinRust وفرع main وbuild.yml وسلامة SHA-256 من GitHub Actions.", ja: "確認されたのは HuhDept/WinRust リポジトリ、main、build.yml、コミット、GitHub Actions の SHA-256 のみです。", pt: "Apenas o repositório HuhDept/WinRust, main, build.yml, commit e integridade SHA-256 do GitHub Actions foram verificados.", zh: "仅校验了 HuhDept/WinRust 仓库、main 分支、build.yml、提交和 GitHub Actions 的 SHA-256 完整性。", cs: "Ověřeny byly pouze repozitář HuhDept/WinRust, main, build.yml, commit a SHA-256 z GitHub Actions.", es: "Solo se comprobaron el repositorio HuhDept/WinRust, main, build.yml, el commit y el SHA-256 de GitHub Actions.", de: "Es wurden nur Repository HuhDept/WinRust, main, build.yml, Commit und SHA-256 aus GitHub Actions geprüft.", fr: "Seuls le dépôt HuhDept/WinRust, main, build.yml, le commit et le SHA-256 GitHub Actions ont été vérifiés.", tr: "Yalnızca HuhDept/WinRust deposu, main, build.yml, commit ve GitHub Actions SHA-256 bütünlüğü doğrulandı.", tw: "僅驗證了 HuhDept/WinRust 儲存庫、main 分支、build.yml、提交與 GitHub Actions 的 SHA-256 完整性。", ko: "HuhDept/WinRust 저장소, main, build.yml, 커밋 및 GitHub Actions SHA-256 무결성만 확인되었습니다.", uk: "Перевірено лише репозиторій HuhDept/WinRust, main, build.yml, коміт і SHA-256 із GitHub Actions.", pl: "Zweryfikowano tylko repozytorium HuhDept/WinRust, main, build.yml, commit i sumę SHA-256 z GitHub Actions.").into(),
+            t!("Подтверждение действует только для этой сборки. Компоненты и настройки сохранятся.", "This confirmation applies only to this build. Installed components and settings are preserved.", ar: "يسري هذا التأكيد على هذا الإصدار فقط. سيتم الاحتفاظ بالمكونات والإعدادات.", ja: "この確認はこのビルドにのみ適用されます。インストール済みコンポーネントと設定は保持されます。", pt: "Esta confirmação vale apenas para esta build. Componentes e configurações são preservados.", zh: "此确认仅适用于该构建。已安装的组件和设置将被保留。", cs: "Toto potvrzení platí pouze pro toto sestavení. Nainstalované součásti a nastavení zůstanou zachovány.", es: "Esta confirmación solo aplica a esta compilación. Se conservarán los componentes y ajustes.", de: "Diese Bestätigung gilt nur für diesen Build. Komponenten und Einstellungen bleiben erhalten.", fr: "Cette confirmation s’applique uniquement à ce build. Vos composants et paramètres seront conservés.", tr: "Bu onay yalnızca bu derleme için geçerlidir. Kurulu bileşenler ve ayarlar korunur.", tw: "此確認僅適用於此建置，已安裝的元件與設定將會保留。", ko: "이 확인은 이 빌드에만 적용됩니다. 설치된 구성 요소와 설정은 유지됩니다.", uk: "Це підтвердження діє лише для цієї збірки. Встановлені компоненти та налаштування збережуться.", pl: "To potwierdzenie dotyczy tylko tej kompilacji. Zainstalowane składniki i ustawienia zostaną zachowane.").into(),
+        ],
+        icon: "\u{E7BA}",
+        icon_tone: Tone::Warn,
+        layout: ButtonLayout::Row,
+        default_id: BTN_CANCEL,
+        buttons: vec![
+            DialogButton::new(BTN_PRIMARY, t!("Всё равно установить", "Install anyway", ar: "التثبيت على أي حال", ja: "そのままインストール", pt: "Instalar mesmo assim", zh: "仍然安装", cs: "Přesto nainstalovat", es: "Instalar de todos modos", de: "Trotzdem installieren", fr: "Installer quand même", tr: "Yine de yükle", tw: "仍然安裝", ko: "계속 설치", uk: "Все одно встановити", pl: "Zainstaluj mimo to"), Some(Tone::Warn)),
+            DialogButton::new(BTN_CANCEL, t!("Отмена", "Cancel", ar: "إلغاء", ja: "キャンセル", pt: "Cancelar", zh: "取消", cs: "Zrušit", es: "Cancelar", de: "Abbrechen", fr: "Annuler", tr: "İptal", tw: "取消", ko: "취소", uk: "Скасувати", pl: "Anuluj"), None),
+        ],
+    }
+}

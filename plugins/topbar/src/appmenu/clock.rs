@@ -35,13 +35,19 @@ pub(crate) fn windows_ru(n: usize) -> String {
             (_, 2..=4, x) if !(12..=14).contains(&x) => "okna",
             _ => "okien",
         },
-        Lang::Ar => match (n, n % 100) {
-            (1, _) => "نافذة",
-            (2, _) => "نافذتان",
-            (_, 3..=10) => "نوافذ",
-            (_, 11..=99) => "نافذةً",
-            _ => "نافذة",
-        },
+        Lang::Ar => return windows_ar(n),
+    };
+    format!("{n} {w}")
+}
+
+/// One and two are said by the noun itself, so Arabic drops the digit for them.
+fn windows_ar(n: usize) -> String {
+    let w = match (n, n % 100) {
+        (1, _) => return "نافذة واحدة".into(),
+        (2, _) => return "نافذتان".into(),
+        (_, 3..=10) => "نوافذ",
+        (_, 11..=99) => "نافذةً",
+        _ => "نافذة",
     };
     format!("{n} {w}")
 }
@@ -65,4 +71,18 @@ pub(crate) unsafe fn clock_menu(cx: i32) {
             open(&wide("ms-settings:notifications"));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::windows_ar;
+
+    #[test]
+    fn arabic_one_and_two_windows_have_no_digit() {
+        assert_eq!(windows_ar(1), "نافذة واحدة");
+        assert_eq!(windows_ar(2), "نافذتان");
+        assert_eq!(windows_ar(3), "3 نوافذ");
+        assert_eq!(windows_ar(11), "11 نافذةً");
+        assert_eq!(windows_ar(100), "100 نافذة");
+    }
 }

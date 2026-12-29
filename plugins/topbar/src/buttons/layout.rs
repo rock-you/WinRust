@@ -4,7 +4,16 @@ pub(crate) fn layout(w: i32) -> Layout {
     layout_with_inset(w, soda_music::width(w))
 }
 
+// During a resize the client width can differ from the saved bar thickness.
+pub(crate) fn client_layout(r: RECT) -> Layout {
+    if vert() { measured(r.bottom, soda_music::width(r.bottom), r.right) } else { layout(r.right) }
+}
+
 pub(crate) fn layout_with_inset(w: i32, inset: i32) -> Layout {
+    measured(w, inset, if side_titles() { bar_h() } else { 0 })
+}
+
+fn measured(w: i32, inset: i32, thickness: i32) -> Layout {
     if mac_dock() {
         // the dock: apps from the left in even cells, the right group at the right end as in the other styles
         let pad = mac::pad();
@@ -37,7 +46,22 @@ pub(crate) fn layout_with_inset(w: i32, inset: i32) -> Layout {
     };
     let sys = (power.0 - sc(4) - sys_w(), power.0 - sc(4));
     let wid = (sys.0 - widgets::width() - argus::width(), sys.0);
-    let apps = (wid.0 - sc(24) * tray_count() as i32, wid.0);
+    let count = tray_count();
+    let span = if side_titles() { tray::Rows::side(thickness, count).height() } else { sc(24) * count as i32 };
+    let apps = (wid.0 - span, wid.0);
+    // a side bar, from the bottom up: power, status, tray, clock
+    let (clock, power, sys, wid, apps) = if winrust_common::style::caelestia() {
+        let end = w - sc(20); // room under the power button
+        let power = (end - sc(32) * power_keys().len() as i32, end);
+        let sys = (power.0 - sc(22) - sys_w(), power.0 - sc(22));
+        let wid = (sys.0 - widgets::width() - argus::width(), sys.0);
+        let apps = (wid.0 - span, wid.0);
+        let clock = (apps.0 - sc(20) - clock_w(), apps.0 - sc(20));
+        (clock, power, sys, wid, apps)
+    } else {
+        (clock, power, sys, wid, apps)
+    };
+    let row_stop = if winrust_common::style::caelestia() { clock.0 } else { apps.0 };
     let sl = i18n::style::start_left();
     let btns_len = primary_n() as i32;
     let lead = lead_keys().len() as i32;
@@ -47,7 +71,7 @@ pub(crate) fn layout_with_inset(w: i32, inset: i32) -> Layout {
         let labeled_n = labeled.iter().filter(|&&on| on).count() as i32;
         let idle_pins = labeled.iter().skip(1).filter(|&&on| !on).count() as i32;
         let compact_n = lead + i32::from(!sl) + idle_pins;
-        let right_edge = apps.0 - sc(8);
+        let right_edge = row_stop - sc(8);
         let base_left = sc(GEAR_X.0) + if gear_on_bar() { sc(GEAR_X.1 + 6) } else { 0 };
         let avail = (right_edge - (base_left + if sl { icon_max + gap } else { 0 })).max(1);
         let (bw, lw) = compute_widths(avail, gap, compact_n, labeled_n, icon_min, icon_max, label_max, fit_mode());
@@ -86,16 +110,19 @@ pub(crate) fn layout_with_inset(w: i32, inset: i32) -> Layout {
     // and never below 16 px.
     let total_n = (btns_len + lead).max(1); // + the search and Task View slots
     let group_n = (total_n - i32::from(sl)).max(1);
-    let pitch = fit::compact_width(icon_px(), icon_air()); // the number `fit_content_w()` reserves per compact button
+    // The number `fit_content_w()` reserves per compact button (and the gear's neighbour when Start is pinned
+    // left). A side bar's cells come from `fit::side_cell` instead: the same pitch rule as the secondary side
+    // bars, with the spacing air capped by what the height affords (#4066).
+    let pitch = fit::compact_width(icon_px(), icon_air());
     let gear_air = if gear_on_bar() { sc(GEAR_X.1 + 6) } else { 0 };
     let left_min = sc(GEAR_X.0) + if sl { pitch + gap } else { 0 } + gear_air; // clear of the gear (and Start if pinned left)
-    let room = (apps.0 - sc(8) - left_min).max(sc(16)); // from the left end of the row to the tray icons
+    let room = (row_stop - sc(8) - left_min).max(sc(16)); // from the left end of the row to the tray icons
     // A content-fit bar is capped by the screen, so it squeezes its row like every other bar once the row is wider
     // than the room left of the tray, instead of painting its last buttons under the tray icons (#1915).
-    let bw = fit::compact_slot(group_n, room, gap, pitch, sc(16));
+    let bw = if vert() { fit::side_cell(group_n, room, gap, icon_px(), icon_air(), sc(16)) } else { fit::compact_slot(group_n, room, gap, pitch, sc(16)) };
     let group_w = group_n * (bw + gap) - gap;
     // ...but never so far right that the windows' buttons run into the tray: then the whole row shifts left
-    let right_limit = (apps.0 - sc(8) - group_w).max(left_min);
+    let right_limit = (row_stop - sc(8) - group_w).max(left_min);
     let start_left_x = if sl { sc(GEAR_X.0) } else { 0 };
     let gear_x = if sl { sc(GEAR_X.0) + bw + gap } else { sc(GEAR_X.0) };
     let x0 = if i18n::style::align_left() { left_min } else { ((w - group_w) / 2).clamp(left_min, right_limit) };
@@ -103,12 +130,31 @@ pub(crate) fn layout_with_inset(w: i32, inset: i32) -> Layout {
     Layout { lead, gear_x, start_x, x0, bw, gap, power, apps, sys, wid, clock, showdesk_x, btn_x: Vec::new(), btn_w: Vec::new(), edge: x0 == left_min }
 }
 
+pub(crate) fn system_center(h: i32) -> i32 {
+    match h {
+        LANG => sc(lang_slot()) / 2,
+        WIFI_I => sc(lang_slot()) + sc(net_slot()) / 2,
+        VOL_I => sc(lang_slot()) + sc(net_slot()) + sc(vol_slot()) / 2,
+        BAT_I => sc(lang_slot()) + sc(net_slot()) + sc(vol_slot()) + sc(bat_slot()) / 2,
+        _ => 0,
+    }
+}
+
+pub(crate) fn system_hit(d: i32) -> i32 {
+    let (lw, ww, vw) = (sc(lang_slot()), sc(net_slot()), sc(vol_slot()));
+    let vol_end = lw + ww + vw;
+    let bat_end = vol_end + sc(bat_slot());
+    let devs = !vert() && !devbat::list().is_empty();
+    if d < lw { LANG } else if ww > 0 && d < lw + ww { WIFI_I } else if vw > 0 && d < vol_end { VOL_I } else if BAT.get().0 >= 0 && (d < bat_end || !devs) { BAT_I } else if devs { DEV_I } else { NONE }
+}
+
 pub(crate) unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     let mut r: RECT = zeroed();
     GetClientRect(hwnd, &mut r);
     if !dropopen::inside(r.right, r.bottom, x, y) { return NONE; } // captured mouse events can be outside the bar
     // a side bar runs the same layout along its height
-    let (x, l) = if vert() { (y, layout(r.bottom)) } else { (x, layout(r.right)) };
+    let cross = x;
+    let (x, l) = (if vert() { y } else { x }, client_layout(r));
     let (sl, gear) = (i18n::style::start_left(), gear_on_bar());
     if mac_dock() {
         let n = primary_n() as i32;
@@ -152,15 +198,27 @@ pub(crate) unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
         if vert() { by <= 0 } else { bx <= 0 }
     };
     let first = || slot_key(0, lead_keys(), opt(Opt::StartFirst) != 0, sl);
-    if x >= l.clock.1 {
-        // The transparent parts of the player must not trigger Show Desktop.
-        return if mac_dock() || x < l.showdesk_x { NONE } else { SHOWDESK };
-    }
-    if x >= l.clock.0 && l.clock.1 > l.clock.0 {
-        return CLOCK;
-    }
-    if x >= l.power.0 {
-        return power_keys().get(((x - l.power.0) / sc(32).max(1)) as usize).copied().unwrap_or(NONE);
+    if winrust_common::style::caelestia() && !mac_dock() {
+        if x >= l.power.0 {
+            return power_keys().get(((x - l.power.0) / sc(32).max(1)) as usize).copied().unwrap_or(NONE);
+        }
+        if x >= l.clock.0 && x < l.clock.1 {
+            return CLOCK;
+        }
+        if x >= l.sys.1 {
+            return NONE;
+        }
+    } else {
+        if x >= l.clock.1 {
+            // The transparent parts of the player must not trigger Show Desktop.
+            return if mac_dock() || x < l.showdesk_x { NONE } else { SHOWDESK };
+        }
+        if x >= l.clock.0 && l.clock.1 > l.clock.0 {
+            return CLOCK;
+        }
+        if x >= l.power.0 {
+            return power_keys().get(((x - l.power.0) / sc(32).max(1)) as usize).copied().unwrap_or(NONE);
+        }
     }
     if x >= l.sys.0 {
         let d = x - l.sys.0;
@@ -180,18 +238,18 @@ pub(crate) unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
                 NONE
             };
         }
-        let (lw, ww, vw) = (sc(lang_slot()), sc(net_slot()), sc(vol_slot()));
-        let vol_end = lw + ww + vw;
-        let bat_end = vol_end + sc(bat_slot());
-        let devs = !vert() && !devbat::list().is_empty();
-        return if d < lw { LANG } else if ww > 0 && d < lw + ww { WIFI_I } else if vw > 0 && d < vol_end { VOL_I } else if BAT.get().0 >= 0 && (d < bat_end || !devs) { BAT_I } else if devs { DEV_I } else { NONE };
+        return system_hit(d);
     }
     if x >= l.wid.0 {
         return if x < l.wid.0 + widgets::meter_width() { CPU_METER } else { NONE };
     }
     if x >= l.apps.0 {
         // no chevron when nothing is hidden: the first kept icon then sits in its slot
-        return TAPP + (x - l.apps.0) / sc(24).max(1) + i32::from(!tray::chevron_shown());
+        let slot = if side_titles() {
+            let Some(k) = tray::Rows::side(r.right, tray_count()).hit(l.apps.0, cross, y) else { return NONE };
+            k as i32
+        } else { (x - l.apps.0) / sc(24).max(1) };
+        return TAPP + slot + i32::from(!tray::chevron_shown());
     }
     if !l.btn_x.is_empty() {
         let lead_n = l.lead + i32::from(!sl);

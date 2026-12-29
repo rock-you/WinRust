@@ -80,6 +80,17 @@ pub(super) fn plan_later(
     LaterPlan { placements, new_entries, only_new }
 }
 
+/// The saved form of a layout. A full desktop stacks the icons that no longer fit on the first cell, and the store refuses
+/// a layout where two share a position: only one is written for each, the icon that has it saved (`owns`) or else the first.
+pub(super) fn layout_text(icons: &[((i32, i32), &str)], owns: impl Fn((i32, i32), &str) -> bool) -> String {
+    let mut kept: HashMap<(i32, i32), usize> = HashMap::new();
+    for (i, &(p, n)) in icons.iter().enumerate() {
+        let k = kept.entry(p).or_insert(i);
+        if *k != i && !owns(p, icons[*k].1) && owns(p, n) { *k = i; }
+    }
+    icons.iter().enumerate().filter(|(i, (p, _))| kept[p] == *i).map(|(_, ((x, y), n))| format!("{x}\t{y}\t{n}\n")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::Area;
@@ -88,6 +99,21 @@ mod tests {
     /// One monitor at the window's scale with 100x90 cells. A cell is its top left corner in px, not a column and a row.
     fn grid(area: (i32, i32, i32, i32)) -> Grid {
         Grid::new((0, 0), 48, vec![Area::new(area, (100, 90), 1.0, 0)])
+    }
+
+    #[test]
+    fn a_desktop_with_more_icons_than_cells_can_be_saved() {
+        let g = grid((0, 0, 200, 180)); // four cells
+        let names: Vec<String> = (0..7).map(|i| format!("file {i}.txt")).collect();
+        let mut taken = HashSet::new();
+        let icons: Vec<_> = names.iter().map(|n| { let c = g.free(&taken, None); taken.insert(c); (c, n.as_str()) }).collect();
+        let text = layout_text(&icons, |_, _| false);
+        assert_eq!(text, "0\t0\tfile 0.txt\n0\t90\tfile 1.txt\n100\t0\tfile 2.txt\n100\t90\tfile 3.txt\n");
+        assert!(crate::layouts::is_valid(&text));
+        // the first cell is saved for an icon further down the list: those stacked on it do not take its place
+        let text = layout_text(&icons, |p, n| p == (0, 0) && n == "file 5.txt");
+        assert_eq!(text, "0\t90\tfile 1.txt\n100\t0\tfile 2.txt\n100\t90\tfile 3.txt\n0\t0\tfile 5.txt\n");
+        assert!(crate::layouts::is_valid(&text));
     }
 
     #[test]

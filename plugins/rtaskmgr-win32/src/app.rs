@@ -1476,7 +1476,7 @@ fn build_menu(items: &[MI], acts: &mut Vec<Act>) -> HMENU {
 pub fn set_menu_theme(dark: bool) {
     use winapi::um::libloaderapi::{FreeLibrary, GetProcAddress};
     unsafe {
-        let lib = winrust_common::sys_dll("uxtheme.dll") as winapi::shared::minwindef::HMODULE;
+        let lib = winrust_common::load_system_dll("uxtheme.dll") as winapi::shared::minwindef::HMODULE;
         if lib.is_null() {
             return;
         }

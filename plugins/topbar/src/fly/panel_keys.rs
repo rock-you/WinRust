@@ -46,6 +46,16 @@ fn targets(k: Kind) -> Vec<(RECT, Act)> {
 
 /// WM_KEYDOWN. true: the panel is to be painted again.
 pub(super) unsafe fn key(k: Kind, vk: VIRTUAL_KEY) -> bool {
+    if k == Kind::Mixer && matches!(vk, VK_PRIOR | VK_NEXT | VK_HOME | VK_END) {
+        let m = mixer::current_metrics();
+        let current = mixer::MIXER_SCROLL.get();
+        let step = (m.apps_h - 32).max(1);
+        let next = match vk { VK_HOME => 0, VK_END => m.max_scroll, VK_PRIOR => current - step, _ => current + step };
+        mixer::MIXER_SCROLL.set(mixer::clamp_scroll(next, m.max_scroll));
+        mixer::devices::CONFIRM.set(None);
+        OVER.set(None);
+        return true;
+    }
     let turn = match vk { VK_LEFT => -STEP, VK_RIGHT => STEP, _ => 0 };
     match OVER.get() {
         Some(Act::VolSlide) if turn != 0 => {

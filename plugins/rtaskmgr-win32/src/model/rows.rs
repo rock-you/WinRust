@@ -4,10 +4,8 @@ use super::{Row, dec, fmt_cpu, fmt_disk_ru, fmt_mem_ru, fmt_net_ru};
 
 /// Описание/имя для отображения: описание файла, если известно, иначе имя без «.exe».
 pub(super) fn friendly(d: &Data, p: &Proc) -> String {
-    if let Some(r) = p.exe.as_deref().and_then(|e| d.res.get(e)) {
-        if !r.desc.is_empty() {
-            return r.desc;
-        }
+    if let Some(desc) = p.exe.as_deref().and_then(|e| d.res.description(e)).filter(|s| !s.is_empty()) {
+        return desc;
     }
     plain_name(p).to_string()
 }

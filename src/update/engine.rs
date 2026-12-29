@@ -59,6 +59,8 @@ pub(crate) struct ReleaseConfig<'a> {
 }
 
 /// Whether an installed target should be replaced, or (for newly bundled companions) installed alongside its host plugin.
+/// First renames an interrupted swap's backup into place, returning an error if recovery fails.
+/// For paths in a user's profile, call inside `launch::as_user` because this can modify files.
 /// Companion checks assume `resolve_targets` places each companion in the same directory as its host exe.
 /// Non-NotFound read errors are surfaced so a locked file is retried rather than silently skipped.
 pub(crate) fn needs_update(name: &str, t: &Path, sha: &str) -> Result<bool, String> {
@@ -248,7 +250,7 @@ pub(crate) fn check_release_with_policy(
         }
     }
     if done.is_empty() && !errs.is_empty() {
-        return Err(errs.join("; "));
+        return Err(format!("{}: {}", m.version, errs.join("; ")));
     }
     let msg = if done.is_empty() { winrust_common::install::up_to_date(&m.version) } else { tf!("{}: обновлено {}", "{}: updated {}", ar: "{}: حُدّث {}", ja: "{}: {} を更新しました", pt: "{}: atualizado {}", zh: "{}：已更新 {}", es: "{}: actualizado {}", de: "{}: {} aktualisiert", fr: "{} : {} mis à jour", tr: "{}: {} güncellendi", tw: "{}：已更新 {}", uk: "{}: оновлено {}", pl: "{}: zaktualizowano {}", m.version, done.join(", ")) };
     if errs.is_empty() {
@@ -264,6 +266,62 @@ pub(crate) fn check_release_with_policy(
         }
         fs::write(&vfile, &m.version).map_err(|e| format!("{msg}; version.txt: {e}"))?; // failed files are retried: the version is recorded only when all went through
         Ok(msg)
+    } else {
+        Err(format!("{msg}; {}", errs.join("; ")))
+    }
+}
+
+/// Stage 2 after from_self has checked the launcher and version. Only record completion
+/// when all file updates succeeded and the user-owned widget could be checked.
+pub(crate) fn apply_embedded(
+    work: &Path,
+    own: &str,
+    payload: &[(&str, &[u8])],
+    targets: impl Fn(&str) -> Vec<PathBuf>,
+    place_missing: &impl Fn(&Path, &Path) -> Result<(), String>,
+    update_widget: impl FnOnce() -> Option<Result<bool, String>>,
+    write_markers: impl FnOnce() -> Result<(), String>,
+) -> Result<String, String> {
+    let (mut done, mut errs) = (vec![], vec![]);
+    for (name, bytes) in payload {
+        let sha = sha256_hex(bytes);
+        let mut stale = vec![];
+        let mut read_err = false;
+        for t in targets(name) {
+            match needs_update(name, &t, &sha) {
+                Ok(true) => stale.push(t),
+                Ok(false) => {}
+                Err(e) => {
+                    errs.push(e);
+                    read_err = true;
+                }
+            }
+        }
+        if read_err || stale.is_empty() {
+            continue;
+        }
+        let tmp = work.join(name);
+        match fs::write(&tmp, bytes).map_err(|e| format!("{name}: {e}")).and_then(|_| apply_targets(&tmp, &stale, place_missing)) {
+            Ok(()) => done.push(*name),
+            Err(e) => errs.push(e),
+        }
+    }
+    let widget = update_widget();
+    match &widget {
+        Some(Ok(true)) => done.push("view-bar-spotify.exe"),
+        Some(Err(e)) => errs.push(e.clone()),
+        _ => {}
+    }
+    let msg = if done.is_empty() { String::new() } else { tf!("{own}: обновлено {}", "{own}: updated {}", ar: "{own}: حُدّث {}", ja: "{own}: {} を更新しました", pt: "{own}: atualizado {}", zh: "{own}：已更新 {}", es: "{own}: actualizado {}", de: "{own}: {} aktualisiert", fr: "{own} : {} mis à jour", tr: "{own}: {} güncellendi", tw: "{own}：已更新 {}", uk: "{own}: оновлено {}", pl: "{own}: zaktualizowano {}", done.join(", ")) };
+    if errs.is_empty() {
+        if widget.is_some() { // else the next run looks again
+            if let Err(e) = write_markers() {
+                return Err(if msg.is_empty() { e } else { format!("{msg}; {e}") });
+            }
+        }
+        Ok(msg)
+    } else if msg.is_empty() {
+        Err(format!("{own}: {}", errs.join("; ")))
     } else {
         Err(format!("{msg}; {}", errs.join("; ")))
     }

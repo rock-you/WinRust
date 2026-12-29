@@ -228,18 +228,20 @@ pub(super) fn default_view() -> (bool, i32) {
 /// Details saves size 0 (switched-to icons use `usual`); List keeps `(true, LIST_SIZE)`.
 fn sized((thumbs, size): (bool, i32), usual: i32) -> (bool, i32) { (thumbs, if !thumbs && size == 0 { usual } else { size }) }
 
-/// The order and view `dir` is shown in, in one cache lookup.
-/// Sort defaults to the one picked for all folders, else Downloads newest first and the rest by name; view defaults to that of
-/// the nearest folder above with one, else the one picked for all folders, else `default_view()`, This PC's to details.
-pub(super) fn for_dir(dir: &Path) -> ((usize, bool), (bool, i32)) { let c = synced(); resolve(&c.v, &c.index, dir, default_view()) }
+/// The order and view `dir` is shown in: explicit per-folder entry, else Windows ShellBags, else everywhere/parent/default.
+pub(super) fn for_dir(dir: &Path) -> ((usize, bool), (bool, i32)) {
+    let c = synced();
+    resolve_with_bag(&c.v, &c.index, dir, default_view(), (!this_pc(dir) && !is_home(dir) && !no_folder(dir)).then(|| shellbags::for_dir(dir)).flatten())
+}
+#[cfg(test)] fn resolve(v: &[Folder], idx: &HashMap<String, usize>, dir: &Path, usual: (bool, i32)) -> ((usize, bool), (bool, i32)) { resolve_with_bag(v, idx, dir, usual, None) }
 
-fn resolve(v: &[Folder], idx: &HashMap<String, usize>, dir: &Path, usual: (bool, i32)) -> ((usize, bool), (bool, i32)) {
+fn resolve_with_bag(v: &[Folder], idx: &HashMap<String, usize>, dir: &Path, usual: (bool, i32), bag: Option<shellbags::BagView>) -> ((usize, bool), (bool, i32)) {
     let pc = this_pc(dir);
     let everywhere = idx.get(EVERYWHERE).filter(|_| !pc).map(|&i| &v[i]);
-    let default_sort = everywhere.and_then(|f| f.sort).unwrap_or(if is_downloads(dir) { (1, false) } else { (0, true) });
+    let default_sort = everywhere.and_then(|f| f.sort).or_else(|| bag.and_then(|b| b.sort)).unwrap_or(if is_downloads(dir) { (1, false) } else { (0, true) });
     let own = idx.get(&norm(&dir.to_string_lossy())).map(|&i| &v[i]);
     let default_v = if pc { (false, usual.1) } else { everywhere.and_then(|f| f.view).map_or(usual, |v| sized(v, usual.1)) };
-    let view = own.and_then(|f| f.view).or_else(|| if pc { None } else { view_above(dir, |key| idx.get(key).and_then(|&i| v[i].view)) });
+    let view = own.and_then(|f| f.view).or_else(|| if pc { None } else { bag.and_then(|b| b.view) }).or_else(|| if pc { None } else { view_above(dir, |key| idx.get(key).and_then(|&i| v[i].view)) });
     (own.and_then(|f| f.sort).unwrap_or(default_sort), view.map_or(default_v, |v| sized(v, default_v.1)))
 }
 
@@ -285,9 +287,10 @@ pub(super) fn visited(dir: &Path) {
     if no_folder(dir) { return; }
     let mut c = synced();
     let day = today();
-    let (_, i) = entry_index(&mut c, dir, day);
+    let (key, i) = entry_index(&mut c, dir, day);
     (c.v[i].score, c.v[i].day) = (c.v[i].score_on(day) + 1.0, day);
     c.dirty = true;
+    listing::pictures::visited(key, |name| c.index.get(name).map_or(0.0, |&i| c.v[i].score_on(day)));
     drop(c);
     schedule_flush();
 }
@@ -295,6 +298,18 @@ pub(super) fn visited(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shellbag_fallback_applies_only_without_explicit_winrust_override() {
+        let mut v = Vec::new();
+        entry(&mut v, r"D:\Photos", 100).view = Some((true, 256));
+        let idx: HashMap<String, usize> = v.iter().enumerate().map(|(i, f)| (norm(&f.path), i)).collect();
+        let bag = shellbags::BagView { sort: Some((1, false)), view: Some((true, 96)), group: None };
+        // Folder with no WinRust entry inherits ShellBags sort and view.
+        assert_eq!(resolve_with_bag(&v, &idx, Path::new(r"D:\Videos"), (false, 64), Some(bag)), ((1, false), (true, 96)));
+        // Folder with explicit WinRust view keeps its view while still inheriting ShellBags sort.
+        assert_eq!(resolve_with_bag(&v, &idx, Path::new(r"D:\Photos"), (false, 64), Some(bag)), ((1, false), (true, 256)));
+    }
 
     #[test]
     fn the_file_keeps_sort_view_and_visits() {

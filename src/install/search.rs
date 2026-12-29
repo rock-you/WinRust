@@ -5,7 +5,13 @@ use crate::*;
 pub(crate) const STATE: &str = r"HKLM\SOFTWARE\plugin-launcher\rust-search";
 pub(crate) const SB_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Search";
 
-pub(crate) const SH_KEY: &str = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\SearchHost.exe";
+pub(crate) fn search_host_exe() -> &'static str {
+    i18n::shell_block::search_host_exe(i18n::windows_build())
+}
+
+pub(crate) fn sh_key() -> String {
+    i18n::shell_block::ifeo_key(search_host_exe())
+}
 
 pub(crate) fn prog_dir() -> PathBuf {
     program_files().join("rs-search")
@@ -22,7 +28,7 @@ pub(crate) fn journal() -> Result<Journal, String> {
         let sb = reg_dword(STATE, "SearchboxMode").unwrap_or(2);
         vec![
             Entry::Svc { name: "WSearch".into(), mode: ws.into() },
-            Entry::Reg { key: SH_KEY.into(), name: "Debugger".into(), old: None },
+            Entry::Reg { key: sh_key(), name: "Debugger".into(), old: None },
             Entry::Reg { key: SB_KEY.into(), name: "SearchboxTaskbarMode".into(), old: Some(("REG_DWORD".into(), sb.to_string())) },
         ]
     })?;
@@ -77,9 +83,11 @@ fn block_windows_search(j: &Journal) -> Result<(), String> {
     } else {
         WARN.lock().unwrap().push(t!("службы Windows Search (WSearch) нет в этой системе: шаг пропущен", "the Windows Search service (WSearch) does not exist on this system: step skipped", ar: "خدمة Windows Search (WSearch) غير موجودة في هذا النظام: تم تخطي الخطوة", ja: "Windows Search サービス (WSearch) がこのシステムに存在しません: 手順をスキップしました", pt: "o serviço Pesquisa do Windows (WSearch) não existe neste sistema: etapa ignorada", zh: "此系统上不存在 Windows Search 服务（WSearch）：已跳过该步骤", es: "el servicio Búsqueda de Windows (WSearch) no existe en este sistema: paso omitido", de: "Der Windows-Suchdienst (WSearch) existiert auf diesem System nicht: Schritt übersprungen", fr: "le service Windows Search (WSearch) n’existe pas sur ce système : étape ignorée", tr: "Bu sistemde Windows Arama hizmeti (WSearch) mevcut değil: adım atlandı", tw: "此系統上不存在 Windows Search 服務（WSearch）：已略過此步驟", uk: "служби Windows Search (WSearch) немає в цій системі: крок пропущено", pl: "usługa Windows Search (WSearch) nie istnieje w tym systemie: pominięto krok").into());
     }
-    // SearchHost.exe (the Start/Win+S search UI) is not a service, so it gets the same IFEO trick as taskmgr: Windows runs `cmd /c exit` instead.
-    j.set_reg(SH_KEY, "Debugger", "REG_SZ", "cmd.exe /c exit")?;
-    let _ = run("taskkill", &["/f", "/im", "SearchHost.exe"]);
+    // The Start/Win+S search UI host (SearchUI.exe / SearchApp.exe / SearchHost.exe depending on Windows build) is not a service,
+    // so it gets the same IFEO trick as taskmgr: Windows runs `cmd /c exit` instead.
+    let exe = search_host_exe();
+    j.set_reg(&i18n::shell_block::ifeo_key(exe), "Debugger", "REG_SZ", "cmd.exe /c exit")?;
+    let _ = run("taskkill", &["/f", "/im", exe]);
     // cosmetic, and UCPD may deny it (#299)
     soft("SearchboxTaskbarMode", j.set_reg(SB_KEY, "SearchboxTaskbarMode", "REG_DWORD", "0"));
     Ok(())
@@ -138,7 +146,9 @@ pub(crate) fn uninstall() -> Result<(), String> {
     start_wsearch();
     // run the unpacked copy: an exe cannot delete itself, so the installed one would leave its folder behind
     let files = with_payload(&["rs.exe"], |src| run(src.join("rs.exe").to_str().unwrap(), &["--uninstall"]));
-    let _ = fs::remove_dir_all(prog_dir());
+    // Also reached on first-install rollback, even if no executable was ever copied.
+    let cleanup = tool_files("rust-search").and_then(|paths| super::owned::remove(&prog_dir(), &paths));
+    let files = files.and(cleanup);
     // what the text search remembered about the user's files (the registry backups next to it stay)
     if let Some(local) = user_local_appdata() {
         winrust_common::launch::as_user(|| fs::remove_file(local.join(r"rs-search\content.bin")));

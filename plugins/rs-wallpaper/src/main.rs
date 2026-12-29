@@ -1,19 +1,22 @@
-//! rs-wallpaper: video wallpapers behind the desktop icons, one window per display inside the desktop's "WorkerW" (the
-//! place Wallpaper Engine uses; rust-explorer's desktop has it too). rust-settings writes what to play; the player follows
-//! the file and exits once nothing is chosen.
+//! rs-wallpaper: video wallpapers behind the desktop icons, one window per display inside the desktop's "WorkerW" on
+//! Win10/23H2 and `rust-explorer --desktop`, or as layered children of `Progman` below `SHELLDLL_DefView` on Win11
+//! 24H2/25H2 Raised Desktop (see `host.rs`). rust-settings writes what to play; the player follows the file and exits
+//! once nothing is chosen.
 #![windows_subsystem = "windows"]
 
 use std::{ptr::null, ptr::null_mut, time::SystemTime};
 use windows::Win32::{Media::MediaFoundation::*, System::Com::*};
 use windows_sys::Win32::{
-    Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM},
+    Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND},
     Graphics::Gdi::*,
     System::{LibraryLoader::GetModuleHandleW, Threading::{CreateMutexW, GetCurrentThreadId}},
     UI::{HiDpi::*, WindowsAndMessaging::*},
 };
 mod covering;
+mod host;
 mod player;
 use covering::{covering, covers};
+use host::{Host, WM_ZORDER, ZOrderGuard};
 use player::{Fallback, Gpu, Key, Surface};
 use winrust_common::live_wallpaper::{self, Display, Live, displays};
 
@@ -24,55 +27,44 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-/// The window behind the desktop icons, asking the desktop to make it first.
-fn host() -> Option<HWND> {
-    unsafe {
-        let (progman, worker) = (wide("Progman"), wide("WorkerW"));
-        let p = FindWindowW(progman.as_ptr(), null());
-        if p.is_null() {
-            return None;
-        }
-        SendMessageTimeoutW(p, 0x052C, 0xD, 1, SMTO_ABORTIFHUNG, 1000, null_mut());
-        // rust-explorer's desktop and Windows 11 24H2: a child of Progman
-        // shortcut: only tried on rust-explorer's desktop; Explorer's layered Progman may need a layered window here
-        let child = FindWindowExW(p, null_mut(), worker.as_ptr(), null());
-        if !child.is_null() {
-            return Some(child);
-        }
-        // older Explorer: the top-level WorkerW after the one that holds the icons
-        unsafe extern "system" fn find(w: HWND, out: LPARAM) -> i32 {
-            unsafe {
-                let view = wide("SHELLDLL_DefView");
-                if FindWindowExW(w, null_mut(), view.as_ptr(), null()).is_null() {
-                    return 1;
-                }
-                *(out as *mut HWND) = FindWindowExW(null_mut(), w, wide("WorkerW").as_ptr(), null());
-                0
-            }
-        }
-        let mut found: HWND = null_mut();
-        EnumWindows(Some(find), &mut found as *mut _ as LPARAM);
-        Some(found).filter(|h| !h.is_null())
-    }
-}
-
-
 fn modified() -> Option<SystemTime> {
     std::fs::metadata(live_wallpaper::file()?).and_then(|m| m.modified()).ok()
 }
 
+fn restack_all(active_host: &mut Option<Host>, surfaces: &[Surface]) {
+    if let Some(h) = active_host.as_mut() {
+        let hwnds: Vec<HWND> = surfaces.iter().map(|s| s.hwnd).collect();
+        host::restack(h, &hwnds);
+    }
+}
+
 /// Makes the windows match the settings and the displays. true = something was made or removed.
 /// `fallback`: the players to make with a device of their own.
-fn sync(surfaces: &mut Vec<Surface>, live: &Live, dxgi: Option<&IMFDXGIDeviceManager>, fallback: &mut Fallback<Key>) -> bool {
+fn sync(
+    surfaces: &mut Vec<Surface>,
+    active_host: &mut Option<Host>,
+    guard: &mut ZOrderGuard,
+    live: &Live,
+    dxgi: Option<&IMFDXGIDeviceManager>,
+    fallback: &mut Fallback<Key>,
+) -> bool {
     let want: Vec<(Display, String)> = displays().into_iter().filter_map(|d| live.video_for(&d.key).map(|v| (d.clone(), v.to_string()))).collect();
     let before = surfaces.len();
     surfaces.retain(|s| unsafe { IsWindow(s.hwnd) != 0 } && want.iter().any(|(d, v)| *d == s.display && *v == s.video));
     let mut changed = surfaces.len() != before;
     let missing: Vec<_> = want.into_iter().filter(|(d, _)| !surfaces.iter().any(|s| s.display == *d)).collect();
     if missing.is_empty() {
+        if surfaces.is_empty() {
+            *active_host = None;
+            guard.sync(None);
+        } else if active_host.is_some_and(|h| h.is_raised() && h.defview().is_none()) {
+            restack_all(active_host, surfaces);
+        }
         return changed;
     }
-    let Some(host) = host() else { return changed };
+    let Some(host) = host::detect() else { return changed };
+    *active_host = Some(host);
+    guard.sync(*active_host);
     for (d, v) in missing {
         let key = (d.clone(), v.clone());
         let dxgi = dxgi.filter(|_| !fallback.own(&key));
@@ -86,6 +78,9 @@ fn sync(surfaces: &mut Vec<Surface>, live: &Live, dxgi: Option<&IMFDXGIDeviceMan
             }
             Err(e) => eprintln!("player: {e}"),
         }
+    }
+    if changed {
+        restack_all(active_host, surfaces);
     }
     changed
 }
@@ -118,6 +113,7 @@ fn main() -> windows_core::Result<()> {
 
         let mut gpu = Gpu::new().inspect_err(|e| eprintln!("d3d11: {e}")).ok(); // without one the engine makes its own
         let (mut surfaces, mut fallback) = (vec![], Fallback::new());
+        let (mut active_host, mut guard) = (None, ZOrderGuard::new());
         let (mut live, mut stamp) = (Live::load(), modified());
         let mut ticks = 0u32;
         SetTimer(null_mut(), 0, 500, None);
@@ -139,8 +135,9 @@ fn main() -> windows_core::Result<()> {
                     if ticks.is_multiple_of(60) {
                         player::retry(&mut surfaces, &mut gpu, &mut fallback);
                     }
-                    if sync(&mut surfaces, &live, gpu.as_ref().map(|g| &g.manager), &mut fallback) || edited {
+                    if sync(&mut surfaces, &mut active_host, &mut guard, &live, gpu.as_ref().map(|g| &g.manager), &mut fallback) || edited {
                         apply_all(&surfaces, &live);
+                        restack_all(&mut active_host, &surfaces);
                     }
                     let front = covering();
                     let game = winrust_common::eco::game_on();
@@ -151,13 +148,21 @@ fn main() -> windows_core::Result<()> {
                         let _ = s.engine.SetMuted(!sound || live.volume == 0); // a covered display hands the sound on
                     }
                 }
-                WM_LOADED if m.hwnd.is_null() => apply_all(&surfaces, &live),
+                WM_LOADED if m.hwnd.is_null() => {
+                    apply_all(&surfaces, &live);
+                    restack_all(&mut active_host, &surfaces);
+                }
+                WM_ZORDER if m.hwnd.is_null() => {
+                    host::clear_pending();
+                    restack_all(&mut active_host, &surfaces);
+                }
                 _ => {
                     TranslateMessage(&m);
                     DispatchMessageW(&m);
                 }
             }
         }
+        drop(guard);
         drop(surfaces);
         drop(gpu); // Media Foundation's objects go before it shuts down
         MFShutdown()?;

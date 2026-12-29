@@ -8,6 +8,14 @@ mod dialogs;
 mod discovery;
 mod download;
 mod gcm;
+mod manifest;
+mod public_http;
+mod progress;
+pub use progress::progress_label;
+#[cfg(feature = "ed25519-dalek")]
+mod signed;
+#[cfg(feature = "ed25519-dalek")]
+pub use signed::{probe_signed_dev, verify_dev_manifest};
 mod winhttp;
 
 #[cfg(test)]
@@ -15,10 +23,12 @@ mod tests;
 #[cfg(test)]
 mod gcm_tests;
 
-pub use dialogs::{enable_dev_spec, gcm_missing_spec, gcm_signin_spec, stable_restore_spec};
-pub use discovery::{discover_latest, parse_eligible_runs, pick_artifact_for_arch, runs_api_url, validate_artifact_url, validate_artifact_url_for_id};
-pub use download::{VerifiedArtifact, download_and_verify, inspect_installer_archive};
+pub use dialogs::{enable_dev_spec, gcm_missing_spec, gcm_signin_spec, stable_restore_spec, unsigned_install_spec};
+pub use discovery::{discover_latest, find_build_by_ids, parse_eligible_runs, pick_artifact_for_arch, runs_api_url, validate_artifact_url, validate_artifact_url_for_id};
+pub use download::{VerifiedArtifact, download_and_verify, extract_verified_installer_to, inspect_installer_archive};
 pub use gcm::{AuthContext, AuthMode, CmdOutput, CmdRunner, GcmStatus, SystemCmdRunner, Token, active_credential_helpers, current_auth_context, detect_gcm, eval_auth_context, request_token};
+pub use manifest::{DEV_MANIFEST_MAGIC, DEV_RELEASE_BASE, DEV_UPDATE_PUBKEY, DevManifest, dev_asset_name, dev_key_configured, dev_manifest_sig_url, dev_manifest_url, dev_signing_configured, dev_versioned_asset_name, parse_dev_manifest_body};
+pub use public_http::{download_public_dev_asset, get_public_dev_bytes, is_allowed_dev_release_url};
 pub use winhttp::{WinHttpClient, is_allowed_redirect_host, parse_https_url, should_send_auth};
 
 pub const OFFICIAL_REPO: &str = "HuhDept/WinRust";
@@ -137,6 +147,7 @@ pub enum DevError {
     SizeMismatch { expected: u64, actual: u64 },
     DigestMismatch,
     InvalidArchive(String),
+    SigningKeyMissing,
     Io(String),
 }
 
@@ -165,7 +176,8 @@ impl DevError {
             Self::SizeMismatch { expected, actual } => tf!("Размер архива не совпадает (ожидалось {expected}, получено {actual}).", "Archive size mismatch (expected {expected} bytes, got {actual}).", ar: "عدم تطابق حجم الأرشيف (المتوقع {expected} بايت، الفعلي {actual}).", ja: "アーカイブ サイズが一致しません (期待値 {expected} バイト、実際 {actual})。", pt: "Tamanho do arquivo não corresponde (esperado {expected} bytes, obtido {actual}).", zh: "压缩包大小不匹配（预期 {expected} 字节，实际 {actual}）。", cs: "Velikost archivu neodpovídá (očekáváno {expected} B, získáno {actual}).", es: "El tamaño del archivo no coincide (esperado {expected} bytes, obtenido {actual}).", de: "Archivgröße stimmt nicht überein (erwartet {expected} Bytes, erhalten {actual}).", fr: "Taille d’archive incohérente (attendu {expected} octets, reçu {actual}).", tr: "Arşiv boyutu uyuşmuyor (beklenen {expected} bayt, alınan {actual}).", tw: "壓縮檔大小不符（預期 {expected} 位元組，實際 {actual}）。", ko: "아카이브 크기가 일치하지 않습니다(예상 {expected}바이트, 실제 {actual}).", uk: "Розмір архіву не збігається (очікувалося {expected}, отримано {actual}).", pl: "Rozmiar archiwum nie zgadza się (oczekiwano {expected} B, otrzymano {actual})."),
             Self::DigestMismatch => t!("Хеш SHA-256 архива не совпадает с данными GitHub.", "Archive SHA-256 does not match GitHub's digest.", ar: "لا تتطابق بصمة SHA-256 للأرشيف مع ملخص GitHub.", ja: "アーカイブの SHA-256 が GitHub のダイジェストと一致しません。", pt: "O SHA-256 do arquivo não corresponde ao digest do GitHub.", zh: "压缩包的 SHA-256 与 GitHub 摘要不匹配。", cs: "SHA-256 archivu neodpovídá hodnotě z GitHubu.", es: "El SHA-256 del archivo no coincide con el resumen de GitHub.", de: "Archiv-SHA-256 stimmt nicht mit dem GitHub-Digest überein.", fr: "Le SHA-256 de l’archive ne correspond pas à l’empreinte GitHub.", tr: "Arşiv SHA-256 özeti GitHub değeriyle eşleşmiyor.", tw: "壓縮檔的 SHA-256 雜湊值與 GitHub 提供的摘要不符。", ko: "아카이브 SHA-256이 GitHub 다이제스트와 일치하지 않습니다.", uk: "Хеш SHA-256 архіву не збігається з даними GitHub.", pl: "Suma SHA-256 archiwum nie zgadza się z wartością z GitHuba.").into(),
             Self::InvalidArchive(d) => tf!("Некорректный архив сборки: {d}", "Invalid build archive: {d}", ar: "أرشيف إصدار غير صالح: {d}", ja: "無効なビルド アーカイブ: {d}", pt: "Arquivo de build inválido: {d}", zh: "无效的构建压缩包：{d}", cs: "Neplatný archiv sestavení: {d}", es: "Archivo de compilación no válido: {d}", de: "Ungültiges Build-Archiv: {d}", fr: "Archive de build non valide : {d}", tr: "Geçersiz derleme arşivi: {d}", tw: "無效的建置壓縮檔：{d}", ko: "잘못된 빌드 아카이브: {d}", uk: "Некоректний архів збірки: {d}", pl: "Nieprawidłowe archiwum kompilacji: {d}"),
-            Self::Io(d) => tf!("Ошибка файла: {d}", "File error: {d}", ar: "خطأ في الملف: {d}", ja: "ファイル エラー: {d}", pt: "Erro de arquivo: {d}", zh: "文件错误：{d}", cs: "Chyba souboru: {d}", es: "Error de archivo: {d}", de: "Dateifehler: {d}", fr: "Erreur de fichier : {d}", tr: "Dosya hatası: {d}", tw: "檔案錯誤：{d}", ko: "파일 오류: {d}", uk: "Помилка файлу: {d}", pl: "Błąd pliku: {d}"),
+            Self::SigningKeyMissing => t!("Ключ подписи dev-сборок не настроен; автоматическая установка отключена.", "Developer signing key is not configured; unattended installation is disabled.", ar: "مفتاح توقيع إصدارات المطورين غير مهيأ؛ تم تعطيل التثبيت التلقائي.", ja: "開発者ビルドの署名キーが未設定のため、自動インストールは無効です。", pt: "A chave de assinatura de builds de desenvolvedor não está configurada; instalação automática desativada.", zh: "未配置开发者构建签名密钥；已禁用无人值守安装。", cs: "Podpisový klíč vývojářských sestavení není nastaven; bezobslužná instalace je zakázána.", es: "La clave de firma de compilaciones de desarrollador no está configurada; instalación automática desactivada.", de: "Signaturschlüssel für Entwickler-Builds nicht konfiguriert; automatische Installation deaktiviert.", fr: "La clé de signature des builds de développement n’est pas configurée ; installation automatique désactivée.", tr: "Geliştirici derlemeleri imza anahtarı yapılandırılmadı; gözetimsiz kurulum devre dışı.", tw: "尚未設定開發者建置簽章金鑰；已停用無人值守自動安裝。", ko: "개발자 빌드 서명 키가 구성되지 않아 자동 설치가 비활성화되었습니다.", uk: "Ключ підпису dev-збірок не налаштовано; автоматичне встановлення вимкнено.", pl: "Klucz podpisywania kompilacji deweloperskich nie jest skonfigurowany; instalacja automatyczna jest wyłączona.").into(),
+            Self::Io(d) => tf!("Ошибка файла: {d}", "File error: {d}", ar: "خطأ في الملف: {d}", ja: "ファイル エラー: {d}", pt: "Erro de arquivo: {d}", zh: "文件错误：{d}", cs: "Chyba souboru: {d}", es: "Error de arquivo: {d}", de: "Dateifehler: {d}", fr: "Erreur de fichier : {d}", tr: "Dosya hatası: {d}", tw: "檔案錯誤：{d}", ko: "파일 오류: {d}", uk: "Помилка файлу: {d}", pl: "Błąd pliku: {d}"),
         }
     }
 }

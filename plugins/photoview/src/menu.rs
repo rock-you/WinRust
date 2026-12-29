@@ -17,10 +17,21 @@ fn shown() -> Option<PathBuf> {
     APP.with_borrow(|a| a.files.get(a.idx).filter(|_| a.note != "...").cloned())
 }
 
+/// The path may now name an entirely different file. Show it before accepting a new Delete.
+fn delete_target(reload: impl FnOnce()) -> Option<PathBuf> {
+    let path = shown()?;
+    let seen = APP.with_borrow(|a| a.shown_stamp);
+    if seen.is_none() || crate::ahead::stamp(&path) != seen {
+        reload();
+        return None;
+    }
+    Some(path)
+}
+
 /// Moves the current file to the Recycle Bin (Explorer asks first) and shows the next picture.
 pub(crate) fn delete_current(hwnd: HWND) {
-    let Some(p) = shown() else { return };
-    let mut from = wide(&p.to_string_lossy());
+    let Some(p) = delete_target(|| load(hwnd)) else { return };
+    let mut from: Vec<_> = p.as_os_str().encode_wide().chain([0]).collect();
     from.push(0); // the list ends with a double NUL
     let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
     (op.hwnd, op.wFunc, op.pFrom, op.fFlags) = (hwnd, FO_DELETE, from.as_ptr(), FOF_ALLOWUNDO as u16);
@@ -174,6 +185,33 @@ fn dib(i: &Img) -> ([u8; size_of::<BITMAPINFOHEADER>()], Vec<&[u8]>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delete_does_not_target_a_replacement() {
+        let dir = std::env::temp_dir().join(format!("photoview-delete-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("pic.bmp");
+        std::fs::write(&path, b"first").unwrap();
+        let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+        APP.with_borrow_mut(|a| {
+            a.files = vec![path.clone()];
+            a.shown_stamp = crate::ahead::stamp(&path);
+            a.img = Some(std::sync::Arc::new(Img { w: 1, h: 1, bgra: vec![1, 2, 3, 255] }));
+        });
+        assert_eq!(delete_target(|| panic!("unchanged")), Some(path.clone()));
+        let other = dir.join("other.bmp");
+        std::fs::write(&other, b"other").unwrap();
+        std::fs::File::options().write(true).open(&other).unwrap().set_modified(time).unwrap();
+        std::fs::rename(other, &path).unwrap();
+        let mut reloaded = false;
+        let target = delete_target(|| reloaded = true);
+        assert!(reloaded);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(delete_target(|| {}).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(target, None);
+    }
 
     #[test]
     fn a_copied_file_is_a_list_of_one_path() {

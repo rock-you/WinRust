@@ -2,7 +2,7 @@ use super::*;
 use super::layouts::{LANG_TRY, input_thread, update_own_switch};
 use super::menu::follow_in_picker;
 use std::sync::mpsc;
-use windows_sys::Win32::{System::{SystemServices::LANG_CHINESE, Threading::GetCurrentThreadId}, UI::Input::Ime::{IME_CMODE_NATIVE, ImmGetDefaultIMEWnd}};
+use windows_sys::Win32::{System::{SystemServices::{LANG_CHINESE, LANG_JAPANESE}, Threading::GetCurrentThreadId}, UI::Input::Ime::{IME_CMODE_FULLSHAPE, IME_CMODE_KATAKANA, IME_CMODE_NATIVE, ImmGetDefaultIMEWnd}};
 pub(super) unsafe fn focused_window(tid: u32, fallback: HWND) -> HWND {
     let mut gi: GUITHREADINFO = zeroed();
     gi.cbSize = size_of::<GUITHREADINFO>() as u32;
@@ -84,46 +84,72 @@ pub(crate) unsafe fn set_lang(bar: HWND, next: HKL) {
 pub(super) const IMC_GETCONVERSIONMODE: WPARAM = 1;
 pub(super) const IMC_GETOPENSTATUS: WPARAM = 5;
 
-pub(super) fn chinese_mode(query: impl Fn(WPARAM) -> Option<usize>) -> Option<&'static str> {
+/// The mode marker for a Chinese or Japanese IME, from its open status and conversion flags.
+/// `None` means the query failed; the label then keeps its last value until it expires.
+pub(super) fn ime_mode_label(primary: u16, query: impl Fn(WPARAM) -> Option<usize>) -> Option<&'static str> {
+    if primary as u32 != LANG_CHINESE && primary as u32 != LANG_JAPANESE { return None; }
     if query(IMC_GETOPENSTATUS)? == 0 {
-        return Some("英");
+        return Some(if primary as u32 == LANG_CHINESE { "英" } else { "A" });
     }
     let conversion = query(IMC_GETCONVERSIONMODE)?;
-    Some(if conversion & IME_CMODE_NATIVE as usize != 0 { "中" } else { "英" })
+    if primary as u32 == LANG_CHINESE {
+        return Some(if conversion & IME_CMODE_NATIVE as usize != 0 { "中" } else { "英" });
+    }
+    if primary as u32 == LANG_JAPANESE {
+        return Some(if conversion & IME_CMODE_NATIVE as usize == 0 {
+            "A"
+        } else if conversion & IME_CMODE_KATAKANA as usize != 0 {
+            if conversion & IME_CMODE_FULLSHAPE as usize != 0 { "ア" } else { "ｱ" }
+        } else {
+            "あ"
+        });
+    }
+    None
 }
 
-pub(crate) fn is_chinese(layout: HKL) -> bool {
-    layout as usize & 0x3ff == LANG_CHINESE as usize // PRIMARYLANGID
+pub(crate) fn is_ime_layout(layout: HKL) -> bool {
+    let lang = layout as usize & 0x3ff; // PRIMARYLANGID
+    lang == LANG_CHINESE as usize || lang == LANG_JAPANESE as usize
 }
 
-/// LANG_TIMER's period. Shift switches a Chinese IME between 中 and 英 without changing the layout or the focus, and an
-/// active drag hover on an elevated bar follows the held mouse: only those need the 80 ms tick; idle rests at 500 ms.
+/// LANG_TIMER's period. Shift / Alt+` switch a Chinese or Japanese IME mode without changing the layout or the focus, and
+/// an active drag hover on an elevated bar follows the held mouse: only those need the 80 ms tick; idle rests at 500 ms.
 pub(crate) const LANG_FAST_MS: u32 = 80;
 pub(crate) const LANG_IDLE_MS: u32 = 500;
-pub(crate) fn poll_ms(chinese: bool, drag_active: bool) -> u32 {
-    if chinese || drag_active { LANG_FAST_MS } else { LANG_IDLE_MS }
+pub(crate) fn poll_ms(ime: bool, drag_active: bool) -> u32 {
+    if ime || drag_active { LANG_FAST_MS } else { LANG_IDLE_MS }
+}
+
+/// Fast IME polling is only useful while the label the timer refreshes is shown (the same condition `bar_timer` uses).
+pub(super) fn fast_poll_ime(layout: HKL, label_shown: bool) -> bool {
+    is_ime_layout(layout) && label_shown
 }
 
 /// Adjusts `LANG_TIMER` between fast (80 ms) and idle (500 ms) cadences without re-arming when unchanged.
 pub(crate) unsafe fn sync_poll_rate(bar: HWND) {
     let target = lang_target();
     let layout = GetKeyboardLayout(input_thread(target));
-    let ms = poll_ms(is_chinese(layout), drop_target::drag_active());
+    let shown = opt(Opt::NoLang) == 0 || mac_dock();
+    let ms = poll_ms(fast_poll_ime(layout, shown), drop_target::drag_active());
     if LANG_POLL.replace(ms) != ms {
         SetTimer(bar, LANG_TIMER, ms, None);
     }
 }
 
 unsafe fn lang_name(target: HWND, layout: HKL) -> Option<String> {
-    if is_chinese(layout) {
+    let primary = (layout as u32 & 0x3ff) as u16;
+    if is_ime_layout(layout) {
         let ime = ImmGetDefaultIMEWnd(target);
-        if !ime.is_null() && let Some(label) = chinese_mode(|command| {
+        if ime.is_null() {
+            // No IME window: a Japanese keyboard still has "JPN"; a Chinese layout has no mode to show.
+            return (primary as u32 == LANG_JAPANESE).then(|| layout_names(layout).1);
+        }
+        // A live IME that fails to answer returns None so the label holds and then expires, never flapping to "JPN".
+        let query = |command: WPARAM| {
             let mut reply = 0;
             (SendMessageTimeoutW(ime, WM_IME_CONTROL, command, 0, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 50, &mut reply) != 0).then_some(reply)
-        }) {
-            return Some(label.into());
-        }
-        return None;
+        };
+        return ime_mode_label(primary, query).map(str::to_string);
     }
     Some(layout_names(layout).1)
 }
@@ -158,7 +184,7 @@ pub(crate) unsafe fn refresh_lang() {
     let target = lang_target();
     let layout = GetKeyboardLayout(input_thread(target));
     // Non-IME layouts cannot change their indicator without target or HKL changing; skip idle worker wakeups.
-    if layout as usize & 0x3ff != LANG_CHINESE as usize && LANG_SOURCE.get() == Some((target as isize, layout as isize)) {
+    if !is_ime_layout(layout) && LANG_SOURCE.get() == Some((target as isize, layout as isize)) {
         return;
     }
     if LANG_BUSY.swap(true, Relaxed) {
@@ -177,7 +203,8 @@ pub(crate) unsafe fn lang_ready(bar: HWND) {
     };
     let target = lang_target();
     let layout = GetKeyboardLayout(input_thread(target));
-    let ms = poll_ms(is_chinese(layout), drop_target::drag_active());
+    let shown = opt(Opt::NoLang) == 0 || mac_dock();
+    let ms = poll_ms(fast_poll_ime(layout, shown), drop_target::drag_active());
     if LANG_POLL.replace(ms) != ms {
         SetTimer(bar, LANG_TIMER, ms, None);
     }

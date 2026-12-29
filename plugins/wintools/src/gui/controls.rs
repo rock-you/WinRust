@@ -99,12 +99,12 @@ pub fn tree(parent: HWND, id: usize) -> HWND {
     ctl(parent, "SysTreeView32", "", WS_TABSTOP | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS, WS_EX_CLIENTEDGE, id)
 }
 
-/// Adds a node; `has_children` shows the [+] before they are loaded. `parent` 0 = top level.
-pub fn node(h: HWND, parent: HTREEITEM, label: &str, param: isize, has_children: bool) -> HTREEITEM {
-    node_after(h, parent, TVI_LAST, label, param, has_children)
+/// `children` is a known flag or I_CHILDRENCALLBACK for a lazy tree. `parent` 0 = top level.
+pub fn node(h: HWND, parent: HTREEITEM, label: &str, param: isize, children: impl Into<i32>) -> HTREEITEM {
+    node_after(h, parent, TVI_LAST, label, param, children.into())
 }
 
-pub fn node_after(h: HWND, parent: HTREEITEM, after: HTREEITEM, label: &str, param: isize, has_children: bool) -> HTREEITEM {
+pub fn node_after(h: HWND, parent: HTREEITEM, after: HTREEITEM, label: &str, param: isize, children: i32) -> HTREEITEM {
     let mut t = w(label);
     let mut ins: TVINSERTSTRUCTW = unsafe { std::mem::zeroed() };
     ins.hParent = if parent == 0 { TVI_ROOT } else { parent };
@@ -113,7 +113,7 @@ pub fn node_after(h: HWND, parent: HTREEITEM, after: HTREEITEM, label: &str, par
     item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_CHILDREN;
     item.pszText = t.as_mut_ptr();
     item.lParam = param;
-    item.cChildren = has_children as i32;
+    item.cChildren = children;
     send(h, TVM_INSERTITEMW, 0, &ins as *const _ as isize) as HTREEITEM
 }
 

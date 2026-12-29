@@ -144,7 +144,7 @@ pub fn match_endpoints(endpoints: &[AudioEndpoint], mac: &str, name: &str, conta
     let cid = container_id.filter(|&c| c != 0);
     let mac_norm = parse_mac(mac).map(format_mac);
     if cid.is_some() || mac_norm.is_some() {
-        let tier1: Vec<usize> = endpoints
+        let mut tier1: Vec<usize> = endpoints
             .iter()
             .enumerate()
             .filter(|(_, ep)| {
@@ -154,6 +154,21 @@ pub fn match_endpoints(endpoints: &[AudioEndpoint], mac: &str, name: &str, conta
             .map(|(i, _)| i)
             .collect();
         if !tier1.is_empty() {
+            // Pull in sibling BT endpoints (e.g. HFP without MAC in dev_id) sharing a matched ContainerId.
+            let matched_cids: Vec<u128> = tier1
+                .iter()
+                .filter_map(|&i| endpoints[i].container_id.filter(|&c| c != 0))
+                .collect();
+            if !matched_cids.is_empty() {
+                for (i, ep) in endpoints.iter().enumerate() {
+                    if !tier1.contains(&i)
+                        && is_bt_audio_topo(&ep.dev_id)
+                        && ep.container_id.is_some_and(|c| matched_cids.contains(&c))
+                    {
+                        tier1.push(i);
+                    }
+                }
+            }
             return tier1;
         }
     }
@@ -183,8 +198,8 @@ pub fn bt_dev_connected(
     driver_connected || !match_endpoints(active_audio, mac, name, container_id).is_empty()
 }
 
-pub fn connect_outcome(matched: usize, ks_accepted: usize, service_enabled: bool) -> ConnectOutcome {
-    if ks_accepted > 0 || service_enabled {
+pub fn connect_outcome(matched: usize, ks_accepted: usize, fallback_ok: bool) -> ConnectOutcome {
+    if ks_accepted > 0 || fallback_ok {
         ConnectOutcome::Initiated
     } else if matched == 0 {
         ConnectOutcome::NotAudio
@@ -262,6 +277,21 @@ mod tests {
         assert!(match_endpoints(&eps, "", "Buds", None).is_empty());
         // Zero MAC / zero container ID never wildcard-match.
         assert!(match_endpoints(&eps, "000000000000", "", Some(0)).is_empty());
+    }
+
+    #[test]
+    fn expands_mac_match_to_sibling_bt_endpoints_by_container_id() {
+        let a2dp = r"{2}.\\?\BTHENUM#{0000110b-0000-1000-8000-00805f9b34fb}#7&1&00112233aabb_C00000000#";
+        let hfp = r"{2}.\\?\BTHHFENUM#BthHFPAudio#8&9541f2&9&97#";
+        let other = r"{2}.\\?\BTHENUM#{0000110b-0000-1000-8000-00805f9b34fb}#7&2&ffeeddccbbaa_C00000000#";
+        let wired = r"{2}.\\?\HDAUDIO#FUNC_01#4&1234#";
+        let eps = [
+            ep(a2dp, "Headphones (AirPods Stereo)", "", Some(0xAAA)),
+            ep(hfp, "Headset (AirPods Hands-Free)", "", Some(0xAAA)),
+            ep(other, "Headphones (AirPods Stereo)", "", Some(0xBBB)),
+            ep(wired, "Speakers (AirPods)", "", Some(0xAAA)),
+        ];
+        assert_eq!(match_endpoints(&eps, "00:11:22:33:aa:bb", "AirPods", None), vec![0, 1]);
     }
 
     #[test]

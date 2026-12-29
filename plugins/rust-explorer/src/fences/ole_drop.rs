@@ -75,11 +75,13 @@ impl FenceDrop {
     /// the pointer). This wins over adding desktop names to the sheet.
     fn target_at(&self, pt: &POINTL) -> Option<(PathBuf, RECT, POINT)> {
         let (p, rc) = self.client_spot(pt)?;
-        let fences = FENCES.lock().ok()?;
-        let f = fences.get(self.fence)?;
-        let sh = f.sheets.get(f.active)?;
-        let (folder, anchor) = folder_for_drop(sh, rc.right - rc.left, rc.bottom - rc.top, p, |p| p.is_dir())?;
-        Some((folder, anchor, p))
+        crate::ui::at_dpi_of(self.hwnd()?, || {
+            let fences = FENCES.lock().ok()?;
+            let f = fences.get(self.fence)?;
+            let sh = f.sheets.get(f.active)?;
+            let (folder, anchor) = folder_for_drop(sh, rc.right - rc.left, rc.bottom - rc.top, p, |p| p.is_dir())?;
+            Some((folder, anchor, p))
+        })
     }
 
     /// Names cached by DragEnter/DragOver that the active sheet of this fence would newly accept. A folder-mirror

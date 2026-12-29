@@ -54,6 +54,8 @@ pub fn perf_items_for<'a>(d: &'a Data, only: Option<PerfKind>) -> Vec<PerfItem<'
 
             PerfKind::Mem => {
                 let avail = total.saturating_sub(used);
+                // `used` is total minus available and Windows does not count modified pages as available, so they are in it already
+                let in_use = used.saturating_sub(d.sample.mem_modified);
                 let mh = &d.hw_mem;
                 let kind_txt = mh.kind();
                 let reserved = (mh.installed_mb() * 1_048_576).saturating_sub(total);
@@ -74,8 +76,8 @@ pub fn perf_items_for<'a>(d: &'a Data, only: Option<PerfKind>) -> Vec<PerfItem<'
                 }
                 let t = total.max(1) as f32;
                 let (mut seg, mut parts): (Vec<(f32, Rgb)>, Vec<String>) = (vec![], vec![]);
-                seg.push((used as f32 / t, col(1)));
-                if full { parts.push(tf!("Используется {}", "In use {}", ar: "قيد الاستخدام {}", ja: "使用中 {}", pt: "Em uso {}", zh: "使用中 {}", es: "En uso {}", de: "In Verwendung {}", fr: "Utilisée {}", tr: "Kullanımda {}", tw: "使用中 {}", uk: "Використовується {}", pl: "W użyciu {}", gb(used))) }
+                seg.push((in_use as f32 / t, col(1)));
+                if full { parts.push(tf!("Используется {}", "In use {}", ar: "قيد الاستخدام {}", ja: "使用中 {}", pt: "Em uso {}", zh: "使用中 {}", es: "En uso {}", de: "In Verwendung {}", fr: "Utilisée {}", tr: "Kullanımda {}", tw: "使用中 {}", uk: "Використовується {}", pl: "W użyciu {}", gb(in_use))) }
                 if full && d.sample.mem_modified > 0 {
                     seg.push((d.sample.mem_modified as f32 / t, col(1).lerp(Rgb(255, 255, 255), 0.25)));
                     parts.push(tf!("Изменено {}", "Modified {}", ar: "معدّل {}", ja: "変更済み {}", pt: "Modificada {}", zh: "已修改 {}", es: "Modificada {}", de: "Geändert {}", fr: "Modifiée {}", tr: "Değiştirildi {}", tw: "已修改 {}", uk: "Змінено {}", pl: "Zmodyfikowane {}", gb(d.sample.mem_modified)));
@@ -97,7 +99,7 @@ pub fn perf_items_for<'a>(d: &'a Data, only: Option<PerfKind>) -> Vec<PerfItem<'
                     big_title: t!("Память", "Memory", ar: "الذاكرة", ja: "メモリ", pt: "Memória", zh: "内存", es: "Memoria", de: "Arbeitsspeicher", fr: "Mémoire", tr: "Bellek", tw: "記憶體", uk: "Пам'ять", pl: "Pamięć").into(),
                     device: if kind_txt.is_empty() { gb(total) } else { format!("{} {}", gb(total), kind_txt) },
                     stats: if !full { vec![] } else { vec![
-                        (if compressed > 0 { t!("Используется (сжато)", "In use (compressed)", ar: "قيد الاستخدام (مضغوط)", ja: "使用中 (圧縮)", pt: "Em uso (comprimida)", zh: "使用中（已压缩）", es: "En uso (comprimida)", de: "In Verwendung (komprimiert)", fr: "Utilisée (compressée)", tr: "Kullanımda (sıkıştırılmış)", tw: "使用中（已壓縮）", uk: "Використовується (стиснуто)", pl: "W użyciu (skompresowane)") } else { t!("Используется", "In use", ar: "قيد الاستخدام", ja: "使用中", pt: "Em uso", zh: "使用中", es: "En uso", de: "In Verwendung", fr: "Utilisée", tr: "Kullanımda", tw: "使用中", uk: "Використовується", pl: "W użyciu") }.into(), if compressed > 0 { format!("{} ({})", gb(used), gb(compressed)) } else { gb(used) }),
+                        (if compressed > 0 { t!("Используется (сжато)", "In use (compressed)", ar: "قيد الاستخدام (مضغوط)", ja: "使用中 (圧縮)", pt: "Em uso (comprimida)", zh: "使用中（已压缩）", es: "En uso (comprimida)", de: "In Verwendung (komprimiert)", fr: "Utilisée (compressée)", tr: "Kullanımda (sıkıştırılmış)", tw: "使用中（已壓縮）", uk: "Використовується (стиснуто)", pl: "W użyciu (skompresowane)") } else { t!("Используется", "In use", ar: "قيد الاستخدام", ja: "使用中", pt: "Em uso", zh: "使用中", es: "En uso", de: "In Verwendung", fr: "Utilisée", tr: "Kullanımda", tw: "使用中", uk: "Використовується", pl: "W użyciu") }.into(), if compressed > 0 { format!("{} ({})", gb(in_use), gb(compressed)) } else { gb(in_use) }),
                         (t!("Доступно", "Available", ar: "متوفر", ja: "利用可能", pt: "Disponível", zh: "可用", es: "Disponible", de: "Verfügbar", fr: "Disponible", tr: "Kullanılabilir", tw: "可用", uk: "Доступно", pl: "Dostępne").into(), gb(avail)),
                         (t!("Выделено", "Committed", ar: "مُثبّت", ja: "コミット済み", pt: "Confirmada", zh: "已提交", es: "Confirmada", de: "Zugesichert", fr: "Validée", tr: "Taahhüt edilen", tw: "已認可", uk: "Виділено", pl: "Zadeklarowane").into(), format!("{}/{}", dec(m.commit_total as f64 / 1_073_741_824.0, 1), gb(m.commit_limit))),
                         (t!("Кэшировано", "Cached", ar: "مخزّن مؤقتًا", ja: "キャッシュ済み", pt: "Em cache", zh: "已缓存", es: "En caché", de: "Zwischengespeichert", fr: "En cache", tr: "Önbelleğe alınmış", tw: "已快取", uk: "Кешовано", pl: "Buforowane").into(), gb(cached)),

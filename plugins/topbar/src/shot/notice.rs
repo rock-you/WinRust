@@ -56,12 +56,12 @@ pub(super) unsafe fn notice_as(bar: HWND, path: &str, plain: String, video: bool
     let title = if video {
         plain
     } else {
-        t!("Скриншот сохранён", "Screenshot saved", ar: "حُفظت لقطة الشاشة", ja: "スクリーンショットを保存しました", pt: "Captura de tela salva", zh: "截图已保存", es: "Captura guardada", de: "Screenshot gespeichert", fr: "Capture d’écran enregistrée", tr: "Ekran görüntüsü kaydedildi", tw: "截圖已儲存", ko: "스크린샷 저장됨", uk: "Знімок екрана збережено").to_string()
+        t!("Скриншот сохранён", "Screenshot saved", ar: "حُفظت لقطة الشاشة", ja: "スクリーンショットを保存しました", pt: "Captura de tela salva", zh: "截图已保存", es: "Captura guardada", de: "Screenshot gespeichert", fr: "Capture d’écran enregistrée", tr: "Ekran görüntüsü kaydedildi", tw: "截圖已儲存", ko: "스크린샷 저장됨", uk: "Знімок екрана збережено", pl: "Zapisano zrzut ekranu").to_string()
     };
     let hint = if video {
-        t!("Нажмите, чтобы открыть", "Click to open", ar: "انقر للفتح", ja: "クリックして開く", pt: "Clique para abrir", zh: "点击打开", cs: "Kliknutím otevřete", es: "Haz clic para abrir", de: "Zum Öffnen klicken", fr: "Cliquez pour ouvrir", tr: "Açmak için tıklayın", tw: "按一下以開啟", ko: "클릭하여 열기", uk: "Натисніть, щоб відкрити")
+        t!("Нажмите, чтобы открыть", "Click to open", ar: "انقر للفتح", ja: "クリックして開く", pt: "Clique para abrir", zh: "点击打开", cs: "Kliknutím otevřete", es: "Haz clic para abrir", de: "Zum Öffnen klicken", fr: "Cliquez pour ouvrir", tr: "Açmak için tıklayın", tw: "按一下以開啟", ko: "클릭하여 열기", uk: "Натисніть, щоб відкрити", pl: "Kliknij, aby otworzyć")
     } else {
-        t!("Нажмите, чтобы изменить", "Click to edit", ar: "انقر للتحرير", tw: "按一下以編輯", zh: "点击编辑", es: "Haz clic para editar", uk: "Натисніть, щоб змінити", fr: "Cliquez pour modifier", de: "Zum Bearbeiten klicken", tr: "Düzenlemek için tıklayın")
+        t!("Нажмите, чтобы изменить", "Click to edit", ar: "انقر للتحرير", tw: "按一下以編輯", zh: "点击编辑", es: "Haz clic para editar", uk: "Натисніть, щоб змінити", fr: "Cliquez pour modifier", de: "Zum Bearbeiten klicken", tr: "Düzenlemek için tıklayın", pl: "Kliknij, aby edytować")
     };
     let body = if size.is_empty() { hint.to_string() } else { format!("{size} · {hint}") };
     notify_ui::push_shot_saved(file, size, video, title, body, time);

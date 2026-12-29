@@ -14,8 +14,14 @@ const SAVE: i32 = 90;
 const UNDO: i32 = 91;
 
 fn report(h: HWND, error: io::Error) {
-    warn(h, &format!("{}\n{error}", t!("Не удалось сохранить или восстановить расположение значков.", "Could not save or restore the icon layout.", ar: "تعذر حفظ تخطيط الرموز أو استعادته.", tw: "無法儲存或還原圖示版面配置。", zh: "无法保存或恢复图标布局。", es: "No se pudo guardar o restaurar la disposición de los iconos.", uk: "Не вдалося зберегти або відновити розташування значків.", fr: "Impossible d’enregistrer ou de restaurer la disposition des icônes.", de: "Die Symbolanordnung konnte nicht gespeichert oder wiederhergestellt werden.", tr: "Simge düzeni kaydedilemedi veya geri yüklenemedi.", pl: "Nie udało się zapisać lub przywrócić układu ikon.")));
+    let text = format!("{}\n{error}", t!("Не удалось сохранить или восстановить расположение значков.", "Could not save or restore the icon layout.", ar: "تعذر حفظ تخطيط الرموز أو استعادته.", tw: "無法儲存或還原圖示版面配置。", zh: "无法保存或恢复图标布局。", es: "No se pudo guardar o restaurar la disposición de los iconos.", uk: "Не вдалося зберегти або відновити розташування значків.", fr: "Impossible d’enregistrer ou de restaurer la disposition des icônes.", de: "Die Symbolanordnung konnte nicht gespeichert oder wiederhergestellt werden.", tr: "Simge düzeni kaydedilemedi veya geri yüklenemedi.", pl: "Nie udało się zapisać lub przywrócić układu ikon."));
+    if unsafe { IsWindowVisible(h) } != 0 { return warn(h, &text); }
+    // the desktop is still being created: a message box here would keep it hidden until someone answers
+    std::thread::spawn(move || warn(ptr::null_mut(), &text));
 }
+
+#[cfg(test)]
+pub(crate) fn is_valid(text: &str) -> bool { validate(text).is_ok() }
 
 pub fn on_first_fill(list: HWND) {
     static SEEN: AtomicBool = AtomicBool::new(false);
@@ -38,7 +44,10 @@ pub fn on_first_fill(list: HWND) {
 pub fn persist(list: HWND, text: &str) {
     static REPORTED: AtomicBool = AtomicBool::new(false);
     match Store::local().and_then(|s| s.persist(text)) {
-        Ok(()) => REPORTED.store(false, Relaxed),
+        Ok(()) => {
+            desk::remember_grid(list);
+            REPORTED.store(false, Relaxed);
+        }
         Err(e) if !REPORTED.swap(true, Relaxed) => report(unsafe { GetParent(list) }, e),
         Err(_) => {}
     }
@@ -50,6 +59,7 @@ pub fn apply_snapshot(text: &str) -> Result<(), String> {
     let list = ST.with_borrow(|st| st.list);
     Store::local().and_then(|s| s.persist(text))
         .map_err(|e| format!("{}\n{e}", t!("Не удалось сохранить или восстановить расположение значков.", "Could not save or restore the icon layout.", ar: "تعذر حفظ تخطيط الرموز أو استعادته.", tw: "無法儲存或還原圖示版面配置。", zh: "无法保存或恢复图标布局。", es: "No se pudo guardar ni restaurar la disposición de los iconos.", uk: "Не вдалося зберегти або відновити розташування значків.", fr: "Impossible d’enregistrer ou de restaurer la disposition des icônes.", de: "Die Symbolanordnung konnte nicht gespeichert oder wiederhergestellt werden.", tr: "Simge düzeni kaydedilemedi veya geri yüklenemedi.", pl: "Nie udało się zapisać lub przywrócić układu ikon.")))?;
+    desk::remember_grid(list);
     if !list.is_null() { desk::relayout(list); }
     Ok(())
 }
@@ -127,6 +137,7 @@ impl Menu {
                     w("WinRust Explorer").as_ptr(), MB_OK | MB_ICONINFORMATION);
             },
             Ok(()) => {
+                desk::remember_grid(list);
                 desk::relayout(list);
                 if let Err(e) = Store::local().and_then(|s| {
                     if let Some(data) = s.current()? { s.remember(&data)?; }

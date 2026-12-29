@@ -14,7 +14,6 @@ use std::{
 use windows::{
     Storage::StorageFile,
     System::UserProfile::LockScreen,
-    Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
     core::HSTRING,
 };
 
@@ -37,23 +36,6 @@ impl Busy {
 impl Drop for Busy {
     fn drop(&mut self) {
         BUSY.store(false, SeqCst);
-    }
-}
-
-/// Balances `RoInitialize(RO_INIT_MULTITHREADED)` with `RoUninitialize()` when initialization succeeded.
-struct WinRtGuard(bool);
-
-impl WinRtGuard {
-    fn init() -> Self {
-        Self(unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok())
-    }
-}
-
-impl Drop for WinRtGuard {
-    fn drop(&mut self) {
-        if self.0 {
-            unsafe { RoUninitialize() };
-        }
     }
 }
 
@@ -134,7 +116,7 @@ pub(crate) fn apply_file(path: &Path) -> Result<(), String> {
     };
     let target = _temp.as_ref().map_or(abs.as_path(), |t| t.0.as_path());
     let winrt_path = winrt_file_path(target);
-    let _rt = WinRtGuard::init();
+    crate::com::hold_mta();
     let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(&winrt_path))
         .and_then(|op| op.join())
         .map_err(|e| format_winrt_error(e.code().0, &e.message()))?;
@@ -184,7 +166,7 @@ fn uri_to_path(raw: &str) -> Option<PathBuf> {
 }
 
 fn read_original_image_file() -> Option<PathBuf> {
-    let _rt = WinRtGuard::init();
+    crate::com::hold_mta();
     let uri = LockScreen::OriginalImageFile().ok()?;
     let raw = uri.AbsoluteUri().or_else(|_| uri.RawUri()).ok()?.to_string();
     uri_to_path(&raw).filter(|p| !current_label(Some(p)).is_empty())

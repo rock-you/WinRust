@@ -28,13 +28,11 @@ pub fn probe_light_sensor(done: impl FnOnce() + Send + 'static) {
         return;
     }
     std::thread::spawn(move || {
-        use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
-        if unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_err() {
+        if !crate::com::hold_mta() {
             SENSOR.store(0, Ordering::Release);
             return;
         }
         let present = windows::Devices::Sensors::LightSensor::GetDefault().is_ok();
-        unsafe { RoUninitialize() };
         SENSOR.store(if present { 2 } else { 1 }, Ordering::Release);
         done();
     });

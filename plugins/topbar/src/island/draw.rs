@@ -66,12 +66,15 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
 
     // 1. the mask: the pill (or the notch, its top corners square under the screen edge) in white, anti-aliased
     px.fill(0);
+    let dash = winrust_common::style::caelestia() && lh > (COMPACT.1 + EXPANDED_IDLE.1) / 2.0;
+    let notched = notch() || dash; // the dashboard hangs from the frame: square top corners
     let radius = (h as f32).min(scaled(if notch() { 40 } else { 52 }) as f32); // corner diameter: a capsule while small, soft corners when open
-    pill_mask(dc, w, h, radius, notch());
+    pill_mask(dc, w, h, radius, notched);
     let mask = std::slice::from_raw_parts_mut(mask_ptr, (w * h) as usize);
     for (dst, p) in mask.iter_mut().zip(px.iter()) {
         *dst = (p >> 8 & 0xFF) as u8; // green channel = coverage
     }
+    if dash { super::dashboard::shape(mask, w, h); }
 
     // 2. the content: black in the macOS style (the island is, whatever the dock's glass), else the bar's colours
     let p = pal();
@@ -81,10 +84,11 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
     let (bg, line) = (mix(mix(bg, white, 0.5), bg, grown), mix(mix(bg, white, 0.5), line, grown));
     let wash = |k: f32| mix(bg, white, k);
     let dib = |c: u32| (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255); // COLORREF -> DIB pixel
+    let line = if dash { bg } else { line }; // no outline where it grows out of the frame
     px.fill(dib(line));
     let inset = sc(1).max(1) as f32;
-    let (iy, ih) = if notch() { (0.0, h as f32 - inset) } else { (inset, h as f32 - 2.0 * inset) };
-    gp_rounded(dc, inset, iy, w as f32 - 2.0 * inset, ih, (radius - 2.0 * inset).max(1.0), notch(), 0xFF00_0000 | dib(bg));
+    let (iy, ih) = if notched { (0.0, h as f32 - inset) } else { (inset, h as f32 - 2.0 * inset) };
+    gp_rounded(dc, inset, iy, w as f32 - 2.0 * inset, ih, (radius - 2.0 * inset).max(1.0), notched, 0xFF00_0000 | dib(bg));
     let see = resolve_island_opacity(i18n::style::bar_opacity(), crate::opt(Opt::IslandOpacity), crate::mac());
     let bg_a = opacity_to_alpha(see);
     let interactive = ST.with_borrow(|s| !s.through);
@@ -109,7 +113,9 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
     if asking && lh > COMPACT.1 + 8.0 {
         card::draw(dc, w, h, top_pad, hot, fonts.semi, fonts.small, card::Colors { bg, white, dim, accent });
     } else if !alert && !asking && lh > (COMPACT.1 + EXPANDED_IDLE.1) / 2.0 {
-        // open
+        if winrust_common::style::caelestia() {
+            super::dashboard::draw(dc, w, m, hot, &fonts);
+        } else {
         let y = |v: i32| top_pad + sc(v);
         let btns = buttons(w, h, m.is_some(), timer, DATE_W.get());
         let muted = VOL.get().1;
@@ -145,7 +151,6 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
                 }
             }
             None => {
-                // nothing playing: a big clock beside the buttons
                 let end = btns.iter().filter(|(_, b)| *b != Btn::Date).map(|(r, _)| r.left).min().unwrap_or(w) - sc(6);
                 SelectObject(dc, fonts.big);
                 text(dc, &time, RECT { left: sc(16), top: y(8), right: end, bottom: y(42) }, white, DT_LEFT);
@@ -222,9 +227,9 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
                 }
             }
         }
+        }
     } else if h > scaled(16) {
         if let Some((glyph, line1, level)) = hud {
-            // a change: its icon, then a level or a line of text
             SelectObject(dc, fonts.glyph);
             text(dc, glyph, RECT { left: scaled(9), top: top_pad, right: scaled(33), bottom: h }, white, DT_CENTER);
             if level >= 0 {

@@ -135,6 +135,9 @@ pub(crate) unsafe fn win_title(w: HWND) -> String {
     if !t.trim().is_empty() {
         return t;
     }
+    if let Some(owner) = apps::owner_title(w) {
+        return owner;
+    }
     let exe = exe_of(w);
     std::path::Path::new(&exe).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string()
 }

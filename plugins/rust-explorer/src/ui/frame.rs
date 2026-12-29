@@ -8,7 +8,7 @@ use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
 pub fn dark_title(h: HWND) {
     unsafe {
         let set = |attr: u32, v: i32| { DwmSetWindowAttribute(h, attr, &v as *const _ as _, 4); };
-        set(20, !winrust_common::style::style().light() as i32); // immersive dark mode, except on the light style
+        winrust_common::style::set_dark_title_bar(h, !winrust_common::style::style().light()); // immersive dark mode, except on the light style
         set(33, if winrust_common::style::style().square() { 1 } else { 2 }); // round corners, square in the terminal and tiling styles
         set(35, pal().bg as i32); // caption
         set(36, pal().text as i32); // caption text

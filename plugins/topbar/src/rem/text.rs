@@ -12,6 +12,7 @@ pub(super) fn line(l: &str) -> Option<Rem> {
     let real = (1..=9999).contains(&at.0) && (1..=12).contains(&at.1) && (1..=month_days(at.0, at.1)).contains(&at.2);
     let every = match t.next().filter(|_| real) {
         Some("daily") => Every::Day,
+        Some("weekdays") => Every::Weekday,
         Some("weekly") => Every::Week,
         Some(m) => m.strip_prefix("monthly").and_then(|d| d.parse().ok()).filter(|d| (1..=31).contains(d)).map_or(Every::Once, Every::Month),
         None => Every::Once,
@@ -23,6 +24,7 @@ pub(super) fn to_line(r: &Rem) -> String {
     let every = match r.every {
         Every::Once => String::new(),
         Every::Day => ":daily".into(),
+        Every::Weekday => ":weekdays".into(),
         Every::Week => ":weekly".into(),
         Every::Month(d) => format!(":monthly{d}"),
     };

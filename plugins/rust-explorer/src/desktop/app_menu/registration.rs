@@ -1,7 +1,7 @@
 //! Parser for desktop application menu registrations.
 use std::path::{Component, Path, Prefix};
 
-const MAX_ACTIONS: usize = 16;
+pub(super) const MAX_ACTIONS: usize = 16;
 
 #[derive(Clone, Copy)]
 pub(super) struct Owner { pub(super) pid: u32, pub(super) hwnd: usize }

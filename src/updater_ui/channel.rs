@@ -1,31 +1,15 @@
 //! Developer update channel row, confirmation dialogs, and anonymous checks in standalone WinRust Updater.
 use super::layout::*;
 use crate::*;
-use i18n::dev_updates::{DevBuild, enable_dev_spec, is_valid_commit_sha, stable_restore_spec};
+use i18n::dev_updates::{enable_dev_spec, is_valid_commit_sha, stable_restore_spec};
 use i18n::dialog::{BTN_PRIMARY, BTN_SECONDARY, ask};
 use i18n::install::{UpdateChannel, installed_dev_build, update_channel};
 use std::sync::{Arc, Mutex};
 
 pub(super) fn row_dev() -> Box4 { [24.0, 232.0, UW_W - 24.0, 276.0] }
-thread_local! {
-    static VER_LINK_BOX: Cell<Box4> = const { Cell::new([0.0; 4]) };
-}
-pub(super) fn header_ver_box() -> Box4 { VER_LINK_BOX.get() }
-pub(super) unsafe fn set_header_ver_box(dc: HDC, ver_line: &str, label: &str, b: Box4, size: f32) {
-    let Some(pos) = ver_line.find(label).filter(|_| installed_dev_build().is_some()) else {
-        VER_LINK_BOX.set([0.0; 4]);
-        return;
-    };
-    let prefix = &ver_line[..pos + label.len()];
-    let f = CreateFontW(-px(size), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(winrust_common::style::sans_face()).as_ptr());
-    let of = SelectObject(dc, f);
-    let mut r = RECT::default();
-    DrawTextW(dc, wide(prefix).as_ptr(), -1, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-    SelectObject(dc, of);
-    DeleteObject(f);
-    let right = (b[0] + r.right as f32 / SCALE.get().max(0.01)).min(b[2]);
-    VER_LINK_BOX.set([b[0], b[1], right, b[3]]);
-}
+#[path = "channel_header.rs"]
+mod header;
+pub(super) use header::{header_ver_box, set_header_ver_box};
 
 pub(super) fn is_allowed_url(url: &str) -> bool {
     url == "https://git-scm.com/download/win"
@@ -87,23 +71,40 @@ pub(super) fn spawn_dev_check(hwnd: HWND, st: Arc<Mutex<State>>) {
         s.busy = false;
         s.checked = saved.checked;
         match res {
-            Ok(update::DevProbeOutcome::UpdateAvailable(b)) => {
-                let short = b.short_sha().to_string();
-                s.dev_build = Some(b);
+            Ok(update::DevProbeOutcome::SignedAvailable(m)) => {
+                let short = m.short_sha().to_string();
+                s.dev_manifest = Some(m);
+                s.dev_build = None;
+                s.dev_zip = None;
                 s.retry_refresh = false;
                 s.latest = Some(format!("Commit {short}"));
                 s.has_error = false;
-                s.status = tf!("Доступна сборка Commit {short}. Для загрузки используйте WinRust Settings (без прав администратора) или GitHub Actions.", "Available: Commit {short}. Download in unelevated WinRust Settings or via GitHub Actions.", ar: "متوفر: Commit {short}. نزّله من إعدادات WinRust (دون صلاحيات مسؤول) أو GitHub Actions.", ja: "利用可能: Commit {short}。管理者権限なしの WinRust 設定または GitHub Actions でダウンロードしてください。", pt: "Disponível: Commit {short}. Baixe em Configurações do WinRust (sem elevação) ou no GitHub Actions.", zh: "可用：Commit {short}。请在非提权的 WinRust 设置或 GitHub Actions 中下载。", cs: "K dispozici: Commit {short}. Stáhněte v Nastavení WinRust (bez oprávnění správce) nebo na GitHub Actions.", es: "Disponible: Commit {short}. Descárgalo en Configuración de WinRust (sin elevar) o en GitHub Actions.", de: "Verfügbar: Commit {short}. In den normalen WinRust-Einstellungen oder über GitHub Actions herunterladen.", fr: "Disponible : Commit {short}. Téléchargez dans les Paramètres WinRust (non élevés) ou via GitHub Actions.", tr: "Mevcut: Commit {short}. Yükseltilmemiş WinRust Ayarları veya GitHub Actions üzerinden indirin.", tw: "可用建置：Commit {short}。請於一般權限的 WinRust 設定或 GitHub Actions 下載。", ko: "사용 가능: Commit {short}. 일반 권한의 WinRust 설정 또는 GitHub Actions에서 다운로드하세요.", uk: "Доступно: Commit {short}. Для завантаження скористайтеся WinRust Settings (без прав адміністратора) або GitHub Actions.", pl: "Dostępna: Commit {short}. Pobierz w Ustawieniach WinRust (bez podwyższonych uprawnień) lub przez GitHub Actions.");
+                s.status = tf!("Доступна подписанная сборка Commit {short} (Ed25519). Нажмите «Установить».", "Signed build available: Commit {short} (Ed25519). Click Install now.", ar: "يتوفر إصدار موقّع Commit {short} (Ed25519). انقر للتثبيت الآن.", ja: "署名済みビルド Commit {short} (Ed25519) が利用可能です。「今すぐインストール」を押してください。", pt: "Build assinada disponível: Commit {short} (Ed25519). Clique em Instalar agora.", zh: "有可用的已签名构建：Commit {short} (Ed25519)。点击“立即安装”。", cs: "K dispozici podepsané sestavení: Commit {short} (Ed25519). Klikněte na Nainstalovat.", es: "Compilación firmada disponible: Commit {short} (Ed25519). Pulsa Instalar ahora.", de: "Signierter Build verfügbar: Commit {short} (Ed25519). Klicken Sie auf „Jetzt installieren“.", fr: "Version signée disponible : Commit {short} (Ed25519). Cliquez sur Installer.", tr: "İmzalı derleme mevcut: Commit {short} (Ed25519). Şimdi yükle’ye tıklayın.", tw: "有可用的已簽章建置：Commit {short} (Ed25519)。請按一下「立即安裝」。", ko: "서명된 빌드 사용 가능: Commit {short} (Ed25519). 지금 설치를 클릭하세요.", uk: "Доступна підписана збірка Commit {short} (Ed25519). Натисніть «Встановити».", pl: "Dostępna podpisana kompilacja: Commit {short} (Ed25519). Kliknij Zainstaluj teraz.");
+            }
+            Ok(update::DevProbeOutcome::UpdateAvailable(b)) => {
+                let short = b.short_sha().to_string();
+                let zip = super::dev_panel::find_existing_zip(&b);
+                s.dev_manifest = None;
+                s.dev_build = Some(b);
+                s.dev_zip = zip;
+                s.retry_refresh = false;
+                s.latest = Some(format!("Commit {short}"));
+                s.has_error = false;
+                s.status = tf!("Доступна сборка Commit {short} (без подписи). Нажмите «Скачать».", "Available: Commit {short} (unsigned). Click Download to continue.", ar: "متوفر: Commit {short} (غير موقّع). انقر على تنزيل للمتابعة.", ja: "利用可能: Commit {short} (未署名)。「ダウンロード」を押してください。", pt: "Disponível: Commit {short} (não assinada). Clique em Baixar.", zh: "可用：Commit {short}（未签名）。点击“下载”继续。", cs: "K dispozici: Commit {short} (nepodepsané). Klikněte na Stáhnout.", es: "Disponible: Commit {short} (sin firmar). Pulsa Descargar.", de: "Verfügbar: Commit {short} (unsigniert). Auf „Herunterladen“ klicken.", fr: "Disponible : Commit {short} (non signé). Cliquez sur Télécharger.", tr: "Mevcut: Commit {short} (imzasız). İndir’e tıklayın.", tw: "可用建置：Commit {short}（未簽章）。請按一下「下載」。", ko: "사용 가능: Commit {short}(미서명). 다운로드를 클릭하세요.", uk: "Доступно: Commit {short} (без підпису). Натисніть «Завантажити».", pl: "Dostępna: Commit {short} (niepodpisana). Kliknij Pobierz.");
             }
             Ok(update::DevProbeOutcome::RefreshPending(id)) => {
+                s.dev_manifest = None;
                 s.dev_build = None;
+                s.dev_zip = None;
                 s.retry_refresh = true;
                 s.latest = Some(retry_label().into());
                 s.has_error = true;
                 s.status = pending_status(id.as_ref());
             }
             Ok(update::DevProbeOutcome::UpToDate) => {
+                s.dev_manifest = None;
                 s.dev_build = None;
+                s.dev_zip = None;
                 s.retry_refresh = false;
                 s.latest = None;
                 s.has_error = false;
@@ -162,15 +163,14 @@ pub(super) fn spawn_retry_refresh(hwnd: HWND, st: Arc<Mutex<State>>) {
     });
 }
 
-pub(super) fn handle_dev_action(build: &DevBuild) {
-    // WinRust Updater.exe runs elevated (requireAdministrator); never bypass fail-closed GCM checks.
-    open_allowed_url(&build.run_url());
-}
-
 fn reset_channel_state(s: &mut State, r: Result<String, String>) -> bool {
     s.epoch = s.epoch.wrapping_add(1);
     s.dev_on = update_channel() == UpdateChannel::Developer;
+    s.dev_auto_on = i18n::install::dev_autoupdate_enabled();
+    s.dev_notify_on = !i18n::dev_updates::dev_signing_configured() || i18n::install::dev_notify_only_enabled();
     s.dev_build = None;
+    s.dev_manifest = None;
+    s.dev_zip = None;
     let pending = i18n::install::plugins_refresh_pending();
     s.retry_refresh = pending;
     if pending {

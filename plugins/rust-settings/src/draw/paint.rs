@@ -9,10 +9,22 @@ use std::cell::Cell;
 thread_local! {
     // Only a complete, stationary frame can be reused across sidebar hovers.
     static STILL: Cell<Option<(i32, i32, i32)>> = const { Cell::new(None) };
+    // A scroll can retain the header and sidebar once they have settled.
+    static SCROLL: Cell<Option<ScrollArea>> = const { Cell::new(None) };
+    static SCROLL_DIRTY: Cell<bool> = const { Cell::new(false) };
     static NAV_DIRTY: Cell<bool> = const { Cell::new(false) };
 }
 
-pub(super) fn forget_frame() { STILL.set(None); }
+pub(super) fn forget_frame() { STILL.set(None); SCROLL.set(None); }
+
+pub(crate) unsafe fn invalidate_scroll(hwnd: HWND) {
+    if let Some((w, h, dpi)) = STILL.get() && !NAV_DIRTY.get() && READY.get().is_none() {
+        let rows = APP.with_borrow(|a| a.dpi == dpi && !a.home && !matches!(a.page, SECURITY_PAGE | TOPBAR_PAGE) && can_reuse(a));
+        if rows { SCROLL.set(ScrollArea::new(w, h, dpi)); }
+    }
+    if SCROLL.get().is_some() { SCROLL_DIRTY.set(true); }
+    unsafe { ScrollArea::invalidate(hwnd, SCROLL.get()); }
+}
 
 fn can_reuse(a: &App) -> bool {
     if a.pick.is_some() || a.drag.is_some() || a.arr.is_some() || a.thumb.is_some()
@@ -77,11 +89,12 @@ thread_local! {
 /// Complete the first frame before the live window switches out of the compact view.
 pub(crate) unsafe fn prepare_large(hwnd: HWND, rc: RECT, zoomed: bool) {
     unsafe {
+        forget_frame();
         READY.set(None);
         let dc = GetDC(hwnd);
         if dc.is_null() { return; }
         if rc.right > 0 && rc.bottom > 0 {
-            let (hz, _, complete) = render(hwnd, dc, rc, zoomed, false);
+            let (hz, _, complete) = render(hwnd, dc, rc, zoomed, false, None);
             if complete { READY.set(Some((rc.right, rc.bottom, hz))); }
         }
         ReleaseDC(hwnd, dc);
@@ -105,8 +118,10 @@ unsafe fn present_ready(dc: HDC, rc: RECT) -> Option<(u32, bool, bool)> {
 pub(crate) unsafe fn paint(hwnd: HWND) {
     unsafe {
         let nav_dirty = NAV_DIRTY.replace(false);
-        // A message can invalidate row values after the hover but before BeginPaint.
-        if nav_dirty && STILL.get().is_none() { InvalidateRect(hwnd, null(), 0); }
+        let scroll_dirty = SCROLL_DIRTY.replace(false);
+        // A message can invalidate retained pixels before BeginPaint clips the DC.
+        let stale = (nav_dirty && STILL.get().is_none()) || (scroll_dirty && SCROLL.get().is_none());
+        if stale { InvalidateRect(hwnd, null(), 0); }
         let mut ps = PAINTSTRUCT::default();
         let dc = BeginPaint(hwnd, &mut ps);
         let mut rc = RECT::default();
@@ -123,12 +138,15 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             EndPaint(hwnd, &ps);
             return;
         }
-        forget_frame();
+        let band = SCROLL.get().filter(|b| scroll_dirty && b.matches(rc, ps.rcPaint));
+        STILL.set(None);
+        if band.is_none() { SCROLL.set(None); }
         let (hz, pulse, copied) = present_ready(dc, rc)
-            .unwrap_or_else(|| render(hwnd, dc, rc, IsZoomed(hwnd) != 0, true));
+            .unwrap_or_else(|| render(hwnd, dc, rc, IsZoomed(hwnd) != 0, true, band));
         EndPaint(hwnd, &ps);
         let moving = pulse || fx::FX.with_borrow(|f| f.moving());
         frame::set_animating(hwnd, hz, moving);
+        if !moving || !copied || pulse { SCROLL.set(None); }
         if !moving {
             fx::FX.with_borrow_mut(|f| f.idle());
             APP.with_borrow(|a| {
@@ -138,9 +156,8 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     }
 }
 
-unsafe fn render(hwnd: HWND, dc: HDC, rc: RECT, zoomed: bool, present: bool) -> (u32, bool, bool) {
+unsafe fn render(hwnd: HWND, dc: HDC, rc: RECT, zoomed: bool, present: bool, band: Option<ScrollArea>) -> (u32, bool, bool) {
     unsafe {
-        forget_frame();
         refresh_fonts();
         let (cw, ch) = (rc.right, rc.bottom);
         let mem = CreateCompatibleDC(dc);
@@ -169,6 +186,7 @@ unsafe fn render(hwnd: HWND, dc: HDC, rc: RECT, zoomed: bool, present: bool) -> 
             APP.with_borrow(|a| !a.home && a.page==APPS_PAGE));
         APP.with_borrow(|a| {
             let p = |v: i32| v * a.dpi / 96;
+            let band = band.filter(|b| b.clip(mem));
             glass::backdrop(mem, cw, ch, &t, a.dpi);
             let view = RECT { left: p(SIDE) + 1, top: p(HEAD), right: cw, bottom: ch };
             let target = a.scroll.min(view_max(a, cw, ch));
@@ -190,14 +208,18 @@ unsafe fn render(hwnd: HWND, dc: HDC, rc: RECT, zoomed: bool, present: bool) -> 
             }
             keys::paint(mem, a, &t, cw, scroll);
             RestoreDC(mem, saved);
-            glass::fade(mem, view, 1.0 - come);
-            (ink.clip, ink.alpha) = (rc, 1.0);
-            paint_header(mem, a, &t, cw, app_search, &mut ink);
-            sidebar::paint(mem, a, &t, ch, searching, &mut ink);
+            if band.is_none() {
+                glass::fade(mem, view, 1.0 - come);
+                (ink.clip, ink.alpha) = (rc, 1.0);
+                paint_header(mem, a, &t, cw, app_search, &mut ink);
+                sidebar::paint(mem, a, &t, ch, searching, &mut ink);
+            }
             if let Some(r) = chrome::thumb_rect(a, cw, ch) {
                 let k = if a.thumb.is_some() { 0.5 } else { 0.25 };
                 glass::with_canvas(mem, |g| glass::fill_rounded_on(g, r, t.fg, k, if t.square { 0 } else { r.right - r.left }));
             }
+            // BindDC copies its entire bounds. Only the content column contains moving text.
+            if let Some(b) = band { return ink.flush(mem, b.rows, a); }
             chrome::paint_buttons(mem, a, &t, cw, zoomed, &mut ink);
             ink.flush(mem, rc, a);
             paint_bar(mem, a, &t, cw, ch);
@@ -306,6 +328,23 @@ mod tests {
             assert!(landscape(cw, dpi, l, r, limit).is_some());
             assert!(landscape(cw, dpi, l, r, limit + 1).is_none());
             assert!(landscape(cw, dpi, back_rect(cw, dpi).right + p(12), r, p(220)).is_none());
+        }
+    }
+
+    #[test]
+    fn scroll_damage_excludes_stationary_chrome_and_stops_on_a_wider_update() {
+        for (w, h, dpi) in [(1050, 756, 96), (1920, 1080, 96), (3840, 2160, 144)] {
+            let rc = RECT { right: w, bottom: h, ..RECT::default() };
+            let b = ScrollArea::new(w, h, dpi).unwrap();
+            let (left, right) = col(w, dpi);
+            assert!(b.rows.left > SIDE * dpi / 96 && b.rows.left < left && b.rows.right > right);
+            assert_eq!((b.damage.top, b.damage.right, b.damage.bottom), (HEAD * dpi / 96, w, h));
+            assert!(b.matches(rc, b.damage));
+            assert!(!b.matches(rc, rc));
+            assert!(!b.matches(RECT { bottom: h + 1, ..rc }, b.damage));
+            SCROLL.set(Some(b));
+            stale();
+            assert!(SCROLL.get().is_none());
         }
     }
 

@@ -7,3 +7,5 @@ target/
 !/.claude/settings.json
 CLAUDE.md
 .agent-notes/
+__pycache__/
+*.pyc

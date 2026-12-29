@@ -53,7 +53,7 @@ pub(crate) unsafe fn add_menu(m: HMENU) {
             sub,
             601,
             "\u{E9D9}",
-            t!("Включить", "Enable", ja: "有効にする", pt: "Ativar", zh: "启用", es: "Activar", de: "Aktivieren", fr: "Activer", tr: "Etkinleştir", tw: "啟用", ko: "사용", cs: "Zapnout", uk: "Увімкнути"),
+            t!("Включить", "Enable", ja: "有効にする", pt: "Ativar", zh: "启用", es: "Activar", de: "Aktivieren", fr: "Activer", tr: "Etkinleştir", tw: "啟用", ko: "사용", cs: "Zapnout", uk: "Увімкнути", pl: "Włącz"),
             c.on,
         );
         if c.on {
@@ -62,14 +62,14 @@ pub(crate) unsafe fn add_menu(m: HMENU) {
                 sub,
                 602,
                 "\u{E74E}",
-                t!("Сохранять кэш между запусками", "Keep cache between sessions", ja: "キャッシュを保持", pt: "Manter cache entre sessões", zh: "跨会话保留缓存", es: "Conservar caché entre sesiones", de: "Cache zwischen Sitzungen behalten", fr: "Conserver le cache entre les sessions", tr: "Önbelleği oturumlar arasında koru", tw: "跨工作階段保留快取", ko: "세션 간 캐시 유지", cs: "Uchovat mezipaměť mezi relacemi", uk: "Зберігати кеш між запусками"),
+                t!("Сохранять кэш между запусками", "Keep cache between sessions", ja: "キャッシュを保持", pt: "Manter cache entre sessões", zh: "跨会话保留缓存", es: "Conservar caché entre sesiones", de: "Cache zwischen Sitzungen behalten", fr: "Conserver le cache entre les sessions", tr: "Önbelleği oturumlar arasında koru", tw: "跨工作階段保留快取", ko: "세션 간 캐시 유지", cs: "Uchovat mezipaměť mezi relacemi", uk: "Зберігати кеш між запусками", pl: "Zachowuj pamięć podręczną między sesjami"),
                 c.persist,
             );
             menu::item(
                 sub,
                 603,
                 "\u{E769}",
-                t!("Пауза при нагрузке на диск", "Pause when disk is busy", ja: "ディスク高負荷時に一時停止", pt: "Pausar se o disco estiver ocupado", zh: "磁盘繁忙时暂停", es: "Pausar si el disco está ocupado", de: "Bei hoher Datenträgerlast pausieren", fr: "Suspendre si le disque est occupé", tr: "Disk meşgulken duraklat", tw: "磁碟忙碌時暫停", ko: "디스크 사용량이 높을 때 일시 중지", cs: "Pozastavit při vytížení disku", uk: "Призупиняти, коли диск завантажений"),
+                t!("Пауза при нагрузке на диск", "Pause when disk is busy", ja: "ディスク高負荷時に一時停止", pt: "Pausar se o disco estiver ocupado", zh: "磁盘繁忙时暂停", es: "Pausar si el disco está ocupado", de: "Bei hoher Datenträgerlast pausieren", fr: "Suspendre si le disque est occupé", tr: "Disk meşgulken duraklat", tw: "磁碟忙碌時暫停", ko: "디스크 사용량이 높을 때 일시 중지", cs: "Pozastavit při vytížení disku", uk: "Призупиняти, коли диск завантажений", pl: "Wstrzymuj, gdy dysk jest zajęty"),
                 c.pause,
             );
             if c.persist {
@@ -81,7 +81,7 @@ pub(crate) unsafe fn add_menu(m: HMENU) {
                         "",
                         &format!(
                             "{mb} {}",
-                            t!("МБ", "MB", ja: "MB", pt: "MB", zh: "MB", es: "MB", de: "MB", fr: "Mo", tr: "MB", tw: "MB", ko: "MB", cs: "MB", uk: "МБ")
+                            t!("МБ", "MB", ja: "MB", pt: "MB", zh: "MB", es: "MB", de: "MB", fr: "Mo", tr: "MB", tw: "MB", ko: "MB", cs: "MB", uk: "МБ", pl: "MB")
                         ),
                         c.mb == mb,
                     );
@@ -89,7 +89,7 @@ pub(crate) unsafe fn add_menu(m: HMENU) {
                 menu::submenu(
                     sub,
                     "\u{EDA2}",
-                    t!("Лимит кэша на диске", "Disk cache limit", ja: "キャッシュ上限", pt: "Limite de cache em disco", zh: "磁盘缓存上限", es: "Límite de caché en disco", de: "Cache-Limit auf Datenträger", fr: "Limite du cache disque", tr: "Disk önbelleği sınırı", tw: "磁碟快取上限", ko: "디스크 캐시 제한", cs: "Limit diskové mezipaměti", uk: "Ліміт кешу на диску"),
+                    t!("Лимит кэша на диске", "Disk cache limit", ja: "キャッシュ上限", pt: "Limite de cache em disco", zh: "磁盘缓存上限", es: "Límite de caché en disco", de: "Cache-Limit auf Datenträger", fr: "Limite du cache disque", tr: "Disk önbelleği sınırı", tw: "磁碟快取上限", ko: "디스크 캐시 제한", cs: "Limit diskové mezipaměti", uk: "Ліміт кешу на диску", pl: "Limit pamięci podręcznej na dysku"),
                     limits,
                 );
             }
@@ -97,14 +97,14 @@ pub(crate) unsafe fn add_menu(m: HMENU) {
                 sub,
                 607,
                 "\u{E74D}",
-                t!("Очистить кэш", "Clear cache", ja: "キャッシュを消去", pt: "Limpar cache", zh: "清除缓存", es: "Borrar caché", de: "Cache leeren", fr: "Vider le cache", tr: "Önbelleği temizle", tw: "清除快取", ko: "캐시 지우기", cs: "Vymazat mezipaměť", uk: "Очистити кеш"),
+                t!("Очистить кэш", "Clear cache", ja: "キャッシュを消去", pt: "Limpar cache", zh: "清除缓存", es: "Borrar caché", de: "Cache leeren", fr: "Vider le cache", tr: "Önbelleği temizle", tw: "清除快取", ko: "캐시 지우기", cs: "Vymazat mezipaměť", uk: "Очистити кеш", pl: "Wyczyść pamięć podręczną"),
                 false,
             );
         }
         menu::submenu(
             m,
             "\u{E9D9}",
-            t!("Умный подсчёт размеров папок", "Smart folder sizes", ja: "スマートフォルダーサイズ", pt: "Tamanhos inteligentes de pastas", zh: "智能文件夹大小", es: "Tamaño inteligente de carpetas", de: "Intelligente Ordnergrößen", fr: "Taille intelligente des dossiers", tr: "Akıllı klasör boyutları", tw: "智慧資料夾大小", ko: "스마트 폴더 크기", cs: "Chytré velikosti složek", uk: "Розумний підрахунок розмірів тек"),
+            t!("Умный подсчёт размеров папок", "Smart folder sizes", ja: "スマートフォルダーサイズ", pt: "Tamanhos inteligentes de pastas", zh: "智能文件夹大小", es: "Tamaño inteligente de carpetas", de: "Intelligente Ordnergrößen", fr: "Taille intelligente des dossiers", tr: "Akıllı klasör boyutları", tw: "智慧資料夾大小", ko: "스마트 폴더 크기", cs: "Chytré velikosti složek", uk: "Розумний підрахунок розмірів тек", pl: "Inteligentne rozmiary folderów"),
             sub,
         );
     }
@@ -161,7 +161,7 @@ pub(crate) fn command(h: HWND, id: usize) {
     if store::configure(&base, cfg, clear).is_err() {
         warn(
             h,
-            t!("Не удалось обновить кэш размеров папок. Повторите попытку.", "Could not update the folder size cache. Try again.", ja: "キャッシュを更新できません。再試行してください。", pt: "Não foi possível atualizar o cache. Tente novamente.", zh: "无法更新缓存，请重试。", es: "No se pudo actualizar la caché. Inténtalo de nuevo.", de: "Cache konnte nicht aktualisiert werden. Erneut versuchen.", fr: "Échec de la mise à jour du cache. Réessayez.", tr: "Önbellek güncellenemedi. Tekrar deneyin.", tw: "無法更新快取，請再試一次。", ko: "캐시를 업데이트할 수 없습니다. 다시 시도하세요.", cs: "Mezipaměť nelze aktualizovat. Zkuste to znovu.", uk: "Не вдалося оновити кеш розмірів тек. Повторіть спробу."),
+            t!("Не удалось обновить кэш размеров папок. Повторите попытку.", "Could not update the folder size cache. Try again.", ja: "キャッシュを更新できません。再試行してください。", pt: "Não foi possível atualizar o cache. Tente novamente.", zh: "无法更新缓存，请重试。", es: "No se pudo actualizar la caché. Inténtalo de nuevo.", de: "Cache konnte nicht aktualisiert werden. Erneut versuchen.", fr: "Échec de la mise à jour du cache. Réessayez.", tr: "Önbellek güncellenemedi. Tekrar deneyin.", tw: "無法更新快取，請再試一次。", ko: "캐시를 업데이트할 수 없습니다. 다시 시도하세요.", cs: "Mezipaměť nelze aktualizovat. Zkuste to znovu.", uk: "Не вдалося оновити кеш розмірів тек. Повторіть спробу.", pl: "Nie udało się zaktualizować pamięci podręcznej rozmiarów folderów. Spróbuj ponownie."),
         );
         // A busy writer can reject the command before the options commit.
         if Config::read(&base) != cfg {
@@ -188,7 +188,7 @@ pub(crate) fn command(h: HWND, id: usize) {
 fn renamed_smart_folder_cannot_seed_the_timestamp_cache() {
     let dir = std::env::temp_dir().join("rx-smart-rename-test");
     let path = dir.join("renamed");
-    let mut rows = [Row { name: "renamed".into(), time: 12, display_date: None, dir: true, hdr: false, grp: 0, icon: -1, thumb: -1, size: SIZE_UNKNOWN }];
+    let mut rows = [Row { avail: 0, name: "renamed".into(), time: 12, display_date: None, dir: true, hdr: false, grp: 0, icon: -1, thumb: -1, size: SIZE_UNKNOWN }];
     PREF.set(Some(Config { on: true, ..Default::default() }));
     remember_size(&path, 12, 42);
     fill_known_sizes(&dir, &mut rows);

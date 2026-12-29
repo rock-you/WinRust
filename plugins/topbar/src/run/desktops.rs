@@ -128,7 +128,7 @@ fn run_dialog() {
         AllowSetForegroundWindow(u32::MAX);
         let hook = SetWindowsHookExW(WH_CBT, Some(run_cbt_hook), null_mut(), GetCurrentThreadId());
         RUN_CBT.set(hook);
-        let sh = LoadLibraryW(wide("shell32.dll").as_ptr());
+        let sh = winrust_common::load_system_dll("shell32.dll");
         if !sh.is_null() {
             if let Some(f) = GetProcAddress(sh, 61 as *const u8) {
                 type RunFileDlg = unsafe extern "system" fn(HWND, HICON, *const u16, *const u16, *const u16, u32);

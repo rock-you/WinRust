@@ -1,10 +1,12 @@
 use super::*;
 
 /// Where a released file lives once installed (debloat.exe in two places). Names are the ones in payload.txt.
+/// Not view-bar-spotify.exe: it lives in the user's profile (`update_widget`).
 pub(super) fn targets(name: &str) -> Vec<PathBuf> {
     let pf = program_files();
     match name {
         "WinRust.exe" => vec![self_exe()],
+        "winrust-dev-dl.exe" => vec![i18n::install::dev_dl_exe()],
         "rs.exe" | "rs-launcher.exe" => vec![prog_dir().join(name)],
         "Task manager.exe" => vec![tm_dir().join("rtaskmgr-win32.exe")],
         "rs-du.exe" => vec![tm_dir().join(name)],
@@ -76,8 +78,8 @@ impl StaleCheck {
             expected_cache
                 .entry(name.to_string())
                 .or_insert_with(|| {
-                    if let Some(sha) = disk_dir.as_ref().and_then(|d| engine::sha256_file(&d.join(name)).ok()) {
-                        return Some(sha);
+                    if let Some(bytes) = disk_dir.as_ref().and_then(|d| fs::read(d.join(name)).ok()) {
+                        return Some(sha256_hex(&bytes));
                     }
                     embedded_hashes().get(name).cloned()
                 })
@@ -86,7 +88,7 @@ impl StaleCheck {
         let mut installed = |path: &Path| {
             installed_cache
                 .entry(path.to_path_buf())
-                .or_insert_with(|| engine::sha256_file(path).ok())
+                .or_insert_with(|| fs::read(path).ok().map(|b| sha256_hex(&b)))
                 .clone()
         };
         engine::plugin_stale(&plugin_files(plugin), &mut expected, &mut installed)
@@ -94,13 +96,14 @@ impl StaleCheck {
 }
 
 /// curl.exe ships with Windows 10 1803+ and Windows 11 (schannel TLS, the system's certificates).
-/// shortcut: no proxy from the user's settings (the task runs as SYSTEM); switch to WinHTTP if someone needs one.
 pub(super) struct CurlTransport;
 
 impl ReleaseTransport for CurlTransport {
     fn fetch(&self, url: &str, dst: &Path) -> Result<(), String> {
         let o = Command::new(i18n::launch::system_program("curl.exe"))
-            .args(["-q", "-sSL", "--retry", "2", "--max-time", "600", "-w", "%{http_code}", "-o", &dst.to_string_lossy(), url])
+            // -q first: the .curlrc of the user would be read with our rights, and it can name a file to write
+            .args(["-q", "-sSL", "--proto", "=https", "--proto-redir", "=https", "--retry", "2", "--max-time", "600", "-w", "%{http_code}", "-o", &dst.to_string_lossy(), url])
+            .args(i18n::proxy::curl_args())
             .creation_flags(0x0800_0000)
             .output()
             .map_err(|e| i18n::install::friendly_update_error(&e.to_string()))?;

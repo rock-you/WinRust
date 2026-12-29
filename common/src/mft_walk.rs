@@ -1,7 +1,7 @@
 // Directory-walk fallback for ReFS, FAT, exFAT and other file systems without an MFT.
-use std::{collections::HashMap, mem::size_of, ptr, sync::{Condvar, Mutex, atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering}}, thread};
-use crate::{mft::{fits_extended_path, path_string, IssueKind, Rec, ScanIssue, ScanResult, Volume, ROOT}, tf};
-use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*, System::{IO::DeviceIoControl, Ioctl::*}};
+use std::{collections::HashMap, ptr, sync::{Condvar, Mutex, atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering}}, thread};
+use crate::{mft::{fits_extended_path, path_string, IssueKind, Rec, ScanIssue, ScanResult, Volume, ROOT}, storage::{self, MediaKind}, tf};
+use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*};
 
 // 64 KiB is 16 pages: enough for ordinary directories to come back in one call, yet small enough to stay in L2 with the
 // parsed records (256 KiB+ loses time in copies and cache pressure). Every worker owns one buffer, so memory is N * 64 KiB.
@@ -9,32 +9,12 @@ use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*, System::{IO::Dev
 pub(crate) const WALK_BUF: usize = 64 << 10;
 pub(crate) const WALK_ID_BLOCK: u32 = 4096;
 
-/// Asks Windows whether the volume's device reports a seek penalty (spinning disk).
-pub(crate) fn drive_seeks(drive: char) -> Result<bool, u32> {
-    let path: Vec<u16> = format!("\\\\.\\{drive}:").encode_utf16().chain([0]).collect();
-    let h = unsafe { CreateFileW(path.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, ptr::null(), OPEN_EXISTING, 0, ptr::null_mut()) };
-    if h == INVALID_HANDLE_VALUE { return Err(unsafe { GetLastError() }); }
-    let h = Volume(h);
-    let query = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceSeekPenaltyProperty, QueryType: PropertyStandardQuery, AdditionalParameters: [0] };
-    let mut out: DEVICE_SEEK_PENALTY_DESCRIPTOR = unsafe { std::mem::zeroed() };
-    let mut n = 0u32;
-    let ok = unsafe { DeviceIoControl(h.0, IOCTL_STORAGE_QUERY_PROPERTY, &query as *const _ as _, size_of::<STORAGE_PROPERTY_QUERY>() as u32, &mut out as *mut _ as _, size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32, &mut n, ptr::null_mut()) };
-    if ok == 0 { return Err(unsafe { GetLastError() }); }
-    if (n as usize) < size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() { return Err(ERROR_INVALID_DATA); }
-    Ok(out.IncursSeekPenalty)
-}
-
-// Directory enumeration is synchronous kernel I/O plus light user-mode parsing: one worker per logical CPU overlaps
-// the waits, while the cap leaves cores for the window and flattens out on larger machines. A seek-penalty disk has
-// one physical head; concurrent directory walks interleave reads and add seeks, so keep a single worker there.
+// Directory enumeration is synchronous kernel I/O plus light user-mode parsing: worker count follows the unified
+// storage topology policy (1 HDD, 2 unknown, 4 SATA SSD, 8 NVMe, clamped to logical CPUs).
 // Unsupported property queries (ERROR_INVALID_FUNCTION / ERROR_NOT_SUPPORTED) use a conservative two-worker default
 // without a warning; other query failures (for example ERROR_GEN_FAILURE on some virtual disks) are reported.
-pub(crate) fn walk_threads(available: usize, seeks: Option<bool>) -> usize {
-    match seeks {
-        Some(true) => 1,
-        Some(false) => available.clamp(1, 8),
-        None => available.clamp(1, 2),
-    }
+pub(crate) fn walk_threads(available: usize, media: MediaKind) -> usize {
+    media.recommended_workers(available)
 }
 
 pub(crate) fn device_query_warning(drive: char, code: u32) -> Option<ScanIssue> {
@@ -44,9 +24,9 @@ pub(crate) fn device_query_warning(drive: char, code: u32) -> Option<ScanIssue> 
 
 fn scan_threads(drive: char) -> (usize, Option<ScanIssue>) {
     let available = thread::available_parallelism().map_or(4, |n| n.get());
-    match drive_seeks(drive) {
-        Ok(seeks) => (walk_threads(available, Some(seeks)), None),
-        Err(code) => (walk_threads(available, None), device_query_warning(drive, code)),
+    match storage::probe_volume(drive) {
+        Ok(profile) => (walk_threads(available, profile.media), None),
+        Err(code) => (walk_threads(available, MediaKind::UnknownConservative), device_query_warning(drive, code)),
     }
 }
 

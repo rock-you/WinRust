@@ -136,10 +136,12 @@ fn try_ks_on_matches(all: &IMMDeviceEnumerator, mac: &str, name: &str, container
     (matched.len(), accepted)
 }
 
-/// Asks Windows to connect or disconnect a paired Bluetooth audio device:
+/// Asks Windows to connect or disconnect a paired Bluetooth device:
 /// 1. Sends `KSPROPSETID_BtAudio` to endpoints matched by container ID / MAC (falling back to exact BT name).
 /// 2. On connect, if no filter accepted the request, enables missing A2DP/HFP/HSP services via `bluetoothapis.dll`,
 ///    waits briefly for Windows to bind audio endpoints, and retries `KSPROPERTY_ONESHOT_RECONNECT`.
+/// 3. On disconnect, follows up with `IOCTL_BTH_DISCONNECT_DEVICE` (tearing down lingering AVRCP/HFP/non-audio ACL
+///    links), falling back to disabling installed A2DP/HFP/HSP services only when both KS and the IOCTL fail.
 pub fn toggle_audio_connection(mac: &str, name: &str, container_id: Option<u128>, connect: bool) -> ConnectOutcome {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -150,15 +152,17 @@ pub fn toggle_audio_connection(mac: &str, name: &str, container_id: Option<u128>
         .map(|all| try_ks_on_matches(all, mac, name, container_id, connect))
         .unwrap_or((0, 0));
 
-    let mut service_enabled = false;
+    let mut fallback_ok = false;
     if connect && accepted == 0 && service::enable_audio_services(mac) {
-        service_enabled = true;
+        fallback_ok = true;
         std::thread::sleep(Duration::from_millis(350));
         if let Some(all) = enumerator.as_ref() {
             let (m2, a2) = try_ks_on_matches(all, mac, name, container_id, true);
             matched = matched.max(m2);
             accepted += a2;
         }
+    } else if !connect {
+        fallback_ok = service::disconnect_device(mac, accepted == 0);
     }
-    connect_outcome(matched, accepted, service_enabled)
+    connect_outcome(matched, accepted, fallback_ok)
 }

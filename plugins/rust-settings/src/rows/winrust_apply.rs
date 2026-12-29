@@ -279,7 +279,7 @@ pub(crate) fn run_winrust(args: &'static str) {
     if !exe.is_file() {
         return;
     }
-    let toggle = matches!(args, "autoupdate on" | "autoupdate off" | "autoupdate notify on" | "autoupdate notify off");
+    let toggle = matches!(args, "autoupdate on" | "autoupdate off" | "autoupdate notify on" | "autoupdate notify off" | "autoupdate dev-auto on" | "autoupdate dev-auto off" | "autoupdate dev-notify on" | "autoupdate dev-notify off");
     std::thread::spawn(move || {
         let code = run_elevated_hidden(&exe, args);
         let notice = match code {

@@ -174,6 +174,7 @@ pub(super) fn dims(s: Size, wide: bool, has_media: bool) -> (f32, f32) {
         Size::Compact if stats() => (COMPACT_STATS.0 + if matches!(crate::opt(Opt::NetWidget), 2 | 3) { 48.0 } else { 0.0 }, COMPACT_STATS.1),
         Size::Compact => COMPACT,
         Size::Hud => return alert_dims(alert_scale(), notch()),
+        Size::Expanded if winrust_common::style::caelestia() => super::dashboard::size(),
         Size::Expanded if has_media => EXPANDED,
         Size::Expanded => EXPANDED_IDLE,
         Size::Agent => COMPACT_STATS,
@@ -199,7 +200,7 @@ pub(super) fn spring(mut x: f32, mut v: f32, to: f32, dt: f32) -> (f32, f32) {
 
 /// The window's top-left y in screen px: under a bar at the top, else at the screen edge (a notch touches it).
 pub(super) unsafe fn top_y() -> i32 {
-    edge_y() + if notch() { 0 } else { sc(TOP_GAP as i32) }
+    edge_y() + if notch() || winrust_common::style::caelestia() { 0 } else { sc(TOP_GAP as i32) }
 }
 
 /// The y the island's zone starts at: the screen's top edge, or the lower edge of a bar that is there.
@@ -212,6 +213,9 @@ pub(super) unsafe fn edge_y() -> i32 {
 /// shows the time left) at the right, in the bottom row with a player and beside the clock without one. Without a player
 /// the date line under the clock (`date_w` px wide, 0 when it is not drawn) opens the month; it stops short of the battery.
 pub(super) fn buttons(w: i32, h: i32, has_media: bool, timer: bool, date_w: i32) -> Vec<(RECT, Btn)> {
+    if winrust_common::style::caelestia() {
+        return super::dashboard::buttons(w);
+    }
     let mut v = Vec::with_capacity(9);
     if !has_media && date_w > 0 {
         let cy = h - sc(19);

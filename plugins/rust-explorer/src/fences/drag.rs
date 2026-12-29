@@ -19,12 +19,11 @@ pub(crate) fn sheet_drop_target(src_f: usize, screen: POINT) -> Option<SheetDrop
         let mut pt = screen;
         unsafe { ScreenToClient(hw as *mut _, &mut pt) };
         let n = f.sheets.len();
-        if k == src_f {
-            if pt.y >= title_h() { return None; }
-            return Some(SheetDrop::Fence { fence: k, slot: tab_insert_slot(pt.x, n) });
-        }
-        let slot = if pt.y < title_h() { tab_insert_slot(pt.x, n) } else { n };
-        return Some(SheetDrop::Fence { fence: k, slot });
+        return crate::ui::at_dpi_of(hw as *mut _, || {
+            if k == src_f && pt.y >= title_h() { return None; }
+            let slot = if pt.y < title_h() { tab_insert_slot(pt.x, n) } else { n };
+            Some(SheetDrop::Fence { fence: k, slot })
+        });
     }
     Some(SheetDrop::Detach)
 }

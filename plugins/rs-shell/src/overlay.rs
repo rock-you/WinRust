@@ -46,15 +46,15 @@ fn kill_shell_explorer() {
     log(&format!("explorer shell stopped: {n}"));
 }
 
-/// Store apps (Calculator) need the immersive shell services Explorer hosted: without them activation fails with "Class not
-/// registered" or a hidden window (#242). ShellAppRuntime provides them without an Explorer shell.
+/// Store apps (Settings, Calculator) need the immersive shell services Explorer hosted (#242). ShellAppRuntime provides them
+/// without an Explorer shell and must run with the desktop user's normal token: an elevated copy breaks UWP COM activation.
 pub(crate) fn start_app_runtime() {
     if winrust_common::settings::explorer_shell() { return; } // any other shell window (the topbar's, our desktop's) hosts no Store apps
     let Some(root) = std::env::var_os("SystemRoot") else { return };
     let runtime = PathBuf::from(root).join(r"System32\ShellAppRuntime.exe");
     if !runtime.exists() || winrust_common::proc::pids("ShellAppRuntime.exe").into_iter().any(same_session) { return; }
     winrust_common::settings::suppress_runtime_run();
-    log(&format!("ShellAppRuntime spawn -> {:?}", quiet(runtime).spawn().map(|p| p.id())));
+    log(&format!("ShellAppRuntime spawn (user token) -> {}", winrust_common::launch::executable_args(&runtime, &[])));
 }
 
 /// Gives the user Explorer back (with a normal, not elevated, token: the shell must never run elevated).
@@ -71,7 +71,7 @@ fn start_native_explorer() {
 }
 
 pub(crate) fn overlay() {
-    unsafe { windows_sys::Win32::System::Console::FreeConsole() };
+    winrust_common::launch::detach_console();
     if !claim_supervisor() {
         log("overlay already running: duplicate start skipped");
         return;

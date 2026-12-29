@@ -214,8 +214,8 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             FLY.set(Some(k));
             FLY_HW.store(hw as isize, Release);
             if k == Kind::Cal { refresh_calendar(); }
-            if k == Kind::Start {
-                start_changed();
+            if matches!(k, Kind::Start | Kind::Menu) {
+                flyout_changed();
             }
             begin_state_reads(hw, k);
             hw

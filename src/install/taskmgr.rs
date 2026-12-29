@@ -48,11 +48,8 @@ pub(crate) fn tm_uninstall() -> Result<(), String> {
         let _ = run("taskkill", &["/f", "/im", "rtaskmgr-win32.exe"]);
         out(&exe.display().to_string(), &["--undo-speed"])?;
     }
-    let _ = fs::remove_file(tm_dir().join("debloat.exe"));
-    let _ = fs::remove_file(start_lnk("Task manager"));
-    let _ = crate::task::delete("rtaskmgr");
-    // registry first: with the exe gone, taskmgr.exe would not start at all. Only our value: the key may hold
-    // other IFEO settings (e.g. mitigation policies) that are not ours to remove. The replacement found at install comes back.
+    // registry before removing files, shortcut, or task: if IFEO delete/restore is denied, rtaskmgr stays intact and retryable.
+    // Only our value: the key may hold other IFEO settings (e.g. mitigation policies) that are not ours to remove. The replacement found at install comes back.
     match i18n::reg::get_text(TM_STATE, "Debugger") {
         Some(old) => reg_add_str(TM_KEY, "Debugger", &old)?,
         None if tm_installed() => reg_del_val(TM_KEY, "Debugger")?,
@@ -61,6 +58,9 @@ pub(crate) fn tm_uninstall() -> Result<(), String> {
     let _ = reg_del_tree(TM_STATE);
     let _ = winrust_common::locksmith::unregister_explorer_context_menu();
     wer_dumps_clear(&["rtaskmgr-win32.exe", "rs-du.exe", "debloat.exe"]);
+    let _ = fs::remove_file(tm_dir().join("debloat.exe"));
+    let _ = fs::remove_file(start_lnk("Task manager"));
+    let _ = crate::task::delete("rtaskmgr");
     let _ = run("taskkill", &["/f", "/im", "rtaskmgr-win32.exe"]);
     let _ = fs::remove_file(tm_dir().join("rtaskmgr-win32.exe"));
     cleaner_release(bar_dir().join("topbar.exe").is_file());

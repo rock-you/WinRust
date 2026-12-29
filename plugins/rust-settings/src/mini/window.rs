@@ -125,6 +125,7 @@ pub(super) unsafe fn collapse(hwnd: HWND, remember: bool) {
             a.app_query.clear();
             a.app_query_auto = false;
         });
+        bt::fold();
         if remember { save(Prefs {mini:true,..PREF.get()}); }
         fx::FX.with_borrow_mut(|f| f.back_hover=false);
         BACK.set(false);

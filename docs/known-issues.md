@@ -3,6 +3,23 @@
 This page collects issues that have been reported against released builds, together with
 workarounds that users can apply today. Each entry links the upstream issue for status.
 
+## Coodesker (酷呆桌面) groups disappear after Replace Explorer
+
+Related issue: [#4251](https://github.com/HuhDept/WinRust/issues/4251) (open).
+
+With WinRust as the desktop shell, Coodesker may still be running but its desktop groups
+are not drawn over WinRust's desktop; icons appear outside their groups.
+
+### Workarounds
+
+- **Keep Coodesker:** enable [native desktop mode](native-desktop.md), which leaves the
+  desktop with Explorer, then sign out and back in.
+- **One-time migration to WinRust fences:** convert the Coodesker groups (names, tabs,
+  item order, approximate positions) to the documented text format and import it with
+  `rust-explorer.exe --import-fences <file> --preview`, then without `--preview`. The
+  importer matches user and public desktop shortcuts, previews unmatched items, and never
+  moves or deletes files. See [fences-import.md](fences-import.md).
+
 ## Microsoft Pinyin candidate window does not show on Windows 10 after replacing Explorer
 
 Related issue: [#1120](https://github.com/HuhDept/WinRust/issues/1120) (open).

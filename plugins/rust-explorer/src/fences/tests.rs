@@ -600,8 +600,8 @@
         assert_eq!(folder_sheet_title(Path::new(r"D:\Example\示例资料")).as_deref(), Some("示例资料"));
         assert_eq!(folder_sheet_title(Path::new(r"D:\Example\示例资料\")).as_deref(), Some("示例资料"));
         assert_eq!(folder_sheet_title(Path::new(r"C:\")), None); // drive roots have no final component
-        assert!(looks_auto_sheet_title("Fence 6"));
-        assert!(looks_auto_sheet_title("收纳格 12"));
+        assert!(looks_auto_sheet_title("Fence 6") && looks_auto_sheet_title("Вкладка 6") && looks_auto_sheet_title("Фенс 6"));
+        assert!(looks_auto_sheet_title("收纳格 12") && looks_auto_sheet_title(&default_sheet_title(3)));
         assert!(!looks_auto_sheet_title("Fence Project"));
         assert!(!looks_auto_sheet_title("我的示例资料"));
         // Mirrors saved before default naming migrate from an auto title; deliberate custom titles survive reload.
@@ -651,6 +651,23 @@
         assert_eq!(item_drop_index(&sh, w, POINT { x: 200, y: top + 2 }, 30), Some(0));
         assert_eq!(item_drop_index(&sh, w, POINT { x: 200, y: top + sc(ROW) * 2 + 2 }, 30), Some(2));
         assert_eq!(item_drop_index(&sh, w, POINT { x: 200, y: top + sc(ROW) * 99 }, 30), Some(29));
+    }
+
+    #[test]
+    fn the_open_hit_test_needs_the_paint_width_not_a_stale_saved_one() {
+        ui::set_dpi(192);
+        let mut sh = Sheet::new("工作");
+        sh.scale = 125;
+        sh.items = (0..9).map(|k| format!("I{k}")).collect();
+        // a fence widened to 1200 px (6 columns) whose saved width lagged at the 640 px new-fence default (3 columns)
+        let (live, stale) = (1200, 640);
+        let (x, y, cw, ch) = icon_slot(8, live, sh.scale);
+        let tail = POINT { x: x + cw / 2, y: y + ch / 2 };
+        assert_eq!(item_at(tail, &sh, live, 9), Some(8), "the paint width resolves the tail icon to itself");
+        assert_eq!(item_at(tail, &sh, stale, 9), Some(5), "a stale saved width opens another file: the double click must hit-test the live client width");
+        // sorting "healed" the drift through fit_min_width, snapping the fence to its 6-tab minimum: exactly 904 px at 192 DPI
+        assert_eq!(min_fence_width(6), 904);
+        assert!(stale < min_fence_width(6) && min_fence_width(6) < live, "the minimum sits between the stale and the live width, so the sort both healed the click and resized the fence");
     }
 
     #[test]

@@ -81,6 +81,17 @@ pub(super) unsafe fn reload(h: HWND) {
     });
 }
 
+/// Empty the Recycle Bin from the Shell's context menu (desktop icon, left pane). Runs on a worker with an STA
+/// because the confirmation and progress UI need a pumping thread (#4225). No flags: Windows asks and reports
+/// progress and plays the sound itself, like the native verb does.
+pub fn empty_from_menu(h: HWND) {
+    let hw = h as usize;
+    std::thread::spawn(move || unsafe {
+        let _com = crate::actions::ComGuard::init_sta();
+        SHEmptyRecycleBinW(hw as HWND, ptr::null(), 0);
+    });
+}
+
 pub(super) unsafe fn invalidate_header(h: HWND) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(h, &mut cr);

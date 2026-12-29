@@ -22,6 +22,12 @@ pub(crate) fn window_target() -> (PathBuf, Option<String>) {
 pub(crate) fn up_target(path: &Path) -> Option<PathBuf> {
     if unc_server(path).is_some() { return Some(NETWORK.into()); } // \\server: up to the computers of the network
     if is_network(path) { return Some(THIS_PC.into()); }
+    if let Ok(rest) = path.strip_prefix(sh::PORTABLE) {
+        return match rest.parent() {
+            Some(p) if !p.as_os_str().is_empty() => Some(Path::new(sh::PORTABLE).join(p)),
+            _ => Some(THIS_PC.into()),
+        };
+    }
     if let Some(server) = unc_root_server(path) { return Some(PathBuf::from(format!(r"\\{server}"))); } // \\server\share: up to the server's shares
     path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf)
         .or_else(|| path.has_root().then(|| THIS_PC.into()))
@@ -33,5 +39,6 @@ pub(crate) fn label(dir: &Path) -> String {
     if this_pc(dir) { return pc_label().into(); }
     if is_home(dir) { return home_label().into(); }
     if is_network(dir) { return ui::network_label().into(); }
+    if dir.as_os_str() == sh::PORTABLE { return ui::devices_label().into(); }
     dir.file_name().map_or_else(|| dir.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
 }

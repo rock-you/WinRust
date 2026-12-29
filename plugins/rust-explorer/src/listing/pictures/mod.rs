@@ -40,6 +40,9 @@ thread_local! {
     static WARM_QUEUE: RefCell<VecDeque<(u32, usize, ThumbKey)>> = const { RefCell::new(VecDeque::new()) };
 }
 
+/// Refresh the eviction order from the folder history already in memory.
+pub(crate) fn visited(dir: String, score: impl Fn(&str) -> f32) { WARM.with_borrow_mut(|w| w.visit(dir, score)); }
+
 pub(crate) fn discard_stale() {
     purge_stale_inbox();
     let live = wm::LISTING.current();
@@ -301,7 +304,7 @@ mod tests {
     use cache::merge_ranges;
     use inbox::{ReadyThumb, inbox_stats, push_test_ready};
 
-    fn row(name: &str, time: u64, thumb: i32) -> Row { Row { display_date: None, name: name.into(), dir: false, size: 1, time, icon: -1, thumb, hdr: false, grp: -1 } }
+    fn row(name: &str, time: u64, thumb: i32) -> Row { Row { avail: 0, display_date: None, name: name.into(), dir: false, size: 1, time, icon: -1, thumb, hdr: false, grp: -1 } }
 
     #[test]
     fn a_picture_made_later_goes_to_pending_rows_only() {

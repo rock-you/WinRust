@@ -41,7 +41,8 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
         // right click: the virtual desktops (#367). Windows' own shortcuts for them need Explorer, like Win+Tab above
         TASKVIEW if !left && !mid && !find_other("Shell_TrayWnd").is_null() => desktops_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), TASKVIEW)),
         TASKVIEW if left => toggle_task_grid(),
-        // left: the language picker; right: straight to the next one (Win+Space is explorer's, gone under rs-shell)
+        // left: the language picker; right: straight to the next one (Win+Space is taken by the bar when there is more
+        // than one input method, and is gone under rs-shell)
         LANG if left => lang_menu(BAR.load(Relaxed) as HWND),
         LANG => next_lang(BAR.load(Relaxed) as HWND, false),
         WIFI_I if left => if let Some(k) = tray_click_kind(WIFI_I, opt(Opt::ClassicFlyouts) != 0) { fly::toggle_click(k); },
@@ -176,8 +177,16 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
                 (Some(&w), true) => {
                     // like the Windows taskbar: the active app's button minimizes it, a minimized one restores, any other raises
                     let fg = GetForegroundWindow();
-                    let active = fg == w || (
-                        BTNS.with_borrow(|buttons| can_infer_active_window(fg, crate::fullscreen::desktop_class(fg), uncombine(), buttons))
+                    // inference may stand in for a stale button only: while this button's own window is live,
+                    // visible and enabled, an unlisted foreground window of the same app is another window
+                    // (#3707), and the click raises this button's window instead of minimizing that one. A modal
+                    // dialog of `w` disables `w`, and the dialog itself (unlisted, no `WS_EX_APPWINDOW`) is this
+                    // button's active window: the click minimizes `w`, the dialog ignoring `SC_MINIMIZE` (#2211).
+                    let own_stale = stale_button(IsWindow(w) != 0, IsWindowVisible(w) != 0, IsWindowEnabled(w) != 0);
+                    let fg_owner = if fg.is_null() { null_mut() } else { GetWindow(fg, GW_OWNER) };
+                    let fg_appwindow = !fg.is_null() && GetWindowLongW(fg, GWL_EXSTYLE) as u32 & WS_EX_APPWINDOW != 0;
+                    let active = fg == w || modal_dialog_of(fg as usize, fg_owner as usize, w as usize, fg_appwindow) || (
+                        BTNS.with_borrow(|buttons| can_infer_active_window(fg, crate::fullscreen::desktop_class(fg), own_stale, uncombine(), buttons))
                         && same_app_window(fg, w)
                     );
                     toggle_window(w, fg, active && IsIconic(fg) == 0);
@@ -193,9 +202,26 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
 /// A window with its own button, including on another monitor, already belongs to that button.
 /// The desktop is no window of an app: it runs in rust-explorer.exe (or explorer.exe) as the folder windows do, and a click
 /// on their button minimized it while it had the focus (#3403).
-fn can_infer_active_window(fg: HWND, desktop: bool, uncombined: bool, buttons: &[Btn]) -> bool {
+/// Inference stands in only for a stale button (`own_stale`, see `stale_button`: its window is gone, hidden or
+/// disabled behind a modal dialog, the cache behind the live foreground). While the button's own window is live,
+/// visible and enabled, an unlisted foreground window of the same app is another window (#3707) — a refresh that
+/// has not caught up must not turn this button's click into minimizing it.
+///
+/// Whether a button's cached window can no longer stand for its app by itself: gone (the app recycled it, #2211),
+/// hidden, or disabled by the app's own modal dialog (which is not listed in `BTNS`: no `WS_EX_APPWINDOW`).
+fn stale_button(is_window: bool, visible: bool, enabled: bool) -> bool {
+    !is_window || !visible || !enabled
+}
+
+/// Whether the foreground window is this button's window's own modal dialog: owned by `button` without
+/// `WS_EX_APPWINDOW`, the same predicate `toggle_window`'s minimize target uses (`grouping::minimize_target`).
+/// Such a dialog is no button's window, yet a click on its owner's button minimizes the owner (#2211).
+fn modal_dialog_of(fg: usize, fg_owner: usize, button: usize, fg_appwindow: bool) -> bool {
+    fg != 0 && fg_owner == button && !fg_appwindow
+}
+fn can_infer_active_window(fg: HWND, desktop: bool, own_stale: bool, uncombined: bool, buttons: &[Btn]) -> bool {
     // The bar shares its executable with the settings window, but must never be minimized in its place.
-    !fg.is_null() && !desktop && !uncombined && fg != BAR.load(Relaxed) as HWND && !second::is_bar(fg)
+    !fg.is_null() && !desktop && own_stale && !uncombined && fg != BAR.load(Relaxed) as HWND && !second::is_bar(fg)
         && !buttons.iter().any(|b| b.wins.contains(&fg))
 }
 
@@ -218,11 +244,12 @@ unsafe fn is_desktop_window(h: HWND) -> bool {
 }
 
 /// Which flyout a click on a system-tray icon opens.
-/// When `classic` is true (Windows 10 style, #2709), Volume/Devices open `Kind::Volume`,
+/// When `classic` is true (Windows 10 style, #2709), Devices opens `Kind::Volume`,
 /// Network opens `Kind::Wifi`, and Battery still opens `Kind::Quick`.
 pub(crate) fn tray_click_kind(slot: i32, classic: bool) -> Option<fly::Kind> {
     match slot {
-        VOL_I | DEV_I => Some(if classic { fly::Kind::Volume } else { fly::Kind::Quick }),
+        VOL_I => Some(fly::Kind::Mixer),
+        DEV_I => Some(if classic { fly::Kind::Volume } else { fly::Kind::Quick }),
         WIFI_I => Some(if classic { fly::Kind::Wifi } else { fly::Kind::Quick }),
         BAT_I => Some(fly::Kind::Quick),
         _ => None,
@@ -234,11 +261,12 @@ mod tray_click_tests {
     use super::*;
 
     #[test]
-    fn tray_click_dispatch_separates_flyouts_only_in_classic_mode() {
-        for slot in [VOL_I, DEV_I, WIFI_I, BAT_I] {
+    fn speaker_opens_mixer_in_both_tray_layouts() {
+        assert_eq!(tray_click_kind(VOL_I, false), Some(fly::Kind::Mixer));
+        for slot in [DEV_I, WIFI_I, BAT_I] {
             assert_eq!(tray_click_kind(slot, false), Some(fly::Kind::Quick));
         }
-        assert_eq!(tray_click_kind(VOL_I, true), Some(fly::Kind::Volume));
+        assert_eq!(tray_click_kind(VOL_I, true), Some(fly::Kind::Mixer));
         assert_eq!(tray_click_kind(DEV_I, true), Some(fly::Kind::Volume));
         assert_eq!(tray_click_kind(WIFI_I, true), Some(fly::Kind::Wifi));
         assert_eq!(tray_click_kind(BAT_I, true), Some(fly::Kind::Quick));
@@ -259,17 +287,49 @@ mod window_click_tests {
     fn a_foreground_window_on_another_button_cannot_activate_this_one() {
         let clicked = 1usize as HWND;
         let foreground = 2usize as HWND;
-        assert!(!can_infer_active_window(foreground, false, true, &[button(clicked, 0), button(foreground, 0)]));
-        assert!(!can_infer_active_window(foreground, false, false, &[button(clicked, 0), button(foreground, 1)]));
+        assert!(!can_infer_active_window(foreground, false, true, true, &[button(clicked, 0), button(foreground, 0)]));
+        assert!(!can_infer_active_window(foreground, false, true, false, &[button(clicked, 0), button(foreground, 1)]));
     }
 
     #[test]
     fn only_grouped_buttons_can_infer_membership_of_unlisted_windows() {
         let foreground = 2usize as HWND;
         let buttons = [button(1usize as HWND, 0)];
-        assert!(can_infer_active_window(foreground, false, false, &buttons));
-        assert!(!can_infer_active_window(foreground, false, true, &buttons));
-        assert!(!can_infer_active_window(null_mut(), false, false, &buttons));
+        assert!(can_infer_active_window(foreground, false, true, false, &buttons));
+        assert!(!can_infer_active_window(foreground, false, true, true, &buttons));
+        assert!(!can_infer_active_window(null_mut(), false, true, false, &buttons));
+    }
+
+    #[test]
+    fn a_live_button_window_blocks_inference_for_an_unlisted_window_of_the_same_app() {
+        // #3707: the button's own window is live and visible, so the unlisted foreground window is another
+        // window of the app (a refresh has not caught up); the click must raise this button's window, not
+        // minimize the foreground one. Inference stays for a stale button (#2211: the app recycled its window).
+        let foreground = 2usize as HWND;
+        let buttons = [button(1usize as HWND, 0)];
+        assert!(!can_infer_active_window(foreground, false, false, false, &buttons));
+        assert!(can_infer_active_window(foreground, false, true, false, &buttons));
+    }
+
+    #[test]
+    fn a_button_is_stale_when_its_window_is_gone_hidden_or_disabled() {
+        assert!(!stale_button(true, true, true), "live, visible, enabled: the button stands for itself");
+        assert!(stale_button(false, true, true), "gone: the app recycled its frame (#2211)");
+        assert!(stale_button(true, false, true), "hidden behind the tray");
+        assert!(stale_button(true, true, false), "disabled by the app's own modal dialog");
+        assert!(stale_button(false, false, false));
+    }
+
+    #[test]
+    fn a_modal_dialog_of_the_button_window_is_that_buttons_active_window() {
+        // fg dialog owned by the button's window, no WS_EX_APPWINDOW: the click minimizes the owner
+        assert!(modal_dialog_of(2, 1, 1, false));
+        // another window of the same app in front is not this button's dialog (#3707): unowned, or owned elsewhere
+        assert!(!modal_dialog_of(2, 0, 1, false));
+        assert!(!modal_dialog_of(2, 3, 1, false), "a dialog of a different window of the app is not this button's");
+        // an owned window with its own taskbar button stands for itself, and no foreground window has no dialog
+        assert!(!modal_dialog_of(2, 1, 1, true));
+        assert!(!modal_dialog_of(0, 1, 1, false));
     }
 
     #[test]
@@ -277,7 +337,7 @@ mod window_click_tests {
         let buttons = [button(1usize as HWND, 0)];
         let bar = 2usize as HWND;
         second::BARS.with_borrow_mut(|bars| bars.push((bar, [0; 4])));
-        let inferred = can_infer_active_window(bar, false, false, &buttons);
+        let inferred = can_infer_active_window(bar, false, true, false, &buttons);
         second::BARS.with_borrow_mut(|bars| { bars.pop(); });
         assert!(!inferred);
     }
@@ -285,6 +345,6 @@ mod window_click_tests {
     #[test]
     fn the_desktop_is_never_the_active_window_of_the_file_managers_button() {
         let buttons = [button(1usize as HWND, 0)];
-        assert!(!can_infer_active_window(2usize as HWND, true, false, &buttons));
+        assert!(!can_infer_active_window(2usize as HWND, true, true, false, &buttons));
     }
 }

@@ -98,6 +98,26 @@ unsafe fn owner_is_proxy(mut cur: HWND) -> bool {
     false
 }
 
+/// Non-blank title of `w`'s nearest same-process, non-tool, non-helper `GW_OWNER` ancestor (#4178).
+pub(crate) unsafe fn owner_title(w: HWND) -> Option<String> {
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(w, &mut pid);
+    let mut cur = GetWindow(w, GW_OWNER);
+    for _ in 0..16 {
+        if cur.is_null() || cur == w { break; }
+        let mut opid = 0u32;
+        GetWindowThreadProcessId(cur, &mut opid);
+        if pid != 0 && opid == pid && winrust_common::window_list::app_style(GetWindowLongW(cur, GWL_EXSTYLE) as u32) {
+            let mut b = [0u16; 256];
+            let n = GetWindowTextW(cur, b.as_mut_ptr(), b.len() as i32).max(0) as usize;
+            let t = String::from_utf16_lossy(&b[..n.min(b.len())]);
+            if !t.trim().is_empty() && !is_helper_window(&window_class(cur), &t) { return Some(t); }
+        }
+        cur = GetWindow(cur, GW_OWNER);
+    }
+    None
+}
+
 pub(crate) unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
     if on_the_list(h, |_| false) {
         (*(lp as *mut Vec<HWND>)).push(h);

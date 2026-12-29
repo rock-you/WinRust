@@ -197,7 +197,7 @@ pub(super) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
             _ => true,
         }
     });
-    if let Some(note) = said.filter(|_| opt(Opt::NoToasts) == 0) {
+    if let Some(note) = said.filter(|_| crate::toast_enabled(opt(Opt::NoToasts))) {
         shared::spawn(move || {
             if notif::welcome() {
                 let time = clock::short_time_now();

@@ -126,7 +126,7 @@ fn cached_hotkeys() -> CompiledHotkeys {
 /// prompt, flags) and rundll32 passes other arguments. Its own thread: the box runs a modal loop until closed.
 pub(crate) fn run_dialog() {
     std::thread::spawn(|| unsafe {
-        let sh = winrust_common::sys_dll("shell32.dll");
+        let sh = winrust_common::load_system_dll("shell32.dll");
         if !sh.is_null()
             && let Some(f) = GetProcAddress(sh, 61 as *const u8)
         {

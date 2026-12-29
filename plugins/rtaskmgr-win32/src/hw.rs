@@ -274,7 +274,7 @@ pub fn controller_driver_for_disk(number: u32) -> String {
     use winapi::um::libloaderapi::{FreeLibrary, GetProcAddress};
     const CM_DRP_SERVICE: u32 = 5;
 
-    let cfg = winrust_common::sys_dll("cfgmgr32.dll") as winapi::shared::minwindef::HMODULE;
+    let cfg = winrust_common::load_system_dll("cfgmgr32.dll") as winapi::shared::minwindef::HMODULE;
     if cfg.is_null() {
         return String::new();
     }

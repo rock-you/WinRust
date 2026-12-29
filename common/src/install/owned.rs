@@ -1,7 +1,7 @@
 //! A Program Files directory can predate the install. Never recurse into it (#3400).
 use std::{fs, io::ErrorKind, os::windows::fs::MetadataExt, path::{Path, PathBuf}, thread};
 
-pub(crate) fn plain_dir(dir: &Path) -> Result<bool, String> {
+pub fn plain_dir(dir: &Path) -> Result<bool, String> {
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     match fs::symlink_metadata(dir) {
         Ok(m) if m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => Ok(true),
@@ -12,7 +12,7 @@ pub(crate) fn plain_dir(dir: &Path) -> Result<bool, String> {
 }
 
 /// Windows or an antivirus can hold a just-ended program for a few seconds (#422).
-pub(crate) fn remove_file(path: &Path) -> Result<(), String> {
+pub fn remove_file(path: &Path) -> Result<(), String> {
     for attempt in 0..=30 {
         match fs::remove_file(path) {
             Ok(()) => return Ok(()),
@@ -27,7 +27,7 @@ pub(crate) fn remove_file(path: &Path) -> Result<(), String> {
 }
 
 /// Only try to prune the directory if we actually found something of ours.
-pub(crate) fn remove(dir: &Path, files: &[PathBuf]) -> Result<(), String> {
+pub fn remove(dir: &Path, files: &[PathBuf]) -> Result<(), String> {
     if files.is_empty() || !plain_dir(dir)? { return Ok(()); }
     for file in files {
         if file.parent() == Some(dir) {

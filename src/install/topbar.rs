@@ -13,6 +13,44 @@ pub(crate) fn user_roaming_appdata() -> Option<PathBuf> {
     winrust_common::launch::user_profile().map(|p| p.join(r"AppData\Roaming"))
 }
 
+/// The bar's theme backups that are still there: it could not be started as the user, or did not finish. Done with the
+/// user's own rights (a registry or folder link of theirs then leads nowhere they could not write anyway). With another
+/// account's UAC, `HKCU` here is aimed at the signed-in user (WINRUST_SID). A failed write keeps the backup.
+/// The backup names, the "none" value and the notice match `plugins/topbar/src/system_theme.rs`: keep them in step.
+fn restore_theme_left_behind() {
+    const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    let Some(roaming) = user_roaming_appdata() else { return };
+    let restored = winrust_common::launch::as_user(|| {
+        let mut restored = false;
+        for (file, name) in [("topbar-system-theme.txt", "SystemUsesLightTheme"), ("topbar-apps-theme.txt", "AppsUseLightTheme")] {
+            let file = roaming.join(file);
+            let Ok(text) = fs::read_to_string(&file) else { continue };
+            let done = match text.trim() {
+                "none" => i18n::reg::delete_value(KEY, name),
+                v => v.parse().is_ok_and(|v| i18n::reg::set_dword(KEY, name, v)),
+            };
+            if done {
+                let _ = fs::remove_file(file);
+                restored = true;
+            }
+        }
+        restored
+    });
+    if restored == Some(true) {
+        theme_changed();
+    }
+}
+
+/// Tells running programs and the taskbar to read the light/dark switches again.
+fn theme_changed() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE};
+    let what: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
+    // SAFETY: `what` is NUL-terminated and outlives the call; no result is asked for
+    unsafe {
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, what.as_ptr() as isize, SMTO_ABORTIFHUNG, 200, std::ptr::null_mut());
+    }
+}
+
 pub(crate) const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 // topbar.cfg next to topbar.exe (the bar re-reads it every few seconds). Missing file = OneDrive hidden.
@@ -26,6 +64,26 @@ pub(crate) fn od_hidden() -> bool {
 
 pub(crate) fn set_od_hidden(v: bool) -> Result<(), String> {
     fs::create_dir_all(bar_dir()).and_then(|_| fs::write(cfg_path(), format!("hide_onedrive={}\n", v as u8))).map_err(|e| e.to_string())
+}
+
+// Optional reversible HKLM policy to disable Windows Feeds (Win10 19041..21999) or Widgets (Win11 22000+).
+// Recorded in topbar's change journal so uninstall deletes the policy value if it was absent beforehand.
+const FEEDS_PREF_KEY: &str = r"HKLM\SOFTWARE\plugin-launcher";
+const HIDE_FEEDS: &str = "HideFeedsWidgets";
+
+pub(crate) fn topbar_journal() -> Result<Journal, String> {
+    Journal::open("topbar", Vec::new)
+}
+
+pub(crate) fn feeds_hidden() -> bool {
+    i18n::reg::get_dword(FEEDS_PREF_KEY, HIDE_FEEDS) == Some(1)
+}
+
+fn apply_feeds_policy(j: &Journal) -> Result<(), String> {
+    if let Some((key, name)) = i18n::shell_block::feeds_policy_for_build(i18n::windows_build()) {
+        j.set_reg(key, name, "REG_DWORD", "0")?;
+    }
+    Ok(())
 }
 
 // PowerShell profile block (profile.ps1 next to this file: zoxide, grep->rg, ll->eza, cat->bat) that lives exactly as long as topbar is installed.
@@ -91,6 +149,11 @@ pub(crate) fn bar_install() -> Result<(), String> {
             reg_add_str(RUN_KEY, "topbar", &format!("\"{}\"", dst.display()))?;
             let _ = winrust_common::launch::program(&dst.to_string_lossy()); // normal user token, like rs-launcher
         }
+        if feeds_hidden() {
+            if let Ok(j) = topbar_journal() {
+                soft("feeds-policy", apply_feeds_policy(&j));
+            }
+        }
         soft(t!("профиль PowerShell не записан", "PowerShell profile was not written", ar: "لم يُكتب ملف تعريف PowerShell", ja: "PowerShell プロファイルを書き込めませんでした", pt: "o perfil do PowerShell não foi gravado", zh: "PowerShell 配置文件未写入", es: "no se escribió el perfil de PowerShell", de: "Das PowerShell-Profil wurde nicht geschrieben", fr: "le profil PowerShell n’a pas été écrit", tr: "PowerShell profili yazılamadı", tw: "未寫入 PowerShell 設定檔", uk: "профіль PowerShell не записано", pl: "nie zapisano profilu PowerShell"), profile_install()); // a shell nicety, must not fail the bar install
         wer_dumps(&["topbar.exe", "rust-capture.exe", "rs-du.exe", "reshell.exe"])?;
         Ok(())
@@ -109,6 +172,10 @@ fn unblock_start() {
 }
 
 pub(crate) fn bar_uninstall() -> Result<(), String> {
+    let journal = topbar_journal().ok();
+    if let Some(ref j) = journal {
+        soft("feeds-policy", j.give_back());
+    }
     wer_dumps_clear(&["topbar.exe", "rust-capture.exe", "rs-du.exe", "reshell.exe"]);
     unblock_start();
     let _ = reg_del_val(RUN_KEY, "topbar");
@@ -119,6 +186,22 @@ pub(crate) fn bar_uninstall() -> Result<(), String> {
     let _ = run("taskkill", &["/f", "/im", "rust-capture.exe"]);
     let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);
     winrust_common::calm::wake_all(); // the bar was the one to wake the programs it had slowed
+    // give Windows back the light/dark setting the Caelestia style changed
+    let bar = bar_dir().join("topbar.exe");
+    // runs with the signed-in user's token (their HKCU and %LOCALAPPDATA%), never as the account that answered UAC
+    if bar.is_file() && winrust_common::launch::session_user_args(&bar, &["--caelestia-restore"]) {
+        // wait for it: it deletes each backup when done, and tool_remove below kills every topbar.exe
+        if let Some(roaming) = user_roaming_appdata() {
+            let backups = ["topbar-system-theme.txt", "topbar-apps-theme.txt"].map(|n| roaming.join(n));
+            for _ in 0..150 {
+                if !backups.iter().any(|b| b.exists()) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+    }
+    restore_theme_left_behind();
     let _ = run("taskkill", &["/f", "/im", "oxid-settings.exe"]);
     let _ = profile_uninstall();
     // Claude Code must not keep calling an exe that is about to go. The copy runs as the user (their settings.json).
@@ -131,8 +214,9 @@ pub(crate) fn bar_uninstall() -> Result<(), String> {
     if !rx_dir().join("rust-explorer.exe").is_file() {
         winrust_common::settings::ensure_explorer_shell(); // with rust-explorer still there, rs-shell keeps the session
     }
-    if r.is_ok() {
-        tool_remove("topbar"); // a failed restore keeps the exe, so the uninstall can be repeated
+    let r = r.and_then(|()| tool_remove("topbar")); // a failed restore keeps the exe, so the uninstall can be repeated
+    if let Some(ref j) = journal {
+        j.finish_if(r.is_ok() && !bar_dir().join("topbar.exe").is_file());
     }
     cleaner_release(tm_dir().join("rtaskmgr-win32.exe").is_file());
     r

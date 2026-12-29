@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::run::hook_match::{
-    alt_down_after, alt_recovery_mask, drop_streak_blocks, should_swallow_on_recovery, uipi_blocks_send_input,
-    win_recovery_mask,
+    alt_down_after, alt_recovery_mask, alt_release_targets, alt_system_bits, drop_streak_blocks,
+    should_swallow_on_recovery, uipi_blocks_send_input, win_recovery_mask,
 };
 
 /// Everything `kb_hook` has to reset when its Win view goes stale - a Win release was lost and the system
@@ -38,12 +38,21 @@ pub(in crate::run) fn modifier_tracked_down(vk: u16) -> bool {
     }
 }
 
+/// Whether `RecoverRelease` should inject a release: skip when the key cleared or was re-pressed, and keep AltGr
+/// (`Ctrl+RAlt`, plus generic `VK_MENU` which Windows may report first under Ctrl) safe.
+pub(in crate::run) fn should_release_stuck_alt(vk: u16, async_down: bool, tracked_down: bool, ctrl_down: bool) -> bool {
+    async_down && !tracked_down && !(ctrl_down && matches!(vk, VK_RMENU | VK_MENU))
+}
+
 /// Runs a `RecoverRelease` on `kb-synth`: skips `SendInput` if the key already cleared or was re-pressed, and trips
 /// `SENDINPUT_BLOCKED` after consecutive silent drops so UIPI/anti-cheat filters never cause a swallow loop.
 pub(in crate::run) unsafe fn exec_recover_release(vk: u16, ext: bool) -> bool {
-    let still_down = GetAsyncKeyState(vk as i32) < 0
-        && !modifier_tracked_down(vk)
-        && (vk != VK_RMENU || GetAsyncKeyState(VK_CONTROL as i32) >= 0);
+    let still_down = should_release_stuck_alt(
+        vk,
+        GetAsyncKeyState(vk as i32) < 0,
+        modifier_tracked_down(vk),
+        GetAsyncKeyState(VK_CONTROL as i32) < 0,
+    );
     if !still_down {
         STUCK_DROP_STREAK.store(0, Relaxed);
         return true;
@@ -52,7 +61,12 @@ pub(in crate::run) unsafe fn exec_recover_release(vk: u16, ext: bool) -> bool {
         SENDINPUT_BLOCKED.store(true, Relaxed);
         return false;
     }
-    let still_stuck = GetAsyncKeyState(vk as i32) < 0 && !modifier_tracked_down(vk);
+    let still_stuck = should_release_stuck_alt(
+        vk,
+        GetAsyncKeyState(vk as i32) < 0,
+        modifier_tracked_down(vk),
+        GetAsyncKeyState(VK_CONTROL as i32) < 0,
+    );
     let (next_streak, blocked) = drop_streak_blocks(still_stuck, STUCK_DROP_STREAK.load(Relaxed));
     STUCK_DROP_STREAK.store(next_streak, Relaxed);
     if blocked {
@@ -119,36 +133,71 @@ pub(in crate::run) unsafe fn track_win_key(vk: u32, down: bool, injected: bool) 
     ((prev, next), false)
 }
 
-/// Tracks `ALT_DOWN` and recovers a stuck Alt release (or stale `ALT_DOWN`) on real non-Alt key-downs.
-pub(in crate::run) unsafe fn track_alt_key(vk: u32, down: bool, injected: bool) -> bool {
-    let prev = ALT_DOWN.load(Relaxed);
+/// Pure Alt key transition used by `track_alt_key`: updates tracked state, clears stale L/R bits when both physical
+/// keys are up, then queues recovery. Returns whether the key-down must be swallowed.
+pub(in crate::run) fn track_alt_state(
+    alt_down: &AtomicU8, vk: u32, down: bool, injected: bool, sys_alt: u8, ctrl_down: bool, remote_fg: bool,
+    switching: bool, mut queue: impl FnMut(u16, bool) -> bool, mut swallow: impl FnMut(u32),
+) -> bool {
+    let prev = alt_down.load(Relaxed);
     let next = alt_down_after(prev, vk, down);
     if next != prev {
-        ALT_DOWN.store(next, Relaxed);
+        alt_down.store(next, Relaxed);
         return false;
     }
-    if matches!(vk as u16, VK_LMENU | VK_RMENU | VK_MENU) || !down || injected || SWITCHING.load(Relaxed) {
+    if matches!(vk as u16, VK_LMENU | VK_RMENU | VK_MENU) || !down || injected || switching {
         return false;
     }
-    let sys = (GetAsyncKeyState(VK_LMENU as i32) < 0) as u8 | ((GetAsyncKeyState(VK_RMENU as i32) < 0) as u8) << 1;
-    let stuck = alt_recovery_mask(next, sys, GetAsyncKeyState(VK_CONTROL as i32) < 0, REMOTE_FG.load(Relaxed), false);
+    let mut seen = next;
+    if sys_alt & 3 == 0 && seen != 0 {
+        // Lost Alt-up during a game/display transition: hook still holds L/R bits while Windows has both physical
+        // keys up. Clear them before deciding so a generic VK_MENU stuck bit recovers on this key, not the next.
+        alt_down.store(0, Relaxed);
+        seen = 0;
+    }
+    let stuck = alt_recovery_mask(seen, sys_alt, ctrl_down, remote_fg, false);
     if stuck != 0 {
         let mut queued = false;
-        for (bit, alt_vk, ext) in [(1, VK_LMENU, false), (2, VK_RMENU, true)] {
-            if stuck & bit != 0 {
-                queued |= queue_recover_release(alt_vk, ext);
-            }
+        for (alt_vk, ext) in alt_release_targets(stuck) {
+            queued |= queue(alt_vk, ext);
         }
-        if should_swallow_on_recovery(queued, sc::is_modifier_vk(vk)) {
-            note_swallowed_key(vk);
+        // A physical Alt press racing the queued release makes kb-synth skip it; do not swallow the key then.
+        if should_swallow_on_recovery(queued, sc::is_modifier_vk(vk)) && alt_down.load(Relaxed) == 0 {
+            swallow(vk);
             return true;
         }
-        return false;
-    }
-    if next != 0 && sys == 0 {
-        ALT_DOWN.store(0, Relaxed);
     }
     false
+}
+
+/// Tracks `ALT_DOWN` and recovers a stuck Alt release (or stale `ALT_DOWN`) on real non-Alt key-downs.
+pub(in crate::run) unsafe fn track_alt_key(vk: u32, down: bool, injected: bool) -> bool {
+    let sys = alt_system_bits(
+        GetAsyncKeyState(VK_LMENU as i32) < 0,
+        GetAsyncKeyState(VK_RMENU as i32) < 0,
+        GetAsyncKeyState(VK_MENU as i32) < 0,
+    );
+    track_alt_state(
+        &ALT_DOWN, vk, down, injected, sys, GetAsyncKeyState(VK_CONTROL as i32) < 0, REMOTE_FG.load(Relaxed),
+        SWITCHING.load(Relaxed), queue_recover_release, note_swallowed_key,
+    )
+}
+
+/// Alt half of `recover_stuck_modifiers`, split out to test the stale-reset and generic `VK_MENU` release plan.
+pub(in crate::run) fn recover_alt_modifiers(
+    alt_down: &AtomicU8, sys_alt: u8, ctrl_down: bool, remote_fg: bool, switching: bool, mut queue: impl FnMut(u16, bool),
+) {
+    if remote_fg || switching {
+        return;
+    }
+    let mut seen = alt_down.load(Relaxed);
+    if sys_alt & 3 == 0 && seen != 0 {
+        alt_down.store(0, Relaxed);
+        seen = 0;
+    }
+    for (vk, ext) in alt_release_targets(alt_recovery_mask(seen, sys_alt, ctrl_down, false, false)) {
+        queue(vk, ext);
+    }
 }
 
 /// Proactively releases any Win/Alt key stuck down in Windows once focus moves to an unblocked local window,
@@ -164,13 +213,17 @@ pub(in crate::run) unsafe fn recover_stuck_modifiers() {
             queue_recover_release(vk, true);
         }
     }
-    let sys_alt = (GetAsyncKeyState(VK_LMENU as i32) < 0) as u8 | ((GetAsyncKeyState(VK_RMENU as i32) < 0) as u8) << 1;
-    let stuck_a = alt_recovery_mask(ALT_DOWN.load(Relaxed), sys_alt, GetAsyncKeyState(VK_CONTROL as i32) < 0, false, SWITCHING.load(Relaxed));
-    for (bit, vk, ext) in [(1, VK_LMENU, false), (2, VK_RMENU, true)] {
-        if stuck_a & bit != 0 {
+    let sys_alt = alt_system_bits(
+        GetAsyncKeyState(VK_LMENU as i32) < 0,
+        GetAsyncKeyState(VK_RMENU as i32) < 0,
+        GetAsyncKeyState(VK_MENU as i32) < 0,
+    );
+    recover_alt_modifiers(
+        &ALT_DOWN, sys_alt, GetAsyncKeyState(VK_CONTROL as i32) < 0, false, SWITCHING.load(Relaxed),
+        |vk, ext| {
             queue_recover_release(vk, ext);
-        }
-    }
+        },
+    );
 }
 
 unsafe fn token_uipi(tok: HANDLE) -> Result<(u32, bool), u32> {

@@ -110,14 +110,19 @@ pub(super) unsafe fn remember_taskbar_state() -> usize {
 }
 
 pub(super) unsafe fn show_taskbar(state: usize) {
-    let tb = tray()[0];
-    if tb.is_null() {
-        // No explorer taskbar (rs-shell): start explorer to bring back the native taskbar (#302).
-        let _ = winrust_common::proc::start_shell_explorer();
-        return;
-    }
-    for t in tray().into_iter().filter(|t| !t.is_null()) {
-        give_back(t, state);
+    match tray_state() {
+        winrust_common::settings::ShellTray::NotFound => {
+            // No explorer taskbar (rs-shell): start explorer to bring back the native taskbar (#302).
+            let _ = winrust_common::proc::start_shell_explorer();
+        }
+        winrust_common::settings::ShellTray::Unverified => {
+            // An unreadable Shell_TrayWnd exists (e.g. access denied): do not spawn a duplicate explorer.exe or touch it.
+        }
+        winrust_common::settings::ShellTray::Valid(_) => {
+            for t in tray().into_iter().filter(|t| !t.is_null()) {
+                give_back(t, state);
+            }
+        }
     }
 }
 
@@ -126,7 +131,7 @@ pub(super) unsafe fn show_taskbar(state: usize) {
 /// (#2244). A bar that closed by itself left no file and has given the room back already.
 pub(super) unsafe fn restore_taskbar() {
     let saved = saved_taskbar_state();
-    if saved.is_some() || tray()[0].is_null() {
+    if saved.is_some() || matches!(tray_state(), winrust_common::settings::ShellTray::NotFound) {
         let [l, t, r, b] = barmon::rect();
         set_work_area(RECT { left: l, top: t, right: r, bottom: b });
         second::restore_work_areas();

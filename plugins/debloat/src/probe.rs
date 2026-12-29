@@ -4,18 +4,30 @@ use std::{
     fs,
     io,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output},
 };
 use winrust_common::{reg, t};
 
-pub(crate) fn run(prog: &str, args: &[&str]) -> (bool, String) {
-    match Command::new(winrust_common::launch::system_program(prog)).args(args).env("PSModulePath", winrust_common::launch::system_modules()).output() {
+pub(crate) fn output(prog: &str, args: &[&str]) -> io::Result<Output> {
+    Command::new(winrust_common::launch::system_program(prog)).args(args).env("PSModulePath", winrust_common::launch::system_modules()).output()
+}
+
+pub(crate) fn summary(result: &io::Result<Output>) -> (bool, String) {
+    match result {
         Ok(o) => (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned()),
         Err(e) => (false, e.to_string()),
     }
 }
 
+pub(crate) fn run(prog: &str, args: &[&str]) -> (bool, String) {
+    summary(&output(prog, args))
+}
+
 pub(crate) fn ps(script: &str) -> (bool, String) {
+    ps_with(script, run)
+}
+
+pub(crate) fn ps_with(script: &str, run: impl FnOnce(&str, &[&str]) -> (bool, String)) -> (bool, String) {
     // -ErrorAction does not cover a missing cmdlet: without this the script goes on and exits 0
     let script = format!("$ErrorActionPreference='Stop'; {script}");
     run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &script])
@@ -80,6 +92,10 @@ pub(crate) fn tasks(list: &[&str]) -> Vec<String> {
 
 /// The task's own Enabled flag (inside <Settings>; triggers carry their own flags).
 pub(crate) fn task_enabled(name: &str) -> Option<bool> {
+    task_enabled_with(name, run)
+}
+
+pub(crate) fn task_enabled_with(name: &str, run: impl FnOnce(&str, &[&str]) -> (bool, String)) -> Option<bool> {
     let (ok, xml) = run("schtasks.exe", &["/query", "/tn", name, "/xml"]);
     if !ok {
         return None;

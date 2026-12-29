@@ -7,21 +7,12 @@ pub(in crate::fly) fn start_vp_bottom() -> i32 {
     start_h() - foot()
 }
 
-/// Stable sort for the grouped view: the displayed bucket is the primary key, so equal letters stay one section.
-fn sort_grouped(f: &mut [usize], bucket: impl Fn(usize) -> String) {
-    f.sort_by_key(|&i| bucket(i));
-}
-
 pub(super) fn start_vp_h() -> i32 {
     (start_vp_bottom() - list_y()).max(1)
 }
 
 pub(in crate::fly) fn max_scroll_y(content_h: i32) -> i32 {
     (content_h - start_vp_h()).max(0)
-}
-
-pub(super) fn all_grid() -> bool {
-    crate::start_prefs::current().layout == winrust_common::startmenu::StartLayout::Grid && QUERY.with_borrow(|q| q.is_empty())
 }
 
 pub(in crate::fly) fn visible_pin_count(query_empty: bool) -> usize {
@@ -46,11 +37,16 @@ pub(super) fn recent_horizontal(cur: usize, first: usize, size: usize, right: bo
     if right { (cur + 1).min(first + size - 1) } else { cur.saturating_sub(1).max(first) }
 }
 
+#[cfg(test)]
+thread_local!(pub(super) static LAYOUTS: Cell<usize> = const { Cell::new(0) }); // how often this thread worked the page out
+
 /// Unified vertical layout for Start's single scrollable page in logical px relative to `list_y()`.
 pub(in crate::fly) fn start_layout(w: i32) -> StartLayout {
+    #[cfg(test)]
+    LAYOUTS.set(LAYOUTS.get() + 1);
     let prefs = crate::start_prefs::current();
     let query_empty = QUERY.with_borrow(|q| q.is_empty());
-    let grid_all = all_grid();
+    let grid_all = query_empty && prefs.layout == winrust_common::startmenu::StartLayout::Grid;
     let grouped_list = query_empty && !grid_all && prefs.group_by_initial;
     let grouped_grid = grid_all && prefs.group_by_initial;
     // Grouping owns a fixed rail slot for the whole initial page, including Pinned and Recent above the All list, so
@@ -58,15 +54,9 @@ pub(in crate::fly) fn start_layout(w: i32) -> StartLayout {
     let reserve_rail = query_empty && prefs.group_by_initial;
     let content_w = w - if reserve_rail { RAIL_RESERVED } else { 0 };
     let pin_count = visible_pin_count(query_empty);
-    let mut f = filtered();
+    let f = filtered(); // already in display order: never reorder it here, the row numbers are what gets launched
     let recent_count = SEG.get().n;
     let profile = start_index::profile_for(start_index::system_locale());
-    if query_empty && prefs.group_by_initial {
-        let apps = lock_apps();
-        let from = recent_count.min(f.len());
-        // Group headers follow the displayed bucket. Regroup by that bucket (stable) so one letter stays one section.
-        sort_grouped(&mut f[from..], |i| profile.letter_bucket(apps.get(i).map_or("", |a| a.name.as_str())));
-    }
     let horizontal_recent = crate::start_recent_layout() == crate::StartRecentLayout::Horizontal;
     let app_count = f.len();
     let mut nodes = Vec::with_capacity(pin_count + app_count + 32);
@@ -256,9 +246,13 @@ pub(in crate::fly) fn start_node_rect(left: i32, top: i32, right: i32, bottom: i
     r(left, top + dy, right, bottom + dy)
 }
 
-pub(in crate::fly) fn clip_to_vp(rc: RECT) -> Option<RECT> {
-    let top = rc.top.max(sc(list_y()));
-    let bottom = rc.bottom.min(sc(start_vp_bottom()));
+pub(in crate::fly) fn clip_to_vp(rc: RECT) -> Option<RECT> { clip_to(rc, viewport()) }
+
+/// The physical top and bottom of the part of Start that scrolls.
+pub(super) fn viewport() -> (i32, i32) { (sc(list_y()), sc(start_vp_bottom())) }
+
+pub(super) fn clip_to(rc: RECT, vp: (i32, i32)) -> Option<RECT> {
+    let (top, bottom) = (rc.top.max(vp.0), rc.bottom.min(vp.1));
     if bottom > top { Some(RECT { top, bottom, ..rc }) } else { None }
 }
 
@@ -393,19 +387,6 @@ mod rail_and_group_layout_tests {
         assert_eq!(navigation_origin(false, 0, 5, VK_LEFT as usize), 4);
         assert_eq!(navigation_origin(true, 2, 5, VK_DOWN as usize), 2);
         assert_eq!(navigation_origin(true, 9, 5, VK_UP as usize), 4, "stale index is clamped after the list shrinks");
-    }
-
-    #[test]
-    fn displayed_letter_groups_are_contiguous_after_a_pinyin_sort_interleaves() {
-        let zh_keys = ["Steam", "设", "Sage", "设置"];
-        let mut zh_f: Vec<usize> = (0..zh_keys.len()).collect();
-        sort_grouped(&mut zh_f, |i| start_index::profile_for("zh-CN").letter_bucket(zh_keys[i]));
-        assert_eq!(zh_f, vec![0, 1, 2, 3], "Chinese names share the S bucket with Latin S entries under zh-CN");
-
-        let ja_keys = ["Steam", "設定", "Sage", "設計"];
-        let mut ja_f: Vec<usize> = (0..ja_keys.len()).collect();
-        sort_grouped(&mut ja_f, |i| start_index::profile_for("ja-JP").letter_bucket(ja_keys[i]));
-        assert_eq!(ja_f, vec![0, 2, 1, 3], "Latin S entries stay in one S section and native Japanese 設 stays separate");
     }
 
     #[test]

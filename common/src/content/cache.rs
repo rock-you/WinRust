@@ -3,11 +3,11 @@ use super::stamp::Stamp;
 use std::{collections::HashMap, fs, path::PathBuf};
 
 const BLOOM_MAX: usize = 4 << 10;
-// Rebuild filters that indexed numeric XML references as literal text in Office documents.
-const MAGIC: &[u8; 8] = b"RSTXT005";
+// Rebuild filters that took OpenDocument, RTF and macro-enabled Office files for binaries without text.
+const MAGIC: &[u8; 8] = b"RSTXT006";
 const RECORD_HEAD: usize = 64;
-// shortcut: entries of deleted files stay; the whole cache starts over past this size.
-const CACHE_MAX: u64 = 512 << 20;
+// The writer must stay within the reader's limit or every new search rebuilds the entire cache.
+const CACHE_MAX: usize = 512 << 20;
 
 /// Which three-byte sequences a text holds, one bit each: about 4 bits per different sequence, so some false yes and
 /// never a false no.
@@ -45,6 +45,7 @@ fn slot(t: &[u8], len: usize) -> (usize, u8) {
 #[derive(Default)]
 pub(super) struct Cache {
     pub(super) files: HashMap<String, (Stamp, Vec<u8>)>,
+    record_bytes: usize, // serialized records, excluding MAGIC
     dirty: bool,
     pub(super) loaded: bool, // holds what is on disk: only then may it be written back
 }
@@ -60,12 +61,32 @@ impl Cache {
     }
 
     pub(super) fn put(&mut self, path: &str, stamp: Stamp, bloom: Vec<u8>) {
-        self.files.insert(path.to_string(), (stamp, bloom));
+        self.put_with_limit(path, stamp, bloom, CACHE_MAX);
+    }
+
+    fn put_with_limit(&mut self, path: &str, stamp: Stamp, bloom: Vec<u8>, limit: usize) {
+        // Uncached files are still searched. Don't evict another entry or dirty the file
+        // on every miss when a search spans more files than the cache can hold.
+        let budget = limit.saturating_sub(MAGIC.len());
+        if let Some((old_stamp, old_bloom)) = self.files.get_mut(path) {
+            if *old_stamp == stamp && *old_bloom == bloom { return; }
+            let used = self.record_bytes - old_bloom.len();
+            if used + bloom.len() > budget { return; }
+            self.record_bytes = used + bloom.len();
+            *old_stamp = stamp;
+            *old_bloom = bloom;
+        } else {
+            let size = RECORD_HEAD + path.len() + bloom.len();
+            if self.record_bytes + size > budget { return; }
+            self.record_bytes += size;
+            self.files.insert(path.to_owned(), (stamp, bloom));
+        }
         self.dirty = true;
     }
 
     pub(super) fn to_bytes(&self) -> Vec<u8> {
-        let mut out = MAGIC.to_vec();
+        let mut out = Vec::with_capacity(MAGIC.len() + self.record_bytes);
+        out.extend_from_slice(MAGIC);
         for (path, (stamp, b)) in &self.files {
             out.extend((path.len() as u32).to_le_bytes());
             out.extend((b.len() as u32).to_le_bytes());
@@ -103,9 +124,10 @@ impl Cache {
             if !stamp.is_valid() || !(b.is_empty() || (b.len().is_power_of_two() && b.len() <= BLOOM_MAX)) {
                 break;
             }
-            c.files.insert(String::from_utf8_lossy(path).into_owned(), (stamp, b.to_vec()));
+            c.put(&String::from_utf8_lossy(path), stamp, b.to_vec());
             d = rest;
         }
+        c.dirty = false;
         c
     }
 
@@ -118,7 +140,7 @@ impl Cache {
     }
 
     fn read() -> Cache {
-        let read = |f: PathBuf| fs::metadata(&f).is_ok_and(|m| m.len() <= CACHE_MAX).then(|| fs::read(f).ok()).flatten();
+        let read = |f: PathBuf| fs::metadata(&f).is_ok_and(|m| m.len() <= CACHE_MAX as u64).then(|| fs::read(f).ok()).flatten();
         Self::file().and_then(read).map_or_else(Cache::default, |d| Self::from_bytes(&d))
     }
 
@@ -164,12 +186,56 @@ mod tests {
     }
 
     #[test]
+    fn full_cache_survives_reloads_without_rewriting_on_every_miss() {
+        let stamp = sample_stamp();
+        let path = r"C:\文.txt";
+        let limit = MAGIC.len() + RECORD_HEAD + path.len() + 16;
+        let mut c = Cache::default();
+        c.put_with_limit(path, stamp, vec![0; 16], limit - 1);
+        assert!(!c.dirty && c.files.is_empty());
+        c.put_with_limit(path, stamp, vec![0; 16], limit);
+        assert!(c.dirty);
+        let saved = c.to_bytes();
+        assert_eq!(saved.len(), limit);
+
+        let mut loaded = Cache::from_bytes(&saved);
+        assert!(!loaded.dirty);
+        loaded.put_with_limit(path, stamp, vec![0; 16], limit);
+        loaded.put_with_limit("extra.txt", stamp, vec![], limit);
+        assert_eq!(loaded.may_hold(path, stamp, "needle"), Some(false));
+        assert_eq!(loaded.may_hold("extra.txt", stamp, "needle"), None);
+        assert!(!loaded.dirty);
+        assert_eq!(loaded.to_bytes(), saved);
+    }
+
+    #[test]
+    fn changed_files_use_their_new_filter_size_and_never_trust_a_stale_filter() {
+        let old = sample_stamp();
+        let new = Stamp { usn: old.usn + 1, ..old };
+        let limit = MAGIC.len() + RECORD_HEAD + 1 + 128;
+        let mut c = Cache::default();
+        c.put_with_limit("a", old, vec![0; 128], limit);
+        let mut c = Cache::from_bytes(&c.to_bytes());
+        c.put_with_limit("a", new, vec![0; 256], limit);
+        assert_eq!(c.may_hold("a", new, "needle"), None);
+        assert!(!c.dirty);
+        c.put_with_limit("a", new, vec![0xff; 16], limit);
+        c.put_with_limit("b", old, vec![], limit);
+        assert!(c.dirty);
+        let saved = c.to_bytes();
+        assert_eq!(saved.len(), MAGIC.len() + 2 * RECORD_HEAD + 2 + 16);
+        let back = Cache::from_bytes(&saved);
+        assert_eq!(back.may_hold("a", new, "needle"), Some(true));
+        assert_eq!(back.may_hold("b", old, "needle"), Some(false));
+    }
+
+    #[test]
     fn rejects_old_cache_versions() {
         let mut c = Cache::default();
         c.put(r"C:\doc.txt", sample_stamp(), bloom("needle"));
         let mut saved = c.to_bytes();
         assert_eq!(Cache::from_bytes(&saved).files.len(), 1);
-        for old in [b"RSTXT001", b"RSTXT002", b"RSTXT003", b"RSTXT004"] {
+        for old in [b"RSTXT001", b"RSTXT002", b"RSTXT003", b"RSTXT004", b"RSTXT005"] {
             saved[..8].copy_from_slice(old);
             assert!(Cache::from_bytes(&saved).files.is_empty());
         }

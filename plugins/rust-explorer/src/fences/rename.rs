@@ -28,7 +28,7 @@ pub(crate) unsafe fn open_tab_edit(h: HWND, i: usize) {
         if !old.is_null() { DeleteObject(old); }
     });
     // the tab labels are GDI+ text at the desktop label size; the native edit needs the same face and physical height
-    let font = ui::font((desk_alpha::label_font_px() / ui::scale()).round().max(9.0) as i32, 400, ui_face());
+    let font = ui::font((label_px() / ui::scale()).round().max(9.0) as i32, 400, ui_face());
     EDIT_FONT.with(|f| {
         let old = f.replace(font);
         if old != 0 { DeleteObject(old as HGDIOBJ); }

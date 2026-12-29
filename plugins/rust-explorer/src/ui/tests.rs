@@ -103,55 +103,61 @@ mod column_tests {
     #[test]
     fn detail_columns_fit_their_content_and_name_takes_the_rest() {
         // a wide list: the detail columns keep their wanted widths, Name gets the rest
-        assert_eq!(column_widths(900, [120, 80, 60], [100, 60, 50], 200, [2, 0, 1]), [640, 120, 80, 60]);
+        assert_eq!(column_widths(900, [120, 80, 60, 0], [100, 60, 50, 0], 200, [2, 0, 1, 3]), [640, 120, 80, 60, 0]);
         // a narrow list: the detail columns shrink toward their header widths, Name stays usable
-        let w = column_widths(420, [120, 80, 60], [100, 60, 50], 200, [2, 0, 1]);
+        let w = column_widths(420, [120, 80, 60, 0], [100, 60, 50, 0], 200, [2, 0, 1, 3]);
         assert_eq!(w[0], 200);
         assert!(w[1] >= 100 && w[1] <= 120);
         assert!(w[2] >= 60 && w[2] <= 80);
         assert!(w[3] >= 50 && w[3] <= 60);
         assert_eq!(w.iter().sum::<i32>(), 420, "the columns fit the list exactly");
         // rounding up: both detail columns round up and would be one pixel too wide without settling
-        let w = column_widths(411, [101, 61, 50], [100, 60, 50], 200, [2, 0, 1]);
-        assert_eq!(w, [200, 100, 61, 50]);
+        let w = column_widths(411, [101, 61, 50, 0], [100, 60, 50, 0], 200, [2, 0, 1, 3]);
+        assert_eq!(w, [200, 100, 61, 50, 0]);
         assert_eq!(w.iter().sum::<i32>(), 411, "rounding never makes the columns wider than the list");
         // narrower than Name plus the headers: no column is cut, the type goes first, then the date, then the size
-        assert_eq!(column_widths(409, [120, 80, 60], [100, 60, 50], 200, [2, 0, 1]), [259, 100, 0, 50]);
-        assert_eq!(column_widths(349, [120, 80, 60], [100, 60, 50], 200, [2, 0, 1]), [239, 0, 60, 50], "the type fits where the date does not");
-        assert_eq!(column_widths(300, [120, 80, 60], [100, 60, 50], 200, [2, 0, 1]), [250, 0, 0, 50]);
-        assert_eq!(column_widths(349, [120, 80, 60], [100, 60, 50], 200, [0, 2, 1]), [249, 100, 0, 0], "drives: the free space stays longest");
-        assert_eq!(column_widths(249, [120, 80, 60], [100, 60, 50], 200, [2, 0, 1]), [249, 0, 0, 0]);
+        assert_eq!(column_widths(409, [120, 80, 60, 0], [100, 60, 50, 0], 200, [2, 0, 1, 3]), [259, 100, 0, 50, 0]);
+        assert_eq!(column_widths(349, [120, 80, 60, 0], [100, 60, 50, 0], 200, [2, 0, 1, 3]), [239, 0, 60, 50, 0], "the type fits where the date does not");
+        assert_eq!(column_widths(300, [120, 80, 60, 0], [100, 60, 50, 0], 200, [2, 0, 1, 3]), [250, 0, 0, 50, 0]);
+        assert_eq!(column_widths(349, [120, 80, 60, 0], [100, 60, 50, 0], 200, [0, 2, 1, 3]), [249, 100, 0, 0, 0], "drives: the free space stays longest");
+        assert_eq!(column_widths(249, [120, 80, 60, 0], [100, 60, 50, 0], 200, [2, 0, 1, 3]), [249, 0, 0, 0, 0]);
         // narrower than Name itself: Name takes the whole list
-        let w = column_widths(150, [120, 80, 60], [100, 60, 50], 200, [2, 0, 1]);
-        assert_eq!(w, [150, 0, 0, 0]);
-        assert_eq!(column_widths(150, [120, 80, 60], [100, 60, 50], 100, [2, 0, 1]), [100, 0, 0, 50]);
+        let w = column_widths(150, [120, 80, 60, 0], [100, 60, 50, 0], 200, [2, 0, 1, 3]);
+        assert_eq!(w, [150, 0, 0, 0, 0]);
+        assert_eq!(column_widths(150, [120, 80, 60, 0], [100, 60, 50, 0], 100, [2, 0, 1, 3]), [100, 0, 0, 50, 0]);
+        // the availability column takes its room last, after the type, date and size
+        assert_eq!(column_widths(500, [120, 80, 60, 100], [100, 60, 50, 90], 200, [2, 0, 1, 3]), [200, 100, 60, 50, 90]);
     }
 
     #[test]
     fn a_drag_stops_at_the_column_minimums_and_the_neighbours_follow() {
-        let mins = [200, 130, 90, 70];
+        let mins = [200, 130, 90, 70, 80];
         // all detail columns are at their minimums: Name cannot grow
-        assert_eq!(resized([500, 130, 90, 70], mins, 0, 520), None);
+        assert_eq!(resized([500, 130, 90, 70, 80], mins, 0, 520), None);
         // Name shrinks toward its minimum and Date modified takes the room
-        assert_eq!(resized([500, 130, 90, 70], mins, 0, 450), Some([450, 180, 90, 70]));
-        assert_eq!(resized([500, 130, 90, 70], mins, 0, 100), Some([200, 430, 90, 70]));
+        assert_eq!(resized([500, 130, 90, 70, 80], mins, 0, 450), Some([450, 180, 90, 70, 80]));
+        assert_eq!(resized([500, 130, 90, 70, 80], mins, 0, 100), Some([200, 430, 90, 70, 80]));
         // Date modified is at its minimum already: a drag left changes nothing
-        assert_eq!(resized([500, 130, 90, 70], mins, 1, 100), None);
+        assert_eq!(resized([500, 130, 90, 70, 80], mins, 1, 100), None);
         // Name grows: Date modified shrinks first, then Type, then Size, and the drag stops
-        assert_eq!(resized([500, 200, 150, 100], mins, 0, 600), Some([600, 130, 120, 100]));
-        assert_eq!(resized([500, 200, 150, 100], mins, 0, 700), Some([660, 130, 90, 70]));
-        // Date modified grows: Type gives the room; Type grows: Size gives it; Size is the last column
-        assert_eq!(resized([500, 200, 150, 100], mins, 1, 250), Some([500, 250, 100, 100]));
-        assert_eq!(resized([500, 200, 150, 100], mins, 2, 300), Some([500, 200, 180, 70]));
-        assert_eq!(resized([500, 200, 150, 100], mins, 2, 400), Some([500, 200, 180, 70]));
-        assert_eq!(resized([500, 200, 150, 100], mins, 3, 300), None);
+        assert_eq!(resized([500, 200, 150, 100, 80], mins, 0, 600), Some([600, 130, 120, 100, 80]));
+        assert_eq!(resized([500, 200, 150, 100, 80], mins, 0, 700), Some([660, 130, 90, 70, 80]));
+        // Date modified grows: Type gives the room; Type grows: Size gives it; Size is the last column with room
+        assert_eq!(resized([500, 200, 150, 100, 80], mins, 1, 250), Some([500, 250, 100, 100, 80]));
+        assert_eq!(resized([500, 200, 150, 100, 80], mins, 2, 300), Some([500, 200, 180, 70, 80]));
+        assert_eq!(resized([500, 200, 150, 100, 80], mins, 2, 400), Some([500, 200, 180, 70, 80]));
+        assert_eq!(resized([500, 200, 150, 100, 80], mins, 3, 300), None);
+        assert_eq!(resized([500, 200, 150, 100, 80], mins, 4, 300), None);
         // a shrink below the minimum stops at the minimum and gives the rest to the next column
-        assert_eq!(resized([500, 200, 150, 100], mins, 1, 50), Some([500, 130, 220, 100]));
-        // whatever the drag, the four widths still sum to the list width
-        for k in 0..3 {
+        assert_eq!(resized([500, 200, 150, 100, 80], mins, 1, 50), Some([500, 130, 220, 100, 80]));
+        // With no availability column (This PC) the freed room goes back to Name, not a hidden width
+        let hidden = [200, 130, 90, 70, 0];
+        assert_eq!(resized([500, 130, 90, 100, 0], hidden, 3, 70), Some([530, 130, 90, 70, 0]));
+        // whatever the drag, the five widths still sum to the list width
+        for k in 0..4 {
             for target in [0, 50, 100, 150, 200, 300, 500, 900] {
-                if let Some(w) = resized([500, 200, 150, 100], mins, k, target) {
-                    assert_eq!(w.iter().sum::<i32>(), 950, "drag {k} to {target}");
+                if let Some(w) = resized([500, 200, 150, 100, 80], mins, k, target) {
+                    assert_eq!(w.iter().sum::<i32>(), 1030, "drag {k} to {target}");
                     assert!(w.iter().zip(mins).all(|(a, b)| *a >= b), "drag {k} to {target}: {w:?}");
                 }
             }
@@ -212,7 +218,7 @@ mod heading_tests {
             let gl = ImageList_Create(thumb(), thumb(), ILC_COLOR32, 4, 4);
             SendMessageW(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, gl as isize);
             ST.with_borrow_mut(|st| st.groups = vec!["Today".into(), "Yesterday".into()]);
-            ST.with_borrow_mut(|st| st.rows = (0..400).map(|i| crate::Row { display_date: None, name: format!("f{i}"), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: i / 200 }).collect());
+            ST.with_borrow_mut(|st| st.rows = (0..400).map(|i| crate::Row { avail: 0, display_date: None, name: format!("f{i}"), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: i / 200 }).collect());
             let paint = || {
                 let screen = GetDC(ptr::null_mut());
                 let dc = CreateCompatibleDC(screen);
@@ -287,7 +293,7 @@ mod heading_tests {
             SendMessageW(list, LVM_INSERTCOLUMNW, 0, &col as *const _ as isize);
             ST.with_borrow_mut(|st| {
                 (st.main_list, st.thumbs, st.dir) = (list, false, "C:\\x".into());
-                st.rows = (0..3).map(|i| crate::Row { display_date: None, name: format!("f{i}"), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: i == 2, grp: -1 }).collect();
+                st.rows = (0..3).map(|i| crate::Row { avail: 0, display_date: None, name: format!("f{i}"), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: i == 2, grp: -1 }).collect();
             });
             SendMessageW(list, LVM_SETITEMCOUNT, 3, 0);
             let selected = || [0, 1, 2].map(|i| SendMessageW(list, LVM_GETITEMSTATE, i, LVIS_SELECTED as isize) != 0);
@@ -342,9 +348,9 @@ mod heading_tests {
             wc.hInstance = inst;
             wc.lpszClassName = cls.as_ptr();
             RegisterClassW(&wc);
-            let h = CreateWindowExW(0, cls.as_ptr(), ptr::null(), WS_OVERLAPPEDWINDOW, 0, 0, 900, 600, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
+            let h = CreateWindowExW(0, cls.as_ptr(), ptr::null(), WS_OVERLAPPEDWINDOW, 0, 0, sc(900), sc(600), ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
             assert!(!h.is_null());
-            let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_SHAREIMAGELISTS, 0, 0, 860, 560, h, ptr::null_mut(), inst, ptr::null());
+            let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_SHAREIMAGELISTS, 0, 0, sc(860), sc(560), h, ptr::null_mut(), inst, ptr::null());
             assert!(!list.is_null());
             let f = font(14, 400, ui_face());
             SendMessageW(list, WM_SETFONT, f as usize, 1);
@@ -448,7 +454,7 @@ mod heading_tests {
             let mut col: LVCOLUMNW = std::mem::zeroed();
             (col.mask, col.cx) = (LVCF_WIDTH, 300);
             for c in 0..4 { SendMessageW(ulist, LVM_INSERTCOLUMNW, c, &col as *const _ as isize); }
-            let rows: Vec<crate::Row> = (0..600).map(|i| crate::Row {
+            let rows: Vec<crate::Row> = (0..600).map(|i| crate::Row { avail: 0,
                 display_date: None,
                 name: if i % 3 == 0 { format!("link_{i}.lnk") } else { format!("doc_{i}.txt") },
                 dir: false, size: 128, time: 0, icon: -1, thumb: -2, hdr: false, grp: i / 150,
@@ -1000,9 +1006,7 @@ mod tab_overflow_tests {
                             parts.push(t);
                             if c.right > c.left {
                                 assert!(c.left >= t.left && c.right <= t.right && c.top >= t.top && c.bottom <= t.bottom, "close out of tab: dpi={dpi} cw={cw} n={n} i={i}");
-                                if n > 1 {
-                                    assert_eq!(hit(&l, (c.left + c.right) / 2, (c.top + c.bottom) / 2), CLOSE + i as i32);
-                                }
+                                assert_eq!(hit(&l, (c.left + c.right) / 2, (c.top + c.bottom) / 2), CLOSE + i as i32);
                             }
                             assert_eq!(hit(&l, t.left + 1, (t.top + t.bottom) / 2), TAB + i as i32);
                         }

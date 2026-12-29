@@ -107,6 +107,18 @@ impl CopyRecord {
     }
 }
 
+/// The record of a new file at `path` that is written and closed.
+pub(crate) fn made(path: &Path) -> CopyRecord {
+    let stamp = path.file_name().and_then(|n| entry(path, Path::new(n))).map(|(hash, _, _)| Stamp::default().add(hash));
+    CopyRecord { src: PathBuf::new(), dst: path.to_owned(), stamp }
+}
+
+/// The archive goes to the bin, not away: what was packed may be gone by now. Redo would pack what the files hold today.
+pub(super) fn undo_packed(h: HWND, archive: &CopyRecord) -> UndoOutcome {
+    let out = undo(h, std::slice::from_ref(archive));
+    UndoOutcome { remaining: out.remaining.map(|_| UndoAction::Packed(archive.clone())), completed: None, error: out.error }
+}
+
 pub(super) fn undo(h: HWND, items: &[CopyRecord]) -> UndoOutcome {
     let (result, skipped) = jobs::undo_copies(h as isize, items);
     let deleted: std::collections::HashSet<_> = result.deleted.into_iter().collect();

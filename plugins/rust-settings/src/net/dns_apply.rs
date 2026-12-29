@@ -56,7 +56,7 @@ pub(crate) fn selected_adapter_from(adapters: &[Adapter]) -> Option<&Adapter> {
     active_adapter(adapters, sel.as_deref())
 }
 
-fn current_adapter() -> Option<Adapter> {
+pub(super) fn current_adapter() -> Option<Adapter> {
     let data = netdata::get()?;
     selected_adapter_from(&data.adapters).cloned()
 }
@@ -198,7 +198,7 @@ pub(crate) fn run_cli(args: &[String]) -> i32 {
     if apply_dns(if_index, &config) { 0 } else { 1 }
 }
 
-fn run_netsh(args: &[String]) -> bool {
+pub(super) fn run_netsh(args: &[String]) -> bool {
     Command::new(netsh_program())
         .args(args)
         .stdin(Stdio::null())
@@ -226,7 +226,7 @@ fn apply_dns(if_index: u32, config: &DnsConfig) -> bool {
     true
 }
 
-fn is_admin() -> bool {
+pub(super) fn is_admin() -> bool {
     unsafe {
         let mut tok: HANDLE = std::ptr::null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) == 0 {
@@ -241,8 +241,14 @@ fn is_admin() -> bool {
 
 /// Launches `rust-settings.exe --set-dns ...` elevated via UAC. Returns None if cancelled by user.
 fn run_elevated(if_index: u32, config: &DnsConfig) -> Option<bool> {
+    run_elevated_args(&encode_cli(if_index, config))
+}
+
+/// Launches `rust-settings.exe <args>` elevated via UAC. Returns None if cancelled by user.
+/// Callers must pass only validated ASCII tokens without spaces or quotes.
+pub(super) fn run_elevated_args(cli_args: &[String]) -> Option<bool> {
     let me = std::env::current_exe().ok()?;
-    let args = encode_cli(if_index, config).join(" ");
+    let args = cli_args.join(" ");
     let (verb, exe, params) = (wide("runas"), wide(&me.to_string_lossy()), wide(&args));
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;

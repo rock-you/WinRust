@@ -57,13 +57,33 @@ pub(crate) fn fence_hit_test(screen: POINT, origin: POINT, w: i32, h: i32, edge:
 pub(crate) fn fit_min_width(h: HWND, i: usize) {
     let grown = FENCES.lock().ok().and_then(|mut f| {
         let f = f.get_mut(i)?;
-        let w = min_fence_width(f.sheets.len());
+        let w = crate::ui::at_dpi_of(h, || min_fence_width(f.sheets.len()));
         if f.w >= w { return None; }
         f.w = w;
         Some((w, f.h))
     });
     let Some((w, ht)) = grown else { return };
     unsafe { SetWindowPos(h, ptr::null_mut(), 0, 0, w, ht, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
+}
+
+/// Keeps the stored size in step with the window on every WM_SIZE, not only at the end of a system resize: a
+/// missed WM_EXITSIZEMOVE left f.w stale, the double click hit-tested another cell, and fit_min_width then snapped
+/// the fence to its minimum width. WM_SIZE also fires inside CreateWindowExW before GWLP_USERDATA is set, so only
+/// the window already registered for this fence may write its state.
+pub(crate) fn note_size(h: HWND, i: usize, wp: WPARAM, lp: LPARAM) {
+    let (w, ht) = (lp as u16 as i32, (lp >> 16) as u16 as i32);
+    if wp != SIZE_RESTORED as usize || w <= 0 || ht <= 0 { return; }
+    if let Ok(mut f) = FENCES.lock() {
+        if let Some(f) = f.get_mut(i).filter(|f| f.hwnd.get() == h as isize) { f.w = w; f.h = ht; }
+    }
+}
+
+/// The system move/resize (WM_NCHITTEST's HT edges) ended: keep the new place and size, and persist them.
+pub(crate) fn exit_size_move(h: HWND, i: usize) {
+    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe { GetWindowRect(h, &mut rc); }
+    if let Ok(mut f) = FENCES.lock() { if let Some(f) = f.get_mut(i) { f.x = rc.left; f.y = rc.top; f.w = rc.right - rc.left; f.h = rc.bottom - rc.top; } }
+    save();
 }
 
 /// The insertion slot for a title-bar pointer position: before the first tab whose centre lies to its right.

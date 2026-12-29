@@ -57,6 +57,32 @@ fn rem(a: f64, b: f64) -> f64 {
     if whole { 0.0 } else { r }
 }
 
+/// The decimal number `s` starts with, and its length.
+pub(super) fn literal(s: &[char]) -> Option<(Num, usize)> {
+    let digits = |from: usize| from + s[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let mut n = s.iter().take_while(|c| c.is_ascii_digit() || **c == '.').count();
+    if s.get(n) == Some(&'E') {
+        n = digits(n + 1 + usize::from(matches!(s.get(n + 1), Some('+' | '-'))));
+    }
+    let s: String = s[..n].iter().collect();
+    let v = s.parse::<i128>().map(Num::from).ok().or_else(|| s.parse().ok().filter(|v: &f64| v.is_finite()).map(Num::from))?;
+    Some((v, n))
+}
+
+/// Whether the letter at `i` is the one in 1.5E+10, also before the digits after it are typed. A small e is Euler's number as
+/// well: with a sign after it, `euler` says so (2e+1), and without digits it always is.
+pub(super) fn exponent(s: &[char], i: usize, euler: bool) -> bool {
+    let digit = |i: usize| s.get(i).is_some_and(char::is_ascii_digit);
+    let signed = matches!(s.get(i + 1), Some('+' | '-' | '−'));
+    let follows = match s[i] {
+        'E' => digit(i + 1) || i + 1 == s.len() || signed && (digit(i + 2) || i + 2 == s.len()),
+        'e' => digit(i + 1) || signed && digit(i + 2) && !euler,
+        _ => return false,
+    };
+    let hex = || s[..i].iter().rposition(|c| !c.is_ascii_hexdigit()).is_some_and(|x| x > 0 && s[x - 1..=x] == ['0', 'x']);
+    follows && i > 0 && (digit(i - 1) || s[i - 1] == '.') && !hex()
+}
+
 fn int(v: f64) -> Option<i64> {
     (v.fract() == 0.0 && v.abs() < 9e15).then_some(v as i64)
 }

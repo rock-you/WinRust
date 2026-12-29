@@ -1,6 +1,8 @@
 //! Pure layout geometry, scroll clamping, and hit-test rects for the Volume Mixer flyout.
 
 use super::super::*;
+use super::devices::{self, Page, Change, PAGE};
+use winrust_common::audio::EndpointState;
 
 pub(in crate::fly) const MIXER_W: i32 = 360;
 pub(in crate::fly) const MASTER_TOP: i32 = 58;
@@ -8,7 +10,7 @@ pub(in crate::fly) const MASTER_OUT_H: i32 = 36;
 pub(in crate::fly) const MASTER_VOL_H: i32 = 42;
 pub(in crate::fly) const MASTER_CARD_H: i32 = MASTER_OUT_H + MASTER_VOL_H + 8;
 pub(in crate::fly) const APPS_LABEL_TOP: i32 = MASTER_TOP + MASTER_CARD_H + 10;
-pub(in crate::fly) const APPS_CARD_TOP: i32 = APPS_LABEL_TOP + 24;
+pub(in crate::fly) const APPS_CARD_TOP: i32 = APPS_LABEL_TOP + 40;
 pub(in crate::fly) const APPS_PAD: i32 = 4;
 pub(in crate::fly) const APP_ROW_H: i32 = 62;
 pub(in crate::fly) const EMPTY_APPS_H: i32 = 64;
@@ -53,7 +55,7 @@ pub(in crate::fly) fn available_logical_h() -> i32 {
 
 /// Current metrics for the live mixer app list.
 pub(in crate::fly) fn current_metrics() -> MixerMetrics {
-    let n = super::MIXER_APPS.with_borrow(Vec::len);
+    let n = if PAGE.get() == Page::Apps { super::MIXER_APPS.with_borrow(Vec::len) } else { devices::LIST.with_borrow(|s| s.rows.len()) };
     mixer_metrics(n, available_logical_h())
 }
 
@@ -103,7 +105,8 @@ pub(in crate::fly) fn mixer_rects() -> Vec<(RECT, Act)> {
     let m = current_metrics();
     let h = m.panel_h;
     let mut v = Vec::new();
-    if super::MIXER_BACK.get() {
+    let page = PAGE.get();
+    if super::MIXER_BACK.get() || page != Page::Apps {
         v.push((r(w - 46, 13, w - 14, 45), Act::MixerBack));
     }
     let out_top = MASTER_TOP + 4;
@@ -116,11 +119,48 @@ pub(in crate::fly) fn mixer_rects() -> Vec<(RECT, Act)> {
     let vp_bot = APPS_CARD_TOP + m.apps_h;
     let scroll = clamp_scroll(super::MIXER_SCROLL.get(), m.max_scroll);
     let pad_r = if m.max_scroll > 0 { 26 } else { 22 };
+    if m.apps_h > 0 {
+        for (i, tab) in [Page::Apps, Page::Output, Page::Input].into_iter().enumerate() {
+            let x = 16 + i as i32 * 110;
+            v.push((r(x, APPS_LABEL_TOP, x + 108, APPS_LABEL_TOP + 32), Act::MixerPage(tab)));
+        }
+    }
+    if h > FOOT_H {
+        v.push((r(12, h - FOOT_H, w - 12, h - 8), Act::Settings("ms-settings:sound")));
+    }
+    if page != Page::Apps {
+        devices::LIST.with_borrow(|list| {
+            for (i, d) in list.rows.iter().enumerate() {
+                let (top, bottom) = app_row_y(i, scroll);
+                if bottom <= vp_top || top >= vp_bot { continue; }
+                let right = w - pad_r;
+                let id = devices::key(d);
+                if d.state == EndpointState::Active {
+                    let end = if page.route() { right } else { right - 96 };
+                    if let Some(rc) = clip_v(22, top + 3, end, bottom - 3, vp_top, vp_bot) {
+                        v.push((rc, Act::Endpoint(id, Change::Choose)));
+                    }
+                }
+                if page.route() { continue; }
+                if let Some(change) = devices::toggle(d) {
+                    if let Some(rc) = clip_v(right - 92, top + 14, right, bottom - 14, vp_top, vp_bot) {
+                        v.push((rc, Act::Endpoint(id, change)));
+                    }
+                }
+            }
+        });
+        return v;
+    }
     super::MIXER_APPS.with_borrow(|apps| {
         for (i, app) in apps.iter().enumerate() {
             let (rt, rb) = app_row_y(i, scroll);
             if rb <= vp_top || rt >= vp_bot {
                 continue;
+            }
+            if devices::routable(app) {
+                if let Some(rc) = clip_v(22, rt + 1, w - pad_r, rt + 26, vp_top, vp_bot) {
+                    v.push((rc, Act::MixerPage(Page::Route(app.id))));
+                }
             }
             let sy = rt + 26;
             if let Some(rc) = clip_v(22, sy + 2, 56, sy + 34, vp_top, vp_bot) {
@@ -131,10 +171,6 @@ pub(in crate::fly) fn mixer_rects() -> Vec<(RECT, Act)> {
             }
         }
     });
-
-    if h > FOOT_H {
-        v.push((r(12, h - FOOT_H, w - 12, h - 8), Act::Settings("ms-settings:sound")));
-    }
     v
 }
 
@@ -201,7 +237,7 @@ mod tests {
         MIXER_SCROLL.set(0);
         MIXER_APPS.set(vec![
             MixerApp { id: 0, pids: vec![0], name: "System sounds".into(), exe: String::new(), vol: 50, muted: false },
-            MixerApp { id: 42, pids: vec![42], name: "Browser".into(), exe: String::new(), vol: 80, muted: false },
+            MixerApp { id: 42, pids: vec![42], name: "Browser".into(), exe: "browser.exe".into(), vol: 80, muted: false },
         ]);
         let rs = mixer_rects();
         let back = rs.iter().find(|(_, a)| *a == Act::MixerBack).map(|(r, _)| *r).unwrap();
@@ -212,6 +248,8 @@ mod tests {
         assert!(rs.iter().any(|(_, a)| *a == Act::AppMute(0)));
         assert!(rs.iter().any(|(_, a)| *a == Act::AppSlide(0)));
         assert!(rs.iter().any(|(_, a)| *a == Act::AppMute(42)));
+        assert!(rs.iter().any(|(_, a)| *a == Act::MixerPage(Page::Route(42))));
+        assert!(!rs.iter().any(|(_, a)| *a == Act::MixerPage(Page::Route(0))));
         let s42 = rs.iter().find(|(_, a)| *a == Act::AppSlide(42)).unwrap().0;
         let track = app_slide_rect(0);
         assert_eq!((s42.left, s42.right), (track.left, track.right));

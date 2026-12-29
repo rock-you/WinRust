@@ -3,6 +3,7 @@
 //! start Explorer for as long as Settings is open, then end it again, which keeps the RAM saving. Done on a background thread:
 //! it waits for processes, a hook or UI thread must not. Shared by Win+I (reshell) and the topbar's menus.
 mod explorer;
+mod tray;
 
 /// WinRust created this volatile marker to suppress an autostart pass.
 pub const AUTOSTART_SUPPRESSED: &str = "WinRustSuppressed";
@@ -11,6 +12,7 @@ pub use explorer::{
     ensure_explorer_shell, explorer_comes, explorer_lent, explorer_ready, explorer_shell,
     mark_autostart_done, suppress_runtime_run, wait_for_explorer,
 };
+pub use tray::{ShellTray, find_shell_tray_wnd, find_shell_tray_wnd_excluding, find_shell_tray_wnds_excluding};
 
 use crate::proc;
 use explorer::{
@@ -45,7 +47,7 @@ fn run(uri: &str) {
     // through explorer.exe: the page opens with the user's normal token even when this process is elevated
     // Explorer that never became the shell would take the address for a folder and show a file window (#328)
     for _ in 0..if settings_shell() { 2 } else { 0 } {
-        let _ = Command::new(r"C:\Windows\explorer.exe").arg(uri).status();
+        let _ = Command::new(crate::launch::system_program("explorer.exe")).arg(uri).status();
         wait(80, || !proc::pids(SETTINGS).is_empty());
         // a cold start takes several seconds to make its window: raise it once it is there, not at a fixed moment
         wait(100, || proc::pids(SETTINGS).into_iter().any(showing));
@@ -129,8 +131,8 @@ pub(crate) fn own_exe() -> Option<std::path::PathBuf> {
     exe.is_file().then_some(exe)
 }
 
-/// `%APPDATA%\winrust-settings-native.txt`: when it exists, Win+I and every `ms-settings:` address open Windows' own
-/// Settings instead of rust-settings (the bar's "Win+I opens" choice).
+/// `%APPDATA%\winrust-settings-native.txt`: when it exists, the `shell.open_settings` shortcut (Win+I by default) opens
+/// Windows' own Settings instead of rust-settings (the bar's "Win+I opens" choice). Buttons always open rust-settings.
 fn native_marker() -> Option<std::path::PathBuf> {
     std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("winrust-settings-native.txt"))
 }
@@ -163,37 +165,29 @@ pub fn native_uri(page: &str) -> &'static str {
     }
 }
 
-/// A second call while the first still waits is harmless.
-pub fn open(uri: &str) {
-    open_with(uri, !native());
+/// What opened a Settings address: only the configurable shortcut follows the "Win+I opens" choice (#3834).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Trigger {
+    Shortcut,
+    Button,
+    Native,
 }
 
-/// Windows' own Settings at `uri`, whatever the "Win+I opens" choice is.
-pub fn open_native(uri: &str) {
-    open_with(uri, false);
-}
-
-/// [`open_native`] for a caller that may quit before Settings closes (rust-settings): the lend-and-restore runs in
-/// rust-explorer's `--settings` helper, which lives until Settings is closed and ends the lent Explorer without the caller.
-/// Falls back to [`open_native`] when the helper is not installed.
-pub fn open_native_detached(uri: &str) {
-    use std::os::windows::process::CommandExt;
-    let rx = rust_explorer_exe();
-    if rx.is_file() {
-        let _ = Command::new(rx).args(["--settings", uri]).stdin(Stdio::null()).creation_flags(0x0800_0000).spawn();
-        return;
-    }
-    open_native(uri);
-}
-
-/// Dispatches an `ms-settings:` URI to `rust-settings.exe` via `launch` (passing no args for home, or `[page]`).
-fn open_own_with(
+/// Pure routing shared by every entry point: tries `rust-settings.exe` with no args for home or `[page]`,
+/// and reports whether it launched (#3834).
+fn own_launch(
+    trigger: Trigger,
+    native: bool,
     uri: &str,
-    own: bool,
     exe: impl FnOnce() -> Option<std::path::PathBuf>,
     launch: impl FnOnce(&std::path::Path, &[&str]) -> bool,
 ) -> bool {
-    let (true, Some(target)) = (own, own_page(uri)) else {
+    let wants_own = match trigger {
+        Trigger::Shortcut => !native,
+        Trigger::Button => true,
+        Trigger::Native => false,
+    };
+    let (true, Some(target)) = (wants_own, own_page(uri)) else {
         return false;
     };
     let Some(exe) = exe() else {
@@ -205,10 +199,26 @@ fn open_own_with(
     }
 }
 
-fn open_with(uri: &str, own: bool) {
+/// A Settings button or menu item: opens rust-settings for a page we own, Windows' Settings for the rest.
+/// A second call while the first still waits is harmless.
+pub fn open(uri: &str) {
+    open_with(uri, Trigger::Button);
+}
+
+/// The `shell.open_settings` shortcut (Win+I by default): follows the "Win+I opens" choice.
+pub fn open_shortcut(uri: &str) {
+    open_with(uri, Trigger::Shortcut);
+}
+
+/// Windows' own Settings at `uri`, whatever the "Win+I opens" choice is.
+pub fn open_native(uri: &str) {
+    open_with(uri, Trigger::Native);
+}
+
+fn open_with(uri: &str, trigger: Trigger) {
     // with the desktop user's normal token: topbar runs elevated, and an elevated rust-settings would skip UAC on
     // security changes, leak elevation to its children, and break drag-and-drop via UIPI (#2822)
-    if open_own_with(uri, own, own_exe, crate::launch::executable_args) {
+    if own_launch(trigger, native(), uri, own_exe, crate::launch::executable_args) {
         return;
     }
     // run() ends the desktop, so the desktop cannot run it itself: it died half way, with a black screen left (#412)
@@ -244,7 +254,7 @@ pub fn default_apps_uri(app: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Own, explorer::should_wait_for_explorer, open_own_with, own_page};
+    use super::{Own, Trigger, explorer::should_wait_for_explorer, own_launch, own_page};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -313,10 +323,10 @@ mod tests {
     }
 
     #[test]
-    fn open_own_with_passes_expected_exe_and_args() {
+    fn own_launch_passes_expected_exe_and_args() {
         let fake = PathBuf::from(r"C:\Program Files\rust-settings\rust-settings.exe");
         let mut seen: Option<(PathBuf, Vec<String>)> = None;
-        let ok = open_own_with("ms-settings:", true, || Some(fake.clone()), |exe: &Path, args: &[&str]| {
+        let ok = own_launch(Trigger::Button, false, "ms-settings:", || Some(fake.clone()), |exe: &Path, args: &[&str]| {
             seen = Some((exe.to_path_buf(), args.iter().map(|s| (*s).to_string()).collect()));
             true
         });
@@ -324,7 +334,7 @@ mod tests {
         assert_eq!(seen, Some((fake.clone(), Vec::new())));
 
         seen = None;
-        let ok = open_own_with("MS-Settings:Network-Wifi", true, || Some(fake.clone()), |exe: &Path, args: &[&str]| {
+        let ok = own_launch(Trigger::Button, false, "MS-Settings:Network-Wifi", || Some(fake.clone()), |exe: &Path, args: &[&str]| {
             seen = Some((exe.to_path_buf(), args.iter().map(|s| (*s).to_string()).collect()));
             true
         });
@@ -332,7 +342,7 @@ mod tests {
         assert_eq!(seen, Some((fake.clone(), vec!["network".to_string()])));
 
         // launch failure propagates so open_with can fall back to Windows Settings
-        let ok = open_own_with("ms-settings:display", true, || Some(fake.clone()), |exe: &Path, args: &[&str]| {
+        let ok = own_launch(Trigger::Button, false, "ms-settings:display", || Some(fake.clone()), |exe: &Path, args: &[&str]| {
             assert_eq!(exe, fake.as_path());
             assert_eq!(args, &["display"]);
             false
@@ -341,11 +351,30 @@ mod tests {
     }
 
     #[test]
-    fn open_own_with_skips_launch_when_disabled_unmapped_or_missing() {
+    fn own_launch_skips_launch_when_disabled_unmapped_or_missing() {
         let never_exe = || -> Option<PathBuf> { panic!("exe lookup should be skipped") };
         let never_launch = |_: &Path, _: &[&str]| -> bool { panic!("launch should be skipped") };
-        assert!(!open_own_with("ms-settings:", false, never_exe, never_launch));
-        assert!(!open_own_with("ms-settings:easeofaccess", true, never_exe, never_launch));
-        assert!(!open_own_with("ms-settings:sound", true, || None, never_launch));
+        assert!(!own_launch(Trigger::Native, false, "ms-settings:", never_exe, never_launch));
+        assert!(!own_launch(Trigger::Button, true, "ms-settings:easeofaccess", never_exe, never_launch));
+        assert!(!own_launch(Trigger::Button, true, "ms-settings:sound", || None, never_launch));
+    }
+
+    #[test]
+    fn win_i_choice_applies_only_to_the_shortcut() {
+        let fake = PathBuf::from(r"C:\Program Files\rust-settings\rust-settings.exe");
+        for native in [false, true] {
+            let launched = |uri: &str, trigger: Trigger| {
+                let mut seen = None;
+                let ok = own_launch(trigger, native, uri, || Some(fake.clone()), |_, args: &[&str]| {
+                    seen = Some(args.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());
+                    true
+                });
+                (ok, seen)
+            };
+            assert_eq!(launched("ms-settings:", Trigger::Button), (true, Some(Vec::new())), "buttons always open WinRust Settings");
+            assert_eq!(launched("ms-settings:display", Trigger::Button), (true, Some(vec!["display".into()])));
+            assert_eq!(launched("ms-settings:", Trigger::Shortcut), (!native, (!native).then(Vec::new)));
+            assert_eq!(launched("ms-settings:", Trigger::Native), (false, None), "open_native ignores the choice");
+        }
     }
 }

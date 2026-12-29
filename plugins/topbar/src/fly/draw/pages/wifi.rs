@@ -173,7 +173,7 @@ pub(in crate::fly::draw) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: H
                     } else {
                         (String::new(), pal().dim)
                     };
-                    let right = rc.right - sc(if named { 48 } else { 118 });
+                    let right = rc.right - sc(if named && !n.connected { 48 } else { 118 });
                     SelectObject(dc, if n.connected { f_semi } else { f_txt });
                     if sub.is_empty() {
                         text(dc, &n.ssid, RECT { left: rc.left + sc(48), right, ..rc }, ink(pal().text), DT_LEFT);
@@ -193,16 +193,11 @@ pub(in crate::fly::draw) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: H
                         fill(dc, RECT { left: a.max(l), top: rc.bottom - sc(5), right: b.min(rr), bottom: rc.bottom - sc(3) }, pal().accent, sc(2));
                     }
                     if n.connected {
-                        let top_rc = RECT { top: rc.top, bottom: if portal_rc.is_some() { rc.top + sc(60) } else { rc.bottom }, ..rc };
-                        if open {
-                            if let Some(&(ob, _)) = rs.iter().find(|(_, a)| *a == Act::NetOff(i)) {
-                                g(Act::NetOff(i), ob, card, mix(card, BAD, 0.14), ob.bottom - ob.top);
-                                SelectObject(dc, f_semi);
-                                text(dc, t!("Отключиться", "Disconnect", ar: "قطع الاتصال", ja: "切断", pt: "Desconectar", zh: "断开连接", es: "Desconectar", de: "Trennen", fr: "Déconnecter", tr: "Bağlantıyı kes", tw: "中斷連線", uk: "Відключитися", pl: "Rozłącz"), ob, if hot(Act::NetOff(i)) { BAD } else { pal().dim }, DT_CENTER);
-                            }
-                        } else {
-                            SelectObject(dc, f_glyph);
-                            text(dc, "\u{E73E}", RECT { left: rc.right - sc(44), right: rc.right - sc(14), ..top_rc }, ink(pal().accent), DT_CENTER); // check mark
+                        // the Disconnect button stays visible on the connected row, not only under the pointer
+                        if let Some(&(ob, _)) = rs.iter().find(|(_, a)| *a == Act::NetOff(i)) {
+                            g(Act::NetOff(i), ob, card, mix(card, BAD, 0.14), ob.bottom - ob.top);
+                            SelectObject(dc, f_semi);
+                            text(dc, t!("Отключиться", "Disconnect", ar: "قطع الاتصال", ja: "切断", pt: "Desconectar", zh: "断开连接", es: "Desconectar", de: "Trennen", fr: "Déconnecter", tr: "Bağlantıyı kes", tw: "中斷連線", uk: "Відключитися", pl: "Rozłącz"), ob, if hot(Act::NetOff(i)) { BAD } else { pal().dim }, DT_CENTER);
                         }
                         if let Some(pr) = portal_rc {
                             g(Act::Portal, pr, card, mix(card, pal().accent, 0.12), sc(8));

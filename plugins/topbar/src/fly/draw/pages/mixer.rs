@@ -2,22 +2,17 @@
 
 use super::*;
 use crate::fly::mixer::{
-    APPS_CARD_TOP, APPS_LABEL_TOP, MASTER_CARD_H, MASTER_OUT_H, MASTER_TOP,
+    devices::{self, Change, Page}, labels,
+    APPS_CARD_TOP, MASTER_CARD_H, MASTER_OUT_H, MASTER_TOP,
     MIXER_APPS, MIXER_BACK, MIXER_READY, MIXER_SCROLL, app_row_y, clamp_scroll, current_metrics,
     icon_for, scrollbar_thumb, sound_settings_label, title,
 };
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::fly::draw) unsafe fn paint_mixer(
-    dc: HDC,
-    k: Kind,
-    w: i32,
-    f_txt: HFONT,
-    f_small: HFONT,
-    f_glyph: HFONT,
-    f_title: HFONT,
-    f_semi: HFONT,
-    f_gs: HFONT,
+    dc: HDC, k: Kind, w: i32,
+    f_txt: HFONT, f_small: HFONT, f_glyph: HFONT,
+    f_title: HFONT, f_semi: HFONT, f_gs: HFONT,
 ) {
     let glass = style().glass();
     let card = card();
@@ -53,9 +48,16 @@ pub(in crate::fly::draw) unsafe fn paint_mixer(
     SelectObject(dc, f_glyph);
     let glyph = if winrust_common::style::icon_face() == "Segoe Fluent Icons" { "\u{F4C3}" } else { "\u{E9E9}" };
     crate::status::themes::control(dc, glyph, badge, pal().accent, DT_CENTER);
-    let has_back = MIXER_BACK.get();
+    let page = devices::PAGE.get();
+    let has_back = MIXER_BACK.get() || page != Page::Apps;
     SelectObject(dc, f_title);
-    text(dc, title(), r(60, 12, if has_back { w - 52 } else { w - 16 }, 46), pal().text, DT_LEFT);
+    let heading = r(60, 12, if has_back { w - 52 } else { w - 16 }, 46);
+    if let Page::Route(id) = page {
+        MIXER_APPS.with_borrow(|apps| {
+            let name = apps.iter().find(|a| a.id == id).map_or("", |a| a.name.as_str());
+            text(dc, &format!("{} · {name}", labels::output()), heading, pal().text, DT_LEFT | DT_END_ELLIPSIS);
+        });
+    } else { text(dc, title(), heading, pal().text, DT_LEFT | DT_END_ELLIPSIS); }
     if has_back {
         let back_rc = r(w - 46, 13, w - 14, 45);
         g(Act::MixerBack, back_rc, pal().bg, mix(pal().bg, pal().text, 0.08), sc(32));
@@ -98,25 +100,20 @@ pub(in crate::fly::draw) unsafe fn paint_mixer(
     let m = current_metrics();
     let scroll = clamp_scroll(MIXER_SCROLL.get(), m.max_scroll);
     if m.apps_h > 0 {
-        SelectObject(dc, f_small);
-        let apps_label = t!(
-            "Приложения",
-            "Apps",
-            ar: "التطبيقات",
-            ja: "アプリ",
-            pt: "Aplicativos",
-            zh: "应用",
-            cs: "Aplikace",
-            es: "Aplicaciones",
-            de: "Apps",
-            fr: "Applications",
-            tr: "Uygulamalar",
-            tw: "應用程式",
-            ko: "앱",
-            uk: "Програми",
-            pl: "Aplikacje"
-        );
-        text(dc, apps_label, r(20, APPS_LABEL_TOP, w - 20, APPS_LABEL_TOP + 20), pal().dim, DT_LEFT);
+        for (tab, label) in [(Page::Apps, labels::apps()), (Page::Output, labels::output()), (Page::Input, labels::input())] {
+            let action = Act::MixerPage(tab);
+            let Some(&(rc, _)) = rs.iter().find(|(_, a)| *a == action) else { continue };
+            let selected = tab == page || (page.route() && tab == Page::Apps);
+            if selected {
+                if glass { crate::mac::wash(dc, rc, 0.16, sc(8)); }
+                else { fill(dc, rc, mix(pal().bg, pal().accent, 0.14), sc(14)); }
+                fill(dc, RECT { left: rc.left + sc(42), right: rc.right - sc(42), top: rc.bottom - sc(3), bottom: rc.bottom }, pal().accent, sc(3));
+            } else {
+                g(action, rc, pal().bg, mix(pal().bg, pal().text, 0.07), sc(14));
+            }
+            SelectObject(dc, if selected { f_semi } else { f_txt });
+            text(dc, label, rc, if selected { pal().text } else { icon_dim }, DT_CENTER | DT_END_ELLIPSIS);
+        }
 
         let apps_card = r(16, APPS_CARD_TOP, w - 16, APPS_CARD_TOP + m.apps_h);
         draw_card(apps_card, sc(20));
@@ -129,7 +126,9 @@ pub(in crate::fly::draw) unsafe fn paint_mixer(
             let saved = SaveDC(dc);
             IntersectClipRect(dc, clip.left, clip.top, clip.right, clip.bottom);
 
-            MIXER_APPS.with_borrow(|apps| {
+            if page != Page::Apps {
+                paint_devices(dc, page, w - pad_r, scroll, APPS_CARD_TOP + m.apps_h, line_col, glass, [f_semi, f_small, f_glyph]);
+            } else { MIXER_APPS.with_borrow(|apps| {
                 if apps.is_empty() {
                     SelectObject(dc, f_txt);
                     let msg = if !ready {
@@ -195,7 +194,16 @@ pub(in crate::fly::draw) unsafe fn paint_mixer(
                         text(dc, gch, r(24, rt + 7, 44, rt + 25), if app.id == 0 { pal().accent } else { icon_dim }, DT_CENTER);
                     }
                     SelectObject(dc, f_semi);
-                    text(dc, &app.name, r(48, rt + 6, w - pad_r - 4, rt + 26), pal().text, DT_LEFT | DT_END_ELLIPSIS);
+                    let route = devices::routable(app);
+                    let end = w - pad_r;
+                    text(dc, &app.name, r(48, rt + 6, if route { end - 90 } else { end - 4 }, rt + 26), pal().text, DT_LEFT | DT_END_ELLIPSIS);
+                    if route {
+                        let ink = if hot(Act::MixerPage(Page::Route(app.id))) { pal().text } else { pal().accent };
+                        SelectObject(dc, f_small);
+                        text(dc, labels::output(), r(end - 86, rt + 4, end - 20, rt + 26), ink, DT_RIGHT | DT_END_ELLIPSIS);
+                        SelectObject(dc, f_gs);
+                        crate::status::themes::control(dc, "\u{E76C}", r(end - 18, rt + 4, end, rt + 26), ink, DT_CENTER);
+                    }
 
                     // Bottom line: per-app mute toggle + volume slider + percentage.
                     let sy = rt + 26;
@@ -211,7 +219,7 @@ pub(in crate::fly::draw) unsafe fn paint_mixer(
                     SelectObject(dc, f_semi);
                     text(dc, &format!("{pct}%"), RECT { left: slide_rc.right - sc(SL_PCT_W), right: slide_rc.right - sc(4), ..slide_rc }, pal().dim, DT_RIGHT);
                 }
-            });
+            }); }
 
             winrust_common::dwrite::flush_text_frame();
             RestoreDC(dc, saved);
@@ -228,8 +236,62 @@ pub(in crate::fly::draw) unsafe fn paint_mixer(
     if let Some(&(lr, la)) = rs.iter().find(|(_, a)| matches!(a, Act::Settings(_))) {
         g(la, lr, pal().bg, mix(pal().bg, pal().text, 0.05), sc(10));
         SelectObject(dc, f_txt);
-        text(dc, sound_settings_label(), RECT { left: lr.left + sc(8), ..lr }, pal().accent, DT_LEFT);
+        let failed = devices::failed();
+        let label = if failed { labels::error() } else if devices::busy() { "…" } else { sound_settings_label() };
+        text(dc, label, RECT { left: lr.left + sc(8), right: lr.right - sc(34), ..lr }, if failed { BAD } else { pal().accent }, DT_LEFT | DT_END_ELLIPSIS);
         SelectObject(dc, f_gs);
         crate::status::themes::control(dc, "\u{E76C}", RECT { left: lr.right - sc(34), ..lr }, pal().dim, DT_CENTER);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn paint_devices(dc: HDC, page: Page, right: i32, scroll: i32, bottom: i32, line: u32, glass: bool,
+    [name, small, glyph]: [HFONT; 3]) {
+    use winrust_common::audio::EndpointState;
+    let hot = OVER.get();
+    let tint = |rc: RECT, active: bool, danger: bool| {
+        if glass { crate::mac::wash(dc, rc, if active { 0.20 } else { 0.09 }, sc(8)); }
+        else { fill(dc, rc, mix(card(), if danger { BAD } else { pal().accent }, if active { 0.20 } else { 0.09 }), sc(12)); }
+    };
+    devices::LIST.with_borrow(|s| {
+        if s.rows.is_empty() {
+            SelectObject(dc, small);
+            let msg = if devices::failed() { labels::error() } else if MIXER_READY.get() { labels::empty() } else { "…" };
+            text(dc, msg, r(30, APPS_CARD_TOP, right, bottom), pal().dim, DT_CENTER | DT_END_ELLIPSIS);
+            return;
+        }
+        for (i, dev) in s.rows.iter().enumerate() {
+            let (t, b) = app_row_y(i, scroll);
+            if b <= APPS_CARD_TOP || t >= bottom { continue; }
+            if i > 0 { fill(dc, r(26, t, right - 4, t + 1), line, 0); }
+            let id = devices::key(dev);
+            let action = Act::Endpoint(id, Change::Choose);
+            let button = devices::toggle(dev).filter(|_| !page.route());
+            let end = if button.is_some() { right - 96 } else { right };
+            let active = dev.state == EndpointState::Active;
+            if hot == Some(action) && active { tint(r(22, t + 3, end, b - 3), true, false); }
+            SelectObject(dc, glyph);
+            let symbol = if dev.default { "\u{E73E}" } else if page == Page::Input { "\u{E720}" } else { "\u{E7F5}" };
+            crate::status::themes::control(dc, symbol, r(24, t, 50, b), if dev.default { pal().accent } else { pal().dim }, DT_CENTER);
+            let status = match dev.state {
+                EndpointState::Disabled => labels::disabled(),
+                EndpointState::Unplugged => labels::unplugged(),
+                EndpointState::Missing => labels::missing(),
+                EndpointState::Active if page.route() => if dev.default { labels::selected() } else { "" },
+                EndpointState::Active => if dev.default { labels::default() } else { labels::make_default() },
+            };
+            SelectObject(dc, name);
+            let label = if status.is_empty() { r(54, t, end - 4, b) } else { r(54, t + 8, end - 4, t + 30) };
+            text(dc, &dev.name, label, if active { pal().text } else { pal().dim }, DT_LEFT | DT_END_ELLIPSIS);
+            SelectObject(dc, small);
+            text(dc, status, r(54, t + 30, end - 4, b - 8), if active { pal().accent } else { pal().dim }, DT_LEFT | DT_END_ELLIPSIS);
+            if let Some(change) = button {
+                let armed = devices::CONFIRM.get() == Some(id) && change == Change::Disable;
+                let rc = r(right - 92, t + 14, right, b - 14);
+                tint(rc, armed || hot == Some(Act::Endpoint(id, change)), armed);
+                let label = if armed { labels::confirm() } else if change == Change::Enable { labels::enable() } else { labels::disable() };
+                text(dc, label, inset(rc, sc(3)), if armed { BAD } else { pal().text }, DT_CENTER | DT_END_ELLIPSIS);
+            }
+        }
+    });
 }

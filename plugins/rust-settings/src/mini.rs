@@ -86,7 +86,7 @@ pub(crate) fn toggle_button() {
         PREF.set(next);
         APP.with_borrow_mut(|a| a.nav_hover = None);
     } else {
-        note(t!("Не удалось сохранить вид настроек.", "Could not save the Settings view.", ar: "تعذّر حفظ طريقة عرض الإعدادات.", ja: "設定の表示を保存できませんでした。", pt: "Não foi possível salvar a exibição das Configurações.", zh: "无法保存设置视图。", es: "No se pudo guardar la vista de Configuración.", de: "Die Einstellungsansicht konnte nicht gespeichert werden.", fr: "Impossible d’enregistrer la vue des paramètres.", tr: "Ayarlar görünümü kaydedilemedi.", tw: "無法儲存設定檢視。", ko: "설정 보기를 저장하지 못했습니다.", uk: "Не вдалося зберегти вигляд налаштувань.").into());
+        note(t!("Не удалось сохранить вид настроек.", "Could not save the Settings view.", ar: "تعذّر حفظ طريقة عرض الإعدادات.", ja: "設定の表示を保存できませんでした。", pt: "Não foi possível salvar a exibição das Configurações.", zh: "无法保存设置视图。", es: "No se pudo guardar la vista de Configuración.", de: "Die Einstellungsansicht konnte nicht gespeichert werden.", fr: "Impossible d’enregistrer la vue des paramètres.", tr: "Ayarlar görünümü kaydedilemedi.", tw: "無法儲存設定檢視。", ko: "설정 보기를 저장하지 못했습니다.", uk: "Не вдалося зберегти вигляд налаштувань.", pl: "Nie udało się zapisać widoku Ustawień.").into());
     }
 }
 

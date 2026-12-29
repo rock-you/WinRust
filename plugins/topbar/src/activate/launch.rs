@@ -24,11 +24,16 @@ pub(crate) unsafe fn shift_click(msg: u32, wp: WPARAM) -> bool {
     instance_click(msg, wp as u32, [VK_MENU, VK_LWIN, VK_RWIN].iter().any(|&vk| GetKeyState(vk as i32) < 0))
 }
 
-/// Only a real executable can be relaunched directly. A shortcut of the shell or a packaged app has its own handler.
+/// Only a real executable can be relaunched directly. A shortcut of the shell or a packaged app has its own handler;
+/// an exe whose manifest asks for UIAccess (osk.exe) only starts through the shell (#4011).
 pub(super) fn direct_app(path: &str) -> bool {
-    let path = path.to_lowercase().replace('/', "\\");
-    let file = path.rsplit('\\').next().unwrap_or_default();
-    file.ends_with(".exe") && !matches!(file, "applicationframehost.exe" | "explorer.exe") && !path.contains(r"\windowsapps\")
+    let path = path.replace('/', "\\");
+    let key = path.to_lowercase();
+    let file = key.rsplit('\\').next().unwrap_or_default();
+    file.ends_with(".exe")
+        && !matches!(file, "applicationframehost.exe" | "explorer.exe")
+        && !key.contains(r"\windowsapps\")
+        && !winrust_common::launch::ui_access_exe(std::path::Path::new(&path))
 }
 
 /// The same action for an idle pin, one window or a group, on both bars. Single-instance apps may reuse a window.
@@ -60,6 +65,8 @@ pub(crate) unsafe fn launch_instance(button: DragButton) {
                 i18n::launch::program("explorer.exe"); // Explorer's windows have no app id to activate (#880)
             } else if direct_app(&exe) && !is_host(&exe) {
                 i18n::launch::new_instance(&exe, "", "");
+            } else if winrust_common::launch::ui_access_exe(std::path::Path::new(&exe)) {
+                i18n::launch::program(&exe);
             } else {
                 let id = win_aumid(w);
                 if id.contains('!') { activate_app(&id); }
@@ -166,17 +173,6 @@ pub(crate) unsafe fn open(path: &[u16]) {
         target.launch(&exe, false);
         return;
     }
-    // A .lnk pointing at a real desktop exe (Helium's chrome.exe, etc.): start the target directly with the
-    // shortcut's arguments and the session user's normal token instead of routing through explorer.exe,
-    // which adds a whole extra shell process hop and drops the click's foreground handoff. A shortcut with its own
-    // Start in, Run as administrator or Run minimized / maximized keeps going through the shell, which applies them.
-    if p.to_lowercase().ends_with(".lnk")
-        && !file_manager::lnk_needs_shell(path)
-        && let Some(exe) = file_manager::link_path(path).filter(|e| direct_app(e))
-        && winrust_common::launch::executable_cmdline(std::path::Path::new(&exe), &lnk_args(path))
-    {
-        return;
-    }
     // Store (MSIX) apps: by app id through the activation manager. A path into the protected package folder ("no app
     // associated") and shell:AppsFolder via explorer ("class not registered" when Explorer is not the shell) both fail.
     let aumid = if p.to_lowercase().starts_with(r"shell:appsfolder\") { Some(p[r"shell:appsfolder\".len()..].to_string()) } else { msix_app_id(&p) };
@@ -206,5 +202,13 @@ pub(crate) unsafe fn open(path: &[u16]) {
     if Command::new("explorer.exe").arg(&p).spawn().is_err() {
         ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&p).as_ptr(), null(), null(), SW_SHOWNORMAL);
     }
+}
+
+/// Opens a Settings address from the bar menu's Windows Settings row, keeping the foreground handoff and monitor
+/// placement of `open` while following the configurable "Win+I opens" choice.
+pub(crate) unsafe fn open_settings_shortcut(uri: &str) {
+    AllowSetForegroundWindow(u32::MAX); // ASFW_ANY
+    here::expect(uri);
+    winrust_common::settings::open_shortcut(uri);
 }
 

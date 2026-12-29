@@ -23,8 +23,13 @@ pub static MEDIA: std::sync::Mutex<Option<Media>> = std::sync::Mutex::new(None);
 /// preview paint) does not add and release a COM reference each time.
 static SESSION: std::sync::Mutex<Option<Session>> = std::sync::Mutex::new(None);
 
-use windows::Media::Control::{GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager};
+use windows::Media::Control::GlobalSystemMediaTransportControlsSession as Session;
 use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status;
+
+mod art;
+mod session;
+pub(crate) use art::{ART, ART_DATA};
+use session::{preferred_session, ranked_sessions, read_session, usable_session};
 
 /// A session that still owns a playable track. Closed and Stopped are left by players when playback ends (Telegram
 /// videos, browser players): keeping them showed the last track forever and sent the play button to a dead session.
@@ -38,8 +43,40 @@ pub(super) fn ended(playing: bool, pos: i64, len: i64) -> bool {
     !playing && len > 0 && pos >= len.saturating_sub(500)
 }
 
-fn status_of(s: &Session) -> Option<Status> {
-    s.GetPlaybackInfo().ok().and_then(|i| i.PlaybackStatus().ok())
+/// A session worth showing or controlling: still open, with a track that has not ended.
+pub(super) fn playable(status: Option<Status>, pos: i64, len: i64) -> bool {
+    live_status(status) && !ended(status == Some(Status::Playing), pos, len)
+}
+
+/// Newest timeline update first (the player active now); sessions with no time keep their order after the timed ones.
+pub(super) fn newer_first<T>(mut rows: Vec<(T, Option<i64>)>) -> Vec<T> {
+    rows.sort_by(|a, b| match (a.1, b.1) {
+        (Some(x), Some(y)) => y.cmp(&x),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    });
+    rows.into_iter().map(|(t, _)| t).collect()
+}
+
+/// Whether a title is worth keeping over a later session's.
+pub(super) fn titled(title: &str) -> bool {
+    !title.trim().is_empty()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Pick {
+    /// Take this session and stop looking.
+    Take,
+    /// Keep it only if no later session has a title.
+    Hold,
+}
+
+/// Whether read_media takes a candidate outright or holds an untitled fallback while it looks for a titled one.
+/// A playing or current session and one whose metadata request failed are never walked past: another session's old
+/// title must not replace them (#3988). Only an untitled lower-ranked fallback may yield to a later titled session.
+pub(super) fn pick_candidate(playing: bool, current: bool, props_failed: bool, title: &str) -> Pick {
+    if playing || current || props_failed || titled(title) { Pick::Take } else { Pick::Hold }
 }
 
 pub(super) fn choose<T: PartialEq>(current: Option<T>, previous: Option<T>, sessions: impl IntoIterator<Item = T>, playing: impl Fn(&T) -> bool) -> Option<T> {
@@ -47,31 +84,24 @@ pub(super) fn choose<T: PartialEq>(current: Option<T>, previous: Option<T>, sess
         return current;
     }
     let mut paused = None;
+    let mut first = None;
     for s in sessions {
         if playing(&s) {
             return Some(s);
         }
         if previous.as_ref() == Some(&s) {
             paused = Some(s);
+        } else if first.is_none() {
+            first = Some(s);
         }
     }
-    // Keep the pause button bound to the same player while its session exists.
-    paused.or(current)
+    // Keep the pause button bound to the same player while its session exists. Otherwise show any live session:
+    // Windows may name no current one (no Explorer shell) and a player's status is not always Playing (paused, opening).
+    paused.or(current).or(first)
 }
 
 fn displayed_session() -> Option<Session> {
     SESSION.lock().ok()?.clone()
-}
-
-pub(crate) fn preferred_session(manager: &Manager) -> Option<Session> {
-    let sessions = manager.GetSessions().ok();
-    let current = manager.GetCurrentSession().ok().filter(|s| live_status(status_of(s)));
-    let previous = displayed_session().filter(|s| live_status(status_of(s)));
-    let all = sessions
-        .iter()
-        .flat_map(|list| (0..list.Size().unwrap_or(0)).filter_map(|i| list.GetAt(i).ok()))
-        .filter(|s| live_status(status_of(s)));
-    choose(current, previous, all, |s| status_of(s) == Some(Status::Playing))
 }
 
 /// Windows' media session manager, asked for once and kept: every new one leaves about 5 KB behind, and the Dynamic Island
@@ -99,40 +129,39 @@ pub(super) fn props_or_keep(props: Option<(String, String)>, prev: Option<&Media
 }
 
 pub(crate) fn read_media() {
-    let m = session().and_then(|s| {
-        let status = status_of(&s);
-        if !live_status(status) {
-            return None;
-        }
-        let playing = status == Some(Status::Playing);
-        let props = s
-            .TryGetMediaPropertiesAsync()
-            .ok()
-            .and_then(|a| a.join().ok())
-            .map(|p| (p.Title().map(|t| t.to_string()).unwrap_or_default(), p.Artist().map(|t| t.to_string()).unwrap_or_default()));
-        let at = wall_ms();
-        let (pos, len) = s
-            .GetTimelineProperties()
-            .ok()
-            .and_then(|t| {
-                let (start, end) = (t.StartTime().ok()?.Duration, t.EndTime().ok()?.Duration);
-                let mut pos = t.Position().ok()?.Duration - start; // 100 ns units
-                if playing {
-                    // the player said this a while ago (LastUpdatedTime counts from 1601): the track went on meanwhile
-                    let age = (at as i64 + 11_644_473_600_000) * 10_000 - t.LastUpdatedTime().ok()?.UniversalTime;
-                    if (0..36_000_000_000).contains(&age) {
-                        pos += age;
-                    }
+    // Walk the ranked sessions: an untitled lower-ranked fallback must not hide a later session with a title. A
+    // playing or current session, or one whose metadata request failed (props None), is taken at once so another
+    // player's old title never replaces it; a same-session title is kept through props_or_keep.
+    let mut m = None;
+    if let Some(mgr) = manager() {
+        let current = mgr.GetCurrentSession().ok();
+        let (prev_session, prev_media) = {
+            let media_guard = MEDIA.lock().unwrap();
+            let session_guard = SESSION.lock().unwrap();
+            (session_guard.clone(), media_guard.clone())
+        };
+        for s in ranked_sessions(&mgr) {
+            let Some((props, media)) = read_session(&s) else { continue };
+            let kept = prev_media.as_ref().filter(|_| prev_session.as_ref() == Some(&s));
+            let props_failed = props.is_none();
+            let title = props_or_keep(props.clone(), kept).0;
+            let is_current = current.as_ref().is_some_and(|c| c == &s);
+            match pick_candidate(media.playing, is_current, props_failed, &title) {
+                Pick::Take => {
+                    m = Some((props, media, s));
+                    break;
                 }
-                Some((pos.clamp(0, (end - start).max(0)) / 10_000, (end - start).max(0) / 10_000))
-            })
-            .unwrap_or((0, 0));
-        if ended(playing, pos, len) {
-            return None;
+                Pick::Hold if m.is_none() => m = Some((props, media, s)),
+                Pick::Hold => {}
+            }
         }
-        let app_id = s.SourceAppUserModelId().map(|a| a.to_string()).unwrap_or_default();
-        Some((props, Media { playing, app_id, pos, len, at, ..Default::default() }, s))
-    });
+    }
+    if let Some((_, _, s)) = &m
+        && winrust_common::style::caelestia()
+        && let Ok(props) = s.TryGetMediaPropertiesAsync().and_then(|a| a.join())
+    {
+        art::keep(&props);
+    }
     let old_session = {
         let mut media_guard = MEDIA.lock().unwrap();
         let mut session_guard = SESSION.lock().unwrap();
@@ -184,7 +213,7 @@ pub fn media(cmd: u8) {
         }
     }
     // Do not hand a command to an ended session: pick a live one again if the displayed one died meanwhile.
-    let selected = displayed_session().filter(|s| live_status(status_of(s)));
+    let selected = displayed_session().filter(usable_session);
     crate::shared::spawn(move || {
         unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
         if let Some(s) = selected.or_else(session) {

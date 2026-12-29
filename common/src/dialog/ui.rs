@@ -90,8 +90,7 @@ unsafe extern "system" fn dlg_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             };
             let (x, y) = center_rect(owner_rc, st.work, ww, wh);
             SetWindowPos(h, null_mut(), x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
-            let dark: i32 = i32::from(!st.colors.light);
-            DwmSetWindowAttribute(h, 20, (&dark as *const i32).cast(), 4);
+            crate::style::set_dark_title_bar(h, !st.colors.light);
             let corner: i32 = if st.colors.square { 1 } else { 2 };
             DwmSetWindowAttribute(h, 33, (&corner as *const i32).cast(), 4);
             let border = if st.themed { mix(st.colors.bg, st.colors.text, if st.colors.light { 0.2 } else { 0.32 }) } else { st.colors.line };

@@ -30,13 +30,19 @@ pub(super) fn session_dir() -> Option<PathBuf> {
 }
 
 fn with_window(test: impl FnOnce(&Path)) {
+    with_empty_window(|dir| {
+        new_tab();
+        assert!(!edit().is_null());
+        test(dir);
+    });
+}
+
+fn with_empty_window(test: impl FnOnce(&Path)) {
     let dir = session_dir().unwrap();
     fs::create_dir(&dir).unwrap();
     unsafe { LoadLibraryW(w("Msftedit.dll").as_ptr()) };
     let h = window("wr-close-test", "", 860, 600, actions::proc, MAIN, 0);
     OWNS_SESSION.set(true);
-    new_tab();
-    assert!(!edit().is_null());
     test(&dir);
     unsafe {
         if IsWindow(h) != 0 {
@@ -45,6 +51,41 @@ fn with_window(test: impl FnOnce(&Path)) {
         DestroyMenu(BAR.get() as HMENU);
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn closing_after_a_truncated_header_preserves_the_draft() {
+    with_empty_window(|dir| {
+        let draft = dir.join("tab-1.txt");
+        let index = dir.join("session.tsv");
+        fs::write(&draft, "only copy").unwrap();
+        fs::write(&index, "v1\t").unwrap();
+        assert!(!super::session::restore_session());
+        RESTORING.set(true);
+        new_tab();
+        RESTORING.set(false);
+        send(main_h(), WM_CLOSE, 0, 0);
+        assert_eq!(unsafe { IsWindow(main_h()) }, 0);
+        assert_eq!(fs::read_to_string(draft).unwrap(), "only copy");
+        assert_eq!(fs::read_to_string(index).unwrap(), "v1\t");
+    });
+}
+
+#[test]
+fn partial_restore_keeps_drafts_from_damaged_rows() {
+    with_empty_window(|dir| {
+        let draft = dir.join("tab-7.txt");
+        fs::write(&draft, "only copy").unwrap();
+        fs::write(dir.join("tab-3.txt"), "readable").unwrap();
+        fs::write(dir.join("session.tsv"), "v1\t0\n3\t0\tutf8\t0\t1\t\n7\t0\tutf8").unwrap();
+        assert!(super::session::restore_session());
+        assert_eq!(text(edit()), "readable");
+        send(main_h(), WM_TIMER, SAVE_TIMER, 0);
+        assert_eq!(fs::read_to_string(draft).unwrap(), "only copy");
+        send(main_h(), WM_CLOSE, 0, 0);
+        assert_eq!(PROMPTS.get(), 1);
+        assert_ne!(unsafe { IsWindow(main_h()) }, 0);
+    });
 }
 
 fn file(dir: &Path, name: &str) -> HWND {

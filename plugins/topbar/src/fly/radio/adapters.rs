@@ -63,6 +63,16 @@ pub(in crate::fly) fn row_of(nets: &[Net], ssid: &str, g: &GUID) -> Option<usize
     nets.iter().position(|n| n.ssid == ssid && same_adapter(&n.g, g)).or_else(|| nets.iter().position(|n| n.ssid == ssid))
 }
 
+impl Net {
+    /// Only an explicit password retry may replace a profile. A merged row can
+    /// borrow its saved flag from a different adapter, so check the way itself.
+    pub(in crate::fly) fn can_reenter_password(&self, g: &GUID) -> bool {
+        !self.connected && self.secure && matches!(self.auth, 4 | 7 | 9)
+            && same_adapter(&self.g, g)
+            && self.ways.iter().any(|w| same_adapter(&w.g, g) && w.profile.as_deref() == Some(self.ssid.as_str()))
+    }
+}
+
 /// The menu's items from this code on are the network's `ways`.
 pub(in crate::fly) const CTX_WAY: u8 = 10;
 
@@ -109,8 +119,66 @@ mod tests {
     const A: u128 = 0x1111_1111 << 96;
     const B: u128 = 0x2222_2222 << 96;
 
+    #[test]
+    fn wifi_password_retry_requires_a_matching_saved_personal_network() {
+        let mut nets = merge(vec![(String::new(), vec![net("home", 80, false, true, A)])]);
+        let n = &mut nets[0];
+        let g = n.g;
+        for auth in [4, 7, 9] {
+            n.auth = auth;
+            assert!(n.can_reenter_password(&g));
+        }
+        n.auth = 6;
+        assert!(!n.can_reenter_password(&g));
+        n.auth = 7;
+        n.connected = true;
+        assert!(!n.can_reenter_password(&g));
+        n.connected = false;
+        n.ways[0].profile = Some("other".into());
+        assert!(!n.can_reenter_password(&g));
+        n.ways[0].profile = None;
+        assert!(!n.can_reenter_password(&g));
+    }
+
     fn rows(nets: &[Net]) -> Vec<(&str, u32, &str, Vec<u32>)> {
         nets.iter().map(|n| (n.ssid.as_str(), n.g.data1, n.adapter.as_str(), n.ways.iter().map(|w| w.g.data1).collect())).collect()
+    }
+
+    #[test]
+    fn wifi_retry_opens_a_blank_prompt_without_forgetting_the_saved_network() {
+        let g = GUID::from_u128(A);
+        NETS.set(merge(vec![(String::new(), vec![net("home", 80, false, true, A)])]));
+        let items = ctx_items("home", &g);
+        assert!(items.iter().any(|item| item.1 == 0));
+        assert!(items.iter().any(|item| item.1 == 2));
+        let retry = items.iter().position(|item| item.1 == 4).unwrap();
+        CTX.set(Some(("home".into(), g, 0, 0, 0)));
+        unsafe { crate::fly::actions_panel::run_panel_act(Act::Ctx(retry as u8), RECT::default(), 0) };
+        let (row, password, adapter) = PASS.take().unwrap();
+        assert!(password.is_empty());
+        assert!(same_adapter(&adapter, &g));
+        assert_eq!(NETS.take()[row].profile.as_deref(), Some("home"));
+    }
+
+    #[test]
+    fn wifi_retry_follows_the_saved_adapter_when_signal_order_changes() {
+        let a = GUID::from_u128(A);
+        let b = GUID::from_u128(B);
+        let scan = |signal| merge(vec![
+            ("one".into(), vec![net("home", signal, false, true, A)]),
+            ("two".into(), vec![net("home", 60, false, false, B)]),
+        ]);
+        NETS.set(scan(80));
+        assert!(ctx_items("home", &a).iter().any(|item| item.1 == 4));
+        assert!(!ctx_items("home", &b).iter().any(|item| item.1 == 4));
+
+        // The stronger row now borrows its saved flag. Neither the stale menu
+        // nor a new one on the unsaved adapter may offer an overwrite.
+        NETS.set(scan(40));
+        for g in [a, b] {
+            assert!(!ctx_items("home", &g).iter().any(|item| item.1 == 4));
+        }
+        NETS.take();
     }
 
     #[test]
@@ -129,6 +197,8 @@ mod tests {
         // the stronger adapter has no profile for "cafe": the row still says it is saved, each way knows its own
         assert_eq!(nets[2].profile.as_deref(), Some("cafe"));
         assert_eq!(nets[2].ways.iter().map(|w| w.profile.is_some()).collect::<Vec<_>>(), [true, false]);
+        assert!(!nets[2].can_reenter_password(&GUID::from_u128(A)));
+        assert!(!nets[2].can_reenter_password(&GUID::from_u128(B)));
     }
 
     #[test]

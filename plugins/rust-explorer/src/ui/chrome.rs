@@ -98,26 +98,37 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             HOT.set(NONE);
             InvalidateRect(h, ptr::null(), 0);
         }
-        WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MBUTTONDOWN => {
             hide_tip(h);
             let l = layout_now();
             let k = hit(&l, x, y);
             if k == NONE {
+                if m == WM_LBUTTONDBLCLK && inside(&l.pill, x, y) {
+                    if searching() && !recent() { crate::edits::search_focus(); } else { crate::edits::address_focus(); }
+                    InvalidateRect(h, ptr::null(), 0);
+                    return 0;
+                }
                 if let Some(i) = crumb_at(x, y) {
                     if m == WM_MBUTTONDOWN { // as on a folder in the list
                         if let Some(p) = crumb_path(i) { crate::tab_open(p); }
                         return 0;
                     }
+                    if crumb_is_current(i) { return 0; }
+                    crate::edits::close_if_inactive();
                     PRESS.set((CRUMB + i as i32, now()));
                     PostMessageW(GetParent(h), WM_UI, 21, i as isize); // a path part: go there
                 } else if inside(&l.pill, x, y) {
-                    if searching() { crate::edits::search_focus(); } else { crate::edits::address_focus(); }
+                    if searching() && !recent() { crate::edits::search_focus(); } else { crate::edits::address_focus(); }
+                } else {
+                    crate::edits::close_if_inactive();
                 }
                 InvalidateRect(h, ptr::null(), 0);
                 return 0;
             }
+            crate::edits::close_if_inactive();
+            let left_click = matches!(m, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK);
             if k == TABS_PREV || k == TABS_NEXT {
-                if m == WM_LBUTTONDOWN {
+                if left_click {
                     let (n, active) = ST.with(|c| c.try_borrow().map_or((1, 0), |s| (s.tabs.len(), s.active)));
                     let mut cr: RECT = std::mem::zeroed();
                     GetClientRect(h, &mut cr);
@@ -131,7 +142,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             PRESS.set((k, now()));
             InvalidateRect(h, ptr::null(), 0);
             // a tab pressed can be dragged along the bar, pulled out into a window of its own, or dropped on another explorer
-            if m == WM_LBUTTONDOWN && (TAB..CLOSE).contains(&k) {
+            if left_click && (TAB..CLOSE).contains(&k) {
                 let from = (k - TAB) as usize;
                 TABDRAG.set(Some(TabDrag { from, x0: x, y0: y, x, moved: false, slot: from, outside: false, target: ptr::null_mut() }));
                 SetCapture(h);
@@ -211,16 +222,15 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
         }
         WM_RBUTTONDOWN => return 0, // handled on the release; the painted chrome has no default menu
         WM_RBUTTONUP => {
-            // unused toolbar space (not a button, a tab or the address pill): the current folder's own menu
             let l = layout_now();
-            if y >= sc(40) && hit(&l, x, y) == NONE && !inside(&l.pill, x, y) {
-                PostMessageW(GetParent(h), WM_UI, 23, 0);
-            }
+            chrome_menu::handle_rclick(h, &l, x, y);
         }
         WM_COMMAND if (wp >> 16) == 0x0100 || (wp >> 16) == 0x0200 => {
-            // edit got / lost focus: shown only while typing (the path parts otherwise), outline colour
-            ShowWindow(lp as HWND, if (wp >> 16) == 0x0100 { SW_SHOW } else { SW_HIDE });
-            if (wp >> 16) == 0x0200 {
+            // edit got / lost focus: keep visible when focus left to another app (Win+V, Ditto, IME) so external paste works
+            if (wp >> 16) == 0x0100 {
+                ShowWindow(lp as HWND, SW_SHOW);
+            } else if !crate::edits::keep_edit_open() {
+                ShowWindow(lp as HWND, SW_HIDE);
                 set_asking(false); // left without a search: the box is an address again
                 SendMessageW(lp as HWND, 0x1501, 0, w("").as_ptr() as isize); // EM_SETCUEBANNER: no hint
             }

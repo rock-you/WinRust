@@ -28,13 +28,11 @@ impl Profile {
             .then_some(Self { lang, class: p.clsid, id: p.guidProfile })
     }
 
-    pub(super) unsafe fn activate(self) {
+    pub(super) unsafe fn activate(self) -> bool {
         MANAGER.with(|mgr| {
-            if let Some(mgr) = mgr {
-                let _ = mgr.ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, self.lang, &self.class, &self.id,
-                    Default::default(), TF_IPPMF_FORSESSION | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE);
-            }
-        });
+            mgr.as_ref().is_some_and(|mgr| mgr.ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, self.lang, &self.class, &self.id,
+                Default::default(), TF_IPPMF_FORSESSION | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE).is_ok())
+        })
     }
 
     pub(super) unsafe fn name(self) -> String {

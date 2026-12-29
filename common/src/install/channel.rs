@@ -225,6 +225,7 @@ pub struct DevCheckState {
     pub commit_sha: Option<String>,
     pub run_id: Option<u64>,
     pub run_number: Option<u64>,
+    pub signed: bool,
     pub note: String,
 }
 
@@ -240,6 +241,8 @@ pub fn parse_dev_update_state(text: &str) -> DevCheckState {
             st.run_id = v.parse::<u64>().ok().filter(|&n| n > 0);
         } else if let Some(v) = l.strip_prefix("run_number=") {
             st.run_number = v.parse::<u64>().ok().filter(|&n| n > 0);
+        } else if let Some(v) = l.strip_prefix("signed=") {
+            st.signed = v == "1";
         } else if let Some(v) = l.strip_prefix("note=") {
             st.note = v.to_string();
         }
@@ -255,13 +258,18 @@ pub fn read_dev_update_state() -> DevCheckState {
 }
 
 pub fn write_dev_update_state(checked: u64, build: Option<&DevBuild>, note: &str) -> std::io::Result<()> {
+    write_dev_update_state_signed(checked, build, false, note)
+}
+
+pub fn write_dev_update_state_signed(checked: u64, build: Option<&DevBuild>, signed: bool, note: &str) -> std::io::Result<()> {
     let clean_note = note.replace(['\r', '\n'], " ");
+    let sflag = u8::from(signed);
     let body = match build {
         Some(b) => format!(
-            "checked={checked}\ncommit={}\nrun_id={}\nrun_number={}\nnote={clean_note}\n",
+            "checked={checked}\ncommit={}\nrun_id={}\nrun_number={}\nsigned={sflag}\nnote={clean_note}\n",
             b.commit_sha.to_ascii_lowercase(), b.run_id, b.run_number
         ),
-        None => format!("checked={checked}\ncommit=\nrun_id=\nrun_number=\nnote={clean_note}\n"),
+        None => format!("checked={checked}\ncommit=\nrun_id=\nrun_number=\nsigned=0\nnote={clean_note}\n"),
     };
     super::transition::write_atomic(&dev_update_state_file(), &body)
 }

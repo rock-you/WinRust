@@ -1,8 +1,8 @@
-//! Pure caches and algorithms for `listing::pictures`: bounded warm thumbnail LRU cache across A->B->A navigation,
+//! Pure caches and algorithms for `listing::pictures`: bounded, visit-weighted thumbnail cache across A->B->A navigation,
 //! bounded negative thumbnail cache, dirty-range merging, and viewport-distance eviction (#3040).
 
 use crate::Row;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 /// Key identifying a cached real thumbnail's content and physical pixel edge.
@@ -28,19 +28,54 @@ pub(super) fn norm_path_key(path: &Path) -> String {
     path.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
 
-/// Bounded byte-budget cache of real thumbnail BGRA pixels kept across folder navigations (A->B->A),
-/// with an O(1) path index for fast invalidation on rename or bulk file modification.
+/// Keep well-used folders warm without retaining any GDI handles. At equal visit scores the
+/// oldest picture goes first, including when one large folder fills the whole cache.
+const MAX_PICTURES: usize = 2700;
+
+type Priority = (u32, u64); // visit score, then insertion number
+struct Picture { priority: Priority, pixels: Box<[u32]> }
+
 pub(super) struct WarmThumbCache {
     cap: usize,
     bytes: usize,
-    map: HashMap<ThumbKey, Box<[u32]>>,
+    next: u64,
+    map: HashMap<ThumbKey, Picture>,
     by_path: HashMap<String, Vec<ThumbKey>>,
-    order: VecDeque<ThumbKey>,
+    order: BTreeMap<Priority, ThumbKey>,
+    scores: HashMap<String, u32>,
 }
+
+// Already normalized by norm_path_key. A drive root uses "c:" in both caches.
+fn parent(path: &str) -> &str { path.rsplit_once('\\').map_or("", |(dir, _)| dir) }
 
 impl WarmThumbCache {
     pub(super) fn new(cap: usize) -> Self {
-        Self { cap, bytes: 0, map: HashMap::new(), by_path: HashMap::new(), order: VecDeque::new() }
+        Self { cap, bytes: 0, next: 0, map: HashMap::new(), by_path: HashMap::new(), order: BTreeMap::new(), scores: HashMap::new() }
+    }
+
+    /// Rank once per navigation, including warm hits. Draining a thumbnail needs no folder-history
+    /// lock and never scans all the other folders looking for a victim.
+    pub(super) fn visit(&mut self, dir: String, score: impl Fn(&str) -> f32) {
+        // Nonnegative finite scores sort in the same order as their unsigned bit patterns.
+        let rank = |name: &str| score(name).abs().to_bits();
+        self.scores.clear();
+        let current = rank(&dir);
+        self.scores.insert(dir, current);
+        for (key, pic) in &mut self.map {
+            let name = parent(&key.path);
+            let value = match self.scores.get(name) {
+                Some(&s) => s,
+                None => {
+                    let s = rank(name);
+                    self.scores.insert(name.to_owned(), s);
+                    s
+                }
+            };
+            if pic.priority.0 == value { continue; }
+            self.order.remove(&pic.priority);
+            pic.priority.0 = value;
+            self.order.insert(pic.priority, key.clone());
+        }
     }
 
     pub(super) fn clear(&mut self) {
@@ -52,42 +87,51 @@ impl WarmThumbCache {
 
     pub(super) fn contains(&self, key: &ThumbKey) -> bool { self.map.contains_key(key) }
 
-    pub(super) fn get(&self, key: &ThumbKey) -> Option<&[u32]> { self.map.get(key).map(Box::as_ref) }
+    pub(super) fn get(&self, key: &ThumbKey) -> Option<&[u32]> { self.map.get(key).map(|p| p.pixels.as_ref()) }
+
+    fn remove(&mut self, key: &ThumbKey) {
+        let Some(p) = self.map.remove(key) else { return };
+        self.bytes -= p.pixels.len() * 4;
+        self.order.remove(&p.priority);
+        if let Some(keys) = self.by_path.get_mut(&key.path) {
+            keys.retain(|k| k != key);
+            if keys.is_empty() { self.by_path.remove(&key.path); }
+        }
+    }
 
     pub(super) fn remove_path(&mut self, path_key: &str) {
-        let Some(keys) = self.by_path.remove(path_key) else { return };
-        for k in keys {
-            if let Some(old) = self.map.remove(&k) {
-                self.bytes = self.bytes.saturating_sub(old.len().saturating_mul(4));
-            }
+        if let Some(keys) = self.by_path.remove(path_key) {
+            for k in keys { self.remove(&k); }
         }
+    }
+
+    /// Check the entire cost first. If a large picture would displace a more popular folder,
+    /// leave even the smaller, less popular pictures intact.
+    fn make_room(&mut self, score: u32, add: usize) -> bool {
+        let mut free = self.cap - self.bytes;
+        let mut victims = Vec::new();
+        for (&(rank, _), key) in &self.order {
+            if free >= add && self.map.len() - victims.len() < MAX_PICTURES { break; }
+            if rank > score { return false; }
+            free += self.map[key].pixels.len() * 4;
+            victims.push(key.clone());
+        }
+        for key in victims { self.remove(&key); }
+        true
     }
 
     pub(super) fn insert(&mut self, key: ThumbKey, pixels: Box<[u32]>) {
         let add = pixels.len().saturating_mul(4);
         if add == 0 || add > self.cap { return; }
-        if let Some(old) = self.map.remove(&key) {
-            self.bytes = self.bytes.saturating_sub(old.len().saturating_mul(4));
-            if let Some(pos) = self.order.iter().position(|k| k == &key) { self.order.remove(pos); }
-        }
-        while self.bytes + add > self.cap {
-            let Some(evict) = self.order.pop_front() else { break };
-            if let Some(old) = self.map.remove(&evict) {
-                self.bytes = self.bytes.saturating_sub(old.len().saturating_mul(4));
-                if let Some(v) = self.by_path.get_mut(&evict.path) {
-                    v.retain(|k| k != &evict);
-                    if v.is_empty() { self.by_path.remove(&evict.path); }
-                }
-            }
-        }
+        self.remove(&key);
+        let score = self.scores.get(parent(&key.path)).copied().unwrap_or(0);
+        if !self.make_room(score, add) { return; }
+        self.next += 1;
+        let priority = (score, self.next);
         self.bytes += add;
-        self.map.insert(key.clone(), pixels);
-        let entry = self.by_path.entry(key.path.clone()).or_default();
-        if !entry.contains(&key) { entry.push(key.clone()); }
-        self.order.push_back(key);
-        if self.order.len() > self.map.len().saturating_mul(2).max(64) {
-            self.order.retain(|k| self.map.contains_key(k));
-        }
+        self.order.insert(priority, key.clone());
+        self.by_path.entry(key.path.clone()).or_default().push(key.clone());
+        self.map.insert(key, Picture { priority, pixels });
     }
 
     #[cfg(test)]
@@ -216,6 +260,67 @@ mod tests {
         c.remove_path("a");
         assert!(!c.contains(&mk("a")));
         assert_eq!(c.bytes(), 64);
+    }
+
+    fn photo(path: &str) -> ThumbKey { ThumbKey { path: norm_path_key(Path::new(path)), time: 1, size: 10, px: 4 } }
+
+    #[test]
+    fn a_revisit_protects_warm_hits_and_equal_scores_keep_fifo_order() {
+        let mut c = WarmThumbCache::new(128);
+        let (a, b, d) = (photo(r"C:\Often\a"), photo(r"c:\once\b"), photo(r"c:\new\d"));
+        let pixels = || vec![0; 16].into_boxed_slice();
+        c.visit(r"c:\often".into(), |_| 1.0);
+        c.insert(a.clone(), pixels());
+        c.visit(r"c:\once".into(), |_| 1.0);
+        c.insert(b.clone(), pixels());
+        let score = |p: &str| if p == r"c:\often" { 3.0 } else { 1.0 };
+        c.visit(r"c:\often".into(), score);
+        assert!(c.get(&a).is_some()); // no re-insertion on a cache hit
+        c.visit(r"c:\new".into(), score);
+        c.insert(d.clone(), pixels());
+        assert!(c.contains(&a) && c.contains(&d) && !c.contains(&b));
+        assert!(!c.by_path.contains_key(&b.path));
+        assert_eq!(c.bytes(), 128);
+    }
+
+    #[test]
+    fn a_rare_folder_cannot_displace_a_frequent_one_even_partway() {
+        let mut c = WarmThumbCache::new(256);
+        let (a, b) = (photo(r"C:\a"), photo(r"\\nas\photos\b"));
+        let big = ThumbKey { px: 8, ..photo(r"C:\new\big") };
+        let score = |p: &str| if p == "c:" { 5.0 } else { 1.0 };
+        c.visit("c:".into(), score);
+        c.insert(a.clone(), vec![0; 16].into_boxed_slice());
+        c.visit(r"\\nas\photos".into(), score);
+        c.insert(b.clone(), vec![0; 16].into_boxed_slice());
+        c.visit(r"c:\new".into(), score);
+        c.insert(big.clone(), vec![0; 64].into_boxed_slice());
+        assert!(c.contains(&a) && c.contains(&b) && !c.contains(&big));
+        assert_eq!(c.bytes(), 128);
+        c.visit(r"c:\new".into(), |_| 1.0);
+        c.insert(big.clone(), vec![0; 64].into_boxed_slice());
+        assert!(c.contains(&big) && !c.contains(&a) && !c.contains(&b));
+        assert_eq!(c.bytes(), 256);
+    }
+
+    #[test]
+    fn warm_pictures_are_count_limited_and_invalidation_removes_all_sizes() {
+        let mut c = WarmThumbCache::new(48 << 20);
+        for i in 0..=MAX_PICTURES {
+            c.insert(photo(&format!(r"C:\photos\{i}")), vec![0; 16].into_boxed_slice());
+        }
+        assert_eq!(c.map.len(), MAX_PICTURES);
+        assert!(!c.contains(&photo(r"C:\photos\0")));
+        let key = photo(r"C:\photos\2");
+        c.insert(ThumbKey { px: 8, ..key.clone() }, vec![0; 64].into_boxed_slice());
+        assert!(!c.contains(&ThumbKey { size: 11, ..key.clone() }));
+        c.remove_path(&key.path);
+        assert_eq!(c.map.len(), MAX_PICTURES - 2);
+        assert_eq!(c.bytes(), (MAX_PICTURES - 2) * 64);
+        assert_eq!(c.order.len(), MAX_PICTURES - 2);
+        c.clear();
+        assert!(c.order.is_empty() && c.by_path.is_empty() && c.map.is_empty());
+        assert_eq!(c.bytes(), 0);
     }
 
     #[test]

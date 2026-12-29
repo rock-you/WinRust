@@ -5,7 +5,8 @@
 //! dying is given up after `MAX_RESTARTS` tries in a row, so a bar that crashes on start cannot loop forever; the taskbar
 //! then stays. What each try did goes to `%LOCALAPPDATA%\reshell\log.txt`.
 use std::{io::{self, Write}, os::windows::process::CommandExt, path::Path, process::{Command, ExitStatus}, thread, time::Duration};
-use windows_sys::Win32::{Foundation::{CloseHandle, HANDLE, STILL_ACTIVE}, System::{SystemInformation::GetLocalTime, Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION}}, UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, IsWindowVisible}};
+use windows_sys::Win32::{Foundation::{CloseHandle, HANDLE, HWND, STILL_ACTIVE}, System::{SystemInformation::GetLocalTime, Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION}}, UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, IsWindowVisible}};
+use winrust_common::settings::{ShellTray, find_shell_tray_wnd};
 
 const MAX_RESTARTS: u32 = 3;
 const STABLE_CHECKS: u32 = 12; // ~60 s of a running bar: it was a one-off crash, the tries start over
@@ -18,6 +19,15 @@ fn wide(s: &str) -> Vec<u16> {
 /// Broken = no bar, and a taskbar that exists but is hidden.
 fn broken(bar_up: bool, tray_present: bool, tray_visible: bool) -> bool {
     !bar_up && tray_present && !tray_visible
+}
+
+/// Maps a verified `ShellTray` lookup to `(tray_present, tray_visible)`.
+/// `Unverified` must never trigger recovery actions (avoids restart loops when process query is denied).
+fn tray_state(lookup: ShellTray, is_visible: impl FnOnce(HWND) -> bool) -> (bool, bool) {
+    match lookup {
+        ShellTray::Valid(h) => (true, is_visible(h)),
+        ShellTray::NotFound | ShellTray::Unverified => (false, false),
+    }
 }
 
 /// How the bar's last process ended, from its exit code once its window is gone.
@@ -111,7 +121,8 @@ pub fn run() {
     let mut seen: Option<BarProcess> = None;
     loop {
         thread::sleep(Duration::from_secs(5));
-        let (bar, tray) = unsafe { (FindWindowW(wide("topbar").as_ptr(), std::ptr::null()), FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null())) };
+        let bar = unsafe { FindWindowW(wide("topbar").as_ptr(), std::ptr::null()) };
+        let tray = find_shell_tray_wnd();
         if !bar.is_null() {
             let mut pid = 0;
             unsafe { GetWindowThreadProcessId(bar, &mut pid) };
@@ -119,7 +130,8 @@ pub fn run() {
                 seen = BarProcess::open(pid);
             }
         }
-        let broke = broken(!bar.is_null(), !tray.is_null(), !tray.is_null() && unsafe { IsWindowVisible(tray) } != 0);
+        let (tray_present, tray_visible) = tray_state(tray, |h| unsafe { IsWindowVisible(h) } != 0);
+        let broke = broken(!bar.is_null(), tray_present, tray_visible);
         let end = if broke { end_of(seen.as_ref().and_then(BarProcess::exit_code)) } else { End::Unknown };
         let act = g.step(!bar.is_null(), broke, matches!(end, End::Stopped(_)));
         if act != Act::Nothing {
@@ -147,7 +159,10 @@ fn recover(topbar: &Path, end: End, restart: bool) -> String {
     if !restart {
         return format!("{done}, bar left closed");
     }
+
+
     let start = match Command::new(winrust_common::sys_exe("schtasks")).args(["/run", "/tn", "topbar"]).creation_flags(NO_WINDOW).status() {
+
         Ok(s) if s.success() => "bar started by its task".to_string(),
         task => {
             let exe = Command::new(topbar).creation_flags(NO_WINDOW).spawn(); // detached: the bar outlives this call
@@ -178,6 +193,18 @@ mod tests {
         assert!(!broken(true, true, false)); // bar running: taskbar is meant to be hidden
         assert!(!broken(false, true, true)); // taskbar already back
         assert!(!broken(false, false, false)); // explorer restarting
+    }
+
+    #[test]
+    fn unverified_and_not_found_tray_never_trigger_recovery() {
+        let (present, visible) = tray_state(ShellTray::Unverified, |_| unreachable!("must not query unverified hwnd"));
+        assert!(!broken(false, present, visible));
+        let (present, visible) = tray_state(ShellTray::NotFound, |_| unreachable!("must not query missing hwnd"));
+        assert!(!broken(false, present, visible));
+        let (present, visible) = tray_state(ShellTray::Valid(0x1234 as HWND), |_| false);
+        assert!(broken(false, present, visible));
+        let (present, visible) = tray_state(ShellTray::Valid(0x1234 as HWND), |_| true);
+        assert!(!broken(false, present, visible));
     }
 
     #[test]

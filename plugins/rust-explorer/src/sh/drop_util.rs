@@ -1,5 +1,5 @@
 use std::{ffi::c_void, os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
-use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::RegisterClipboardFormatW, Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE}, Ole::*, SystemServices::{MK_RBUTTON, MODIFIERKEYS_FLAGS}}, UI::{Shell::*, WindowsAndMessaging::*}}};
+use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::RegisterClipboardFormatW, Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE}, Ole::*, SystemServices::{MK_LBUTTON, MK_RBUTTON, MODIFIERKEYS_FLAGS}}, UI::{Shell::*, WindowsAndMessaging::*}}};
 use super::clip::ui;
 use winrust_common::t;
 
@@ -17,6 +17,54 @@ pub fn drag(h: *mut c_void, list: *mut c_void, paths: &[PathBuf]) -> Result<()> 
         SHDoDragDrop(Some(hwnd), &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK)?;
         Ok(())
     }
+}
+
+pub(super) fn has_hdrop_format(data: &IDataObject) -> bool {
+    unsafe {
+        let fmt = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        data.QueryGetData(&fmt) == S_OK
+    }
+}
+
+pub(super) fn virtual_drop_effect(allowed: DROPEFFECT) -> DROPEFFECT {
+    let copy = DROPEFFECT(DROPEFFECT_COPY.0 & allowed.0);
+    if copy != DROPEFFECT_NONE { copy } else { DROPEFFECT(DROPEFFECT_MOVE.0 & allowed.0) }
+}
+
+/// Delegates a delayed/empty-`CF_HDROP` drag (e.g. Bandizip Fast Drag & Drop) to the folder's own Shell
+/// `IDropTarget` so registered `Directory\shellex\DragDropHandlers` receive the destination folder directly.
+pub(super) fn drop_onto_folder_at(h: HWND, data: &IDataObject, to: &PathBuf, pt: POINTL, keys: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT) -> Result<DROPEFFECT> {
+    unsafe {
+        let dest = super::fileop::item(to)?;
+        let folder: IShellFolder = dest.BindToHandler(None, &BHID_SFObject)?;
+        let target: IDropTarget = folder.CreateViewObject(h)?;
+        drop_onto_target(&target, data, pt, keys, allowed)
+    }
+}
+
+fn drop_onto_target(target: &IDropTarget, data: &IDataObject, pt: POINTL, keys: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT) -> Result<DROPEFFECT> {
+    unsafe {
+        let mut eff = allowed;
+        target.DragEnter(data, MK_LBUTTON | keys, pt, &mut eff)?;
+        if eff == DROPEFFECT_NONE { let _ = target.DragLeave(); return Ok(DROPEFFECT_NONE); }
+        let mut drop_eff = allowed;
+        if let Err(err) = target.Drop(data, keys, pt, &mut drop_eff) { let _ = target.DragLeave(); return Err(err); }
+        Ok(drop_eff)
+    }
+}
+
+pub(super) fn drop_virtual_folder(main: isize, data: &IDataObject, dir: &PathBuf, pt: POINTL, keys: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT) -> Result<DROPEFFECT> {
+    let h = HWND(main as *mut c_void);
+    let eff = if has_hdrop_format(data) {
+        drop_onto_folder_at(h, data, dir, pt, keys, allowed)?
+    } else if super::fileop::paste_data_object(h, data, dir)? {
+        DROPEFFECT(DROPEFFECT_COPY.0 & allowed.0)
+    } else {
+        DROPEFFECT_NONE
+    };
+    if eff != DROPEFFECT_NONE { crate::undo::record_unsupported(); }
+    unsafe { let _ = PostMessageW(Some(h), crate::WM_APP, WPARAM(0), LPARAM(0)); }
+    Ok(eff)
 }
 
 pub(super) fn hdrop_paths(o: &IDataObject) -> Result<Vec<PathBuf>> {
@@ -215,73 +263,107 @@ pub(super) fn set_drop_description(o: &IDataObject, inserting: bool, original: O
 }
 
 #[cfg(test)]
-use super::{clip::preferred_drop_effect, fileop::{drop_onto_folder, item}};
-#[test]
-fn chat_drag_real_paths_and_copy_preference() {
-    unsafe { OleInitialize(None).unwrap() };
-    let root = std::env::temp_dir().join(format!("wr-drag-{}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
-    let paths = [root.join("照片 測試.txt"), root.join("second.txt")];
-    for p in &paths { std::fs::write(p, b"drag fixture").unwrap(); }
-    let (actual, effect) = {
-        let data = drag_data(HWND::default(), &paths).unwrap();
-        (hdrop_paths(&data).unwrap(), preferred_drop_effect(&data))
-    };
-    let same = actual.len() == paths.len() && actual.iter().zip(&paths).all(|(a,b)| a.canonicalize().unwrap() == b.canonicalize().unwrap());
-    for p in &paths { std::fs::remove_file(p).unwrap(); }
-    std::fs::remove_dir(root).unwrap();
-    unsafe { OleUninitialize() };
-    assert!(same);
-    assert_eq!(effect, Some(DROPEFFECT_COPY.0));
-}
+mod tests {
+    use super::*;
+    use super::super::{clip::preferred_drop_effect, fileop::{drop_onto_folder, item}};
 
-#[test]
-fn chat_drag_shell_receiver_keeps_sources_and_copies_exact_files() {
-    unsafe { OleInitialize(None).unwrap() };
-    let root = std::env::temp_dir().join(format!("wr-chat-copy-{}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
-    let dest = root.join("收件區");
-    std::fs::create_dir(&dest).unwrap();
-    let paths = [root.join("測試 中文.txt"), root.join("second.bin")];
-    for (i, p) in paths.iter().enumerate() { std::fs::write(p, [i as u8, 0, 255]).unwrap(); }
-    {
-        let data = drag_data(HWND::default(), &paths).unwrap();
-        let folder = item(&dest).unwrap();
-        drop_onto_folder(HWND::default(), &data, &folder).unwrap();
+    #[test]
+    fn chat_drag_real_paths_and_copy_preference() {
+        unsafe { OleInitialize(None).unwrap() };
+        let root = std::env::temp_dir().join(format!("wr-drag-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let paths = [root.join("照片 測試.txt"), root.join("second.txt")];
+        for p in &paths { std::fs::write(p, b"drag fixture").unwrap(); }
+        let (actual, effect) = {
+            let data = drag_data(HWND::default(), &paths).unwrap();
+            (hdrop_paths(&data).unwrap(), preferred_drop_effect(&data))
+        };
+        let same = actual.len() == paths.len() && actual.iter().zip(&paths).all(|(a, b)| a.canonicalize().unwrap() == b.canonicalize().unwrap());
+        for p in &paths { std::fs::remove_file(p).unwrap(); }
+        std::fs::remove_dir(root).unwrap();
+        unsafe { OleUninitialize() };
+        assert!(same);
+        assert_eq!(effect, Some(DROPEFFECT_COPY.0));
     }
-    for _ in 0..100 {
-        if paths.iter().all(|p| dest.join(p.file_name().unwrap()).is_file()) { break; }
-        std::thread::sleep(std::time::Duration::from_millis(40));
-    }
-    assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 2);
-    for (i, p) in paths.iter().enumerate() {
-        let copy = dest.join(p.file_name().unwrap());
-        assert_eq!(std::fs::read(p).unwrap(), [i as u8, 0, 255]);
-        assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(p).unwrap());
-        std::fs::remove_file(copy).unwrap();
-        std::fs::remove_file(p).unwrap();
-    }
-    std::fs::remove_dir(dest).unwrap();
-    std::fs::remove_dir(root).unwrap();
-    unsafe { OleUninitialize() };
-}
 
-#[test]
-fn drop_description_turns_into_insert_and_restores() {
-    unsafe { OleInitialize(None).unwrap() };
-    let p = std::env::temp_dir().join(format!("wr-dropdesc-{}.txt", std::process::id()));
-    std::fs::write(&p, b"x").unwrap();
-    let data = drag_data(HWND::default(), std::slice::from_ref(&p)).unwrap();
-    let orig = take_drop_description(&data);
-    assert!(set_drop_description(&data, true, orig.as_deref()));
-    let raw = take_drop_description(&data).unwrap();
-    let d = unsafe { &*(raw.as_ptr() as *const DropDesc) };
-    let want: Vec<u16> = t!("Вставить", "Insert", ar: "إدراج", ja: "挿入", pt: "Inserir", zh: "插入", es: "Insertar", de: "Einfügen", fr: "Insérer", tr: "Ekle", tw: "插入", ko: "삽입", uk: "Вставити", pl: "Wstaw").encode_utf16().collect();
-    assert_eq!(d.kind, 2);
-    assert_eq!(&d.message[..want.len()], &want[..]);
-    assert!(set_drop_description(&data, false, orig.as_deref()));
-    let after = take_drop_description(&data).unwrap();
-    assert!(orig.as_ref().is_none_or(|o| *o == after));
-    let _ = std::fs::remove_file(&p);
-    unsafe { OleUninitialize() };
+    #[test]
+    fn chat_drag_shell_receiver_keeps_sources_and_copies_exact_files() {
+        unsafe { OleInitialize(None).unwrap() };
+        let root = std::env::temp_dir().join(format!("wr-chat-copy-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let dest = root.join("收件區");
+        std::fs::create_dir(&dest).unwrap();
+        let paths = [root.join("測試 中文.txt"), root.join("second.bin")];
+        for (i, p) in paths.iter().enumerate() { std::fs::write(p, [i as u8, 0, 255]).unwrap(); }
+        {
+            let data = drag_data(HWND::default(), &paths).unwrap();
+            let folder = item(&dest).unwrap();
+            drop_onto_folder(HWND::default(), &data, &folder).unwrap();
+        }
+        for _ in 0..100 {
+            if paths.iter().all(|p| dest.join(p.file_name().unwrap()).is_file()) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 2);
+        for (i, p) in paths.iter().enumerate() {
+            let copy = dest.join(p.file_name().unwrap());
+            assert_eq!(std::fs::read(p).unwrap(), [i as u8, 0, 255]);
+            assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(p).unwrap());
+            std::fs::remove_file(copy).unwrap();
+            std::fs::remove_file(p).unwrap();
+        }
+        std::fs::remove_dir(dest).unwrap();
+        std::fs::remove_dir(root).unwrap();
+        unsafe { OleUninitialize() };
+    }
+
+    #[test]
+    fn drop_description_turns_into_insert_and_restores() {
+        unsafe { OleInitialize(None).unwrap() };
+        let p = std::env::temp_dir().join(format!("wr-dropdesc-{}.txt", std::process::id()));
+        std::fs::write(&p, b"x").unwrap();
+        let data = drag_data(HWND::default(), std::slice::from_ref(&p)).unwrap();
+        let orig = take_drop_description(&data);
+        assert!(set_drop_description(&data, true, orig.as_deref()));
+        let raw = take_drop_description(&data).unwrap();
+        let d = unsafe { &*(raw.as_ptr() as *const DropDesc) };
+        let want: Vec<u16> = t!("Вставить", "Insert", ar: "إدراج", ja: "挿入", pt: "Inserir", zh: "插入", es: "Insertar", de: "Einfügen", fr: "Insérer", tr: "Ekle", tw: "插入", ko: "삽입", uk: "Вставити", pl: "Wstaw").encode_utf16().collect();
+        assert_eq!(d.kind, 2);
+        assert_eq!(&d.message[..want.len()], &want[..]);
+        assert!(set_drop_description(&data, false, orig.as_deref()));
+        let after = take_drop_description(&data).unwrap();
+        assert!(orig.as_ref().is_none_or(|o| *o == after));
+        let _ = std::fs::remove_file(&p);
+        unsafe { OleUninitialize() };
+    }
+
+    #[test]
+    fn declined_drop_preserves_none_instead_of_drag_enter_move() {
+        #[implement(IDropTarget)]
+        struct DeclineAtDrop;
+        impl IDropTarget_Impl for DeclineAtDrop_Impl {
+            fn DragEnter(&self, _: Ref<'_, IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, eff: *mut DROPEFFECT) -> Result<()> {
+                unsafe { *eff = DROPEFFECT_MOVE; }
+                Ok(())
+            }
+            fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, eff: *mut DROPEFFECT) -> Result<()> {
+                unsafe { *eff = DROPEFFECT_MOVE; }
+                Ok(())
+            }
+            fn DragLeave(&self) -> Result<()> { Ok(()) }
+            fn Drop(&self, _: Ref<'_, IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, eff: *mut DROPEFFECT) -> Result<()> {
+                unsafe { *eff = DROPEFFECT_NONE; }
+                Ok(())
+            }
+        }
+        unsafe { OleInitialize(None).unwrap() };
+        let p = std::env::temp_dir().join(format!("wr-decline-{}.txt", std::process::id()));
+        std::fs::write(&p, b"x").unwrap();
+        let data = drag_data(HWND::default(), std::slice::from_ref(&p)).unwrap();
+        let target: IDropTarget = DeclineAtDrop.into();
+        let res = drop_onto_target(&target, &data, POINTL { x: 0, y: 0 }, MODIFIERKEYS_FLAGS(0), DROPEFFECT_MOVE).unwrap();
+        let _ = std::fs::remove_file(&p);
+        unsafe { OleUninitialize() };
+        assert_eq!(res, DROPEFFECT_NONE);
+    }
 }

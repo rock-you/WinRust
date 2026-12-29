@@ -116,7 +116,7 @@ pub(crate) fn log(msg: &str) {
 }
 
 pub(crate) fn run_shell() {
-    unsafe { windows_sys::Win32::System::Console::FreeConsole() };
+    winrust_common::launch::detach_console();
     log("start");
     start_app_runtime();
     watch_stray_windows(); // Explorer is gone here: keep its dialogs (the "open this file" chooser) on screen (#191)

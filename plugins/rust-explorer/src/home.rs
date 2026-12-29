@@ -36,7 +36,7 @@ fn folder_row(path: &Path, grp: i32) -> Row {
     } else {
         0
     };
-    Row { display_date: None, name: path.to_string_lossy().into_owned(), dir: true, size: SIZE_UNKNOWN, time, icon: -1, thumb: -2, hdr: false, grp }
+    Row { avail: 0, display_date: None, name: path.to_string_lossy().into_owned(), dir: true, size: SIZE_UNKNOWN, time, icon: -1, thumb: -2, hdr: false, grp }
 }
 
 /// Builds the Home page rows on a worker thread: Quick access pins, Favorites, and local Recent files.
@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn sort_rows_in_groups_preserves_section_order() {
-        let mk = |name: &str, dir: bool, grp: i32| Row {
+        let mk = |name: &str, dir: bool, grp: i32| Row { avail: 0,
             display_date: None, name: name.into(), dir, size: 10, time: 0, icon: -1, thumb: -2, hdr: false, grp,
         };
         let mut rows = vec![

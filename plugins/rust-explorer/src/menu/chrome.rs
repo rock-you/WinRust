@@ -24,7 +24,7 @@ unsafe fn insert_pad(m: HMENU, pos: u32) {
     let mut e = Box::new(Entry {
         msaa_sig: 0xAA0D_F00D, msaa_len: 0, msaa_text: ptr::null(), label: vec![0u16; 1],
         glyph: "", checked: false, shell: false, default: false, bitmap: ptr::null_mut(), icon: None, width: None, checkmarks: [ptr::null_mut(); 2],
-        sep: false, sub: false, off: true,
+        accel: None, sep: false, sub: false, off: true,
     });
     e.msaa_text = e.label.as_ptr();
     let mut mi: MENUITEMINFOW = std::mem::zeroed();

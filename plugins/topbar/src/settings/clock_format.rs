@@ -108,6 +108,11 @@ pub(crate) fn render(t: &SYSTEMTIME, original: (String, String), side: bool) -> 
     Format { week: f.week && !side, inline: f.inline, ..f }.render(t, original)
 }
 
+// The width reservation follows the displayed format, not the live digits.
+pub(crate) fn width_key() -> [u8; 3] {
+    let f = CURRENT.get();
+    [f.hour, f.date, f.seconds as u8 | (f.weekday as u8) << 1 | (f.inline as u8) << 2 | (f.date_first as u8) << 3 | (f.week as u8) << 4]
+}
 /// Whether the clock is set to "One line".
 pub(crate) fn one_line() -> bool {
     CURRENT.get().inline
@@ -169,6 +174,55 @@ pub(super) fn rows() -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_custom_clock_formats_fit_at_different_text_sizes() {
+        use crate::second::clock_width::natural_reserve;
+        // Exercise the actual custom formatter, not a recreated time/date
+        // string, and the same DirectWrite measurement as the horizontal bar.
+        let old = SCALE.get();
+        SCALE.set(1.0);
+        for pct in [80, 125, 150] {
+            unsafe {
+                let face = wide("Segoe UI Variable Text");
+                let font = |px: i32, weight| CreateFontW(-(px * pct / 100).max(1), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+                let bold = font(13, 600);
+                let small = font(12, 400);
+                let dc = CreateCompatibleDC(null_mut());
+                assert!(!bold.is_null() && !small.is_null() && !dc.is_null());
+                let previous = SelectObject(dc, bold);
+                for f in [
+                    Format { hour: 24, date: 1, seconds: true, date_first: true, ..Format::default() },
+                    Format { hour: 12, date: 2, seconds: true, inline: true, date_first: true, ..Format::default() },
+                ] {
+                    let mut t: SYSTEMTIME = zeroed();
+                    (t.wYear, t.wMonth, t.wDay) = (2026, 12, 28);
+                    let samples = (0..24).map(|h| {
+                        t.wHour = h;
+                        f.render(&t, clock_texts_for(&t, 0x0409, false, true))
+                    }).collect::<Vec<_>>();
+                    let (a, b) = natural_reserve(&samples, f.inline || !f.date_first, |s| text_size(dc, bold, s).0, |s| text_size(dc, small, s).0);
+                    let reserved = clock_cell_w(a, b);
+                    for h in 0..24 {
+                        t.wHour = h;
+                        for m in [0, 8, 11, 44, 59] {
+                            t.wMinute = m;
+                            for second in 0..60 {
+                                t.wSecond = second;
+                                let (x, y) = f.render(&t, clock_texts_for(&t, 0x0409, false, true));
+                                let actual = clock_cell_w(text_size(dc, bold, &x).0, text_size(dc, small, &y).0);
+                                assert!(actual <= reserved, "{pct}% text, {x} / {y}: needs {actual}px, reserved {reserved}px");
+                            }
+                        }
+                    }
+                }
+                SelectObject(dc, previous);
+                DeleteDC(dc);
+                DeleteObject(bold);
+                DeleteObject(small);
+            }
+        }
+        SCALE.set(old);
+    }
     #[test]
     fn midnight_leap_day_and_era() {
         let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };

@@ -34,6 +34,9 @@ impl Slots {
     fn set_pos(&mut self, hwnd: isize, mon: [i32; 4], pos: (u32, [i32; 4])) {
         if let Some(slot) = self.bars.iter_mut().find(|b| b.hwnd == hwnd) { slot.mon = mon; slot.last_pos = Some(pos); }
     }
+    fn invalidate_pos(&mut self, hwnd: isize) {
+        if let Some(slot) = self.bars.iter_mut().find(|b| b.hwnd == hwnd) { slot.last_pos = None; }
+    }
     fn remove(&mut self, hwnd: isize) -> bool {
         let before = self.bars.len();
         self.bars.retain(|b| b.hwnd != hwnd);
@@ -67,6 +70,15 @@ pub(crate) fn work_excluding_bar([mx, my, mr, mb]: [i32; 4], edge: workarea::Edg
         workarea::Edge::Top => [mx, rc[3], mr, mb],
         workarea::Edge::Bottom => [mx, my, mr, rc[1]],
     }
+}
+
+/// True when `cur_work` still respects every edge that `own_work` carved out of `mon`
+/// (third-party AppBars may shrink `cur_work` further without counting as drift).
+pub(crate) fn strip_intact(mon: [i32; 4], own_work: [i32; 4], cur_work: [i32; 4]) -> bool {
+    (own_work[0] <= mon[0] || cur_work[0] >= own_work[0])
+        && (own_work[1] <= mon[1] || cur_work[1] >= own_work[1])
+        && (own_work[2] >= mon[2] || cur_work[2] <= own_work[2])
+        && (own_work[3] >= mon[3] || cur_work[3] <= own_work[3])
 }
 
 /// Initial requested AppBar strip rectangle on `mon` for `edge` and thickness `strip`.
@@ -213,7 +225,10 @@ pub(crate) unsafe fn sync_bar(hwnd: HWND, callback: u32, mon: [i32; 4], edge: wo
     let code = edge_code(edge);
     let queried = send_with_shared(tray, hwnd, callback, code, edge_rect(mon, edge, strip), ABM_QUERYPOS)?;
     let want = clamp_queried_rect(mon, edge, strip, queried);
-    if SLOTS.with_borrow(|s| s.last_pos(hwnd as isize)) == Some((code, want)) {
+    let own_work = work_excluding_bar(mon, edge, want);
+    if SLOTS.with_borrow(|s| s.last_pos(hwnd as isize)) == Some((code, want))
+        && current_work_area(mon).is_some_and(|cur| strip_intact(mon, own_work, cur))
+    {
         SLOTS.with_borrow_mut(|s| s.set_pos(hwnd as isize, mon, (code, want)));
         return Some(want);
     }
@@ -244,6 +259,19 @@ pub(crate) unsafe fn remove_all() {
     if !tray.is_null() && IsWindow(tray) != 0 {
         for slot in bars { let _ = send_simple(tray, slot.hwnd as HWND, 0, ABM_REMOVE); }
     }
+}
+
+unsafe fn current_work_area(mon: [i32; 4]) -> Option<[i32; 4]> {
+    let r = RECT { left: mon[0], top: mon[1], right: mon[2], bottom: mon[3] };
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    (GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut mi) != 0)
+        .then_some([mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom])
+}
+
+/// Clears cached AppBar coordinates for `hwnd` so the next `sync_bar` re-sends `ABM_SETPOS`.
+pub(crate) fn invalidate_pos(hwnd: HWND) {
+    if !hwnd.is_null() { SLOTS.with_borrow_mut(|s| s.invalidate_pos(hwnd as isize)); }
 }
 
 pub(crate) fn has_any() -> bool { SLOTS.with_borrow(|s| !s.bars.is_empty()) }

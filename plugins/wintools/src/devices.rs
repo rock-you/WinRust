@@ -1,5 +1,5 @@
 //! Devices grouped by class (absent ones too on request), problem codes, enable/disable, rescan, and Windows' own
-//! driver update, rollback and removal, also in a right-click menu per device. Changes need administrator.
+//! driver update, rollback, removal and properties, also in a right-click menu per device. Changes need administrator.
 use crate::gui::*;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -10,6 +10,7 @@ use winrust_common::{t, tf};
 mod driver;
 mod guard;
 mod menu;
+mod properties;
 
 use guard::{Guard, PROTECTED, removal};
 
@@ -235,6 +236,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 (6, t!("Обновить драйвер…", "Update driver…", ar: "تحديث برنامج التشغيل…", zh: "更新驱动程序…", tw: "更新驅動程式…", uk: "Оновити драйвер…", es: "Actualizar controlador…", fr: "Mettre à jour le pilote…", de: "Treiber aktualisieren…", tr: "Sürücüyü güncelleştir…", pl: "Aktualizuj sterownik…")),
                 (7, t!("Откатить драйвер…", "Roll back driver…", ar: "استرجاع برنامج التشغيل…", zh: "回退驱动程序…", tw: "回復驅動程式…", uk: "Відкотити драйвер…", es: "Volver al controlador anterior…", fr: "Restaurer le pilote précédent…", de: "Vorherigen Treiber wiederherstellen…", tr: "Sürücüyü geri al…", pl: "Przywróć sterownik…")),
                 (8, t!("Удалить устройство…", "Uninstall device…", ar: "إلغاء تثبيت الجهاز…", zh: "卸载设备…", tw: "解除安裝裝置…", uk: "Видалити пристрій…", es: "Desinstalar dispositivo…", fr: "Désinstaller le périphérique…", de: "Gerät deinstallieren…", tr: "Aygıtı kaldır…", pl: "Odinstaluj urządzenie…")),
+                (10, t!("Свойства", "Properties", ar: "خصائص", zh: "属性", tw: "內容", ja: "プロパティ", ko: "속성", pt: "Propriedades", uk: "Властивості", es: "Propiedades", fr: "Propriétés", de: "Eigenschaften", tr: "Özellikler", pl: "Właściwości")),
                 (0, ""),
                 (9, t!("Показать или скрыть отсутствующие", "Show or hide absent devices", ar: "إظهار الأجهزة الغائبة أو إخفاؤها", zh: "显示或隐藏未连接的设备", tw: "顯示或隱藏未連線的裝置", uk: "Показати або приховати відсутні", es: "Mostrar u ocultar dispositivos ausentes", fr: "Afficher ou masquer les périphériques absents", de: "Nicht angeschlossene Geräte ein- oder ausblenden", tr: "Bağlı olmayan aygıtları göster veya gizle", pl: "Pokaż lub ukryj nieobecne urządzenia")),
                 (3, t!("Искать новое оборудование", "Scan for hardware changes", ar: "البحث عن تغييرات الأجهزة", zh: "扫描检测硬件改动", tw: "掃描硬體變更", uk: "Шукати нове обладнання", es: "Buscar cambios de hardware", fr: "Rechercher les modifications du matériel", de: "Nach geänderter Hardware suchen", tr: "Donanım değişikliklerini tara", pl: "Skanuj w poszukiwaniu zmian sprzętu")),
@@ -264,6 +266,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             6 => driver(h, Driver::Update),
             7 => driver(h, Driver::Rollback),
             8 => driver(h, Driver::Uninstall),
+            10 => properties::open(h),
             9 => {
                 HIDDEN.set(!HIDDEN.get());
                 load();

@@ -179,6 +179,77 @@ pub(crate) unsafe fn draw_link_arrows_for(list: HWND, dc: HDC, cr: RECT, clip: R
     }
 }
 
+/// In Explorer-themed icon views, ComCtl32 paints an expanded selected item on top of lower rows using a
+/// translucent `LVP_LISTITEM` fill, letting the thumbnail and text underneath bleed through. Filling the
+/// item's full bounding rectangle with opaque `listbg()` (white in light mode, dark in dark mode) right
+/// before ComCtl32 draws the selected item keeps expanded long filenames crisp and completely opaque.
+pub(crate) unsafe fn opaque_selected_backing(list: HWND, cd: &NMLVCUSTOMDRAW) {
+    if desk() || cd.dwItemType != LVCDI_ITEM { return; }
+    let i = cd.nmcd.dwItemSpec;
+    let selected = (cd.nmcd.uItemState & CDIS_SELECTED) != 0
+        || (SendMessageW(list, LVM_GETITEMSTATE, i, LVIS_SELECTED as isize) as u32 & LVIS_SELECTED) != 0;
+    if !selected { return; }
+    let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
+    if SendMessageW(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize) != 0 && non_empty_rect(r) {
+        fill_rect_solid(cd.nmcd.hdc, &r, listbg());
+    }
+}
+
+/// The dominant colour of `r`'s painted label area. A grid strictly inside `r` (which is already inset from
+/// `LVIR_LABEL`) stays within the selection fill, and the majority keeps glyphs or stray edge pixels from
+/// hijacking the wash colour, whatever the theme picked for selected text.
+unsafe fn painted_background(dc: HDC, r: RECT) -> Option<u32> {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    let (ix, iy) = (w * 15 / 100, h * 20 / 100);
+    let (x0, x1) = (r.left + ix, r.right - 1 - ix);
+    let (y0, y1) = (r.top + iy, r.bottom - 1 - iy);
+    if x0 >= x1 || y0 >= y1 { return None; }
+    let mut samples = Vec::with_capacity(15);
+    for gy in 0..3 {
+        let y = y0 + (y1 - y0) * gy / 2;
+        for gx in 0..5 {
+            let x = x0 + (x1 - x0) * gx / 4;
+            let c = GetPixel(dc, x, y);
+            if c != CLR_INVALID { samples.push(c & 0xFF_FFFF); }
+        }
+    }
+    crate::clipcue::background_mode(&samples)
+}
+
+/// Washes `r` with `bg` at `CUT_WASH_ALPHA`, fading whatever ComCtl32 painted toward `bg` without erasing it.
+unsafe fn wash(dc: HDC, r: RECT, bg: u32) {
+    let mdc = CreateCompatibleDC(dc);
+    let bmp = CreateCompatibleBitmap(dc, 1, 1);
+    let old = SelectObject(mdc, bmp);
+    SetPixel(mdc, 0, 0, bg);
+    let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: crate::clipcue::CUT_WASH_ALPHA, AlphaFormat: 0 };
+    AlphaBlend(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, mdc, 0, 0, 1, 1, bf);
+    SelectObject(mdc, old);
+    DeleteObject(bmp);
+    DeleteDC(mdc);
+}
+
+/// `LVIS_CUT` only fades the icon in the native list. The Explorer theme draws selected labels from its
+/// highlight colours and ignores `clrText`, so fade the already-painted labels of cut items toward the
+/// actual selection fill on POSTPAINT, leaving selection, focus rectangle and accelerator drawing in place (#4358).
+pub(crate) unsafe fn fade_cut_labels(list: HWND, dc: HDC, clip: RECT, items: &[usize]) {
+    if !crate::clipcue::any() || items.is_empty() { return; }
+    for &i in items {
+        let cut = ST.with(|c| c.try_borrow().ok().and_then(|st| {
+            let r = st.rows.get(i).filter(|r| !r.hdr)?;
+            Some(crate::clipcue::state(&crate::exact::row_path(&st.dir, &r.name)) == crate::clipcue::CUT)
+        })).unwrap_or(false);
+        if !cut { continue; }
+        let mut lr = RECT { left: LVIR_LABEL as i32, ..std::mem::zeroed() };
+        if SendMessageW(list, LVM_GETITEMRECT, i, &mut lr as *mut _ as isize) == 0 || !rects_intersect(lr, clip) { continue; }
+        // Keep the selection border and ComCtl32's focus rectangle outside the wash.
+        let pad = sc(2);
+        let inner = rc(lr.left + pad, lr.top + pad, lr.right - pad, lr.bottom - pad);
+        if !non_empty_rect(inner) { continue; }
+        if let Some(bg) = painted_background(dc, inner) { wash(dc, inner, bg); }
+    }
+}
+
 /// Custom-draw handler for the ungrouped icon/thumbnail/list view: ignores layout/measurement notifications and
 /// active transitions, collects genuinely painted items, and paints overlays once on completed surface POSTPAINT.
 pub(crate) unsafe fn icon_list_draw(cd: &NMLVCUSTOMDRAW) -> LRESULT {
@@ -191,7 +262,10 @@ pub(crate) unsafe fn icon_list_draw(cd: &NMLVCUSTOMDRAW) -> LRESULT {
             (CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize
         }
         CDDS_ITEMPREPAINT => {
-            if cd.dwItemType == LVCDI_ITEM { record_painted_item(list, cd.nmcd.hdc, cd.nmcd.dwItemSpec); }
+            if cd.dwItemType == LVCDI_ITEM {
+                record_painted_item(list, cd.nmcd.hdc, cd.nmcd.dwItemSpec);
+                opaque_selected_backing(list, cd);
+            }
             CDRF_DODEFAULT as isize
         }
         CDDS_POSTPAINT => {
@@ -203,6 +277,7 @@ pub(crate) unsafe fn icon_list_draw(cd: &NMLVCUSTOMDRAW) -> LRESULT {
             let clip = clip_rect(cd.nmcd.hdc, cr);
             #[cfg(test)]
             record_test_overlay_pass(items.len());
+            fade_cut_labels(list, cd.nmcd.hdc, clip, &items);
             draw_link_arrows_for(list, cd.nmcd.hdc, cr, clip, false, &items);
             if !desk() && type_badges::on() { type_badges::draw_for(list, cd.nmcd.hdc, cr, clip, &items); }
             checks::draw_for(list, cd.nmcd.hdc, cr, clip, &items);

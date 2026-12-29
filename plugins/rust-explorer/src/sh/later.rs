@@ -38,6 +38,49 @@ unsafe fn fits_requested_size(bmp: HBITMAP, t: i32) -> bool {
     ok && (bm.bmWidth >= t || bm.bmHeight.abs() >= t)
 }
 
+/// True when `bmp` is Windows Shell's broken solid-black folder fallback (opaque `0xFF00_0000` corners with
+/// zero transparent pixels, e.g. on RamDisk volumes where no thumbnail cache exists).
+unsafe fn is_opaque_black_folder_fallback(bmp: HBITMAP) -> bool {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    unsafe {
+        let mut bm: BITMAP = std::mem::zeroed();
+        if GetObjectW(bmp.0 as _, size_of::<BITMAP>() as i32, &mut bm as *mut _ as _) == 0 { return false; }
+        let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
+        if w < 4 || h < 4 || w > 1024 || h > 1024 { return false; }
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        };
+        let mut px = vec![0u32; (w as usize) * (h as usize)];
+        let scr = GetDC(std::ptr::null_mut());
+        let got = GetDIBits(scr, bmp.0 as _, 0, h as u32, px.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS);
+        ReleaseDC(std::ptr::null_mut(), scr);
+        if got == 0 { return false; }
+        let (wu, hu) = (w as usize, h as usize);
+        let corners_black = px[0] == 0xFF00_0000
+            && px[wu - 1] == 0xFF00_0000
+            && px[(hu - 1) * wu] == 0xFF00_0000
+            && px[hu * wu - 1] == 0xFF00_0000;
+        corners_black && !px.iter().any(|&p| (p >> 24) == 0)
+    }
+}
+
+/// Rejects Windows Shell's solid-black folder fallback so `thumbicons` renders a crisp transparent folder icon instead.
+unsafe fn accept_or_reject_folder_thumb(path: &Path, bmp: HBITMAP) -> ThumbFetch {
+    if path.is_dir() && unsafe { is_opaque_black_folder_fallback(bmp) } {
+        unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp.0 as _) };
+        ThumbFetch::NoThumb
+    } else {
+        ThumbFetch::Image(bmp)
+    }
+}
+
 /// The picture of `path`, at most `t` pixels on a side. `make`: None only looks into Windows' thumbnail cache, else
 /// real thumbnail extraction runs (`SIIGBF_THUMBNAILONLY`).
 pub(super) unsafe fn picture(path: &Path, t: i32, make: Option<(isize, u32)>) -> ThumbFetch {
@@ -50,7 +93,7 @@ pub(super) unsafe fn picture(path: &Path, t: i32, make: Option<(isize, u32)>) ->
         let Ok(bmp) = f.GetImage(SIZE { cx: t, cy: t }, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY) else {
             return ThumbFetch::Transient; // cache miss -> caller upgrades to `make = true`
         };
-        if fits_requested_size(bmp, t) { return ThumbFetch::Image(bmp); }
+        if fits_requested_size(bmp, t) { return accept_or_reject_folder_thumb(path, bmp); }
         windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp.0 as _);
         ThumbFetch::Transient
     }
@@ -62,13 +105,13 @@ pub(super) unsafe fn picture(path: &Path, t: i32, make: Option<(isize, u32)>) ->
 unsafe fn make_thumb(f: &IShellItemImageFactory, t: i32, main: isize, era: u32, path: &Path) -> ThumbFetch {
     let size = SIZE { cx: t, cy: t };
     match unsafe { f.GetImage(size, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY) } {
-        Ok(bmp) => ThumbFetch::Image(bmp),
+        Ok(bmp) => unsafe { accept_or_reject_folder_thumb(path, bmp) },
         Err(e) if e.code() == STILL_MADE => {
             if !crate::wm::LISTING.is_live(era) { return ThumbFetch::Transient; }
             crate::listing::pictures::mark_pending_later(era, path);
             if !listen(main, era, path) { return ThumbFetch::Transient; }
             if let Ok(bmp) = unsafe { f.GetImage(size, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY) } {
-                if unsafe { fits_requested_size(bmp, t) } { return ThumbFetch::Image(bmp); }
+                if unsafe { fits_requested_size(bmp, t) } { return unsafe { accept_or_reject_folder_thumb(path, bmp) }; }
                 unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp.0 as _); }
             }
             ThumbFetch::Pending
@@ -160,5 +203,27 @@ mod tests {
         assert!(is_definitive_no_thumb(REGDB_E_CLASSNOTREG));
         assert!(!is_definitive_no_thumb(E_INVALIDARG));
         assert!(!is_definitive_no_thumb(S_FALSE));
+    }
+
+    #[test]
+    fn opaque_black_folder_fallback_distinguishes_solid_black_from_transparent() {
+        use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+        unsafe {
+            let mut black_box = vec![0xFF00_0000u32; 16 * 16];
+            for y in 5..11 {
+                for x in 4..12 { black_box[y * 16 + x] = 0xFFFF_CC33; }
+            }
+            let bmp_bad = CreateBitmap(16, 16, 1, 32, black_box.as_ptr() as _);
+            assert!(is_opaque_black_folder_fallback(HBITMAP(bmp_bad as _)));
+            DeleteObject(bmp_bad as _);
+
+            let mut good = vec![0x0000_0000u32; 16 * 16];
+            for y in 4..12 {
+                for x in 4..12 { good[y * 16 + x] = 0xFFFF_CC33; }
+            }
+            let bmp_good = CreateBitmap(16, 16, 1, 32, good.as_ptr() as _);
+            assert!(!is_opaque_black_folder_fallback(HBITMAP(bmp_good as _)));
+            DeleteObject(bmp_good as _);
+        }
     }
 }

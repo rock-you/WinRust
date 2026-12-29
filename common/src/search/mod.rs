@@ -217,7 +217,7 @@ fn rank_key(path: &str, full_q: &str, first: &str) -> (u8, u8, u8, usize, usize,
 
 /// Re-ranks merged cross-drive paths with Start Menu apps and closer name matches first.
 pub fn sort_paths(paths: &mut [String], q: &str) {
-    let terms: Vec<String> = q.split_whitespace().map(|t| t.to_lowercase()).collect();
+    let terms: Vec<String> = q.split_whitespace().map(|t| rank_text(&t.to_lowercase()).to_string()).filter(|t| !t.is_empty()).collect();
     let full_q = terms.join(" ");
     let first = terms.first().map(String::as_str).unwrap_or("");
     paths.sort_by_cached_key(|p| rank_key(p, &full_q, first));
@@ -226,12 +226,14 @@ pub fn sort_paths(paths: &mut [String], q: &str) {
 mod drives;
 mod folder;
 mod rules;
+mod wildcard;
 pub use drives::drive_replies;
 pub use folder::{NAMED, NAMED_ALL, NAMED_MAX, names_in};
 pub use rules::{
     Exclude, exclude_file, excludes, hidden, is_pinned, parse_excludes, pin_first, pins, pins_file,
     request, toggle_pin,
 };
+pub use wildcard::{is_wildcard, rank_text, wildcard_match};
 
 /// `ask` with the user's exclusions. The service drops excluded paths before it cuts its reply to 100, so a big excluded
 /// folder cannot crowd out the rest. A service from before exclusions finds nothing for such a query (a path in the query
@@ -433,6 +435,17 @@ mod tests {
         let mut paths = vec![];
         assert_eq!(pin_first(&mut paths, "xbox steam", &pins, |_| true), 0);
         assert_eq!(pin_first(&mut paths, "   ", &pins, |_| true), 0);
+    }
+
+    #[test]
+    fn wildcard_queries_rank_and_pin_by_their_text() {
+        let mut paths = vec![r"D:\a report.pdf".to_string(), r"D:\report 2.pdf".to_string(), r"D:\my_report.pdf".to_string()];
+        sort_paths(&mut paths, "report*.pdf");
+        assert_eq!(paths, [r"D:\report 2.pdf", r"D:\a report.pdf", r"D:\my_report.pdf"]);
+        let pins = [r"D:\my_report.pdf".to_string(), r"D:\report 2.pdf".to_string()];
+        assert_eq!(pin_first(&mut paths, "*my*.pdf", &pins, |_| false), 1);
+        assert_eq!(paths, [r"D:\my_report.pdf", r"D:\report 2.pdf", r"D:\a report.pdf"]);
+        assert_eq!(pin_first(&mut paths, "report?", &pins, |_| true), 0);
     }
 
     #[test]

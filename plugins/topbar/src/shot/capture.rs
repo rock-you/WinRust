@@ -169,7 +169,7 @@ pub(crate) unsafe fn upload_bitmap(bmp: HBITMAP, app: &str, expiry: shotup::Expi
         }
         None => {
             if let Ok(mut u) = super::upload::UPLOADED.lock() {
-                *u = Some(Err(t!("Не удалось подготовить скриншот", "Could not prepare the screenshot", ar: "تعذّر تجهيز لقطة الشاشة", tw: "無法準備截圖", de: "Bildschirmfoto konnte nicht vorbereitet werden").to_string()));
+                *u = Some(Err(t!("Не удалось подготовить скриншот", "Could not prepare the screenshot", ar: "تعذّر تجهيز لقطة الشاشة", tw: "無法準備截圖", de: "Bildschirmfoto konnte nicht vorbereitet werden", pl: "Nie udało się przygotować zrzutu ekranu").to_string()));
             }
             if BAR.load(Relaxed) != 0 {
                 PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 4, 0);

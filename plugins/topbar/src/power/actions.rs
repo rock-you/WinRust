@@ -17,7 +17,11 @@ pub(crate) fn power_keys() -> Vec<i32> {
     }
     static HIB: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let show_hib = show_pill_hibernate(*HIB.get_or_init(winrust_common::power::can_hibernate), opt(Opt::NoBarHibernate));
-    pill_keys(opt(Opt::Keyboard) != 0, power_shown(), show_hib, opt(Opt::PowerOrder))
+    let mut keys = pill_keys(opt(Opt::Keyboard) != 0, power_shown(), show_hib, opt(Opt::PowerOrder));
+    if winrust_common::style::caelestia() {
+        keys.retain(|&k| k == POW_S || k == KEYB); // a side bar offers Shut down only
+    }
+    keys
 }
 
 /// The pill's keys: `keyboard` adds the touch keyboard, `shown` the power buttons, `hibernate` the Hibernate button,

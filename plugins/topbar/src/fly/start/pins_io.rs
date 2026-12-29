@@ -63,7 +63,7 @@ pub(super) fn pin_name_key(path: &str) -> String {
 /// Whether two Start paths show the same app. Windows' Start catalog keeps one row per name, so two shortcuts of the
 /// same app (for example an all-users shortcut and a per-user shortcut pointing at two install folders) collapse to
 /// one visible tile; pinning and unpinning must treat them as that one app or the remaining copy looks like a no-op.
-fn same_start_app(a: &str, b: &str) -> bool {
+pub(super) fn same_start_app(a: &str, b: &str) -> bool {
     let (a, b) = (a.trim(), b.trim());
     if a.is_empty() || b.is_empty() {
         return false;
@@ -154,6 +154,13 @@ pub fn start_toggle(path: &str) {
     sync_start_after_pin_change(empty_now);
 }
 
+/// Keep the search-only pins when the asynchronous loose file results are replaced.
+pub(super) fn discard_loose_results(apps: &mut Vec<AppEntry>) -> bool {
+    let before = apps.len();
+    apps.retain(|a| !a.loose || a.pin_search);
+    apps.len() != before
+}
+
 fn loose_worker() -> &'static (Mutex<Option<(u64, String, isize)>>, Condvar) {
     LOOSE_WORK.get_or_init(|| {
         let pair = (Mutex::new(None), Condvar::new());
@@ -198,7 +205,7 @@ fn loose_worker() -> &'static (Mutex<Option<(u64, String, isize)>>, Condvar) {
                 let windir = std::env::var("SystemRoot").unwrap_or_default();
                 let app_dirs = APP_NAMES.lock().unwrap().as_ref().map(|(exes, _)| crate::loose::app_dirs(exes.keys().map(String::as_str), &windir)).unwrap_or_default();
                 let mut apps = APPS.lock().unwrap();
-                apps.retain(|a| !a.loose);
+                let removed = discard_loose_results(&mut apps);
                 // one row per name, no build output or temp copies, no app's helpers, nothing Start already lists under that name
                 let listed: Vec<&str> = apps.iter().map(|a| a.lower.as_str()).collect();
                 let picked: Vec<(String, Vec<u16>)> = crate::loose::pick(&found, &listed, &app_dirs, 12).into_iter().map(|(n, p)| (n, wide(p))).collect();
@@ -207,7 +214,7 @@ fn loose_worker() -> &'static (Mutex<Option<(u64, String, isize)>>, Condvar) {
                     apps.push(AppEntry::new(name, w, true));
                 }
                 drop(apps);
-                if added {
+                if added || removed {
                     APPS_GEN.fetch_add(1, Release);
                     if START_HW.load(Relaxed) == hw {
                         unsafe { PostMessageW(hw as HWND, WM_APP_APPS, 0, 0) };

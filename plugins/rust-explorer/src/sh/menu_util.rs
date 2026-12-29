@@ -1,6 +1,5 @@
-use std::{cell::RefCell, ffi::c_void, mem::size_of, os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
+use std::{cell::RefCell, mem::size_of, os::windows::ffi::OsStrExt, path::Path};
 use windows::{core::*, Win32::{Foundation::*, UI::{Shell::*, WindowsAndMessaging::*}}};
-use super::fileop::wide;
 
 pub(super) const CMIC_MASK_ASYNCOK: u32 = 0x0010_0000;
 pub(super) const CMIC_MASK_NOASYNC: u32 = 0x0000_0100;
@@ -45,45 +44,13 @@ pub fn menu_msg(m: u32, wp: usize, lp: isize) -> Option<isize> {
     }
 }
 
-/// Localized display name of Windows' "Send to > Compressed (zipped) folder", cached once to avoid per-click disk I/O.
-pub(crate) fn system_zip_name() -> Option<String> {
-    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    NAME.get_or_init(|| {
-        let dir = PathBuf::from(std::env::var_os("APPDATA")?).join(r"Microsoft\Windows\SendTo");
-        let f = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path())
-            .find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ZFSendToTarget")))?;
-        let mut fi: crate::SHFILEINFOW = unsafe { std::mem::zeroed() };
-        let ok = unsafe { crate::SHGetFileInfoW(wide(&f).as_ptr(), 0, &mut fi, size_of::<crate::SHFILEINFOW>() as u32, crate::SHGFI_DISPLAYNAME) };
-        if ok != 0 {
-            let end = fi.szDisplayName.iter().position(|&c| c == 0).unwrap_or(fi.szDisplayName.len());
-            let s = String::from_utf16_lossy(&fi.szDisplayName[..end]);
-            if !s.is_empty() { return Some(s); }
-        }
-        f.file_stem().map(|s| s.to_string_lossy().into_owned())
-    }).clone()
-}
-
-/// Strips matching Windows "Compressed (zipped) folder" rows from a single populated menu level without expanding submenus.
-pub(crate) unsafe fn strip_system_zip(menu: HMENU) {
-    let Some(name) = system_zip_name() else { return };
-    unsafe { strip_menu_name(menu, &name); }
-}
-
-pub(super) unsafe fn strip_menu_name(menu: HMENU, name: &str) {
-    use windows::Win32::UI::WindowsAndMessaging::{DeleteMenu, GetMenuItemCount, GetMenuStringW, MF_BYPOSITION};
-    unsafe {
-        for i in (0..GetMenuItemCount(Some(menu)).max(0)).rev() {
-            let mut b = [0u16; 256];
-            let n = GetMenuStringW(menu, i as u32, Some(&mut b), MF_BYPOSITION);
-            if String::from_utf16_lossy(&b[..n.max(0) as usize]).replace('&', "").eq_ignore_ascii_case(name) {
-                let _ = DeleteMenu(menu, i as u32, MF_BYPOSITION);
-            }
-        }
-    }
-}
-
 pub(super) fn is_plain_command(ftype: u32, has_submenu: bool, id: u32) -> bool {
     (1..=0x7FFF).contains(&id) && !has_submenu && (ftype & (MFT_SEPARATOR.0 | MFT_OWNERDRAW.0)) == 0
+}
+
+/// Replace the Shell's built-in "Open file location" verb (`opencontaining`) when WinRust provides its own tab/window items.
+pub(super) fn hide_shell_open_location(cm: &IContextMenu, menu: HMENU) {
+    delete_verbs(cm, menu, |v| v.eq_ignore_ascii_case("opencontaining"));
 }
 
 /// Replace the Shell's Home pin verbs without probing submenus, separators, or third-party owner-draw entries.
@@ -150,7 +117,7 @@ pub(crate) fn keep_on_screen(before: Vec<isize>) {
     });
 }
 
-pub enum MenuChoice { Dismissed, Shell { mutates: bool }, Delete, Rename, Paste, Custom(u32) }
+pub enum MenuChoice { Dismissed, Shell { mutates: bool }, Delete, Rename, Paste, EmptyBin, Custom(u32) }
 
 pub(super) fn command_verb(cm: &IContextMenu, id: i32) -> Option<String> {
     unsafe {
@@ -178,7 +145,7 @@ pub(super) unsafe extern "system" fn menu_host_proc(h: windows_sys::Win32::Found
             crate::WM_DRAWITEM | crate::WM_MEASUREITEM if crate::menu::message(h, m, lp) => 1,
             crate::WM_INITMENUPOPUP => {
                 let res = menu_msg(m, wp, lp);
-                strip_system_zip(HMENU(wp as *mut c_void));
+                // leave the rows of "Send to" alone: its handler finds the chosen one by position, one row less and it takes the next (#4086)
                 if crate::menu::themed_shell_active() { crate::menu::init_shell_popup(wp as _); }
                 res.unwrap_or_else(|| windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW(h, m, wp, lp))
             }
@@ -189,6 +156,16 @@ pub(super) unsafe extern "system" fn menu_host_proc(h: windows_sys::Win32::Found
                 .unwrap_or_else(|| windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW(h, m, wp, lp)),
             _ => windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW(h, m, wp, lp),
         }
+    }
+}
+
+/// Strips duplicate Shell verbs replaced by WinRust entries and inserts custom items into `menu`.
+pub(super) unsafe fn prepare_shell_menu<T: AsRef<str>>(cm: &IContextMenu, menu: HMENU, extra: &[(u32, T)], at_bottom: bool) {
+    unsafe {
+        if extra.iter().any(|(id, _)| *id == crate::MENU_LOCATION) { hide_shell_open_location(cm, menu); }
+        if extra.iter().any(|(id, _)| *id == crate::MENU_PIN) { hide_shell_pins(cm, menu); }
+        hide_shell_start_pins(cm, menu);
+        insert_extra_items(menu, extra, at_bottom);
     }
 }
 

@@ -386,3 +386,25 @@ fn legacy_stable_restore_completes_without_plugins_build_marker_and_rejects_inco
     assert_eq!(installed_dev_build_in(&dir), Some(id));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn signed_manifest_probe_prevents_downgrade_and_prioritizes_pending_refresh() {
+    let inst = DevBuildIdentity {
+        commit_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        run_id: 500, run_number: 200, arch: Arch::X64, version: "v0.9.0".into(),
+    };
+    let make_m = |sha: &str, rid: u64, rnum: u64| DevManifest {
+        version: "v0.9.0".into(), commit_sha: sha.into(), run_id: rid, run_number: rnum,
+        arch: Arch::X64, asset_name: "WinRust-x64.exe".into(), sha256: "a".repeat(64),
+    };
+    let older = make_m("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 499, 199);
+    let same = make_m("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 500, 200);
+    let newer = make_m("cccccccccccccccccccccccccccccccccccccccc", 501, 201);
+    assert_eq!(compare_dev_manifest(Some(&inst), &older), DevUpdateDecision::DowngradeRefused);
+    assert_eq!(compare_dev_manifest(Some(&inst), &same), DevUpdateDecision::UpToDate);
+    assert_eq!(compare_dev_manifest(Some(&inst), &newer), DevUpdateDecision::UpdateAvailable);
+    assert_eq!(evaluate_signed_dev_probe(Some(&inst), &older, false), DevProbeOutcome::UpToDate);
+    assert_eq!(evaluate_signed_dev_probe(Some(&inst), &same, false), DevProbeOutcome::UpToDate);
+    assert_eq!(evaluate_signed_dev_probe(Some(&inst), &newer, false), DevProbeOutcome::SignedAvailable(newer.clone()));
+    assert_eq!(evaluate_signed_dev_probe(Some(&inst), &newer, true), DevProbeOutcome::RefreshPending(Some(inst)));
+}

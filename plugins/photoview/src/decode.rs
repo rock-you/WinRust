@@ -63,6 +63,11 @@ fn transform(orientation: u16) -> i32 {
 
 /// Decodes `path` into top-down premultiplied BGRA (EXIF-rotated, alpha not yet composited).
 pub(crate) fn decode_pbgra(path: &str) -> Result<Img> {
+    decode_within(path, MAX_PIXELS)
+}
+
+/// The same, unless the picture has more than `most` pixels.
+fn decode_within(path: &str, most: u64) -> Result<Img> {
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let dec = f.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
@@ -88,7 +93,7 @@ pub(crate) fn decode_pbgra(path: &str) -> Result<Img> {
         }
         let (mut w, mut h) = (0u32, 0u32);
         src.GetSize(&mut w, &mut h)?;
-        if w as u64 * h as u64 > MAX_PIXELS {
+        if w as u64 * h as u64 > most {
             // the release build aborts on a failed allocation: refuse instead
             return Err(Error::from_hresult(windows::Win32::Foundation::E_OUTOFMEMORY));
         }
@@ -99,14 +104,14 @@ pub(crate) fn decode_pbgra(path: &str) -> Result<Img> {
 }
 
 /// Decodes `path` over `bg` and reports whether any translucent pixel needed compositing.
-pub(crate) fn decode_with_alpha(path: &str, bg: [u8; 3]) -> Result<(Img, bool)> {
-    let mut img = decode_pbgra(path)?;
+pub(crate) fn decode_with_alpha(path: &str, bg: [u8; 3], most: u64) -> Result<(Img, bool)> {
+    let mut img = decode_within(path, most)?;
     let has_alpha = composite_over(&mut img.bgra, bg) > 0;
     Ok((img, has_alpha))
 }
 
 pub fn decode(path: &str, bg: [u8; 3]) -> Result<Img> {
-    decode_with_alpha(path, bg).map(|(img, _)| img)
+    decode_with_alpha(path, bg, MAX_PIXELS).map(|(img, _)| img)
 }
 
 /// Premultiplied BGRA made opaque over `bg`: colour + bg * (1 - alpha). Returns how many pixels needed blending.

@@ -11,6 +11,7 @@ mod context;
 mod last;
 mod multi;
 mod ops;
+mod order;
 mod refresh;
 mod split;
 mod value;
@@ -22,7 +23,7 @@ thread_local! {
     pub(super) static TREE: Cell<isize> = const { Cell::new(0) };
     pub(super) static LIST: Cell<isize> = const { Cell::new(0) };
     pub(super) static PATH: Cell<isize> = const { Cell::new(0) };
-    pub(super) static SHOWN: RefCell<Vec<(String, u32, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+    pub(super) static SHOWN: RefCell<Vec<order::Value>> = const { RefCell::new(Vec::new()) };
     pub(super) static SEARCH: RefCell<Option<Search>> = const { RefCell::new(None) };
     pub(super) static NEEDLE: RefCell<String> = const { RefCell::new(String::new()) };
     pub(super) static BUSY: Cell<bool> = const { Cell::new(false) };
@@ -69,19 +70,25 @@ pub(super) fn fill_children(item: HTREEITEM) {
     let mut names = reg::subkeys(&readable(&path_of(item)));
     names.sort_by_key(|n| n.to_lowercase());
     for n in names {
-        node(tree_h(), item, &n, 0, true); // shortcut: every key shows [+]; asking each one for subkeys is slow
+        node(tree_h(), item, &n, 0, I_CHILDRENCALLBACK);
     }
 }
 
 pub(super) fn show_values() {
     let (item, path) = current();
     set_text(PATH.get() as HWND, &path);
-    clear(list_h());
     let mut v = if item == 0 { vec![] } else { reg::values(&readable(&path)) };
     v.sort_by_key(|v| v.0.to_lowercase());
     if item != 0 && v.first().is_none_or(|v| !v.0.is_empty()) && value::open(&path, KEY_QUERY_VALUE).is_ok() {
         v.insert(0, (String::new(), UNSET, vec![])); // every key has a default value, set or not
     }
+    fill(v);
+}
+
+/// The rows and `SHOWN` have one order: a command takes the value at the place of the selected row.
+fn fill(mut v: Vec<order::Value>) {
+    order::sort(&mut v);
+    clear(list_h());
     for (name, ty, data) in &v {
         let shown = if *ty == UNSET { t!("(значение не присвоено)", "(value not set)", ar: "(لم يتم تعيين القيمة)", ja: "(値の設定なし)", pt: "(valor não definido)", zh: "(数值未设置)", es: "(valor no establecido)", de: "(Wert nicht festgelegt)", fr: "(valeur non définie)", tr: "(değer atanmamış)", tw: "(值未設定)", uk: "(значення не встановлено)", pl: "(wartość nieustawiona)").to_string() } else { listed(*ty, data) };
         row(list_h(), &[if name.is_empty() { t!("(по умолчанию)", "(Default)", ar: "(افتراضي)", zh: "(默认)", tw: "(預設值)", uk: "(за замовчуванням)", es: "(Predeterminado)", fr: "(par défaut)", de: "(Standard)", tr: "(Varsayılan)", pl: "(Domyślna)") } else { name }, kind(*ty), &shown]);
@@ -163,7 +170,7 @@ pub(super) fn go_to(path: &str, value: Option<&str>) {
             c = tree_next(tree_h(), TVGN_NEXT, c);
         }
         if c == 0 && item != 0 && let Some(actual) = reg::subkeys(&readable(&path_of(item))).into_iter().find(|n| same_name(n, part)) {
-            c = node(tree_h(), item, &actual, 0, true); // made after its parent was opened here
+            c = node(tree_h(), item, &actual, 0, I_CHILDRENCALLBACK); // made after its parent was opened here
         }
         if c == 0 {
             reached = false; // the value belongs to another key than the one selected now
@@ -199,12 +206,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             LIST.set(list(h, 3, &[(t!("Имя", "Name", ar: "الاسم", zh: "名称", tw: "名稱", uk: "Ім'я", es: "Nombre", fr: "Nom", de: "Name", tr: "Ad", pl: "Nazwa"), 200), (t!("Тип", "Type", ar: "النوع", zh: "类型", tw: "類型", uk: "Тип", es: "Tipo", fr: "Type", de: "Typ", tr: "Tür", pl: "Typ"), 130), (t!("Значение", "Data", ar: "البيانات", zh: "数据", tw: "資料", uk: "Значення", es: "Datos", fr: "Données", de: "Daten", tr: "Veri", pl: "Dane"), 420)]) as isize);
             PATH.set(address::create(h) as isize); // after the tree: that one has the focus at the start
             for (name, _) in ROOTS {
-                node(tree_h(), 0, name, 0, true);
+                node(tree_h(), 0, name, 0, true); // keep the five hive entry points available without probing them on every repaint
             }
             menu(h, &[
                 (t!("Файл", "File", zh: "文件", tw: "檔案", uk: "Файл", ar: "ملف", es: "Archivo", fr: "Fichier", de: "Datei", tr: "Dosya", pl: "Plik"), &[(1, t!("Перезапустить от администратора", "Restart as administrator", ar: "إعادة التشغيل كمسؤول", zh: "以管理员身份重新启动", tw: "以系統管理員身分重新啟動", uk: "Перезапустити від адміністратора", es: "Reiniciar como administrador", fr: "Redémarrer en tant qu’administrateur", de: "Als Administrator neu starten", tr: "Yönetici olarak yeniden başlat", pl: "Uruchom ponownie jako administrator")), (2, t!("Обновить\tF5", "Refresh\tF5", ar: "تحديث\tF5", zh: "刷新\tF5", tw: "重新整理\tF5", uk: "Оновити\tF5", es: "Actualizar\tF5", fr: "Actualiser\tF5", de: "Aktualisieren\tF5", tr: "Yenile\tF5", pl: "Odśwież\tF5")), (3, t!("Импорт .reg…", "Import .reg…", zh: "导入 .reg…", tw: "匯入 .reg…", uk: "Імпорт .reg…", ar: "استيراد .reg…", es: "Importar .reg…", fr: "Importer un .reg…", de: ".reg importieren…", tr: ".reg içe aktar…", pl: "Importuj .reg…")), (4, t!("Экспорт раздела…", "Export key…", zh: "导出项…", tw: "匯出機碼…", uk: "Експорт розділу…", ar: "تصدير المفتاح…", es: "Exportar clave…", fr: "Exporter la clé…", de: "Schlüssel exportieren…", tr: "Anahtarı dışa aktar…", pl: "Eksportuj klucz…"))]),
                 (t!("Правка", "Edit", zh: "编辑", tw: "編輯", uk: "Редагування", ar: "تحرير", es: "Editar", fr: "Édition", de: "Bearbeiten", tr: "Düzen", pl: "Edycja"), &[(10, t!("Изменить…\tEnter", "Modify…\tEnter", zh: "修改…\tEnter", tw: "修改…\tEnter", uk: "Змінити…\tEnter", ar: "تعديل…\tEnter", es: "Modificar…\tEnter", fr: "Modifier…\tEntrée", de: "Ändern…\tEnter", tr: "Değiştir…\tEnter", pl: "Modyfikuj…\tEnter")), (11, t!("Удалить\tDel", "Delete\tDel", zh: "删除\tDel", tw: "刪除\tDel", uk: "Видалити\tDel", ar: "حذف\tDel", es: "Eliminar\tSupr", fr: "Supprimer\tSuppr", de: "Löschen\tEntf", tr: "Sil\tDel", pl: "Usuń\tDel")), (19, t!("Переименовать…\tF2", "Rename…\tF2", zh: "重命名…\tF2", tw: "重新命名…\tF2", uk: "Перейменувати…\tF2", ar: "إعادة تسمية…\tF2", es: "Cambiar nombre…\tF2", fr: "Renommer…\tF2", de: "Umbenennen…\tF2", tr: "Yeniden adlandır…\tF2", pl: "Zmień nazwę…\tF2")), (20, t!("Разрешения…", "Permissions…", zh: "权限…", tw: "權限…", uk: "Дозволи…", ar: "الأذونات…", es: "Permisos…", fr: "Autorisations…", de: "Berechtigungen…", tr: "İzinler…", pl: "Uprawnienia…")), (25, t!("Копировать имя раздела", "Copy key name", zh: "复制项名称", tw: "複製機碼名稱", uk: "Копіювати ім'я розділу", ar: "نسخ اسم المفتاح", es: "Copiar nombre de clave", fr: "Copier le nom de la clé", de: "Schlüsselnamen kopieren", tr: "Anahtar adını kopyala", pl: "Kopiuj nazwę klucza")), (26, t!("Копировать данные\tCtrl+C", "Copy data\tCtrl+C", ar: "نسخ البيانات\tCtrl+C", ja: "データをコピー\tCtrl+C", pt: "Copiar dados\tCtrl+C", zh: "复制数据\tCtrl+C", es: "Copiar datos\tCtrl+C", de: "Daten kopieren\tStrg+C", fr: "Copier les données\tCtrl+C", tr: "Verileri kopyala\tCtrl+C", tw: "複製資料\tCtrl+C", uk: "Копіювати дані\tCtrl+C", pl: "Kopiuj dane\tCtrl+C")), (0, ""), (21, t!("Найти…\tCtrl+F", "Find…\tCtrl+F", zh: "查找…\tCtrl+F", tw: "尋找…\tCtrl+F", uk: "Знайти…\tCtrl+F", ar: "بحث…\tCtrl+F", es: "Buscar…\tCtrl+F", fr: "Rechercher…\tCtrl+F", de: "Suchen…\tStrg+F", tr: "Bul…\tCtrl+F", pl: "Znajdź…\tCtrl+F")), (22, t!("Найти далее\tF3", "Find next\tF3", zh: "查找下一个\tF3", tw: "找下一個\tF3", uk: "Знайти далі\tF3", ar: "البحث عن التالي\tF3", es: "Buscar siguiente\tF3", fr: "Rechercher le suivant\tF3", de: "Weitersuchen\tF3", tr: "Sonrakini bul\tF3", pl: "Znajdź następny\tF3")), (0, ""), (12, t!("Новый раздел…", "New key…", zh: "新建项…", tw: "新增機碼…", uk: "Новий розділ…", ar: "مفتاح جديد…", es: "Nueva clave…", fr: "Nouvelle clé…", de: "Neuer Schlüssel…", tr: "Yeni anahtar…", pl: "Nowy klucz…")), (13, t!("Новая строка…", "New string…", zh: "新建字符串值…", tw: "新增字串值…", uk: "Новий рядок…", ar: "قيمة سلسلة جديدة…", es: "Nueva cadena…", fr: "Nouvelle valeur chaîne…", de: "Neue Zeichenfolge…", tr: "Yeni dize…", pl: "Nowy ciąg…")), (14, "DWORD…"), (15, "QWORD…"), (16, t!("Новая многострочная…", "New multi-string…", zh: "新建多字符串值…", tw: "新增多字串值…", uk: "Новий багаторядковий…", ar: "قيمة متعددة السلاسل جديدة…", es: "Nueva cadena múltiple…", fr: "Nouvelle valeur de chaînes multiples…", de: "Neue mehrteilige Zeichenfolge…", tr: "Yeni çoklu dize…", pl: "Nowy ciąg wielokrotny…")), (17, t!("Новая раскрываемая…", "New expandable string…", zh: "新建可扩充字符串值…", tw: "新增可擴充字串值…", uk: "Новий розширюваний…", ar: "قيمة سلسلة قابلة للتوسيع جديدة…", es: "Nueva cadena expandible…", fr: "Nouvelle valeur de chaîne extensible…", de: "Neue erweiterbare Zeichenfolge…", tr: "Yeni genişletilebilir dize…", pl: "Nowy ciąg rozwijalny…")), (18, t!("Новое двоичное…", "New binary…", zh: "新建二进制值…", tw: "新增二進位值…", uk: "Нове двійкове…", ar: "قيمة ثنائية جديدة…", es: "Nuevo binario…", fr: "Nouvelle valeur binaire…", de: "Neuer Binärwert…", tr: "Yeni ikili değer…", pl: "Nowa wartość binarna…"))]),
             ]);
+            order::mark();
         }
         WM_SIZE => {
             let (cx, cy) = client(h);
@@ -215,7 +223,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         }
         WM_NOTIFY => {
             let (id, code) = notification(lp);
-            if id == 2 && (code == TVN_SELCHANGEDW || code == TVN_ITEMEXPANDINGW) {
+            if id == 2 && code == TVN_GETDISPINFOW {
+                let item = unsafe { &mut (*(lp as *mut NMTVDISPINFOW)).item };
+                if item.mask & TVIF_CHILDREN != 0 {
+                    item.cChildren = reg::has_subkeys(&readable(&path_of(item.hItem))) as i32;
+                }
+            } else if id == 2 && (code == TVN_SELCHANGEDW || code == TVN_ITEMEXPANDINGW) {
                 let n = unsafe { &*(lp as *const NMTREEVIEWW) };
                 if code == TVN_SELCHANGEDW {
                     show_values();
@@ -231,6 +244,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     VK_RETURN => edit_value(h),
                     _ => {}
                 }
+            } else if id == 3 && code == LVN_COLUMNCLICK {
+                order::clicked(unsafe { (*(lp as *const NMLISTVIEW)).iSubItem } as usize);
             } else if id == 2 && code == TVN_KEYDOWN && unsafe { (*(lp as *const NMTVKEYDOWN)).wVKey } == VK_DELETE {
                 delete(h);
             }

@@ -37,6 +37,7 @@ struct St {
     fonts: std::collections::HashMap<(i32, i32), isize>,
     list: Option<Option<Vec<store::IndexEntry>>>, // None: loading; Some(None): no connection
     filter: String,
+    pending_high: Option<u16>,
     scroll: i32,
     bar: store_scroll::Bar,
     hover: Option<Hit>,
@@ -128,18 +129,15 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 0
             } else { DefWindowProcW(h, m, wp, lp) }
         }
+        WM_KILLFOCUS => {
+            ss(|s| s.pending_high = None);
+            DefWindowProcW(h, m, wp, lp)
+        }
         WM_CHAR => {
-            let c = wp as u32;
             let close = ss(|s| {
-                match c {
-                    27 if s.filter.is_empty() => return true,
-                    27 => s.filter.clear(),
-                    8 => { let _ = s.filter.pop(); }
-                    c if c >= 32 && s.filter.chars().count() < 40 => s.filter.extend(char::from_u32(c)),
-                    _ => {}
-                }
-                s.scroll = 0;
-                false
+                let close = store_input::edit(&mut s.filter, &mut s.pending_high, wp as u32);
+                if !close { s.scroll = 0; }
+                close
             });
             // outside of `ss`: WM_DESTROY borrows the state too
             if close { DestroyWindow(h); } else { InvalidateRect(h, null(), 0); }

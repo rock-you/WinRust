@@ -117,7 +117,7 @@ pub(super) fn paste_data(h: HWND, dir: &Path) {
     match save(dir, base, &ext, &bytes) {
         Ok(name) => {
             record_created(&dir.join(&name), false);
-            if cur_dir() == dir { reload_then(h, move || if enabled("RenamePasted") { rename_new(Some(name)) } else { select_row(&name) }); }
+            if cur_dir() == dir { reload_then(h, move || if enabled("RenamePasted") { rename_new(Some(name)) } else { select_row(&name); }); }
         }
         Err(e) => warn(h, &creation_error(dir, base, &e)),
     }

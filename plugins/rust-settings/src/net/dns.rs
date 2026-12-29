@@ -265,12 +265,13 @@ pub fn preset_choice_labels() -> Vec<String> {
     ]
 }
 
-/// Hint line under `DNS server`: shows the adapter name when only one adapter is present so the target is always clear.
+/// Hint line under `DNS server`: shows the adapter (when single), status, and what DNS resolution does.
 pub fn preset_hint(adapter: &Adapter, single_adapter: bool) -> String {
+    let desc = t!("Преобразует имена сайтов в IP (нужны права администратора)", "Resolves website names to IPs (needs admin)", ar: "يحوّل أسماء المواقع إلى عناوين IP (يتطلب مسؤولاً)", ja: "サイト名を IP に変換します（管理者権限が必要）", pt: "Converte nomes de sites em IPs (requer administrador)", zh: "将网站域名解析为 IP（需要管理员权限）", cs: "Překládá názvy webů na IP (vyžaduje správce)", es: "Traduce nombres de sitios a IP (requiere administrador)", de: "Löst Webseiten-Namen in IPs auf (erfordert Adminrechte)", fr: "Traduit les noms de sites en IP (droits admin requis)", tr: "Site adlarını IP'ye çevirir (yönetici gerekir)", tw: "將網站網域名稱解析為 IP（需要系統管理員權限）", ko: "웹사이트 이름을 IP로 변환합니다 (관리자 권한 필요)", uk: "Перетворює імена сайтів на IP (потрібні права адміністратора)", pl: "Tłumaczy nazwy stron na adresy IP (wymaga uprawnień administratora)");
     if single_adapter {
-        format!("{} · {}", adapter.name, adapter.status())
+        format!("{} · {} · {desc}", adapter.name, adapter.status())
     } else {
-        adapter.status()
+        format!("{} · {desc}", adapter.status())
     }
 }
 
@@ -419,8 +420,8 @@ mod tests {
         assert_eq!(parsed, vec![IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), IpAddr::V4(Ipv4Addr::new(1, 0, 0, 1))]);
         let placeholder = mk_adapter("Wi-Fi", "{4}", true, Some(true), &["fec0:0:0:ffff::1", "192.168.8.1"], &[]);
         assert_eq!(format_dns_input(&placeholder), "192.168.8.1");
-        assert_eq!(preset_hint(&placeholder, true), "Wi-Fi · Интернет");
-        assert_eq!(preset_hint(&placeholder, false), "Интернет");
+        assert!(preset_hint(&placeholder, true).starts_with("Wi-Fi · Интернет · "));
+        assert!(preset_hint(&placeholder, false).starts_with("Интернет · "));
     }
 
     #[test]

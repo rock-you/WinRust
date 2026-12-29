@@ -15,7 +15,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
             let changed = ST.with_borrow(|c| c.as_ref().is_some_and(|st| {
                 let mut s = st.lock().unwrap();
-                let h = hit_at(x, y, !s.restart_needed.is_empty(), s.prog_active, s.components.len(), s.busy);
+                let h = hit_at(x, y, !s.restart_needed.is_empty(), s.prog_active, s.components.len(), s.busy, s.dev_on);
                 let ch = s.hover != h;
                 s.hover = h;
                 ch
@@ -28,7 +28,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if let Some(st) = ST.with_borrow(|c| c.clone()) {
                 let hit = {
                     let s = st.lock().unwrap();
-                    hit_at(x, y, !s.restart_needed.is_empty(), s.prog_active, s.components.len(), s.busy)
+                    hit_at(x, y, !s.restart_needed.is_empty(), s.prog_active, s.components.len(), s.busy, s.dev_on)
                 };
                 if let Some(id) = hit {
                     match id {
@@ -37,18 +37,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             if is_dev { super::channel::spawn_dev_check(hwnd, st); } else { spawn_check(hwnd, st); }
                         }
                         ID_UPDATE => {
-                            let (ver, dev_build, retry) = { let s = st.lock().unwrap(); (s.latest.clone(), s.dev_build.clone(), s.retry_refresh) };
+                            let (ver, dev_on, retry) = { let s = st.lock().unwrap(); (s.latest.clone(), s.dev_on, s.retry_refresh) };
                             let live_ch = i18n::install::update_channel();
                             if retry {
                                 super::channel::spawn_retry_refresh(hwnd, st);
-                            } else if let Some(b) = dev_build {
+                            } else if dev_on {
                                 if live_ch == i18n::install::UpdateChannel::Developer {
-                                    super::channel::handle_dev_action(&b);
+                                    super::dev_panel::handle_dev_primary(hwnd, st);
                                 } else {
                                     let mut s = st.lock().unwrap();
-                                    s.dev_on = false;
-                                    s.dev_build = None;
-                                    s.latest = None;
+                                    s.dev_on = false; s.dev_build = None; s.dev_manifest = None; s.dev_zip = None; s.latest = None;
                                     drop(s);
                                     InvalidateRect(hwnd, null(), 0);
                                 }
@@ -89,6 +87,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             InvalidateRect(hwnd, null(), 0);
                         }
                         ID_DEV => super::channel::handle_dev_toggle(hwnd, st),
+                        ID_DEV_AUTO => super::dev_panel::handle_dev_pref(hwnd, st, true),
+                        ID_DEV_NOTIFY => super::dev_panel::handle_dev_pref(hwnd, st, false),
+                        ID_DEV_COMMIT => super::dev_panel::handle_dev_link(st, false),
+                        ID_DEV_FOLDER => super::dev_panel::handle_dev_link(st, true),
                         ID_VER_LINK => super::channel::open_installed_commit(),
                         n if n >= ID_ROW_BASE => {
                             let idx = n - ID_ROW_BASE;
@@ -192,7 +194,11 @@ pub(crate) fn run(#[cfg_attr(not(debug_assertions), allow(unused_variables))] de
         auto_on: i18n::install::autoupdate_enabled(),
         notify_on: i18n::install::notify_only_enabled(),
         dev_on: i18n::install::update_channel() == i18n::install::UpdateChannel::Developer,
+        dev_auto_on: i18n::install::dev_autoupdate_enabled(),
+        dev_notify_on: !i18n::dev_updates::dev_signing_configured() || i18n::install::dev_notify_only_enabled(),
         dev_build: None,
+        dev_manifest: None,
+        dev_zip: None,
         retry_refresh: pending_refresh,
         epoch: 1,
         prog_active: false,

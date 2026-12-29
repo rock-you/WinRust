@@ -201,7 +201,8 @@ pub(crate) fn start_admin_key(msg: &MSG) -> bool {
         },
         _ => None,
     };
-    let Some(app) = index.and_then(|i| APPS.lock().unwrap().get(i).cloned()) else { return true };
+    // This common App/Fav branch must not elevate an entry added only by pinned search.
+    let Some(app) = index.and_then(|i| APPS.lock().unwrap().get(i).filter(|a| a.admin_eligible()).cloned()) else { return true };
     if let Some(admin) = Launcher::for_app(app.path, &app.path_str) {
         admin.launch();
     }

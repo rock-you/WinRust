@@ -245,6 +245,9 @@ pub(super) fn bar_alpha_of(opacity: u8) -> u8 { ((255 * opacity.min(100) as u32 
 /// The background's alpha for the chosen bar opacity (never 0 so the bar stays clickable).
 pub(crate) fn bar_alpha() -> u8 { atmosphere::bar_alpha() }
 
+/// The background's alpha for `hwnd`, turning 100% opaque when `Opt::OpaqueMaximized` is active on its monitor.
+pub(crate) unsafe fn bar_alpha_for(hwnd: HWND) -> u8 { atmosphere::bar_alpha_for(hwnd) }
+
 /// Vertical inset of the bar's buttons from the bar's top and bottom edges; the Windows 7 style is a little lower.
 pub(crate) fn bar_btn_inset() -> i32 {
     sc(if win7() { 5 } else { 4 })

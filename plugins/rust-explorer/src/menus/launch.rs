@@ -137,6 +137,43 @@ pub(crate) fn show_in_folder(target: &Path) {
     let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).raw_arg(format!("/select,\"{}\"", target.display())).spawn();
 }
 
+/// Always opens a dedicated new window on `target`'s folder with `target` selected (bypasses single-window forwarding).
+pub(crate) fn show_in_new_window(target: &Path) {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new(env::current_exe().unwrap_or_default())
+        .arg("--new-window")
+        .raw_arg(format!("/select,\"{}\"", target.display()))
+        .spawn();
+}
+
+/// Opens `target`'s parent folder in a new foreground tab of the current window and selects `target`.
+pub(crate) fn open_location_in_tab(h: HWND, target: &Path) {
+    let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        show_in_folder(target);
+        return;
+    };
+    let name = target.file_name().map(|n| n.to_string_lossy().into_owned());
+    tab_open_front(h, parent.to_path_buf(), move || { if let Some(n) = name { select_row(&n); } });
+}
+
+/// The item to reveal in its parent folder for "Open file location" (Recent, Home, Search, or a `.lnk` shortcut).
+pub(crate) fn location_target(dir: &Path, paths: &[PathBuf], searching: bool, recent: bool) -> Option<PathBuf> {
+    let [p] = paths else { return None };
+    if sh::is_portable(p) { return None; }
+    if recent || is_home(dir) || searching {
+        return p.parent().filter(|d| !d.as_os_str().is_empty()).map(|_| p.clone());
+    }
+    link_target(p)
+}
+
+pub(crate) fn open_location_label() -> &'static str {
+    t!("Открыть расположение файла", "Open file location", ar: "فتح موقع الملف", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件位置", cs: "Otevřít umístění souboru", es: "Abrir ubicación del archivo", de: "Dateispeicherort öffnen", fr: "Ouvrir l’emplacement du fichier", tr: "Dosya konumunu aç", tw: "開啟檔案位置", ko: "파일 위치 열기", uk: "Відкрити розташування файлу", pl: "Otwórz lokalizację pliku")
+}
+
+pub(crate) fn open_location_new_window_label() -> &'static str {
+    t!("Открыть расположение файла в новом окне", "Open file location in new window", ar: "فتح موقع الملف في نافذة جديدة", ja: "ファイルの場所を新しいウィンドウで開く", pt: "Abrir local do arquivo em nova janela", zh: "在新窗口中打开文件位置", cs: "Otevřít umístění souboru v novém okně", es: "Abrir ubicación del archivo en una ventana nueva", de: "Dateispeicherort in neuem Fenster öffnen", fr: "Ouvrir l’emplacement du fichier dans une nouvelle fenêtre", tr: "Dosya konumunu yeni pencerede aç", tw: "在新視窗中開啟檔案位置", ko: "새 창에서 파일 위치 열기", uk: "Відкрити розташування файлу в новому вікні", pl: "Otwórz lokalizację pliku w nowym oknie")
+}
+
 /// "Copy as path" as Explorer writes it: quoted, one per line.
 pub(crate) fn path_text(paths: &[PathBuf]) -> String {
     paths.iter().map(|p| format!("\"{}\"", p.display())).collect::<Vec<_>>().join("\r\n")
@@ -183,5 +220,17 @@ mod launch_tests {
         let cmd = term_command(Path::new("wt.exe"), dir);
         assert_eq!(cmd.get_current_dir(), Some(dir));
         assert!(cmd.get_args().eq(["-d", "."]));
+    }
+    #[test]
+    fn location_target_covers_recent_home_and_search_items() {
+        let hit = PathBuf::from(r"D:\Videos\clip 01.mkv");
+        let root = Path::new(r"C:\");
+        assert_eq!(location_target(root, std::slice::from_ref(&hit), true, false), Some(hit.clone()));
+        assert_eq!(location_target(root, std::slice::from_ref(&hit), false, true), Some(hit.clone()));
+        assert_eq!(location_target(Path::new(HOME), std::slice::from_ref(&hit), false, false), Some(hit.clone()));
+        assert_eq!(location_target(Path::new(r"D:\Videos"), std::slice::from_ref(&hit), false, false), None);
+        assert_eq!(location_target(root, &[hit.clone(), hit], true, true), None);
+        let args = ["--new-window".to_string(), r#"/select,"D:\Videos\clip 01.mkv""#.to_string()];
+        assert_eq!(crate::startup::parse_start_target(args.into_iter()), (PathBuf::from(r"D:\Videos"), Some("clip 01.mkv".into())));
     }
 }

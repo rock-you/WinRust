@@ -28,7 +28,8 @@ pub(super) unsafe fn frosted_layer(dc: HDC, cr: RECT, flat: bool) {
     if flat {
         return;
     }
-    if vert() {
+    // the Caelestia bar runs straight into the screen frame
+    if vert() && !winrust_common::style::caelestia() {
         // the hairline faces the windows
         let x = if i18n::style::side() == i18n::style::Side::Left { cr.right - 1 } else { 0 };
         fill(dc, RECT { left: x, top: 0, right: x + 1, bottom: h }, pal().line, 0);

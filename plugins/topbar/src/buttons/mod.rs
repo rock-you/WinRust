@@ -4,6 +4,7 @@
 use super::*;
 
 pub(super) static SHELL_EXPLORER: AtomicBool = AtomicBool::new(true); // Explorer is the shell, even without a taskbar of its own
+pub(super) static NATIVE_TOAST_HOST: AtomicBool = AtomicBool::new(false); // Windows 11 ShellExperienceHost/ShellAppRuntime/ShellHost active with ToastEnabled
 thread_local! {
     pub(super) static TICK: Cell<u32> = const { Cell::new(0) };
     // hwnd -> (pid, when read, AppUserModelID, icon): the AUMID is a COM call and a host app's icon up to two 40 ms
@@ -15,6 +16,7 @@ thread_local! {
 mod build;
 mod order;
 mod status;
+mod toast_gate;
 mod drag;
 mod layout;
 
@@ -23,6 +25,7 @@ pub(crate) use build::{refresh_buttons, in_seen_order, mon_id, primary_n};
 pub(crate) use build::by_monitor;
 pub(crate) use status::{on_power_broadcast, refresh, refresh_windows, refresh_status, prune_eject_icons};
 pub(crate) use status::win_meta;
+pub(crate) use toast_gate::{ToastMode, detect_native_toast_host, should_poll_native_toast_host, should_poll_notifs, should_pop_toasts, toast_enabled, toast_mode_from_opt};
 
 /// Reads an already-cached window icon by lower-case AUMID without querying COM or window messages.
 pub(crate) fn cached_meta_icon(aumid_lower: &str) -> Option<HICON> {
@@ -39,7 +42,7 @@ pub(crate) use status::announce_due;
 pub(crate) use drag::{slot_key, compute_widths, glide_frame, slide_x, button_key, key_for_button, save_button_order, reorder_buttons, drag_target};
 #[cfg(test)]
 pub(crate) use drag::{move_item, drag_slot};
-pub(crate) use layout::{layout, layout_with_inset, hit};
+pub(crate) use layout::{layout, layout_with_inset, client_layout, system_center, system_hit, hit};
 #[cfg(test)]
 use build::note_seen;
 

@@ -28,7 +28,7 @@ fn curl(expiry: shotup::Expiry, name: &str, mime: &str, input: Vec<u8>) -> Resul
     let mut dir = [0u16; 260];
     let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(dir.as_mut_ptr(), 260) } as usize;
     let exe = PathBuf::from(String::from_utf16_lossy(&dir[..n.min(260)])).join("curl.exe"); // not by PATH: the bar runs elevated
-    let mut child = Command::new(exe).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(0x0800_0000).spawn().map_err(|e| e.to_string())?;
+    let mut child = Command::new(exe).args(args).args(winrust_common::proxy::curl_args()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(0x0800_0000).spawn().map_err(|e| e.to_string())?;
     let pipe = child.stdin.take();
     let writer = std::thread::spawn(move || pipe.map(|mut p| p.write_all(&input)));
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
@@ -39,13 +39,13 @@ fn curl(expiry: shotup::Expiry, name: &str, mime: &str, input: Vec<u8>) -> Resul
         return Err(format!("{} {}", err.trim(), body).chars().take(200).collect());
     }
     shotup::parse_response(&body).map_err(|body| {
-        if body.is_empty() { t!("пустой ответ сервера", "empty answer from the server", ar: "رد فارغ من الخادم", tw: "伺服器回應為空", de: "Leere Antwort vom Server").to_string() } else { body.chars().take(200).collect() }
+        if body.is_empty() { t!("пустой ответ сервера", "empty answer from the server", ar: "رد فارغ من الخادم", tw: "伺服器回應為空", de: "Leere Antwort vom Server", pl: "pusta odpowiedź serwera").to_string() } else { body.chars().take(200).collect() }
     })
 }
 
 /// The upload is going; the bar says so until the link or the error comes.
 pub(crate) unsafe fn uploading_notice(bar: HWND) {
-    say(bar, t!("Загрузка скриншота…", "Uploading the screenshot…", ar: "جارٍ رفع لقطة الشاشة…", tw: "正在上傳截圖…", de: "Bildschirmfoto wird hochgeladen…").to_string());
+    say(bar, t!("Загрузка скриншота…", "Uploading the screenshot…", ar: "جارٍ رفع لقطة الشاشة…", tw: "正在上傳截圖…", de: "Bildschirmfoto wird hochgeladen…", pl: "Przesyłanie zrzutu ekranu…").to_string());
 }
 
 /// The upload is over: the address goes to the clipboard, and either way the bar says so.
@@ -96,11 +96,14 @@ pub(crate) unsafe fn rec_notice(bar: HWND) {
             } else {
                 tf!("Запись сохранена: {n}", "Recording saved: {n}", ar: "حُفظ التسجيل: {n}", ja: "録画を保存しました: {n}", pt: "Gravação salva: {n}", zh: "录制已保存：{n}", cs: "Nahrávka uložena: {n}", es: "Grabación guardada: {n}", de: "Aufnahme gespeichert: {n}", fr: "Enregistrement sauvegardé : {n}", tr: "Kayıt kaydedildi: {n}", tw: "錄影已儲存：{n}", ko: "녹화 저장됨: {n}", uk: "Запис збережено: {n}", pl: "Zapisano nagranie: {n}")
             };
-            let text = match why {
+            let mut text = match why {
                 // it ended by itself: the file holds only what was recorded until then
                 Some(e) => tf!("Запись прервалась: {e}", "The recording broke off: {e}", ar: "انقطع التسجيل: {e}", ja: "録画が中断されました: {e}", pt: "A gravação foi interrompida: {e}", zh: "录制中断：{e}", cs: "Nahrávání se přerušilo: {e}", es: "La grabación se interrumpió: {e}", de: "Die Aufnahme ist abgebrochen: {e}", fr: "L’enregistrement s’est interrompu : {e}", tr: "Kayıt yarıda kesildi: {e}", tw: "錄影中斷：{e}", ko: "녹화가 중단됨: {e}", uk: "Запис перервався: {e}", pl: "Nagrywanie zostało przerwane: {e}") + "\n" + &saved,
                 None => saved,
             };
+            if crate::opt(crate::Opt::RecAutoCopy) != 0 && !crate::hist::copy_file(bar, &path) {
+                text = format!("{text}\n{}", t!("Не удалось скопировать в буфер обмена", "Could not copy it to the clipboard", ar: "تعذّر نسخه إلى الحافظة", ja: "クリップボードにコピーできませんでした", pt: "Não foi possível copiar para a área de transferência", zh: "无法复制到剪贴板", cs: "Nepodařilo se zkopírovat do schránky", es: "No se pudo copiar al portapapeles", de: "Konnte nicht in die Zwischenablage kopiert werden", fr: "Impossible de le copier dans le presse-papiers", tr: "Panoya kopyalanamadı", tw: "無法複製到剪貼簿", ko: "클립보드에 복사하지 못했습니다", uk: "Не вдалося скопіювати в буфер обміну", pl: "Nie udało się skopiować do schowka"));
+            }
             notice_as(bar, &path, text, true);
         }
         Err(e) => say(bar, tf!("Не удалось записать экран:\n{e}", "Could not record the screen:\n{e}", ar: "تعذّر تسجيل الشاشة:\n{e}", ja: "画面を録画できませんでした:\n{e}", pt: "Não foi possível gravar a tela:\n{e}", zh: "无法录制屏幕：\n{e}", cs: "Obrazovku se nepodařilo nahrát:\n{e}", es: "No se pudo grabar la pantalla:\n{e}", de: "Der Bildschirm konnte nicht aufgenommen werden:\n{e}", fr: "Impossible d’enregistrer l’écran :\n{e}", tr: "Ekran kaydedilemedi:\n{e}", tw: "無法錄製螢幕：\n{e}", ko: "화면을 녹화할 수 없습니다:\n{e}", uk: "Не вдалося записати екран:\n{e}", pl: "Nie udało się nagrać ekranu:\n{e}")),

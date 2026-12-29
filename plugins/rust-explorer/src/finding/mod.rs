@@ -25,7 +25,7 @@ pub(crate) use lan::{computers, is_network, is_network_address, no_folder};
 pub(super) use net::{clear_shares, map_drive_dialog, net_connect, net_list_shares, shares_of_cached, unc_root_server, unc_server, unc_share};
 pub(crate) use recent::{Recent, home_recent_rows, opened_label, recent_allowed, recent_answered, recent_label, remote, show_recent};
 pub(crate) use scope::{SearchScope, drive_of, effective_scope, is_drive_root, next_scope, scope_chip_label, search_hint};
-pub(super) use sizes::{AUTO_SIZE_MAX_DIRS, can_calc_folder_sizes, cancel_dir_sizes, dir_size_era, fill_known_sizes, folder_size_running, folder_sizes, forget_sizes, remember_size, should_auto_calc_folder_sizes};
+pub(super) use sizes::{AUTO_SIZE_MAX_DIRS, can_calc_folder_sizes, cancel_dir_sizes, dir_size_era, everything_sizes_enabled, fill_known_sizes, folder_size_running, folder_sizes, forget_sizes, remember_size, should_auto_calc_folder_sizes};
 #[cfg(test)]
 use sizes::{Flight, can_spill, claim_inflight, clear_inflight, dir_count_within_limit, MAX_QUEUED_CHUNKS, SPILL};
 #[cfg(test)]
@@ -251,13 +251,16 @@ mod folder_size_guard_tests {
 
     #[test]
     fn auto_calc_folder_sizes_requires_all_guards() {
-        assert!(should_auto_calc_folder_sizes(true, false, false, false, true, false));
-        assert!(!should_auto_calc_folder_sizes(false, false, false, false, true, false));
-        assert!(!should_auto_calc_folder_sizes(true, true, false, false, true, false));
-        assert!(!should_auto_calc_folder_sizes(true, false, true, false, true, false));
-        assert!(!should_auto_calc_folder_sizes(true, false, false, true, true, false));
-        assert!(!should_auto_calc_folder_sizes(true, false, false, false, false, false));
-        assert!(!should_auto_calc_folder_sizes(true, false, false, false, true, true));
+        for indexed in [false, true] {
+            for root in [false, true] {
+                assert_eq!(should_auto_calc_folder_sizes(true, false, false, false, true, root, indexed), !root || indexed);
+                assert!(!should_auto_calc_folder_sizes(false, false, false, false, true, root, indexed));
+                assert!(!should_auto_calc_folder_sizes(true, true, false, false, true, root, indexed));
+                assert!(!should_auto_calc_folder_sizes(true, false, true, false, true, root, indexed));
+                assert!(!should_auto_calc_folder_sizes(true, false, false, true, true, root, indexed));
+                assert!(!should_auto_calc_folder_sizes(true, false, false, false, false, root, indexed));
+            }
+        }
     }
 
     #[test]

@@ -135,7 +135,10 @@ impl Glass {
         self.preview(ctx, Rect { min: vec2(screen.min.x, screen.max.y - preview_h), max: screen.max });
 
         match go {
-            Some(true) => ctx.host_commands.push(HostCommand::Close),
+            Some(true) => {
+                self.flush_pending();
+                ctx.host_commands.push(HostCommand::Close);
+            }
             Some(false) => {
                 self.welcome = false;
                 ctx.request_relayout();

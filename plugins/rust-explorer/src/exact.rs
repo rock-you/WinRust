@@ -43,8 +43,10 @@ pub(crate) fn beyond_shell(p: &Path) -> bool { matches!(exact(p), Cow::Owned(_))
 macro_rules! same_as_std {
     ($($name:ident -> $out:ty),*) => { $(pub(crate) fn $name(p: impl AsRef<Path>) -> io::Result<$out> { std::fs::$name(exact(p.as_ref())) })* };
 }
-same_as_std!(metadata -> Metadata, symlink_metadata -> Metadata, read_dir -> ReadDir, canonicalize -> PathBuf, read -> Vec<u8>,
+same_as_std!(metadata -> Metadata, symlink_metadata -> Metadata, read_dir -> ReadDir, canonicalize -> PathBuf,
     create_dir -> (), create_dir_all -> (), remove_file -> (), remove_dir -> (), remove_dir_all -> ());
+#[cfg(test)]
+same_as_std!(read -> Vec<u8>);
 
 pub(crate) struct File;
 impl File {
@@ -85,6 +87,7 @@ pub(crate) fn show_name(name: &OsStr) -> String {
 
 /// The file of a row of `dir`, see `show_name`.
 pub(crate) fn row_path(dir: &Path, name: &str) -> PathBuf {
+    if crate::this_pc(dir) { return PathBuf::from(name); }
     let plain = dir.join(name);
     if !name.contains('\u{FFFD}') { return plain; }
     let mut parts = name.split('\u{FFFD}');

@@ -10,10 +10,47 @@ fn installed(rel: &str) -> bool {
     std::path::PathBuf::from(std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into())).join(rel).is_file()
 }
 
-/// The ProgId the user picked for a type: UserChoiceLatest on newer Windows 11, else UserChoice.
+/// The ProgId the user picked for a type: UserChoiceLatest\ProgId on Windows 11 24H2+, else UserChoiceLatest or UserChoice.
 fn choice(ext: &str) -> Option<String> {
     let base = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}");
-    sys::string(HKEY_CURRENT_USER, &format!(r"{base}\UserChoiceLatest"), "ProgId").or_else(|| sys::string(HKEY_CURRENT_USER, &format!(r"{base}\UserChoice"), "ProgId"))
+    sys::string(HKEY_CURRENT_USER, &format!(r"{base}\UserChoiceLatest\ProgId"), "ProgId")
+        .or_else(|| sys::string(HKEY_CURRENT_USER, &format!(r"{base}\UserChoiceLatest"), "ProgId"))
+        .or_else(|| sys::string(HKEY_CURRENT_USER, &format!(r"{base}\UserChoice"), "ProgId"))
+}
+
+/// Resolves the effective executable path Windows uses for `.ext` via `AssocQueryStringW(ASSOCSTR_EXECUTABLE)`.
+fn resolved_exe(ext: &str) -> Option<String> {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    type AssocQueryStringWFn = unsafe extern "system" fn(u32, i32, *const u16, *const u16, *mut u16, *mut u32) -> i32;
+    const ASSOCF_NONE: u32 = 0;
+    const ASSOCSTR_EXECUTABLE: i32 = 2;
+    static QUERY: OnceLock<Option<AssocQueryStringWFn>> = OnceLock::new();
+    let query = (*QUERY.get_or_init(|| {
+        let dll = wide("shlwapi.dll");
+        unsafe {
+            let h = LoadLibraryExW(dll.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if h.is_null() {
+                return None;
+            }
+            GetProcAddress(h, c"AssocQueryStringW".as_ptr().cast()).map(|p| std::mem::transmute::<_, AssocQueryStringWFn>(p))
+        }
+    }))?;
+    let dot_ext = wide(&format!(".{ext}"));
+    unsafe {
+        let mut len = 0u32;
+        let hr = query(ASSOCF_NONE, ASSOCSTR_EXECUTABLE, dot_ext.as_ptr(), null(), null_mut(), &mut len);
+        if (hr != 0 && hr != 1) || len == 0 || len > 4096 {
+            return None;
+        }
+        let mut buf = vec![0u16; len as usize];
+        if query(ASSOCF_NONE, ASSOCSTR_EXECUTABLE, dot_ext.as_ptr(), null(), buf.as_mut_ptr(), &mut len) != 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let s = String::from_utf16_lossy(&buf[..end]);
+        (!s.is_empty()).then_some(s)
+    }
 }
 
 /// The Debugger value of a program redirected through Image File Execution Options.
@@ -21,9 +58,17 @@ fn debugger(exe: &str) -> Option<String> {
     sys::string(HKEY_LOCAL_MACHINE, &format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{exe}"), "Debugger")
 }
 
-/// The user's handler for `ext` is `prog`.
-fn is_ours(prog: &str, choice: Option<&str>) -> bool {
-    choice.is_some_and(|p| p.eq_ignore_ascii_case(prog))
+/// The user's handler for `ext` is our ProgID, `Applications\<exe>`, or resolves to `<exe>`.
+fn is_ours_resolved(prog: &str, exe_name: &str, choice: Option<&str>, resolved: Option<&str>) -> bool {
+    if let Some(p) = choice {
+        if p.eq_ignore_ascii_case(prog) || p.eq_ignore_ascii_case(&format!(r"Applications\{exe_name}")) {
+            return true;
+        }
+    }
+    resolved.is_some_and(|path| {
+        let trimmed = path.trim().trim_matches('"');
+        std::path::Path::new(trimmed).file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(exe_name))
+    })
 }
 
 /// The Debugger sends `exe` to wintools.
@@ -92,9 +137,9 @@ pub(super) fn rows() -> Vec<Row> {
             todo.push(item(label, status, app, false));
         }
     };
-    let handlers = WT_TYPES.iter().map(|&(prog, app, _, _, exts)| (prog, app, wt, exts)).chain([(PV_PROG, PV_APP, pv, &PV_EXTS[..])]);
-    for (prog, app, is_installed, exts) in handlers {
-        let ours = exts.iter().filter(|e| is_ours(prog, choice(e).as_deref())).count();
+    let handlers = WT_TYPES.iter().map(|&(prog, app, _, _, exts)| (prog, app, "wintools.exe", wt, exts)).chain([(PV_PROG, PV_APP, "photoview.exe", pv, &PV_EXTS[..])]);
+    for (prog, app, exe_name, is_installed, exts) in handlers {
+        let ours = exts.iter().filter(|e| is_ours_resolved(prog, exe_name, choice(e).as_deref(), resolved_exe(e).as_deref())).count();
         add(app_label(app), status_text(is_installed, ours, exts.len()), is_installed, ours == exts.len(), Some(app));
     }
     for exe in WT_REPLACES {
@@ -129,11 +174,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn choice_matches_our_progid_in_any_case() {
-        assert!(is_ours("WinRustText", Some("WinRustText")));
-        assert!(is_ours("WinRustText", Some("winrusttext")));
-        assert!(!is_ours("WinRustText", Some("AppX4ztfk9wxr86nxmzzq47px0nh0e58b8fw")));
-        assert!(!is_ours("WinRustText", None));
+    fn choice_matches_our_progid_applications_or_resolved_exe() {
+        assert!(is_ours_resolved("WinRustText", "wintools.exe", Some("WinRustText"), None));
+        assert!(is_ours_resolved("WinRustText", "wintools.exe", Some("winrusttext"), None));
+        assert!(is_ours_resolved("WinRustPhoto", "photoview.exe", Some(r"Applications\photoview.exe"), None));
+        assert!(is_ours_resolved("WinRustPhoto", "photoview.exe", Some("AppXOther"), Some(r"C:\Program Files\photoview\photoview.exe")));
+        assert!(!is_ours_resolved("WinRustText", "wintools.exe", Some("AppX4ztfk9wxr86nxmzzq47px0nh0e58b8fw"), Some(r"C:\Windows\System32\notepad.exe")));
+        assert!(!is_ours_resolved("WinRustText", "wintools.exe", None, None));
     }
 
     #[test]

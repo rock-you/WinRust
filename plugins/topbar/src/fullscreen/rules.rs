@@ -51,9 +51,16 @@ pub(crate) fn flyout_holds_bar(open: Option<crate::fly::Kind>, on_bar_monitor: b
     open == Some(crate::fly::Kind::Start) || (open == Some(crate::fly::Kind::Menu) && on_bar_monitor)
 }
 
+/// Which bars a flyout change raises: the main bar when the flyout holds it (Start, or a menu of its own bar), and
+/// every secondary bar while Start or a menu is open (a menu may sit on a secondary bar).
+pub(crate) fn raise_bars_for(open: Option<crate::fly::Kind>, on_bar_monitor: bool) -> (bool, bool) {
+    let secondary = matches!(open, Some(crate::fly::Kind::Start) | Some(crate::fly::Kind::Menu));
+    (flyout_holds_bar(open, on_bar_monitor), secondary)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{cloaked_on_other_desktop, flyout_holds_bar, needs_fs_poll, shell_hook_checks_fullscreen, win_event_checks_fullscreen};
+    use super::{cloaked_on_other_desktop, flyout_holds_bar, needs_fs_poll, raise_bars_for, shell_hook_checks_fullscreen, win_event_checks_fullscreen};
     use crate::fly::Kind;
 
     #[test]
@@ -64,6 +71,15 @@ mod tests {
         assert!(!flyout_holds_bar(Some(Kind::Menu), false)); // another monitor's bar: the game keeps this one
         assert!(!flyout_holds_bar(Some(Kind::Cal), true));
         assert!(!flyout_holds_bar(None, true));
+    }
+
+    #[test]
+    fn a_menu_raises_its_bar_when_it_replaces_start() {
+        assert_eq!(raise_bars_for(Some(Kind::Menu), true), (true, true));
+        assert_eq!(raise_bars_for(Some(Kind::Menu), false), (false, true)); // raise only the secondary bar, not the game's main bar
+        assert_eq!(raise_bars_for(Some(Kind::Start), false), (true, true));
+        assert_eq!(raise_bars_for(Some(Kind::Cal), true), (false, false));
+        assert_eq!(raise_bars_for(None, true), (false, false));
     }
 
     #[test]

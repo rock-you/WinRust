@@ -38,7 +38,7 @@ fn after_result(r: &str, s: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{eval::{calc_with, clean, convert, eval}, keys::{memory_step, negated, with_hex_digit}, num::{Num, show}, ui::{closed, show_converted}};
+    use super::{eval::{calc_with, clean, convert, eval}, keys::{memory_step, negated, with_hex_digit}, num::{Num, show}, ui::{Mode::{self, *}, closed, show_converted}};
 
     #[test]
     fn the_sign_key_keeps_brackets_paired() {
@@ -129,7 +129,7 @@ mod tests {
                 ("abs(0)", "0"),
                 ("abs(-3)^2", "9"),
             ] {
-                let s = clean(s, true);
+                let s = clean(s, Programmer);
                 assert_eq!(calc_with(&s, decimal_comma).map(|n| n.show()).as_deref(), Some(v), "{s}, decimal_comma={decimal_comma}");
             }
         }
@@ -140,10 +140,47 @@ mod tests {
 
     #[test]
     fn letters_are_dropped() {
-        assert_eq!(clean("2+аб3qz*(4,5)", false), "2+3*(4,5)");
-        assert_eq!(clean("sqrt(9)z", false), "sqrt(9)");
-        assert_eq!(clean("sin(90)+0xFF", true), "sin(90)+0xff");
-        assert_eq!(clean("0xff", false), "0");
+        assert_eq!(clean("2+аб3qz*(4,5)", Standard), "2+3*(4,5)");
+        assert_eq!(clean("sqrt(9)z", Standard), "sqrt(9)");
+        assert_eq!(clean("sin(90)+0xFF", Programmer), "sin(90)+0xff");
+        assert_eq!(clean("0xff", Standard), "0");
+    }
+
+    #[test]
+    fn an_exponent_belongs_to_its_number() {
+        // as pasted from a spreadsheet, a log or a program
+        let all = [Standard, Scientific, Programmer, Converter];
+        let value = |s: &str, mode: Mode, decimal_comma| calc_with(&clean(s, mode), decimal_comma).map(|n| n.show());
+        for (s, v) in [("1.5E+10", "15000000000"), ("1,5E+10", "15000000000"), ("1.5E-3", "0.0015"), ("2E3", "2000"), ("2e3*2", "4000"), ("-2.5E-1", "-0.25"), ("1.E2", "100"), ("３Ｅ２", "300"),
+            ("1E−3", "0.001"), ("2^1E1", "1024"), ("sqrt(1E4)+1", "101"), ("log1E5", "5"), ("5E1%", "0.5"), ("1E-9/1E-9", "1"), ("1E-400", "0"), ("2(1E1)", "20")] {
+            for (mode, decimal_comma) in all.into_iter().flat_map(|m| [(m, false), (m, true)]) {
+                assert_eq!(value(s, mode, decimal_comma).as_deref(), Some(v), "{s} {mode:?}");
+            }
+        }
+        // dotted or comma thousands in front of it
+        assert_eq!((value("1,234.5E1", Standard, false).as_deref(), value("1.234,5E1", Standard, true).as_deref()), (Some("12345"), Some("12345")));
+        // the small e is Euler's number where there is a button for it
+        for (s, plain, scientific) in [("1e-5", "0.00001", "-2.28171817154095"), ("2e+1", "20", "6.43656365691809")] {
+            assert_eq!([Standard, Programmer, Converter, Scientific].map(|m| value(s, m, false).unwrap()), [plain, plain, plain, scientific], "{s}");
+        }
+        assert!(["1E400", "1/1E400", "1E", "1E+", "1E5E5"].iter().all(|s| value(s, Standard, false).is_none()));
+    }
+
+    #[test]
+    fn only_an_exponent_keeps_its_e() {
+        // still being typed; cleaning again changes nothing
+        for s in ["1.5E", "1.5E+", "1.5E-", "1.5E-3", "2E3+1"] {
+            for mode in [Standard, Scientific, Programmer, Converter] {
+                assert_eq!(clean(s, mode), s, "{mode:?}");
+            }
+        }
+        for (s, want) in [("5EUR", "5"), ("5 E", "5 "), ("5E*3", "5*3"), ("5E+(3)", "5+(3)"), ("E5", "5"), ("3e", "3e"), ("3e*2", "3e*2"), ("2exp(1)", "2exp(1)"), ("1e", "1e"), ("1e-", "1e-"), ("πe-1", "πe-1")] {
+            assert_eq!(clean(s, Standard), want);
+        }
+        for (s, want, v) in [("0x1E5", "0x1e5", "485"), ("0x1e+5", "0x1e+5", "35"), ("0xA1E+0xE", "0xa1e+0xe", "2604"), ("0xffand1", "0xffand1", "1"), ("0xF xor 1E1", "0xf xor 1E1", "5")] {
+            assert_eq!(clean(s, Programmer), want);
+            assert_eq!(calc_with(want, false).map(|n| n.show()).as_deref(), Some(v), "{s}");
+        }
     }
 
     #[test]
@@ -156,9 +193,9 @@ mod tests {
             ("２｜１", "2|1", 3.0), ("６＆３", "6&3", 2.0),
         ] {
             for decimal_comma in [false, true] {
-                assert_eq!(clean(input, true), normalized, "{input}");
+                assert_eq!(clean(input, Programmer), normalized, "{input}");
                 assert_eq!(calc_with(input, decimal_comma).map(|n| n.v), Some(value), "{input}");
-                assert_eq!(calc_with(&clean(input, true), decimal_comma).map(|n| n.v), Some(value), "{input}");
+                assert_eq!(calc_with(&clean(input, Programmer), decimal_comma).map(|n| n.v), Some(value), "{input}");
             }
         }
         assert_eq!(calc_with("１．２３４，５６+1", true).map(|n| n.show()).as_deref(), Some("1235.56"));

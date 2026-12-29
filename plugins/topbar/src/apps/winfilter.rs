@@ -294,6 +294,30 @@ mod tests {
     }
 
     #[test]
+    fn foxmail_vcl_untitled_owned_form_and_zero_size_owner() {
+        // #4178: Foxmail 7.2 (Borland VCL) has an untitled WS_OVERLAPPEDWINDOW main form owned by a
+        // visible 0x0 unowned placeholder titled "Foxmail" without WS_EX_APPWINDOW.
+        let main_form = WinFacts {
+            owned: true,
+            owner_proxy: true,
+            width: 1638,
+            height: 960,
+            ..visible("TFoxMainForm", "", 0x0001_0100, 0x16CF_0000)
+        };
+        assert!(visible_listable(&main_form));
+        assert!(!too_small(&main_form));
+
+        let placeholder = WinFacts {
+            width: 0,
+            height: 0,
+            ..visible("TApplication", "Foxmail", 0x0000_0100, 0x94CA_0000)
+        };
+        assert!(visible_listable(&placeholder));
+        assert!(too_small(&placeholder), "non-iconic 0x0 proxy stays out so the form is not duplicated");
+        assert!(!too_small(&WinFacts { iconic: true, ..placeholder }), "minimized proxy keeps the button alive");
+    }
+
+    #[test]
     fn tiny_non_iconic_windows_are_dropped_but_minimized_ones_are_not() {
         let tiny = WinFacts { width: 1, height: 1, ..Default::default() };
         assert!(too_small(&tiny));

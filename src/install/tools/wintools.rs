@@ -205,17 +205,27 @@ fn wt_sync_open_with(selected: WtSelection) -> Result<(), String> {
             continue;
         }
         let what = i18n::tables::extra(what, what);
-        add(&format!(r"HKLM\SOFTWARE\Classes\{prog}"), None, what)?;
-        add(&format!(r"HKLM\SOFTWARE\Classes\{prog}\shell\open\command"), None, &format!("\"{exe}\" {tool} \"%1\""))?;
+        let app_display = i18n::tables::extra(app, app);
+        let icon = super::assoc::icon_ref(&exe, super::assoc::wt_icon_id(tool));
+        let prog_key = format!(r"HKLM\SOFTWARE\Classes\{prog}");
+        add(&prog_key, None, what)?;
+        add(&prog_key, Some("FriendlyTypeName"), what)?;
+        add(&format!(r"{prog_key}\DefaultIcon"), None, &icon)?;
+        add(&format!(r"{prog_key}\Application"), Some("ApplicationName"), app_display)?;
+        add(&format!(r"{prog_key}\Application"), Some("ApplicationDescription"), what)?;
+        add(&format!(r"{prog_key}\Application"), Some("ApplicationIcon"), &icon)?;
+        add(&format!(r"{prog_key}\shell\open\command"), None, &format!("\"{exe}\" {tool} \"%1\""))?;
         let caps = format!(r"SOFTWARE\WinRust\wintools\{tool}\Capabilities");
-        add(&format!(r"HKLM\{caps}"), Some("ApplicationName"), i18n::tables::extra(app, app))?;
+        add(&format!(r"HKLM\{caps}"), Some("ApplicationName"), app_display)?;
         add(&format!(r"HKLM\{caps}"), Some("ApplicationDescription"), what)?;
+        add(&format!(r"HKLM\{caps}"), Some("ApplicationIcon"), &icon)?;
         for e in exts {
             add(&format!(r"HKLM\{caps}\FileAssociations"), Some(&format!(".{e}")), prog)?;
-            add(&format!(r"HKLM\SOFTWARE\Classes\.{e}\OpenWithProgids"), Some(prog), "")?;
+            reg_add_none(&format!(r"HKLM\SOFTWARE\Classes\.{e}\OpenWithProgids"), prog)?;
         }
         add(r"HKLM\SOFTWARE\RegisteredApplications", Some(app), &caps)?;
     }
+    super::assoc::notify_assoc_changed();
     Ok(())
 }
 
@@ -224,12 +234,12 @@ fn wt_open_without() {
         remove_open_with_entry(prog, app, tool, exts);
     }
     let _ = reg_del_tree(r"HKLM\SOFTWARE\WinRust\wintools");
+    super::assoc::notify_assoc_changed();
 }
 
 pub(crate) fn wt_uninstall() -> Result<(), String> {
     wt_restore()?; // first: with the exe gone, Notepad and the rest would not start at all
     wt_sync_links(WtSelection::EMPTY);
     wt_open_without();
-    tool_remove("wintools");
-    Ok(())
+    tool_remove("wintools")
 }

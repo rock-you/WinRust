@@ -3,6 +3,7 @@ use crate::*;
 use super::owned;
 
 mod apps;
+mod assoc;
 mod wintools;
 
 pub(crate) use apps::*;
@@ -39,16 +40,17 @@ pub(crate) fn wz_old_install() -> bool {
 
 /// Takes our old exe out of Program Files\wiztree. Only that file: the folder goes only if it is empty afterwards, so the
 /// real WizTree living there keeps everything of its own.
-pub(super) fn wz_drop_old() {
+pub(super) fn wz_drop_old() -> Result<(), String> {
     let old = wz_old();
     if !wz_old_install() {
-        return;
+        return Ok(());
     }
     i18n::proc::kill_exe(&old);
-    soft(&old.display().to_string(), owned::remove_file(&old));
+    owned::remove_file(&old).map_err(|e| format!("{}: {e}", old.display()))?;
     if let Some(d) = old.parent() {
         let _ = fs::remove_dir(d); // fails while anything else is in there, as it should
     }
+    Ok(())
 }
 
 pub(crate) fn pv_dir() -> PathBuf {
@@ -134,7 +136,7 @@ pub(crate) fn tool_link(name: &str) -> Option<PathBuf> {
     (matches(&exe) || (name == "wiztree" && wz_old_install() && matches(&wz_old()))).then_some(link)
 }
 
-pub(crate) fn tool_remove(name: &str) {
+pub(crate) fn tool_remove(name: &str) -> Result<(), String> {
     let exes = i18n::install::component_exe_paths(name);
     let exe_names: Vec<String> = exes.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
     let exe_refs: Vec<&str> = exe_names.iter().map(String::as_str).collect();
@@ -142,13 +144,10 @@ pub(crate) fn tool_remove(name: &str) {
     if let Some(link) = tool_link(name) {
         soft(name, owned::remove_file(&link));
     }
-    let files = match tool_files(name) {
-        Ok(files) => files,
-        Err(e) => return soft(name, Err(e)),
-    };
-    let Some(dir) = files.first().and_then(|p| p.parent()) else { return };
+    let files = tool_files(name)?;
+    let Some(dir) = files.first().and_then(|p| p.parent()) else { return Ok(()) };
     for exe in i18n::install::component_exe_paths(name) {
         i18n::proc::kill_exe(&exe);
     }
-    soft(name, owned::remove(dir, &files));
+    owned::remove(dir, &files)
 }

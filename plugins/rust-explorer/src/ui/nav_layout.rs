@@ -15,7 +15,7 @@ pub(crate) unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
         GetWindowRect(main_list, &mut wr);
         GetClientRect(main_list, &mut lr);
         nc_w = ((wr.right - wr.left) - lr.right).max(0);
-        if main_details { rest = (1..4).map(|k| SendMessageW(main_list, LVM_GETCOLUMNWIDTH, k, 0) as i32).sum(); }
+        if main_details { rest = (1..5).map(|k| SendMessageW(main_list, LVM_GETCOLUMNWIDTH, k, 0) as i32).sum(); }
         old_client_w = lr.right;
     }
     let mut nw = if cw > sc(760) { sc(clamp_nav_w(nav_w_vis().round() as i32, cw, SCALE.get())) } else { 0 };

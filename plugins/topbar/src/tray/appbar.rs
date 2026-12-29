@@ -169,7 +169,7 @@ impl AppBarRegistry {
 fn shlwapi_shared() -> Option<(ShLockShared, ShUnlockShared)> {
     static FNS: OnceLock<Option<(ShLockShared, ShUnlockShared)>> = OnceLock::new();
     *FNS.get_or_init(|| unsafe {
-        let lib = LoadLibraryW(wide("shlwapi.dll").as_ptr());
+        let lib = winrust_common::load_system_dll("shlwapi.dll");
         if lib.is_null() { return None; }
         let (lock, unlock) = (GetProcAddress(lib, c"SHLockShared".as_ptr().cast())?, GetProcAddress(lib, c"SHUnlockShared".as_ptr().cast())?);
         Some((std::mem::transmute::<_, ShLockShared>(lock), std::mem::transmute::<_, ShUnlockShared>(unlock)))

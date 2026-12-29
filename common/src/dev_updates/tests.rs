@@ -285,3 +285,35 @@ fn inspect_rejects_empty_entry_and_missing_file() {
     assert!(inspect_installer_archive(Path::new(&dir.join("missing.zip"))).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn extract_verified_installer_checks_single_handle_sha_size_and_cleans_up() {
+    let dir = temp_dir("extract-verified");
+    let good = make_zip(&[("plugin-launcher.exe", b"MZ-dev-installer")]);
+    let (good_hex, _) = sha_digest(&good);
+    let zp = dir.join("good.zip");
+    let out = dir.join("stage").join("WinRust.exe");
+    fs::write(&zp, &good).unwrap();
+    let (sz, exe_sha) = extract_verified_installer_to(&zp, &good_hex, good.len() as u64, &out).unwrap();
+    assert_eq!(sz, b"MZ-dev-installer".len() as u64);
+    assert_eq!(exe_sha, sha_digest(b"MZ-dev-installer").0);
+    assert_eq!(fs::read(&out).unwrap(), b"MZ-dev-installer");
+    let _ = fs::remove_file(&out);
+
+    assert_eq!(extract_verified_installer_to(&zp, &"0".repeat(64), good.len() as u64, &out), Err(DevError::DigestMismatch));
+    assert!(!out.exists());
+    assert!(matches!(extract_verified_installer_to(&zp, &good_hex, good.len() as u64 + 1, &out), Err(DevError::SizeMismatch { .. })));
+    assert!(!out.exists());
+
+    for (name, raw) in [
+        ("extra.zip", make_zip(&[("plugin-launcher.exe", b"a"), ("other.exe", b"b")])),
+        ("trav.zip", make_zip(&[("../plugin-launcher.exe", b"a")])),
+    ] {
+        let p = dir.join(name);
+        let (h, _) = sha_digest(&raw);
+        fs::write(&p, &raw).unwrap();
+        assert!(matches!(extract_verified_installer_to(&p, &h, raw.len() as u64, &out), Err(DevError::InvalidArchive(_))), "{name}");
+        assert!(!out.exists(), "{name}: output leaked");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

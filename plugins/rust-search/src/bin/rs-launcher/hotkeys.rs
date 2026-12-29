@@ -48,8 +48,8 @@ pub(crate) unsafe fn reload_hotkeys(h: HWND) {
                 MessageBoxW(null_mut(), wide(&text).as_ptr(), wide(launcher_title()).as_ptr(), MB_ICONERROR);
             });
         }
-        InvalidateRect(h, null(), 0);
     }
+    InvalidateRect(h, null(), 0); // hints show configurable shortcuts, not just the global hotkeys
 }
 pub(crate) unsafe fn load_mods(h: HWND) {
     use winrust_common::mods::Mod;

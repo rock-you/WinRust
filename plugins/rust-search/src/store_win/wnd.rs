@@ -132,18 +132,15 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 DefWindowProcW(h, m, wp, lp)
             }
         }
+        WM_KILLFOCUS => {
+            ss(|s| s.pending_high = None);
+            DefWindowProcW(h, m, wp, lp)
+        }
         WM_CHAR => {
-            let c = wp as u32;
             let close = ss(|s| {
-                match c {
-                    27 if s.filter.is_empty() => return true,
-                    27 => s.filter.clear(),
-                    8 => _ = s.filter.pop(),
-                    c if c >= 32 && s.filter.chars().count() < 40 => s.filter.extend(char::from_u32(c)),
-                    _ => {}
-                }
-                s.scroll = 0;
-                false
+                let close = store_input::edit(&mut s.filter, &mut s.pending_high, wp as u32);
+                if !close { s.scroll = 0; }
+                close
             });
             if close {
                 DestroyWindow(h);

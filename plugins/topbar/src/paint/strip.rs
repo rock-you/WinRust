@@ -23,11 +23,11 @@ pub(super) unsafe fn note_frame(cr: RECT, alpha: u8) {
 // Leave the tray's attention dot in the leading gap before the first pill or CPU meter.
 fn strip_left(x: i32) -> i32 { x + sc(2) }
 
-pub(crate) unsafe fn draw_widgets(dc: HDC, l: &Layout, top: i32, bot: i32) {
+pub(crate) unsafe fn draw_widgets(dc: HDC, l: &Layout, top: i32, bot: i32, alpha: u8) {
     if !second::lent() { // another monitor's dock has them elsewhere
         SLOT.set((l.wid.0, l.wid.1 - argus::width(), top));
     }
-    widgets::paint(dc, l.wid.0, top, bot);
+    widgets::paint(dc, l.wid.0, top, bot, alpha);
 }
 
 pub(crate) unsafe fn invalidate_widgets(hwnd: HWND) {
@@ -59,7 +59,7 @@ pub(super) unsafe fn repaint(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, cr: 
         let _pm = winrust_common::dwrite::premultiplied_scope(!glass && alpha < 255);
         SetBkMode(dc, TRANSPARENT as i32);
         let old = SelectObject(dc, bar_fonts()[0]);
-        widgets::paint(dc, x, inset, h - inset);
+        widgets::paint(dc, x, inset, h - inset, alpha);
         SelectObject(dc, old);
     };
     if glass {

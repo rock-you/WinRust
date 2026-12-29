@@ -195,7 +195,7 @@ impl App {
                     }
                     if has_icon(page, row) {
                         let sz = g.px(16.0);
-                        let ico = row.icon_path.as_deref().and_then(|p| d.res.get(p)).map_or(0, |r| r.icon);
+                        let ico = row.icon_path.as_deref().map_or(0, |p| d.res.icon(p));
                         g.icon(if ico != 0 { ico } else { d.res.generic_icon }, x, y + (row_h - sz) / 2, sz);
                     }
                     g.text(R::new(cell.l + name_x(g, page, row), y, inner.r, y + row_h), text, Font::Ui, th.text);

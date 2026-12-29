@@ -139,15 +139,19 @@ pub(crate) unsafe fn flush_pending() {
 
 pub(crate) unsafe fn push_app(id: u32, aumid: String, app: String, title: String, body: String, time: String) {
     present_card(ToastCard::new(ToastSource::App { notif_id: id, aumid }, app, title, body, time, DEFAULT_TIMEOUT_MS));
+    let visible = HOST.with_borrow(|h| h.shown && h.queue.visible.iter().any(|c| {
+        !c.leaving && matches!(c.source, ToastSource::App { notif_id, .. } if notif_id == id)
+    }));
+    if visible { super::native::presented(); }
 }
 
 pub(crate) unsafe fn push_shot_auto(capture_id: u64, copied: bool, w: i32, h: i32, has_bmp: bool, title: String, body: String, time: String) {
-    let app = t!("Снимок экрана", "Screenshot", ar: "لقطة الشاشة", ja: "スクリーンショット", pt: "Captura de tela", zh: "截图", es: "Captura de pantalla", de: "Bildschirmfoto", fr: "Capture d’écran", tr: "Ekran görüntüsü", tw: "截圖", uk: "Знімок екрана").to_string();
+    let app = t!("Снимок экрана", "Screenshot", ar: "لقطة الشاشة", ja: "スクリーンショット", pt: "Captura de tela", zh: "截图", es: "Captura de pantalla", de: "Bildschirmfoto", fr: "Capture d’écran", tr: "Ekran görüntüsü", tw: "截圖", uk: "Знімок екрана", pl: "Zrzut ekranu").to_string();
     present_card(ToastCard::new(ToastSource::ScreenshotAuto { capture_id, copied, w, h, has_bmp }, app, title, body, time, SHOT_TIMEOUT_MS));
 }
 
 pub(crate) unsafe fn push_shot_saved(path: PathBuf, size: String, video: bool, title: String, body: String, time: String) {
-    let app = t!("Снимок экрана", "Screenshot", ar: "لقطة الشاشة", ja: "スクリーンショット", pt: "Captura de tela", zh: "截图", es: "Captura de pantalla", de: "Bildschirmfoto", fr: "Capture d’écran", tr: "Ekran görüntüsü", tw: "截圖", uk: "Знімок екрана").to_string();
+    let app = t!("Снимок экрана", "Screenshot", ar: "لقطة الشاشة", ja: "スクリーンショット", pt: "Captura de tela", zh: "截图", es: "Captura de pantalla", de: "Bildschirmfoto", fr: "Capture d’écran", tr: "Ekran görüntüsü", tw: "截圖", uk: "Знімок екрана", pl: "Zrzut ekranu").to_string();
     present_card(ToastCard::new(ToastSource::ScreenshotSaved { path, size, video }, app, title, body, time, SHOT_TIMEOUT_MS));
 }
 
@@ -193,11 +197,13 @@ pub(crate) unsafe fn on_quiet_changed() {
 }
 
 pub(crate) unsafe fn on_theme_changed() {
+    if toast_mode_from_opt(opt(Opt::NoToasts)) != ToastMode::Always { super::native::restore(); }
     let hwnd = HOST.with_borrow_mut(|h| { h.dirty = true; h.hwnd });
     if !hwnd.is_null() && HOST.with_borrow(|h| h.shown) { tick_and_render(hwnd); }
 }
 
 pub(crate) unsafe fn on_destroy() {
+    super::native::restore();
     crate::notif_watch::stop();
     let (hwnd, thumbs, deferred, vis, pend) = HOST.with_borrow_mut(|h| {
         let hwnd = std::mem::replace(&mut h.hwnd, null_mut());

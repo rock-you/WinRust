@@ -42,6 +42,9 @@ pub(crate) fn vert_clock_height(has_week: bool, font_pct: i32) -> i32 {
 pub(crate) fn vert_clock_h() -> i32 {
     let has_week = unsafe { settings::clock_format::week(&display_now()).is_some() };
     let pct = match opt(Opt::FontPct) { 0 => 100, p => p as i32 };
+    if winrust_common::style::caelestia() {
+        return sc(58); // calendar icon over hours over minutes
+    }
     if settings::clock_format::one_line() && !side_titles() {
         return unsafe { super::side_clock_rot::rot_clock_h() };
     }

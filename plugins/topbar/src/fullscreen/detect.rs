@@ -84,34 +84,38 @@ unsafe fn covered_on_monitor(w: HWND, bar: HWND, monitor: RECT) -> bool {
 }
 
 /// Every monitor a fullscreen window covers: the foreground one's, and those of windows seen fullscreen that still are.
+/// A window spanning several monitors (mstsc with "use all my monitors") counts on each monitor its rect covers whole,
+/// not only on the one `MonitorFromWindow` names for it (#4317).
 pub(crate) unsafe fn fullscreen_monitors(bar: HWND) -> Vec<[i32; 4]> {
     thread_local!(static HELD: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) });
     let now = fg_covers(bar);
     let fg = GetForegroundWindow();
     let desktop = fg.is_null() || fg == GetShellWindow() || desktop_class(fg);
     let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    let mut fmi: MONITORINFO = zeroed();
+    fmi.cbSize = size_of::<MONITORINFO>() as u32;
+    let fg_rect = (GetMonitorInfoW(fg_mon, &mut fmi) != 0).then_some([fmi.rcMonitor.left, fmi.rcMonitor.top, fmi.rcMonitor.right, fmi.rcMonitor.bottom]);
+    let mons = all_monitors(fg_mon);
     let mut found: Vec<[i32; 4]> = now.iter().map(|m| [m.left, m.top, m.right, m.bottom]).collect();
     HELD.with_borrow_mut(|held| {
-        if now.is_some() && !fg.is_null() && !held.contains(&(fg as isize)) {
+        if !now.is_empty() && !fg.is_null() && !held.contains(&(fg as isize)) {
             held.push(fg as isize);
         }
         held.retain(|&h| {
             let w = h as HWND;
-            if IsWindow(w) == 0 || IsWindowVisible(w) == 0 || IsIconic(w) != 0 {
+            if IsWindow(w) == 0 || IsWindowVisible(w) == 0 || IsIconic(w) != 0 || dwm_cloaked(w) != 0 {
                 return false;
             }
-            let mon = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
-            let mut mi: MONITORINFO = zeroed();
-            mi.cbSize = size_of::<MONITORINFO>() as u32;
-            if GetMonitorInfoW(mon, &mut mi) == 0 { return false; }
-            let m = mi.rcMonitor;
-            let keep = dwm_cloaked(w) == 0 && window_covers_monitor(w, m, GetWindowLongW(w, GWL_STYLE) as u32, IsZoomed(w) != 0)
-                && keeps_fullscreen(w == fg, desktop, mon == fg_mon,
-                    w != fg && (desktop || mon != fg_mon) && covered_on_monitor(w, bar, m));
-            if keep {
-                found.push([m.left, m.top, m.right, m.bottom]);
+            let mut reported: Vec<[i32; 4]> = Vec::new();
+            for cm in window_covered_monitors(w, &mons) {
+                let on_fg = fg_rect == Some([cm.left, cm.top, cm.right, cm.bottom]);
+                if keeps_fullscreen(w == fg, desktop, on_fg,
+                    w != fg && (desktop || !on_fg) && covered_on_monitor(w, bar, cm)) {
+                    reported.push([cm.left, cm.top, cm.right, cm.bottom]);
+                }
             }
-            keep
+            found.extend(reported.iter().copied());
+            !reported.is_empty()
         });
     });
     found
@@ -125,43 +129,51 @@ fn is_capture_overlay(ex: u32) -> bool {
     if ex & WS_EX_APPWINDOW != 0 {
         return false;
     }
-    (ex & WS_EX_TOPMOST != 0 && ex & (WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP) != 0)
+    (ex & WS_EX_TOPMOST != 0 && ex & (WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) != 0)
         || (ex & WS_EX_TOOLWINDOW != 0 && ex & WS_EX_NOACTIVATE != 0)
 }
 
-/// The monitor the foreground window covers whole, if it covers one.
-pub(super) unsafe fn fg_covers(bar: HWND) -> Option<RECT> {
+/// Every monitor the foreground window covers whole (a spanning window covers several, #4317).
+pub(super) unsafe fn fg_covers(bar: HWND) -> Vec<RECT> {
     let fg = GetForegroundWindow();
     if fg.is_null() || fg == bar || IsWindowVisible(fg) == 0 || dwm_cloaked(fg) != 0 {
-        return None;
+        return Vec::new();
     }
+    let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
-    if GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 { return None; }
+    if GetMonitorInfoW(fg_mon, &mut mi) == 0 { return Vec::new(); }
     let m = mi.rcMonitor;
+    let mons = all_monitors(fg_mon);
     // A fullscreen game brought back with Alt+Tab gets the foreground while still minimized and only then switches the screen
     // over: if the bar stayed on top then, the game lost fullscreen again. The window that was fullscreen counts as such
-    // while it comes back, and so does any Direct3D game Windows itself reports as fullscreen.
+    // while it comes back, and so does any Direct3D game Windows itself reports as fullscreen — unless the foreground
+    // window is an ordinary framed app window (the shared QUNS decision in exclusive.rs, #4136): Electron/WebView2 apps
+    // such as ChatGPT report D3D fullscreen / busy while merely maximized or starting, and trusting it hid the bar until
+    // the app closed. A frameless popup (exclusive game, #723) and a bare window (browser fullscreen video) still count;
+    // a framed window falls through to the geometry check below, which already exempts the maximized ones.
+    let style = GetWindowLongW(fg, GWL_STYLE) as u32;
+    let zoomed = IsZoomed(fg) != 0;
     let mut quns = 0;
-    if windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut quns) >= 0 && quns == 3 {
-        if window_covers_monitor(fg, m, GetWindowLongW(fg, GWL_STYLE) as u32, IsZoomed(fg) != 0) { super::shrunk::note_fullscreen(fg); }
-        return Some(m); // QUNS_RUNNING_D3D_FULL_SCREEN
+    if windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut quns) >= 0 && quns == 3 && super::exclusive::quns_counts(quns, style, true) {
+        let covered = window_covered_monitors(fg, &mons);
+        if !covered.is_empty() { super::shrunk::note_fullscreen(fg); }
+        return with_own_monitor(covered, m); // QUNS_RUNNING_D3D_FULL_SCREEN
     }
     if IsIconic(fg) != 0 {
         // Not `m`: a minimized window is parked far off screen, so the monitor nearest to it is whichever lies that way.
         // And not a window that has left full screen since: minimizing an ordinary app hid the bar for a second.
-        return if fg as isize == FS_WND.get() { FS_MON.get().map(second::rect) } else { None };
+        return if fg as isize == FS_WND.get() { FS_MON.with_borrow(|v| v.iter().map(|&a| second::rect(a)).collect()) } else { Vec::new() };
     }
     let mut cls = [0u16; 64];
     let n = GetClassNameW(fg, cls.as_mut_ptr(), 64).max(0) as usize;
     if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "WinRustClip" | "WinRustBarSettings") {
-        return None; // the desktop itself is full size (rs-shell's desktop is a rust-explorer window; a file manager is never "fullscreen")
+        return Vec::new(); // the desktop itself is full size (rs-shell's desktop is a rust-explorer window; a file manager is never "fullscreen")
     }
     // a maximized window that fills the screen under the macOS dock is an app, not a game: the dock decides for itself.
     // Not one that dropped its whole frame, though: that is a browser's video or a player gone full screen
-    let style = GetWindowLongW(fg, GWL_STYLE) as u32;
-    let zoomed = IsZoomed(fg) != 0;
-    let fs = window_covers_monitor(fg, m, style, zoomed) && !(zoomed && mac_dock() && mac::floats() && !bare(style));
+    let covered = window_covered_monitors(fg, &mons);
+    let fs = !covered.is_empty() && !(zoomed && mac_dock() && mac::floats() && !bare(style));
     // Screen-capture tools keep their own full-screen overlay (topmost, borderless, usually a tool window) up while
     // the selection is made: the bar sliding away under it flickered (#224) and, for overlays held for the whole
     // capture, the bar sat the capture out and only came back ~1.5 s after it. Keep the bar in place for them.
@@ -179,16 +191,16 @@ pub(super) unsafe fn fg_covers(bar: HWND) -> Option<RECT> {
         && (exs & (WS_EX_TOOLWINDOW | WS_EX_LAYERED) != 0
             || !GetWindow(fg, GW_OWNER).is_null() || exs & 0x0020_0000 != 0 || style & WS_CAPTION != WS_CAPTION);
     if capture || is_capture_overlay(exs) || qq_shot {
-        return None;
+        return Vec::new();
     }
     if fs {
         FS_WND.set(fg as isize);
-        FS_MON.set(Some([m.left, m.top, m.right, m.bottom]));
+        FS_MON.with_borrow_mut(|v| *v = covered.iter().map(|r| [r.left, r.top, r.right, r.bottom]).collect());
         super::shrunk::note_fullscreen(fg);
     } else if fg as isize == FS_WND.get() && style & WS_CAPTION == WS_CAPTION {
-        FS_MON.set(None);
+        FS_MON.with_borrow_mut(|v| v.clear());
     }
-    fs.then_some(m)
+    if fs { covered } else { Vec::new() }
 }
 
 /// A game switching into fullscreen leaves the screen without any foreground window for a moment, again and again until it
@@ -215,7 +227,7 @@ pub(super) unsafe fn fs_settled(now_fs: bool) -> bool {
     }
     // Switching to another virtual desktop cloaks the fullscreen window on the previous desktop (#3990): no wait.
     if !w.is_null() && cloaked_on_other_desktop(dwm_cloaked(w)) {
-        FS_WND.set(0); FS_MON.set(None); FS_OFF.set(0);
+        FS_WND.set(0); FS_MON.with_borrow_mut(|v| v.clear()); FS_OFF.set(0);
         return false;
     }
     // minimized or hidden, and another program's window has held the front for a moment: the user left it, no waiting (a
@@ -267,6 +279,41 @@ pub(crate) unsafe fn covers_own_monitor(w: HWND) -> bool {
     window_covers_monitor(w, mi.rcMonitor, GetWindowLongW(w, GWL_STYLE) as u32, IsZoomed(w) != 0)
 }
 
+/// Every monitor, in the caller's DPI context, like the one-monitor queries above; the `fallback` monitor if the
+/// enumeration gives none (a display mode switch in flight), so detection never loses the monitor it had.
+unsafe fn all_monitors(fallback: HMONITOR) -> Vec<RECT> {
+    let mut v: Vec<RECT> = crate::barmon::all().into_iter().map(|(_, m, _)| second::rect(m)).collect();
+    if v.is_empty() {
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(fallback, &mut mi) != 0 {
+            v.push(mi.rcMonitor);
+        }
+    }
+    v
+}
+
+/// Every monitor `w` covers whole, by its own rect and style: the per-monitor form of `window_covers_monitor`.
+unsafe fn window_covered_monitors(w: HWND, monitors: &[RECT]) -> Vec<RECT> {
+    let style = GetWindowLongW(w, GWL_STYLE) as u32;
+    let zoomed = IsZoomed(w) != 0;
+    if zoomed && !bare(style) {
+        return Vec::new();
+    }
+    let mut outer: RECT = zeroed();
+    if GetWindowRect(w, &mut outer) == 0 {
+        return Vec::new();
+    }
+    let mut client: RECT = zeroed();
+    let mut origin = POINT { x: 0, y: 0 };
+    let client = if GetClientRect(w, &mut client) == 0 || ClientToScreen(w, &mut origin) == 0 {
+        None
+    } else {
+        Some(RECT { left: origin.x, top: origin.y, right: origin.x + client.right, bottom: origin.y + client.bottom })
+    };
+    covered_monitors(outer, style & WS_CAPTION == WS_CAPTION, zoomed, client, monitors)
+}
+
 unsafe fn window_covers_monitor(w: HWND, monitor: RECT, style: u32, zoomed: bool) -> bool {
     if zoomed && !bare(style) {
         return false;
@@ -303,6 +350,27 @@ pub(crate) fn covers_monitor(outer: RECT, monitor: RECT, caption: bool, zoomed: 
         return client().is_none_or(covers);
     }
     true
+}
+
+/// Every monitor in `monitors` that `outer` covers whole, judged per monitor by `covers_monitor`: a window spanning
+/// two monitors counts on both, one leaving a strip uncovered on neither. An empty rect, or an empty monitor in the
+/// list, covers nothing and is covered by nothing.
+fn covered_monitors(outer: RECT, caption: bool, zoomed: bool, client: Option<RECT>, monitors: &[RECT]) -> Vec<RECT> {
+    if outer.right <= outer.left || outer.bottom <= outer.top {
+        return Vec::new();
+    }
+    monitors.iter().copied()
+        .filter(|&mon| mon.right > mon.left && mon.bottom > mon.top && covers_monitor(outer, mon, caption, zoomed, || client))
+        .collect()
+}
+
+/// `covered` with the window's own (nearest) monitor `own` kept, once: an exclusive fullscreen window counts on its
+/// own monitor even when its rect fully covers only a smaller adjacent one, as it did before per-monitor coverage.
+fn with_own_monitor(mut covered: Vec<RECT>, own: RECT) -> Vec<RECT> {
+    if !covered.iter().any(|r| r.left == own.left && r.top == own.top && r.right == own.right && r.bottom == own.bottom) {
+        covered.push(own);
+    }
+    covered
 }
 
 #[cfg(test)]
@@ -348,6 +416,8 @@ mod cover_tests {
         assert!(is_capture_overlay(WS_EX_TOPMOST | WS_EX_TOOLWINDOW));
         assert!(is_capture_overlay(WS_EX_TOPMOST | WS_EX_LAYERED));
         assert!(is_capture_overlay(WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP));
+        assert!(is_capture_overlay(WS_EX_TOPMOST | WS_EX_TRANSPARENT));
+        assert!(is_capture_overlay(WS_EX_TOPMOST | WS_EX_NOACTIVATE));
         assert!(is_capture_overlay(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
         // Normal Chromium/Electron/UWP windows are not topmost while fullscreen.
         assert!(!is_capture_overlay(WS_EX_NOREDIRECTIONBITMAP));
@@ -377,5 +447,49 @@ mod cover_tests {
         assert!(!covers_monitor(RECT { left: -1928, top: -8, right: 8, bottom: 1088 }, left_mon, true, false, || Some(left_mon)));
         assert!(covers_monitor(RECT { left: -1928, top: -31, right: 8, bottom: 1088 }, left_mon, true, false, || Some(left_mon)));
     }
-}
 
+    #[test]
+    fn a_spanning_window_covers_each_monitor_it_fully_covers() {
+        // #4317: mstsc "use all my monitors" is one borderless rect over a 2560x1440 primary and, left of it, a
+        // 1920x1080 secondary; each bar must judge its own monitor, not the one MonitorFromWindow names.
+        let primary = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        let secondary = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+        let mons = [primary, secondary];
+        let arr = |v: Vec<RECT>| v.iter().map(|r| [r.left, r.top, r.right, r.bottom]).collect::<Vec<[i32; 4]>>();
+        let (pa, sa) = ([0, 0, 2560, 1440], [-1920, 0, 0, 1080]);
+        let span = RECT { left: -1920, top: 0, right: 2560, bottom: 1440 };
+        assert_eq!(arr(covered_monitors(span, false, false, None, &mons)), vec![pa, sa]);
+        // flush with the primary only: it touches the secondary's right edge but does not cover it
+        assert_eq!(arr(covered_monitors(primary, false, false, None, &mons)), vec![pa]);
+        // the secondary only, exact fit
+        assert_eq!(arr(covered_monitors(secondary, false, false, None, &mons)), vec![sa]);
+        // into the primary but not over it: only the secondary is covered whole
+        let into_primary = RECT { left: -1920, top: 0, right: 1000, bottom: 1440 };
+        assert_eq!(arr(covered_monitors(into_primary, false, false, None, &mons)), vec![sa]);
+        // wider than both but short of their full height: covers neither
+        let short = RECT { left: -1920, top: 0, right: 2560, bottom: 1032 };
+        assert!(covered_monitors(short, false, false, None, &mons).is_empty());
+        // a framed maximized window is still no fullscreen window, spanning or not
+        assert!(covered_monitors(span, true, true, Some(span), &mons).is_empty());
+        // mixed DPI: the rects are already real pixels per monitor, the rule needs no scale of its own
+        let hidpi = RECT { left: 0, top: 0, right: 2880, bottom: 1620 };
+        let wide_span = RECT { left: -1920, top: 0, right: 2880, bottom: 1620 };
+        assert_eq!(arr(covered_monitors(wide_span, false, false, None, &[hidpi, secondary])), vec![[0, 0, 2880, 1620], sa]);
+        // zero rects are safe: an empty window covers nothing, an empty monitor is never covered
+        let zero = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        assert!(covered_monitors(zero, false, false, None, &mons).is_empty());
+        assert_eq!(arr(covered_monitors(span, false, false, None, &[zero, primary])), vec![pa]);
+    }
+
+    #[test]
+    fn an_exclusive_window_keeps_its_own_monitor_beside_the_covered_one() {
+        // QUNS exclusive: the window's rect fully covers only the smaller monitor, but its own (nearest, largest
+        // overlap) monitor is the bigger neighbour: both bars hide, with no duplicate when it is already covered.
+        let small = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
+        let own = RECT { left: 1280, top: 0, right: 3840, bottom: 1440 };
+        let arr = |v: Vec<RECT>| v.iter().map(|r| [r.left, r.top, r.right, r.bottom]).collect::<Vec<[i32; 4]>>();
+        assert_eq!(arr(with_own_monitor(vec![small], own)), vec![[0, 0, 1280, 720], [1280, 0, 3840, 1440]]);
+        assert_eq!(arr(with_own_monitor(vec![own, small], own)), vec![[1280, 0, 3840, 1440], [0, 0, 1280, 720]]);
+        assert_eq!(arr(with_own_monitor(vec![], own)), vec![[1280, 0, 3840, 1440]]);
+    }
+}

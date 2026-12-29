@@ -7,7 +7,9 @@ use std::{
 
 mod channel;
 mod close;
+mod dev_prefs;
 mod notify;
+pub mod owned;
 mod stale;
 mod transition;
 mod updates;
@@ -20,7 +22,16 @@ pub use channel::{
     parse_dev_build, parse_dev_update_state, plugin_build_marker, plugins_build_file_in,
     plugins_refresh_pending, plugins_refresh_pending_for_home, plugins_refresh_pending_in,
     read_dev_update_state, should_offer_stable_after_wait, should_refresh_plugins,
-    update_channel, write_dev_build_in, write_dev_update_state,
+    update_channel, write_dev_build_in, write_dev_update_state, write_dev_update_state_signed,
+};
+pub use dev_prefs::{
+    DEV_AUTO_UPDATE_VALUE, DEV_NOTIFY_ONLY_VALUE, DevProgress, DevWatchAction,
+    desktop_dev_downloads_dir, dev_autoupdate_enabled, dev_autoupdate_enabled_for, dev_dl_exe,
+    dev_notify_only_enabled, dev_notify_only_enabled_for, dev_progress_file, dev_watch_action,
+    evaluate_progress_staleness, extract_embedded_dev_identity_from_bytes,
+    extract_embedded_dev_identity_from_exe, new_dev_progress_op_id, parse_dev_progress,
+    read_dev_progress, task_enabled_for_channel, unattended_signed_allowed, write_dev_progress,
+    write_dev_progress_in, write_dev_progress_owned,
 };
 
 pub use notify::{
@@ -30,7 +41,7 @@ pub use notify::{
 };
 pub use stale::{
     CompState, component_exe_paths, component_statuses, is_running_stale, matches_exe_or_old,
-    read_last_install_log_autoupdate, restart_all_stale_components, restart_stale_component,
+    read_last_install_log_autoupdate, restart_all_stale_components, restart_stale_component, restart_stale_topbar,
     running_exe_snapshot, stale_components,
 };
 pub use transition::{
@@ -40,7 +51,7 @@ pub use transition::{
     read_pending_stable_in, retry_installed_apply_in, run_stage2_with_dev_backup_in,
     write_pending_stable_entry_in, write_pending_stable_in, write_plugin_markers_in,
 };
-use transition::write_atomic;
+pub use transition::write_atomic;
 pub use updates::{
     RELEASE_BASE, RELEASES_FIT_CPU, check_latest_unelevated, friendly_update_error,
     is_fullscreen_or_busy, is_up_to_date, latest_stable_version, no_release_for_cpu,

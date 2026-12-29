@@ -135,16 +135,17 @@ pub fn test_provider_conflicts(dir: &PathBuf, files: &[PathBuf]) -> Option<Vec<b
 /// from still becomes "name - Copy". Renaming every clash on the quiet doubled folders and left the old file under the
 /// name people open (#433).
 #[cfg(test)] pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Outcome {
-    tracked_fileop(h, op, from, to, None)
+    tracked_fileop(h, op, from, to, None, false)
 }
 
-pub(crate) fn tracked_fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf, tracker: Option<&crate::undo::copies::Tracker>) -> Outcome {
+pub(crate) fn tracked_fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf, tracker: Option<&crate::undo::copies::Tracker>, replace: bool) -> Outcome {
     unsafe {
         let run = || -> Result<IFileOperation> {
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             fo.SetOwnerWindow(HWND(h))?;
             fo.SetOperationFlags(match op {
                 Op::Erase => FILEOPERATION_FLAGS(0), // no undo and no FOF_NOCONFIRMATION: Windows' "delete permanently?" box
+                _ if replace => FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR | FOF_NOCONFIRMATION, // already answered "Replace" (#4380)
                 _ => FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR,
             })?;
             let dest = if matches!(op, Op::Erase) { None } else { Some(item(to)?) };
@@ -224,21 +225,25 @@ pub(crate) fn tracked_copy_as(h: *mut c_void, from: &Path, to: &Path, tracker: O
 const DELETE_BASE_FLAGS: u32 = FOF_SILENT.0 | FOF_NOERRORUI.0 | FOFX_EARLYFAILURE.0 | FOFX_SHOWELEVATIONPROMPT.0;
 const DELETE_PERMANENT_FLAGS: FILEOPERATION_FLAGS = FILEOPERATION_FLAGS(DELETE_BASE_FLAGS | FOF_NOCONFIRMATION.0);
 /// Delete to the Recycle Bin with a progress sink (`asked`: user already confirmed in `ask_delete`).
-pub fn delete_recycle(h: *mut c_void, from: &PathBuf, asked: bool, job: std::sync::Arc<crate::jobs::Progress>) -> DeleteResult {
+pub fn delete_recycle(h: *mut c_void, from: &[PathBuf], asked: bool, job: std::sync::Arc<crate::jobs::Progress>) -> DeleteResult {
     let quiet = if asked { FOF_NOCONFIRMATION.0 | FOF_WANTNUKEWARNING.0 } else { 0 };
-    delete_shell_item(h, from, FILEOPERATION_FLAGS(FOF_ALLOWUNDO.0 | DELETE_BASE_FLAGS | quiet), job)
+    delete_shell_items(h, from, FILEOPERATION_FLAGS(FOF_ALLOWUNDO.0 | DELETE_BASE_FLAGS | quiet), job)
 }
 /// Permanently delete a shell item (e.g. portable/MTP) after the caller has confirmed with the user.
-pub fn delete_permanent(h: *mut c_void, from: &PathBuf, job: std::sync::Arc<crate::jobs::Progress>) -> DeleteResult { delete_shell_item(h, from, DELETE_PERMANENT_FLAGS, job) }
-fn delete_shell_item(h: *mut c_void, from: &PathBuf, flags: FILEOPERATION_FLAGS, job: std::sync::Arc<crate::jobs::Progress>) -> DeleteResult {
+pub fn delete_permanent(h: *mut c_void, from: &PathBuf, job: std::sync::Arc<crate::jobs::Progress>) -> DeleteResult { delete_shell_items(h, std::slice::from_ref(from), DELETE_PERMANENT_FLAGS, job) }
+fn delete_shell_items(h: *mut c_void, from: &[PathBuf], flags: FILEOPERATION_FLAGS, job: std::sync::Arc<crate::jobs::Progress>) -> DeleteResult {
+    if from.is_empty() { return DeleteResult { outcome: Outcome::Done, new_paths: Vec::new(), deleted: Vec::new(), locked: None }; }
     let items = std::sync::Arc::new(std::sync::Mutex::new(Deleted::default()));
+    let top_level = if from.len() > 1 { from.iter().map(|p| super::path_key(p)).collect() } else { std::collections::HashSet::new() };
+    let mut queueing = None;
     unsafe {
         let run = || -> Result<IFileOperation> {
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             fo.SetOwnerWindow(HWND(h))?;
             fo.SetOperationFlags(flags)?;
-            fo.DeleteItem(&item(from)?, None)?;
-            let sink: IFileOperationProgressSink = DeleteSink { items: items.clone(), job }.into();
+            for path in from { queueing = Some(path.clone()); fo.DeleteItem(&item(path)?, None)?; }
+            queueing = None;
+            let sink: IFileOperationProgressSink = DeleteSink { items: items.clone(), job, top_level }.into();
             let cookie = fo.Advise(&sink)?;
             let result = fo.PerformOperations();
             let _ = fo.Unadvise(cookie);
@@ -246,9 +251,10 @@ fn delete_shell_item(h: *mut c_void, from: &PathBuf, flags: FILEOPERATION_FLAGS,
         };
         let result = run();
         let Deleted { deleted, new_paths, failure } = std::mem::take(&mut *items.lock().unwrap_or_else(|e| e.into_inner()));
+        let fallback = || queueing.clone().unwrap_or_else(|| from.iter().find(|p| !deleted.iter().any(|d| crate::pins::same_path(d, p))).unwrap_or(&from[0]).clone());
         let (outcome, locked) = match (failure, result) {
-            (Some((hr, path)), _) if crate::in_use::locked(hr.0) => (failed(Error::from_hresult(hr)), Some(path.unwrap_or_else(|| from.clone()))),
-            (_, Err(e)) if crate::in_use::locked(e.code().0) => (failed(e), Some(from.clone())),
+            (Some((hr, path)), _) if crate::in_use::locked(hr.0) => (failed(Error::from_hresult(hr)), Some(path.unwrap_or_else(fallback))),
+            (_, Err(e)) if crate::in_use::locked(e.code().0) => (failed(e), Some(fallback())),
             (Some((hr, _)), _) => (failed(Error::from_hresult(hr)), None),
             (_, Err(e)) => (failed(e), None),
             (_, Ok(fo)) => (finish(&fo, Ok(())), None),

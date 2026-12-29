@@ -104,9 +104,9 @@ Windows 搜尋是可選項：在精簡過的 Windows 上（例如已移除 Windo
 
 如果 UAC 要求的是**另一個管理員**的密碼，那麼依使用者儲存的設定（啟動項、排程工作、PowerShell 設定檔、搜尋權限）仍然寫到目前登入的使用者名稱下，而不是你輸入密碼的管理員帳戶。安裝程式判斷不出目前使用者時，會在改動任何東西之前停下。
 
-**自動更新：** 首次安裝後，排程工作 `WinRust-update`（以 SYSTEM 執行，不彈 UAC）會在開機時及連線後每小時檢查最新版本（並在背景觸發 `rs-du` 的 30 天隔離區清理）。它下載新的 `WinRust.exe`（以及版本單獨附帶的程式），以專案金鑰簽署的清單逐一驗證檔案（遭竄改或未簽署的版本會被拒絕）；然後新的 `WinRust.exe` 會替換與其內建版本不同的已安裝程式。只替換已經安裝過的檔案。正在執行的程式會在下次啟動（重新登入或重新開機）時更新至新版本。日誌：`%ProgramData%\plugin-launcher\install.log`（`autoupdate:` 開頭的行）。若要停用，請在「工作排程器」裡停用 `WinRust-update` 任務；**全部移除**會刪除這個任務。
+**自動更新：** 首次安裝後，排程工作 `WinRust-update`（以 SYSTEM 執行，不彈 UAC）會在開機時及連線後每小時檢查最新版本（並在背景觸發 `rs-du` 的 30 天隔離區清理）。它下載新的 `WinRust.exe`（以及版本單獨附帶的程式），以專案金鑰簽署的清單逐一驗證檔案（遭竄改或未簽署的版本會被拒絕）；然後新的 `WinRust.exe` 會替換與其內建版本不同的已安裝程式。只替換已經安裝過的檔案。正在執行的程式會在下次啟動（重新登入或重新開機）時更新至新版本。使用計量付費連線（例如手機熱點）時，會先詢問再下載新版本。日誌：`%ProgramData%\plugin-launcher\install.log`（`autoupdate:` 開頭的行）。若要停用，請在「工作排程器」裡停用 `WinRust-update` 任務；**全部移除**會刪除這個任務。
 
-**最新合併組建：** 每次推送至 `main` 都會在 **Actions → `build`** 上傳 **`WinRust`**（x64）與 **`WinRust-arm64`** 產物，方便在正式版前測試已合併的修正。您也可以在 **WinRust 設定 → WinRust 更新** 或 **WinRust Updater** 中開啟 **接收開發者建置**（預設關閉）：背景檢查維持匿名並僅提供通知，下載會於一般權限的設定中透過 Git for Windows / Git Credential Manager 執行並驗證 SHA-256（CI 建置具備發行者簽章前需手動安裝），關閉時可選擇還原已簽章的穩定版或等待下一個穩定版發行。
+**最新合併組建：** 每次推送至 `main` 都會在 **Actions → `build`** 上傳 **`WinRust`**（x64）與 **`WinRust-arm64`** 產物，方便在正式版前測試已合併的修正。您也可以在 **WinRust 設定 → WinRust 更新** 或 **WinRust Updater** 中開啟 **接收開發者建置**（預設關閉）。更新檢查以匿名方式進行。開啟自動更新並關閉「僅通知」後，WinRust 會自動安裝簽章驗證通過的組建。未簽署的 Actions 組建透過 Git Credential Manager 以一般使用者權限下載，每次安裝都需要確認。關閉時可選擇還原已簽章的穩定版或等待下一個穩定版發行。
 
 **手動更新：** 從 releases 頁面下載新的 `WinRust.exe`，以系統管理員身分執行，選要更新或安裝的元件。更新時已安裝的 `rust-explorer` 預設保持勾選。你的設定和儲存下來的 Windows 原始設定值都會保留。
 
@@ -145,7 +145,7 @@ Windows 搜尋是可選項：在精簡過的 Windows 上（例如已移除 Windo
 <summary><b>rust-search</b> · 覆蓋全部 NTFS 磁碟機的檔案搜尋，Alt+Space</summary>
 <br>
 
-配合 topbar 時 Win+R 開啟它的「執行」模式：歷史記錄、資料夾補全（Tab）、Ctrl+Shift+Enter 以系統管理員身分執行。Win+S 和 Win+Q 也能開啟搜尋。檔案結果上方有即時結果：計算機（`2+2*2`，Enter 複製）、按名稱開啟 Windows 工具和設定、`kill <名稱>` 結束程式、你的模組裡的命令。**模組商店**固定在開始功能表頂部（或輸入 `mods`）：用 WinRust 模組語言寫的社群模組（快速鍵、搜尋命令、計時器、對視窗／電池／剪貼簿事件的回應、工作列小工具、文字擴充功能；在沙盒中執行，安裝前顯示所需權限），經審核並簽署的標有 **✓ 已稽核**（[製作自己的模組](mods/README.md)）。要把資料夾排除在結果之外，請在 `%APPDATA%\WinRust\search-exclude.txt` 中每行填寫一項：`D:\Builds`（該資料夾及其內容）、`W:`（整個磁碟機）或 `node_modules`（任意位置的同名檔案或資料夾）；下次搜尋即生效。要停止索引某個磁碟機，請在工作排程器（管理員）中停用對應的 `rs-search-<磁碟機代號>` 任務：重新安裝和更新會保持其停用狀態。搜尋檔案內容：`text:phrase *.rs C:\folder`（可省略副檔名和資料夾；預設會搜尋使用者設定資料夾）。讀取純文字、PDF 和 Office 文件，優先處理最近修改的檔案。沒有背景索引：首次搜尋需要讀取檔案，可能耗時幾分鐘（防毒軟體會在開啟時逐個掃描），之後只需幾秒鐘。記錄的內容儲存在 `%LOCALAPPDATA%\rs-search\content.bin`（幾十萬個檔案約佔幾百 MB）。
+配合 topbar 時 Win+R 開啟它的「執行」模式：歷史記錄、資料夾補全（Tab）、Ctrl+Shift+Enter 以系統管理員身分執行。Win+S 開啟搜尋，Win+Q 關閉目前視窗（可自訂）。檔案結果上方有即時結果：計算機（`2+2*2`，Enter 複製）、按名稱開啟 Windows 工具和設定、`kill <名稱>` 結束程式、你的模組裡的命令。**模組商店**固定在開始功能表頂部（或輸入 `mods`）：用 WinRust 模組語言寫的社群模組（快速鍵、搜尋命令、計時器、對視窗／電池／剪貼簿事件的回應、工作列小工具、文字擴充功能；在沙盒中執行，安裝前顯示所需權限），經審核並簽署的標有 **✓ 已稽核**（[製作自己的模組](mods/README.md)）。要把資料夾排除在結果之外，請在 `%APPDATA%\WinRust\search-exclude.txt` 中每行填寫一項：`D:\Builds`（該資料夾及其內容）、`W:`（整個磁碟機）或 `node_modules`（任意位置的同名檔案或資料夾）；下次搜尋即生效。要停止索引某個磁碟機，請在工作排程器（管理員）中停用對應的 `rs-search-<磁碟機代號>` 任務：重新安裝和更新會保持其停用狀態。搜尋檔案內容：`text:phrase *.rs C:\folder`（可省略副檔名和資料夾；預設會搜尋使用者設定資料夾）。讀取純文字、PDF 和 Office 文件，優先處理最近修改的檔案。沒有背景索引：首次搜尋需要讀取檔案，可能耗時幾分鐘（防毒軟體會在開啟時逐個掃描），之後只需幾秒鐘。記錄的內容儲存在 `%LOCALAPPDATA%\rs-search\content.bin`（幾十萬個檔案約佔幾百 MB）。
 
 **對 Windows 的變更：** 關閉 Windows 搜尋服務、攔截 SearchHost.exe、隱藏工作列搜尋框
 
@@ -288,6 +288,8 @@ Windows 搜尋是可選項：在精簡過的 Windows 上（例如已移除 Windo
 <td width="33%" valign="top"><img src="docs/screenshots/styles/lagoon.webp" alt="潟湖"><br><b>潟湖</b><br><sub>深青色，由綠到藍的漸層</sub></td>
 </tr>
 </table>
+
+**Caelestia** 將工作列放在左側的圓角螢幕外框內，顏色取自桌布。選用此樣式時，**設定 → 個人化** 會提供 **動態色彩配置**（自動、淺色或深色）。所有顯示此樣式的 WinRust 程式都會套用這些顏色，無論是否使用工作列；工作列也會讓 Windows 一併切換。若要替換此工作列上的應用程式圖示，請在 `%LOCALAPPDATA%\caelestia-icons\` 放入以執行檔命名的 SVG（`code.exe` 使用 `code.svg`）；只會讀取 `<path>` 元素，並以強調色繪製。也可使用 PNG 檔案。
 
 <details>
 <summary><b>已儲存外觀、主題檔案與預覽透明度</b></summary>

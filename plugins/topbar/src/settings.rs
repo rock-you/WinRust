@@ -121,6 +121,7 @@ pub(crate) fn style_name(s: i18n::style::Style) -> &'static str {
         // styles upstream added that the fork does not paint yet: shown only if ever enumerated, painted as Windows 7 / Normal
         Win7Dark => "Windows 7",
         Sakura | Lagoon => t!("Обычный", "Normal", ja: "通常", pt: "Normal", zh: "正常", tw: "標準", ko: "기본"),
+        Caelestia => "Caelestia", // the fork paints the colours, not the rounded frame
         Mac => t!("macOS", "macOS", ja: "macOS", pt: "macOS", zh: "macOS", tw: "macOS", ko: "macOS"), // the style needs mac.rs, which this fork does not wire in yet
     }
 }

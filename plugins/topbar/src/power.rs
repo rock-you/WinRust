@@ -77,15 +77,20 @@ mod tests {
                     span(cell(l.power.0 + 3, 26))]
             };
             let auto = draw(0);
-            let fixed = draw(24);
+            let small = draw(16);
+            let large = draw(32);
             let reset = draw(0);
             SelectObject(dc, prev);
             SelectObject(dc, old);
             DeleteObject(bitmap);
             DeleteDC(dc);
-            eprintln!("gear/search/task view/recycle bin/power: {auto:?} -> {fixed:?}, tray: {tray:?}");
+            eprintln!("gear/search/task view/recycle bin/power: {small:?} <= {auto:?} < {large:?}, tray: {tray:?}");
             assert_eq!(auto, reset);
-            assert!(fixed.into_iter().zip(auto).all(|(new, old)| new > old));
+            // "Use Icons" is proportional to the Icons percentage (16..24 logical px), so it stays
+            // between the smallest and largest fixed choices whatever the machine's Icons setting is.
+            assert!(auto.into_iter().zip(small).all(|(a, s)| a >= s));
+            assert!(large.into_iter().zip(auto).all(|(l, a)| l >= a));
+            assert!(large[1] > auto[1] && large[2] > auto[2]); // Search and Task View cells fit a 32 px glyph; the power cell clamps
             assert_eq!(tray, [22, 22]);
 
             // Network, volume and battery stand next to the tray icons and have their size, whatever "Icons" says.

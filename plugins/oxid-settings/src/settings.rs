@@ -35,9 +35,11 @@ impl Glass {
         let (mut tint, mut clarity, mut appearance, mut round, mut font, mut icon, mut accent) = (self.tint, self.clarity, self.appearance, self.round, self.font, self.icon, self.accent);
         let (mut search, mut fill, mut float, mut kbd) = (self.search, self.fill, self.float, self.kbd);
         // the apps to offer: the ones on the dock now, and the ones already chosen
-        self.frame += 1;
-        if self.frame % 90 == 1 {
-            self.seen = st::dock_seen();
+        if let Some(seen) = self.bg.poll_seen() {
+            self.seen = seen;
+        }
+        if !self.shot {
+            self.bg.maybe_refresh_seen(std::time::Instant::now(), &self.seen, ctx.waker());
         }
         let mut offer = self.seen.clone();
         for a in &self.apps {
@@ -48,6 +50,7 @@ impl Glass {
         let mut apps = self.apps.clone();
         let page = self.page;
         if page == 2 && self.screens.picked != 0 {
+            self.flush_pending();
             self.pick_screen(0); // Start and the clock are one for all bars
             cfg = self.cfg;
             (tint, clarity, appearance, round, icon) = (self.tint, self.clarity, self.appearance, self.round, self.icon);

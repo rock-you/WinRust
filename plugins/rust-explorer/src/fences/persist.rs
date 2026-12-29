@@ -65,7 +65,7 @@ pub(crate) fn load_text(s: &str) -> Vec<Fence> {
                     (None, f.get(3).copied().unwrap_or("icons"), f.get(4).copied().unwrap_or("100"))
                 };
                 let view = if view_s == "list" { View::List } else { View::Icons };
-                last.sheets.push(Sheet { title: f[1].into(), items: vec![], folder, view, scale: parse_scale(scale_s) });
+                last.sheets.push(Sheet { title: f[1].into(), items: vec![], folder, watch: None, view, scale: parse_scale(scale_s) });
             }
             "item" if f.len() == 2 => {
                 let Some((last, _)) = out.last_mut() else { continue };
@@ -97,7 +97,7 @@ pub(crate) fn load_text(s: &str) -> Vec<Fence> {
 /// default-title behavior can be renamed on load without overwriting a name the user chose deliberately.
 pub(crate) fn looks_auto_sheet_title(title: &str) -> bool {
     let Some((prefix, number)) = title.rsplit_once(' ') else { return false };
-    !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) && matches!(prefix.to_lowercase().as_str(), "fence" | "收纳格" | "收納格")
+    !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) && matches!(prefix.to_lowercase().as_str(), "fence" | "вкладка" | "фенс" | "收纳格" | "收納格")
 }
 
 /// Writes the fences to their file (the desktop's own names only: items keep living in the desktop folder).

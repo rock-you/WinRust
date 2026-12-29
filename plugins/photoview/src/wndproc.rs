@@ -1,6 +1,6 @@
 use crate::{
     APP, DECODING, GEN, SCALE_GEN, TIMER_HQ, WM_IMG, WM_SCALED, start_decode,
-    anim, buttons, cache, decode, frame, full, go, menu, open, slides, title, view, wide, zoom_by,
+    ahead, anim, buttons, cache, decode, frame, full, go, menu, open, slides, title, view, wide, zoom_by,
 };
 use crate::render::{cancel_hq, paint, spawn_hq_scale, wanted_scale, wheel_zoom_factor};
 use std::{path::Path, ptr::null, sync::{Arc, atomic::Ordering::Relaxed}};
@@ -118,7 +118,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 0
             }
             WM_IMG => {
-                let (g, r) = *Box::from_raw(lp as *mut (u32, Result<(decode::Img, bool), String>));
+                let (g, stamp, r) = *Box::from_raw(lp as *mut ahead::Loaded);
                 DECODING.fetch_sub(1, Relaxed);
                 if g != GEN.load(Relaxed) {
                     start_decode(hwnd); // skipped while the decoders were busy
@@ -127,6 +127,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     cancel_hq(hwnd);
                     APP.with_borrow_mut(|a| match r {
                         Ok((i, alpha)) => {
+                            a.shown_stamp = stamp;
                             a.img_gen = a.img_gen.wrapping_add(1); // new pixels: the scaled copy is stale even at the same size (#510)
                             a.small.clear();
                             a.immediate_hq = true;
@@ -136,6 +137,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     });
                     InvalidateRect(hwnd, null(), 0);
                     title(hwnd);
+                    ahead::start();
                 }
                 0
             }
@@ -289,19 +291,21 @@ pub(crate) fn photo_key_action(table: &winrust_common::shortcuts::Table, vk: u32
     (mods == MOD_CONTROL && vk == b'C' as u32 && !taken(mods, vk)).then_some(KeyAction::Copy)
 }
 
-/// Skips Windows key auto-repeat (bit 30 of `lParam`) for full-bitmap rotations and print dialogs, keeping repeat for navigation and zoom.
-pub(crate) const fn allow_key_event(act: KeyAction, lp: LPARAM) -> bool { !((lp & (1 << 30)) != 0 && matches!(act, KeyAction::Rotate(_) | KeyAction::Print)) }
+/// A held Delete must not recycle the replacement that the first key press just reloaded.
+pub(crate) const fn allow_key_event(act: KeyAction, lp: LPARAM) -> bool {
+    !((lp & (1 << 30)) != 0 && matches!(act, KeyAction::Rotate(_) | KeyAction::Print | KeyAction::Delete))
+}
 
 #[cfg(test)]
 mod tests {
-    use super::{APP, DECODING, KeyAction, Relaxed, WM_IMG, allow_key_event, anim, decode, proc};
+    use super::{APP, DECODING, KeyAction, Relaxed, WM_IMG, allow_key_event, anim, proc};
 
     #[test]
     fn stale_decode_leaves_the_current_animation_rotated() {
         APP.with_borrow_mut(|a| a.turns = 1);
         anim::MOVING.store(true, Relaxed);
         DECODING.fetch_add(1, Relaxed);
-        let stale: (u32, Result<(decode::Img, bool), String>) = (u32::MAX, Err(String::new()));
+        let stale: crate::ahead::Loaded = (u32::MAX, None, Err(String::new()));
         // The album is empty in this test, so the stale result cannot start another decode.
         unsafe { proc(std::ptr::null_mut(), WM_IMG, 0, Box::into_raw(Box::new(stale)) as isize) };
         let moving = anim::MOVING.swap(false, Relaxed);
@@ -310,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn rotate_skips_key_auto_repeat_while_other_actions_keep_repeating() {
+    fn rotate_print_and_delete_skip_key_auto_repeat() {
         const FIRST: isize = 0x0013_0001; // scan code + repeat count 1, previous state up
         const REPEAT: isize = (1 << 30) | 0x0013_0001;
 
@@ -326,6 +330,8 @@ mod tests {
         assert!(!allow_key_event(KeyAction::Rotate(true), REPEAT));
         assert!(!allow_key_event(KeyAction::Rotate(false), REPEAT));
         assert!(!allow_key_event(KeyAction::Print, REPEAT));
+        assert!(allow_key_event(KeyAction::Delete, FIRST));
+        assert!(!allow_key_event(KeyAction::Delete, REPEAT));
 
         for act in [
             KeyAction::Close,
@@ -333,7 +339,6 @@ mod tests {
             KeyAction::Prev,
             KeyAction::First,
             KeyAction::Last,
-            KeyAction::Delete,
             KeyAction::Copy,
             KeyAction::Reveal,
             KeyAction::Background,

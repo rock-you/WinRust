@@ -15,7 +15,8 @@ enum Grab {
 thread_local!(static GRAB: Cell<Option<Grab>> = const { Cell::new(None) });
 
 /// The bar and the logical x of its strip's right end. Takes the app list's lock: never call it with that held.
-fn bar() -> Option<(Bar, i32)> {
+/// `content_h`: how high the list is, from a caller that has its layout already.
+fn bar(content_h: Option<i32>) -> Option<(Bar, i32)> {
     if OPEN_PIN_GROUP.get().is_some() && QUERY.with_borrow(|q| q.is_empty()) {
         return None;
     }
@@ -29,7 +30,7 @@ fn bar() -> Option<(Bar, i32)> {
         (list_y(), start_h() - foot() - list_y(), (scroll_max() / st) as i32, (start_rows() / st) as i32, right)
     } else {
         let view = start_vp_bottom() - list_y();
-        (list_y(), view, max_scroll_y(start_layout(w).content_h), view, w)
+        (list_y(), view, max_scroll_y(content_h.unwrap_or_else(|| start_layout(w).content_h)), view, w)
     };
     let bar = Bar { top: sc(top + 2), len: sc(view - 4), page, max, min_thumb: sc(32) };
     bar.thumb(0).map(|_| (bar, right))
@@ -53,13 +54,13 @@ unsafe fn go(hw: HWND, to: i32) {
 }
 
 /// Where a press scrolls; None when everything fits.
-pub(super) fn strip() -> Option<RECT> {
-    bar().map(|(b, right)| RECT { left: sc(right - STRIP_W), top: b.top, right: sc(right), bottom: b.top + b.len })
+pub(super) fn strip(content_h: Option<i32>) -> Option<RECT> {
+    bar(content_h).map(|(b, right)| RECT { left: sc(right - STRIP_W), top: b.top, right: sc(right), bottom: b.top + b.len })
 }
 
 /// The thumb: thin at rest, wider while it is pointed at or held.
 pub(super) unsafe fn paint(dc: HDC) {
-    let Some((b, right)) = bar() else { return };
+    let Some((b, right)) = bar(None) else { return };
     let Some((top, bottom)) = b.thumb(scroll()) else { return };
     let (held, lit) = (matches!(GRAB.get(), Some(Grab::Thumb(_))), OVER.get() == Some(Act::StartScroll));
     let w = sc(if held || lit { 8 } else { 4 });
@@ -68,7 +69,7 @@ pub(super) unsafe fn paint(dc: HDC) {
 }
 
 pub(super) unsafe fn press(hw: HWND, y: i32) {
-    let Some((b, _)) = bar() else { return };
+    let Some((b, _)) = bar(None) else { return };
     match b.press(scroll(), y) {
         Some(Press::Grab(at)) => {
             GRAB.set(Some(Grab::Thumb(at)));
@@ -98,7 +99,7 @@ pub(super) unsafe fn drag(hw: HWND, y: i32, down: bool) -> bool {
     match GRAB.get() {
         None => return false,
         Some(Grab::Thumb(at)) => {
-            if let Some((b, _)) = bar() { go(hw, b.drag(at, y)); }
+            if let Some((b, _)) = bar(None) { go(hw, b.drag(at, y)); }
         }
         Some(Grab::Letter { index, top, bottom }) => {
             if !down { return release(hw); }

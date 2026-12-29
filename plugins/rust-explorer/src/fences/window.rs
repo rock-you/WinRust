@@ -4,6 +4,9 @@ use windows::Win32::System::Ole::RevokeDragDrop;
 // ---------- the window ----------
 
 pub(crate) unsafe extern "system" fn fence_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    crate::ui::at_dpi_of(h, || unsafe { fence_message(h, m, wp, lp) }) // at the scale of the fence's own monitor
+}
+unsafe fn fence_message(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
     let i = GetWindowLongPtrW(h, GWLP_USERDATA) as usize;
     match m {
@@ -47,15 +50,10 @@ pub(crate) unsafe extern "system" fn fence_proc(h: HWND, m: u32, wp: WPARAM, lp:
             0
         }
         // the bar's colour or opacity changed: repaint at once (the broadcast reaches owned popups too)
-        m if m == winrust_common::style::msg() => { winrust_common::style::reload(); InvalidateRect(h, ptr::null(), 0); 0 }
-        // the system move/resize (WM_NCHITTEST's HTCAPTION / HT edges) has ended: keep the new place and size
-        WM_EXITSIZEMOVE => {
-            let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-            GetWindowRect(h, &mut rc);
-            if let Ok(mut f) = FENCES.lock() { if let Some(f) = f.get_mut(i) { f.x = rc.left; f.y = rc.top; f.w = rc.right - rc.left; f.h = rc.bottom - rc.top; } }
-            save();
-            0
-        }
+        m if m == winrust_common::style::msg() => { winrust_common::style::reload(); menu::invalidate(); InvalidateRect(h, ptr::null(), 0); 0 }
+        // the system move/resize ended, and every size change in between: keep the stored geometry in step
+        WM_EXITSIZEMOVE => { exit_size_move(h, i); 0 }
+        WM_SIZE => { note_size(h, i, wp, lp); 0 }
         WM_RENAME_TAB => { open_tab_edit(h, wp); 0 }
         WM_PAINT => {
             // a layered window: the paint validates the region and draws the whole surface through UpdateLayeredWindow
@@ -152,7 +150,12 @@ pub(crate) unsafe extern "system" fn fence_proc(h: HWND, m: u32, wp: WPARAM, lp:
             let pt = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
             // a double click on a tab renames it (the press that made it a double click switched to that tab)
             if pt.y < title_h() { open_tab_edit(h, i); return 0; }
-            let (w, n) = FENCES.lock().map(|f| f.get(i).map(|f| (f.w, f.sheets.get(f.active).map(|s| s.items.len()).unwrap_or(0)))).ok().flatten().unwrap_or((0, 0));
+            // the live client size, exactly like the press and the paint: a saved width left behind by a resize
+            // maps the same cell to another index, so the tail icon opened a different file
+            let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            GetClientRect(h, &mut rc);
+            let w = rc.right - rc.left;
+            let n = FENCES.lock().ok().and_then(|f| f.get(i).and_then(|f| f.sheets.get(f.active)).map(|s| s.items.len())).unwrap_or(0);
             let hit = FENCES.lock().ok().and_then(|f| f.get(i).and_then(|f| f.sheets.get(f.active)).and_then(|sh| item_at(pt, sh, w, n)));
             if let Some(k) = hit {
                 let target = (|| {
@@ -196,7 +199,6 @@ pub(crate) unsafe extern "system" fn fence_proc(h: HWND, m: u32, wp: WPARAM, lp:
                 let pt = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
                 let mut sp = pt; ClientToScreen(h, &mut sp);
                 let (nx, ny) = (w0 + (sp.x - x0), h0 + (sp.y - y0));
-                trace(&format!("move mode{mode} -> ({nx},{ny})"));
                 let _ = SetWindowPos(h, ptr::null_mut(), nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS);
                 if let Ok(mut f) = FENCES.lock() { if let Some(f) = f.get_mut(i) { f.x = nx; f.y = ny; } }
                 TRACK.lock().unwrap_or_else(|e| e.into_inner()).replace((hwnd, mode, x0, y0, w0, h0, 0));

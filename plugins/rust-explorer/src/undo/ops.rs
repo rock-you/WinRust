@@ -43,7 +43,7 @@ pub(crate) fn classify_shell_outcome(outcome: &sh::Outcome, cut: bool, count: us
 /// true = all of it was deleted; false = the shell failed or the user cancelled. Blocks: only for a drop, which has to
 /// tell its source what happened; everything else uses `delete_in_background`.
 pub(crate) fn delete_to_bin(h: HWND, paths: &[PathBuf], _dir: &Path) -> bool {
-    let (done, history) = if paths.iter().any(sh::is_portable) {
+    let (done, history) = if paths.iter().any(sh::is_portable) || ask_delete::permanently_deletes(paths) {
         if paths.iter().any(|p| sh::is_portable(p) && p.components().count() <= 2) { return false; }
         if !ask_delete::confirm_permanent(h, paths) { return false; }
         let r = jobs::delete_permanent_modal(h as isize, paths);
@@ -79,12 +79,10 @@ fn recycle_paths(h: HWND, paths: &[PathBuf], asked: bool) -> (bool, Option<Histo
 
 /// Delete to the Recycle Bin on a background thread with the progress dialog: pause, resume and cancel reach the
 /// shell through the operation's progress sink; WM_JOB records the undo and reloads.
-/// Portable (MTP) items have no Recycle Bin, so they confirm and delete permanently instead.
+/// Items without a Recycle Bin (portable/MTP, UNC/network, removable drives, or NukeOnDelete volumes) confirm once and delete permanently.
 pub(crate) fn delete_in_background(h: HWND, paths: &[PathBuf]) {
-    if paths.iter().any(sh::is_portable) {
-        if paths.iter().any(|p| sh::is_portable(p) && p.components().count() <= 2) { return; }
-        if !ask_delete::confirm_permanent(h, paths) { return; }
-        if !jobs::delete_permanent(h as isize, paths.to_vec()) { super::run::warn_busy(h); }
+    if paths.iter().any(sh::is_portable) || ask_delete::permanently_deletes(paths) {
+        delete_permanently(h, paths);
         return;
     }
     let Some(asked) = ask_delete::confirm(h, paths) else { return };

@@ -23,7 +23,7 @@ const LIMIT: usize = 100;
 const MAX_SIZE: u64 = 16 << 20;
 // OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS: reading a cloud placeholder would download it
 const IN_CLOUD: u32 = 0x1000 | 0x40000 | 0x400000;
-const EXTS: &str = "txt,md,log,csv,tsv,json,xml,yaml,yml,toml,ini,cfg,conf,env,html,htm,css,scss,js,mjs,ts,jsx,tsx,vue,svelte,rs,c,h,cpp,hpp,cc,cs,java,kt,py,go,rb,php,swift,lua,sql,sh,ps1,psm1,bat,cmd,reg,rhai,tex,srt,gradle,properties,pdf,doc,docx,xls,xlsx,ppt,pptx";
+const EXTS: &str = "txt,md,log,csv,tsv,json,xml,yaml,yml,toml,ini,cfg,conf,env,html,htm,css,scss,js,mjs,ts,jsx,tsx,vue,svelte,rs,c,h,cpp,hpp,cc,cs,java,kt,py,go,rb,php,swift,lua,sql,sh,ps1,psm1,bat,cmd,reg,rhai,tex,srt,gradle,properties,pdf,rtf,doc,docx,docm,xls,xlsx,xlsm,ppt,pptx,pptm,odt,ods,odp";
 
 #[derive(Debug, PartialEq)]
 pub struct Query {
@@ -112,7 +112,8 @@ fn newest_first<'a>(paths: &[&'a str], alive: &(impl Fn() -> bool + Sync)) -> Ve
         let mut local = Vec::new();
         while alive() {
             let Some(&path) = paths.get(next.fetch_add(1, Relaxed)) else { break };
-            let office = [".pdf", ".docx", ".xlsx", ".pptx"].iter().any(|e| path.len() > e.len() && path.as_bytes()[path.len() - e.len()..].eq_ignore_ascii_case(e.as_bytes()));
+            let ext = path.rsplit('.').next().unwrap_or("");
+            let office = ["pdf", "docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "odt", "ods", "odp"].iter().any(|e| ext.eq_ignore_ascii_case(e));
             let max_size = MAX_SIZE * if office { 4 } else { 1 };
             let Some(probed) = stamp::probe(path, max_size, IN_CLOUD) else { continue };
             local.push(File { path, last_write: probed.last_write, stamp: probed.stamp });
@@ -346,6 +347,26 @@ mod tests {
         for (phrase, expected, got) in results {
             assert_eq!(got, expected, "{phrase}");
         }
+    }
+
+    #[test]
+    fn documents_of_other_offices_are_listed_and_may_be_as_large_as_word_files() {
+        let exts = parse("text: todo").unwrap().exts;
+        let dir = temp_dir("office-size");
+        let (mut listed, mut large) = (vec![], vec![]);
+        let office = ["odt", "ods", "odp", "docm", "xlsm", "pptm"];
+        for ext in office {
+            let path = dir.join(format!("a.{ext}"));
+            fs::File::create(&path).unwrap().set_len(MAX_SIZE + 1).unwrap();
+            if exts.split(',').any(|e| e == ext) { listed.push(ext); }
+            if newest_first(&[path.to_str().unwrap()], &|| true).len() == 1 { large.push(ext); }
+        }
+        let text = dir.join("a.log");
+        fs::File::create(&text).unwrap().set_len(MAX_SIZE + 1).unwrap();
+        let log = newest_first(&[text.to_str().unwrap()], &|| true).len();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((listed, large, log), (office.to_vec(), office.to_vec(), 0));
+        assert!(exts.split(',').any(|e| e == "rtf"));
     }
 
     #[test]

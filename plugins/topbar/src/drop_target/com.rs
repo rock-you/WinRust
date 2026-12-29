@@ -1,10 +1,12 @@
 use super::*;
 
-use super::dwell::{open_as, raise_drag_picture};
+use super::dwell::{cancel_held, open_as, raise_drag_picture};
 pub(super) unsafe fn rest_bring(bar: HWND, h: i32) {
     if DRAG_HIT.replace(h) != h {
         if h >= 1 {
             SetTimer(bar.0, 45, BRING_REST_MS, None); // SetTimer resets a pending rest: the count starts at the newest button
+        } else if h == SHOWDESK {
+            SetTimer(bar.0, 45, DESK_REST_MS, None);
         } else {
             KillTimer(bar.0, 45); // empty space, Start, the tray: no window of theirs to bring up
         }
@@ -125,7 +127,7 @@ impl IDropTarget_Impl for BarDropT_Impl {
         let bar = HWND(self.bar as *mut _);
         unsafe { KillTimer(bar.0, 45) }; // a new drag: whatever rest the last one left pending says nothing about it
         DRAG_HIT.set(NONE);
-        CANCEL_FRESH.set(true); // a new drag: its first press of the cancel button is a real one
+        CANCEL_FRESH.set(!unsafe { cancel_held() }); // held already: the drag itself is made with the cancel button (#4228)
         let has = unsafe { !hdrop_paths(o.ok().ok()).is_empty() };
         DRAG_HAS_FILES.set(has);
         unsafe {

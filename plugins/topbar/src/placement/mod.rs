@@ -181,29 +181,33 @@ pub(super) unsafe fn fix_work_area_drift(hwnd: HWND) {
         place(hwnd);
         return;
     }
-    if !explorer_appbar::manages_hwnd(hwnd) {
-        if let Some(want) = cached_work(BAR_WORK.get()) {
-            set_work_area(want);
-        }
+    if explorer_appbar::manages_hwnd(hwnd) {
+        if main_work_pair().is_some() { explorer_appbar::invalidate_pos(hwnd); place(hwnd); return; }
+    } else if let Some(want) = cached_work(BAR_WORK.get()) {
+        set_work_area(want);
     }
     // the other monitors too: after a restart Explorer's hidden secondary taskbars gave their strips back after our bars
     // had claimed theirs, and only the primary was put right, so maximized windows went under the side bars for good
     second::repair_work_areas();
 }
 
+unsafe fn main_work_pair() -> Option<([i32; 4], [i32; 4])> {
+    let want = cached_work(BAR_WORK.get())?;
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(MonitorFromRect(&want, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 { return None; }
+    let cur = [mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom];
+    if explorer_appbar::manages_hwnd(BAR.load(Relaxed) as HWND) {
+        let own = cached_work(BAR_OWN_WORK.get()).map_or([want.left, want.top, want.right, want.bottom], |r| [r.left, r.top, r.right, r.bottom]);
+        return (!explorer_appbar::strip_intact(BAR_SCREEN.get(), own, cur)).then_some((own, cur));
+    }
+    Some(([want.left, want.top, want.right, want.bottom], cur))
+}
+
 /// Explorer and display changes can reset the work area after the bar has already claimed its edge.
 pub(super) unsafe fn work_area_drifted() -> bool {
-    let Some(want) = cached_work(BAR_WORK.get()) else { return false };
-    let main = if explorer_appbar::manages_hwnd(BAR.load(Relaxed) as HWND) {
-        None
-    } else {
-        let mut mi: MONITORINFO = zeroed();
-        mi.cbSize = size_of::<MONITORINFO>() as u32;
-        let hmon = MonitorFromRect(&want, MONITOR_DEFAULTTONEAREST);
-        (GetMonitorInfoW(hmon, &mut mi) != 0)
-            .then_some(([want.left, want.top, want.right, want.bottom], [mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom]))
-    };
-    second::drifted(main) // and every other monitor: a fullscreen app can reset one without touching the bar's (#601)
+    if cached_work(BAR_WORK.get()).is_none() { return false; }
+    second::drifted(main_work_pair()) // and every other monitor: a fullscreen app can reset one without touching the bar's (#601)
 }
 
 /// Explorer can insist on its own work area and answer every correction with another change: maximized windows then

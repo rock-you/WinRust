@@ -23,10 +23,23 @@ pub(crate) fn fill(i: usize) {
     APP.with_borrow_mut(|a| a.pages[i].rows = rows);
 }
 
+/// The connection this window started has come up in the fresh network list (its completion notice can be lost if
+/// it arrived before the WLAN watch was registered). Same SSID under another profile is a different connection.
+pub(crate) fn connecting_finished(connecting: Option<&(String, String, bool)>, networks: &[wifi::Net]) -> bool {
+    let Some((ssid, profile, _)) = connecting else { return false };
+    networks.iter().any(|n| n.connected && n.ssid == *ssid && n.profile.as_deref() == Some(profile.as_str()))
+}
+
 /// The network was read in its thread.
 pub(crate) unsafe fn net_arrived(hwnd: HWND) {
+    let data = netdata::get();
+    let connecting = APP.with_borrow(|a| a.connecting.clone());
+    if data.as_ref().is_some_and(|d| connecting_finished(connecting.as_ref(), &d.networks)) {
+        APP.with_borrow_mut(|a| (a.connecting, a.msg) = (None, None));
+        unsafe { KillTimer(hwnd, 3) };
+    }
     if APP.with_borrow(|a| a.page == NET_PAGE && !a.home) {
-        let offline = netdata::get().is_some_and(|d| wifi_offline(&d.adapters, &d.networks));
+        let offline = data.is_some_and(|d| wifi_offline(&d.adapters, &d.networks));
         winrust_common::portal::update(offline);
         unsafe { show_page(hwnd) }
     } else {
@@ -83,6 +96,9 @@ pub(crate) unsafe fn goto(hwnd: HWND, i: usize) {
                 topbar_opts::go_cards();
             }
         });
+        if i != BT_PAGE {
+            bt::fold();
+        }
         fill(i);
         // Reads below can pump messages: the first paint of the page must already know that it is new.
         fx::FX.with_borrow_mut(|f| f.enter());
@@ -164,6 +180,7 @@ pub(crate) unsafe fn go_home(hwnd: HWND) {
             a.app_query.clear();
             a.app_query_auto = false;
         });
+        bt::fold();
         overview::read_display();
         overview::refresh();
         bright::refresh(ping);
@@ -193,7 +210,7 @@ pub(crate) unsafe fn clamp_scroll(hwnd: HWND, by: i32) {
         GetClientRect(hwnd, &mut rc);
         APP.with_borrow_mut(|a| {
             a.scroll = (a.scroll + by).clamp(0, view_max(a, rc.right, rc.bottom));
-            a.nav_scroll = a.nav_scroll.clamp(0, sidebar::max_scroll(sidebar::entries(&a.pages, &a.nav_query).len(), rc.bottom * 96 / a.dpi.max(1)));
+            a.nav_scroll = a.nav_scroll.clamp(0, sidebar::max_scroll(&sidebar::entries(&a.pages, &a.nav_query), rc.bottom * 96 / a.dpi.max(1)));
         });
     }
 }
@@ -206,4 +223,19 @@ fn only_the_back_button_goes_back() {
     assert!(goes_back(0x8001_0040)); // a mouse, its button still held
     assert!(goes_back(0x0001_0000)); // a keyboard
     assert!(!goes_back(0x8002_0000)); // forward
+}
+
+#[test]
+fn a_started_connection_is_cleared_only_when_its_network_and_profile_are_connected() {
+    let net = |ssid: &str, connected: bool, profile: Option<&str>| wifi::Net {
+        ssid: ssid.into(), raw: ssid.as_bytes().to_vec(), quality: 50, connected,
+        profile: profile.map(Into::into), sec: None, eap: None, iface: unsafe { std::mem::zeroed() },
+    };
+    let connecting = ("Home".to_string(), "Home".to_string(), true);
+    assert!(!connecting_finished(None, &[net("Home", true, Some("Home"))]));
+    assert!(!connecting_finished(Some(&connecting), &[net("Home", false, Some("Home"))]));
+    assert!(!connecting_finished(Some(&connecting), &[net("Other", true, Some("Home"))]));
+    assert!(!connecting_finished(Some(&connecting), &[net("Home", true, Some("Home work"))]), "same SSID, another profile");
+    assert!(!connecting_finished(Some(&connecting), &[net("Home", true, None)]), "profile unknown: leave the attempt to its timer");
+    assert!(connecting_finished(Some(&connecting), &[net("Other", true, Some("Other")), net("Home", true, Some("Home"))]));
 }

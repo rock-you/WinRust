@@ -218,12 +218,7 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     let has_snapshot = AUTO_RESTART_SHELL.load(trim_read)?.is_some();
     if !has_snapshot && trim_read(RX_SETUP_PENDING)? == Some(1) {
         // The installer writes the shell associations only after it captures the baseline.
-        let dir = rx_dir();
-        match fs::remove_dir_all(&dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}: {e}", dir.display())),
-        }
+        super::owned::remove(&rx_dir(), &tool_files("rust-explorer")?)?;
         return remove_dword(RX_SETUP_PENDING);
     }
     if !has_snapshot && !rx_dir().join("rust-explorer.exe").is_file() {
@@ -279,10 +274,11 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     // Complete the shell hand-off even if a service failed to return to its saved state.
     service_restore?;
     let _ = fs::remove_file(start_lnk("Rust Explorer"));
+    // The directory can predate setup. Keep the snapshot for retry if an owned file is busy.
+    super::owned::remove(&rx_dir(), &tool_files("rust-explorer")?)?;
     let remove_snapshot = reg_del_tree(RX_STATE);
     if has_snapshot || saved_sid.is_some() {
         remove_snapshot?;
     }
-    let _ = fs::remove_dir_all(rx_dir());
     Ok(())
 }

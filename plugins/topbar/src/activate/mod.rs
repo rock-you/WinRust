@@ -10,8 +10,8 @@ pub(crate) mod here;
 mod launch;
 mod wheel;
 
-pub(crate) use focus::{force_fg, clear_toggle, toggle_window, minimize, note_minimize, bring, bring_fast, restore_card, bring_group, click_group, key_input, tap_e8, masked_release};
-pub(crate) use launch::{close_window, shift_click, launch_instance, open, open_game_bar, activate_request, activate_here, activate_app, packaged};
+pub(crate) use focus::{force_fg, clear_toggle, new_switch, toggle_window, minimize, note_minimize, bring, bring_fast, restore_card, bring_group, click_group, key_input, tap_e8, masked_release};
+pub(crate) use launch::{close_window, shift_click, launch_instance, open, open_settings_shortcut, open_game_bar, activate_request, activate_here, activate_app, packaged};
 pub(crate) use wheel::wheel_window;
 #[cfg(test)]
 use launch::{GAME_BAR_AUMID, GAME_BAR_URI, instance_click, direct_app, run_game_bar, shortcut_target_id};
@@ -123,6 +123,11 @@ mod tests {
         assert!(direct_app(r"C:\Program Files\App\App.EXE"));
         for path in ["", "Folder.lnk", "notes.txt", "ApplicationFrameHost.exe", r"C:\Windows\Explorer.exe", r"C:\Program Files\WindowsApps\Package\app.exe"] {
             assert!(!direct_app(path), "{path}");
+        }
+        // a UIAccess app (osk.exe) exits when created directly; it must go through the shell
+        let osk = r"C:\Windows\System32\osk.exe";
+        if std::path::Path::new(osk).exists() {
+            assert!(!direct_app(osk), "a UIAccess app only starts through the shell");
         }
     }
 }

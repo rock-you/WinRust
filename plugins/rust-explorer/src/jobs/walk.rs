@@ -94,14 +94,31 @@ pub fn is_folder_link(p: &Path) -> bool {
 }
 
 /// Everything under `src`, folders before their contents. Links and junctions to folders are not followed (no loops).
+/// The files are asked for their sizes: what a folder says can be old (hard links, files being written), and packing reads
+/// files up to a certain size into memory.
 pub(super) fn walk(src: &Path, rel: PathBuf, out: &mut Vec<Entry>) -> std::io::Result<()> {
-    walk_in(src, rel, out, None, false)
+    let first = out.len();
+    walk_in(src, rel, out, None, false)?;
+    for (path, _, size) in &mut out[first..] {
+        if let Some(size) = size && let Ok(m) = fs::metadata(path) { *size = m.len(); }
+    }
+    Ok(())
 }
 
 /// Like `walk`, but stops early (returning no error) as soon as `stop` is set, so cancelling a huge tree is quick.
 /// `links`: folder links are listed as folders (never entered), so a delete removes the link itself.
 pub(super) fn walk_in(src: &Path, rel: PathBuf, out: &mut Vec<Entry>, stop: Option<&AtomicBool>, links: bool) -> std::io::Result<()> {
     walk_in_with(src, rel, out, stop, links, None)
+}
+
+#[cfg(test)]
+thread_local! { static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+/// The metadata of one path: opens it, which is slow for the thousands of files of a big folder.
+fn ask(p: &Path) -> std::io::Result<std::fs::Metadata> {
+    #[cfg(test)]
+    ASKED.set(ASKED.get() + 1);
+    fs::symlink_metadata(p)
 }
 
 /// Like `walk_in`, and records the first skipped directory link into `skipped_link` when `links` is false.
@@ -111,12 +128,29 @@ pub(super) fn walk_in_with(
     out: &mut Vec<Entry>,
     stop: Option<&AtomicBool>,
     links: bool,
+    skipped_link: Option<&mut Option<PathBuf>>,
+) -> std::io::Result<()> {
+    walk_known(src, rel, None, out, stop, links, skipped_link)
+}
+
+/// `known`: what its folder says about `src`, for a file that is no link. A folder is asked itself right before it is read: it
+/// may have become a junction since it was listed.
+fn walk_known(
+    src: &Path,
+    rel: PathBuf,
+    known: Option<std::fs::Metadata>,
+    out: &mut Vec<Entry>,
+    stop: Option<&AtomicBool>,
+    links: bool,
     mut skipped_link: Option<&mut Option<PathBuf>>,
 ) -> std::io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
     if stop.is_some_and(|s| s.load(Relaxed)) {
         return Ok(());
     }
-    let md = fs::symlink_metadata(src)?;
+    let listed = known.is_some();
+    let md = known.map_or_else(|| ask(src), Ok)?;
     let is_dir_link = std::os::windows::fs::FileTypeExt::is_symlink_dir(&md.file_type());
     if links && is_dir_link {
         out.push((src.to_path_buf(), rel, None));
@@ -127,7 +161,8 @@ pub(super) fn walk_in_with(
             if stop.is_some_and(|s| s.load(Relaxed)) {
                 break;
             }
-            walk_in_with(&src.join(e.file_name()), rel.join(e.file_name()), out, stop, links, skipped_link.as_deref_mut())?;
+            let (name, known) = (e.file_name(), e.metadata().ok().filter(|m| m.is_file() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0));
+            walk_known(&src.join(&name), rel.join(&name), known, out, stop, links, skipped_link.as_deref_mut())?;
         }
     } else if !links && (is_dir_link || (md.file_type().is_symlink() && fs::metadata(src).is_ok_and(|m| m.is_dir()))) {
         // a directory link (including a broken or inaccessible junction): skipped on purpose
@@ -136,7 +171,7 @@ pub(super) fn walk_in_with(
         }
     } else {
         // a delete removes a link itself, so count its own size (as symlink_metadata reports), not its target's
-        let size = if links { md.len() } else { fs::metadata(src).map_or(md.len(), |m| m.len()) };
+        let size = if links || listed { md.len() } else { fs::metadata(src).map_or(md.len(), |m| m.len()) };
         out.push((src.to_path_buf(), rel, Some(size)));
     }
     Ok(())
@@ -246,4 +281,72 @@ pub fn writable(dir: &Path) -> bool {
 pub fn same_volume(a: &Path, b: &Path) -> bool {
     let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_string_lossy().to_lowercase());
     root(a).is_some() && root(a) == root(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+
+    struct Dir(PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("cmd").creation_flags(0x0800_0000).args(["/c", "rmdir", "/s", "/q"]).arg(format!(r"\\?\{}", self.0.display())).output();
+        }
+    }
+    fn dir(tag: &str) -> Dir {
+        let d = std::env::temp_dir().join(format!("winrust-walk-{tag}-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+    fn junction(at: &Path, to: &Path) {
+        let ok = std::process::Command::new("cmd").creation_flags(0x0800_0000).args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap().status.success();
+        assert!(ok, "mklink /J");
+    }
+
+    #[test]
+    fn a_walk_takes_the_sizes_of_files_from_their_folder() {
+        let d = dir("ask");
+        let src = d.0.join("src");
+        for sub in ["a", "a/b", "empty", "odd.", "gone"] { fs::create_dir_all(src.join(sub)).unwrap(); }
+        for (i, name) in ["one.txt", "a/two.txt", "a/b/3 \u{0444}.txt", "odd./x ", "odd./x", "a/nothing"].iter().enumerate() {
+            std::fs::write(fs::exact(&src.join(name)), "x".repeat(5 - i)).unwrap();
+        }
+        let mut perm = fs::metadata(src.join("one.txt")).unwrap().permissions();
+        perm.set_readonly(true);
+        fs::set_permissions(&src.join("one.txt"), perm).unwrap();
+        junction(&src.join("link"), &d.0);
+        junction(&src.join("broken"), &src.join("gone"));
+        fs::remove_dir(src.join("gone")).unwrap();
+
+        for links in [false, true] {
+            let (mut found, mut skipped) = (vec![], None);
+            ASKED.set(0);
+            walk_in_with(&src, "src".into(), &mut found, None, links, Some(&mut skipped)).unwrap();
+            assert_eq!(ASKED.get(), 7, "the 5 folders, link and broken, none of the 6 files; links={links}");
+            for (path, rel, size) in &found {
+                let md = fs::symlink_metadata(path).unwrap();
+                assert_eq!(*size, md.is_file().then_some(md.len()), "{}", path.display());
+                assert_eq!(*rel, Path::new("src").join(path.strip_prefix(&src).unwrap()));
+            }
+            assert!(found[1..].iter().all(|e| found.iter().position(|f| Some(f.0.as_path()) == e.0.parent()) < found.iter().position(|f| f.0 == e.0)), "folders come first");
+            assert_eq!(found.len(), if links { 13 } else { 11 }); // src and its 4 folders, 6 files, the 2 links of a delete
+            assert_eq!(skipped, (!links).then(|| src.join("broken")));
+        }
+    }
+
+    #[test]
+    fn a_file_grown_under_its_other_name_is_packed_with_its_real_size() {
+        use std::io::Write;
+        let d = dir("grown");
+        let (a, b) = (d.0.join("a/file"), d.0.join("b/file"));
+        fs::create_dir_all(d.0.join("a")).unwrap();
+        fs::create_dir_all(d.0.join("b")).unwrap();
+        std::fs::write(&a, "1").unwrap();
+        std::fs::hard_link(&a, &b).unwrap();
+        std::fs::OpenOptions::new().append(true).open(&a).unwrap().write_all(&[b'2'; 999]).unwrap(); // the folder of b still says 1
+        let mut found = vec![];
+        walk(&d.0.join("b"), "b".into(), &mut found).unwrap();
+        assert_eq!(found[1], (b, PathBuf::from("b").join("file"), Some(1000)));
+    }
 }

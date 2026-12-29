@@ -19,13 +19,15 @@ pub fn high_contrast() -> bool {
 
 /// Argument for `uxtheme.dll` ordinal 135, or `None` before Windows 10 1809 where it does not exist.
 /// On 1809 / LTSC 2019 (build 17763), ordinal 135 is `AllowDarkModeForApp(BOOL)`: passing `3` (`ForceLight`)
-/// evaluates as `TRUE` and turns dark menu text on in light themes (#2940). From 1903 (build 18362) onward,
-/// ordinal 135 is `SetPreferredAppMode(PreferredAppMode)` (`0` Default, `2` ForceDark, `3` ForceLight).
-pub fn uxtheme_mode(build: u32, light: bool, high_contrast: bool) -> Option<i32> {
+/// evaluates as `TRUE` and turns dark menu text on in light themes (#2940). Unlike 1903+, 1809 has no
+/// `ForceDark`, so the menu background stays light when Windows' apps are light: passing `TRUE` for a dark
+/// style then gives white text on a light menu (#3555). From 1903 (build 18362) onward, ordinal 135 is
+/// `SetPreferredAppMode(PreferredAppMode)` (`0` Default, `2` ForceDark, `3` ForceLight).
+pub fn uxtheme_mode(build: u32, style_light: bool, windows_light: bool, high_contrast: bool) -> Option<i32> {
     if build >= WIN10_1903_BUILD {
-        Some(if high_contrast { 0 } else if light { 3 } else { 2 })
+        Some(if high_contrast { 0 } else if style_light { 3 } else { 2 })
     } else if build >= WIN10_1809_BUILD {
-        Some(if high_contrast || light { 0 } else { 1 })
+        Some(if high_contrast || style_light || windows_light { 0 } else { 1 })
     } else {
         None
     }
@@ -34,11 +36,14 @@ pub fn uxtheme_mode(build: u32, light: bool, high_contrast: bool) -> Option<i32>
 /// Applies the light or dark popup menu theme for this process (uxtheme's unnamed exports 135 and 136).
 /// Missing or pre-1809 Windows = stays light; high contrast = Windows' own colours.
 pub fn set_menu_theme(light: bool) {
-    let Some(mode) = uxtheme_mode(crate::windows_build(), light, high_contrast()) else { return };
+    let build = crate::windows_build();
+    // Only 1809 needs Windows' app mode to predict the menu background (#3555).
+    let windows_light = (WIN10_1809_BUILD..WIN10_1903_BUILD).contains(&build) && super::windows_looks::windows_is_light();
+    let Some(mode) = uxtheme_mode(build, light, windows_light, high_contrast()) else { return };
     type SetMode = extern "system" fn(i32) -> i32; // AllowDarkModeForApp (1809) / SetPreferredAppMode (1903+)
     type Flush = extern "system" fn(); // FlushMenuThemes
     static UXTHEME: LazyLock<Option<(SetMode, Option<Flush>)>> = LazyLock::new(|| unsafe {
-        let m = crate::sys_dll("uxtheme.dll");
+        let m = crate::load_system_dll("uxtheme.dll");
         if m.is_null() {
             return None;
         }
@@ -172,21 +177,27 @@ mod tests {
 
     #[test]
     fn uxtheme_mode_matches_windows_build_abi() {
-        for (light, hc) in [(true, false), (false, false), (true, true), (false, true)] {
-            assert_eq!(uxtheme_mode(0, light, hc), None);
-            assert_eq!(uxtheme_mode(17762, light, hc), None);
+        for (style_light, windows_light, hc) in [(true, false, false), (false, false, false), (true, true, false), (false, true, false), (true, false, true), (false, true, true)] {
+            assert_eq!(uxtheme_mode(0, style_light, windows_light, hc), None);
+            assert_eq!(uxtheme_mode(17762, style_light, windows_light, hc), None);
         }
         for build in [17763, 18361] {
-            assert_eq!(uxtheme_mode(build, true, false), Some(0));
-            assert_eq!(uxtheme_mode(build, false, false), Some(1));
-            assert_eq!(uxtheme_mode(build, true, true), Some(0));
-            assert_eq!(uxtheme_mode(build, false, true), Some(0));
+            // 1809: AllowDarkModeForApp(BOOL), only dark menus when Windows' apps are dark too
+            assert_eq!(uxtheme_mode(build, true, false, false), Some(0)); // #2940
+            assert_eq!(uxtheme_mode(build, false, false, false), Some(1));
+            assert_eq!(uxtheme_mode(build, false, true, false), Some(0)); // #3555
+            assert_eq!(uxtheme_mode(build, true, true, false), Some(0));
+            assert_eq!(uxtheme_mode(build, false, false, true), Some(0));
+            assert_eq!(uxtheme_mode(build, false, true, true), Some(0));
         }
         for build in [18362, 19044, 22000, 26100] {
-            assert_eq!(uxtheme_mode(build, true, false), Some(3));
-            assert_eq!(uxtheme_mode(build, false, false), Some(2));
-            assert_eq!(uxtheme_mode(build, true, true), Some(0));
-            assert_eq!(uxtheme_mode(build, false, true), Some(0));
+            // 1903+: SetPreferredAppMode can force menus light or dark regardless of Windows' apps
+            for windows_light in [false, true] {
+                assert_eq!(uxtheme_mode(build, true, windows_light, false), Some(3));
+                assert_eq!(uxtheme_mode(build, false, windows_light, false), Some(2));
+                assert_eq!(uxtheme_mode(build, true, windows_light, true), Some(0));
+                assert_eq!(uxtheme_mode(build, false, windows_light, true), Some(0));
+            }
         }
     }
 }

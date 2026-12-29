@@ -30,6 +30,11 @@ pub(super) fn remember(at: usize, tab: Tab) {
     });
 }
 
+/// Whether there is at least one closed tab that can be reopened via Ctrl+Shift+T or the tab menu.
+pub(crate) fn has_closed_tabs() -> bool {
+    CLOSED.with_borrow(|v| !v.is_empty())
+}
+
 /// Brings the last closed tab back. Its folder is read first: the tab appears with its rows, and one whose folder is gone
 /// makes way for the tab closed before it.
 pub(crate) fn tab_reopen(h: HWND) {

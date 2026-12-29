@@ -18,3 +18,4 @@ rs-wallpaper.exe = target/release/rs-wallpaper.exe
 wintools.exe = target/release/wintools.exe
 debloat.exe = target/release/debloat.exe
 purge.exe = target/release/purge.exe
+winrust-dev-dl.exe = target/release/winrust-dev-dl.exe

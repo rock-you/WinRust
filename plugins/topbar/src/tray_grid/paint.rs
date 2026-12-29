@@ -18,7 +18,7 @@ pub(crate) unsafe fn paint_system_h(dc: HDC, l: &Layout, hot: i32, top: i32, bot
     let has_grp = nw > 0 || vw > 0 || pct >= 0 || !devs.is_empty();
     let grp = RECT { left: tb.left + lw + if lw > 0 { sc(2) } else { 0 }, top, right: tb.right, bottom: bot };
     let (tg, pg) = (
-        hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I | DEV_I) || matches!(fly::open_kind(), Some(fly::Kind::Quick | fly::Kind::Volume | fly::Kind::Wifi))),
+        hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I | DEV_I) || matches!(fly::open_kind(), Some(fly::Kind::Quick | fly::Kind::Volume | fly::Kind::Mixer | fly::Kind::Wifi))),
         press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)),
     );
     if has_grp && (tg > 0.01 || pg > 0.0) {
@@ -68,21 +68,21 @@ pub(crate) unsafe fn paint_system_h(dc: HDC, l: &Layout, hot: i32, top: i32, bot
 }
 
 /// Paints the vertical side-bar system status group (language, network, volume, PC battery) on the same grid.
-pub(crate) unsafe fn paint_system_v(dc: HDC, l: &Layout, hot: i32, lft: i32, rgt: i32, f_small: HFONT, f_bold: HFONT) {
+pub(crate) unsafe fn paint_system_v(dc: HDC, sys: (i32, i32), hot: i32, lft: i32, rgt: i32, f_small: HFONT, f_bold: HFONT) {
     let g = metrics();
     let cx = (lft + rgt) / 2;
     let cell = |y: i32, len: i32| RECT { left: lft, top: y, right: rgt, bottom: y + len };
     let lw = sc(lang_slot());
     if lw > 0 {
-        glow(dc, LANG, hot == LANG, cell(l.sys.0, lw), pal().bg, pal().hover, sc(8));
+        glow(dc, LANG, hot == LANG, cell(sys.0, lw), pal().bg, pal().hover, sc(8));
     }
     let (pct, ac) = BAT.get();
     let (nw, vw) = (sc(net_slot()), sc(vol_slot()));
     let has_grp = nw > 0 || vw > 0 || pct >= 0;
-    let grp_y = l.sys.0 + lw + if lw > 0 { sc(2) } else { 0 };
-    let grp = cell(grp_y, (l.sys.1 - grp_y).max(0));
+    let grp_y = sys.0 + lw + if lw > 0 { sc(2) } else { 0 };
+    let grp = cell(grp_y, (sys.1 - grp_y).max(0));
     let (tg, pg) = (
-        hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I | DEV_I) || matches!(fly::open_kind(), Some(fly::Kind::Quick | fly::Kind::Volume | fly::Kind::Wifi))),
+        hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I | DEV_I) || matches!(fly::open_kind(), Some(fly::Kind::Quick | fly::Kind::Volume | fly::Kind::Mixer | fly::Kind::Wifi))),
         press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)),
     );
     if has_grp && (tg > 0.01 || pg > 0.0) {
@@ -90,11 +90,11 @@ pub(crate) unsafe fn paint_system_v(dc: HDC, l: &Layout, hot: i32, lft: i32, rgt
     }
     if lw > 0 {
         SelectObject(dc, f_bold);
-        paint_language(dc, cell(l.sys.0, lw), pal().text);
+        paint_language(dc, cell(sys.0, lw), pal().text);
     }
     let themed = opt(Opt::SystemIcons) != 0;
     let icon_side = glyph_px_for_dpi(display_scale(), g.icon);
-    let mut y = l.sys.0 + lw;
+    let mut y = sys.0 + lw;
     if nw > 0 {
         if !(themed && crate::status::themes::network(dc, cx, y + nw / 2, icon_side, pal().text)) {
             let (ng, nc) = net_glyph(net());

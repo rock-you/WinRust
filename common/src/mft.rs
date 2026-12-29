@@ -420,15 +420,17 @@ mod tests {
 
     #[test]
     fn walk_threads_caps_ssd_work_and_limits_hdd() {
-        assert_eq!(walk_threads(32, Some(false)), 8);
-        assert_eq!(walk_threads(4, Some(false)), 4);
-        assert_eq!(walk_threads(2, Some(false)), 2);
-        assert_eq!(walk_threads(1, Some(false)), 1);
-        assert_eq!(walk_threads(32, Some(true)), 1);
-        assert_eq!(walk_threads(2, Some(true)), 1);
-        assert_eq!(walk_threads(1, Some(true)), 1);
-        assert_eq!(walk_threads(32, None), 2);
-        assert_eq!(walk_threads(1, None), 1);
+        use crate::storage::MediaKind;
+        assert_eq!(walk_threads(32, MediaKind::Nvme), 8);
+        assert_eq!(walk_threads(4, MediaKind::Nvme), 4);
+        assert_eq!(walk_threads(32, MediaKind::Ssd), 8);
+        assert_eq!(walk_threads(2, MediaKind::Ssd), 2);
+        assert_eq!(walk_threads(1, MediaKind::Ssd), 1);
+        assert_eq!(walk_threads(32, MediaKind::Hdd), 1);
+        assert_eq!(walk_threads(2, MediaKind::Hdd), 1);
+        assert_eq!(walk_threads(1, MediaKind::Hdd), 1);
+        assert_eq!(walk_threads(32, MediaKind::UnknownConservative), 2);
+        assert_eq!(walk_threads(1, MediaKind::UnknownConservative), 1);
     }
 
     #[test]
@@ -627,7 +629,8 @@ mod tests {
     #[ignore = "manual benchmark on a real volume"]
     fn bench_walk_dir() {
         use super::*;
-        use crate::mft_walk::{drive_seeks, walk_dir};
+        use crate::mft_walk::walk_dir;
+        use crate::storage::probe_volume;
         use std::thread;
         let kind = std::env::var("WINRUST_BENCH_KIND").unwrap_or_else(|_| "all".into());
         let rounds: usize = std::env::var("WINRUST_BENCH_ROUNDS").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
@@ -644,7 +647,7 @@ mod tests {
             println!("set WINRUST_BENCH_DRIVE=X or WINRUST_BENCH_PATH=X:\\folder");
             return;
         };
-        println!("root={label} seeks={:?}, cores={:?}", drive_seeks(drive), thread::available_parallelism());
+        println!("root={label} storage={:?}, cores={:?}", probe_volume(drive), thread::available_parallelism());
         let run = |buf: usize, threads: usize| -> f64 {
             let mut r = root_path.clone();
             r.shrink_to_fit();

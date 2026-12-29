@@ -32,8 +32,17 @@ fn localize_saved_note(note: &str) -> String {
     }
 }
 
+fn filter_latest_version_for(
+    raw_latest: Option<String>,
+    installed_ver: Option<&str>,
+    wait_baseline: Option<&str>,
+    channel: winrust_common::install::UpdateChannel,
+) -> Option<String> {
+    winrust_common::install::filter_stable_release(raw_latest, installed_ver, wait_baseline, channel)
+}
+
 fn filter_latest_version(raw_latest: Option<String>, installed_ver: Option<&str>) -> Option<String> {
-    winrust_common::install::filter_stable_release(
+    filter_latest_version_for(
         raw_latest, installed_ver, winrust_common::install::dev_wait_baseline().as_deref(),
         winrust_common::install::update_channel(),
     )
@@ -181,47 +190,50 @@ pub(crate) fn winrust_update_rows() -> Vec<Row> {
     } else {
         Row::Info(t!("Установленная версия", "Installed version", ar: "الإصدار المثبّت", ja: "インストール済みバージョン", pt: "Versão instalada", zh: "已安装版本", cs: "Nainstalovaná verze", es: "Versión instalada", de: "Installierte Version", fr: "Version installée", tr: "Kurulu sürüm", tw: "已安裝版本", ko: "설치된 버전", uk: "Встановлена версія", pl: "Zainstalowana wersja").into(), winrust_version())
     };
-    let mut rows = vec![
-        head("WinRust"),
-        installed_row,
-        Row::Info(t!("Состояние", "Status", ar: "الحالة", ja: "状態", pt: "Status", zh: "状态", es: "Estado", de: "Status", fr: "État", tr: "Durum", tw: "狀態", ko: "상태", uk: "Стан", pl: "Stan").into(), status),
-    ];
-    if let Some(label) = &st.prog_label {
-        rows.push(Row::Progress(label.clone(), st.prog_pct));
-    }
-    rows.push(Row::Switch(
-        t!("Автообновление (при запуске и раз в час при сети)", "Auto-update (at boot and hourly when online)", ar: "التحديث التلقائي (عند بدء التشغيل وكل ساعة عند الاتصال)", ja: "自動更新 (起動時とオンライン時に1時間ごと)", pt: "Atualização automática (ao iniciar e a cada hora online)", zh: "自动更新（启动时及联网后每小时）", es: "Actualización automática (al iniciar y cada hora con conexión)", de: "Auto-Update (beim Start und stündlich bei Verbindung)", fr: "Mise à jour auto (au démarrage et toutes les heures en ligne)", tr: "Otomatik güncelleme (açılışta ve çevrimiçiyken saatlik)", tw: "自動更新（開機時及連線後每小時）", ko: "자동 업데이트 (부팅 시 및 온라인 상태일 때 매시간)", uk: "Автооновлення (під час запуску та щогодини за наявності мережі)", pl: "Automatyczne aktualizacje (przy starcie i co godzinę online)").into(),
-        winrust_autoupdate_on,
-        Op::WinRustAutoUpdate,
-    ));
-    rows.push(Row::Switch(
-        t!("Только уведомлять (спрашивать перед установкой)", "Notify only (ask before installing)", ar: "الإعلام فقط (السؤال قبل التثبيت)", ja: "通知のみ (インストール前に確認)", pt: "Apenas notificar (perguntar antes de instalar)", zh: "仅通知（安装前询问）", es: "Solo notificar (preguntar antes de instalar)", de: "Nur benachrichtigen (vor Installation fragen)", fr: "Notifier seulement (demander avant d’installer)", tr: "Yalnızca bildir (yüklemeden önce sor)", tw: "僅通知（安裝前詢問）", ko: "알림만 표시 (설치 전 확인)", uk: "Лише сповіщати (питати перед встановленням)", pl: "Tylko powiadamiaj (pytaj przed instalacją)").into(),
-        winrust_notify_only_on,
-        Op::WinRustNotifyOnly,
-    ));
-    let primary_busy = if dev_mode { dev_st.busy } else { st.busy } || super::winrust_channel_io::channel_op_busy();
-    if !primary_busy {
-        rows.push(Row::Item(
-            t!("Проверить обновления WinRust", "Check for WinRust updates", ar: "التحقق من تحديثات WinRust", ja: "WinRust の更新を確認", pt: "Procurar atualizações do WinRust", zh: "检查 WinRust 更新", es: "Buscar actualizaciones de WinRust", de: "Nach WinRust-Updates suchen", fr: "Rechercher des mises à jour de WinRust", tr: "WinRust güncellemelerini denetle", tw: "檢查 WinRust 更新", ko: "WinRust 업데이트 확인", uk: "Перевірити оновлення WinRust", pl: "Sprawdź aktualizacje WinRust").into(),
-            String::new(),
-            Cmd::WinRustUpdate,
+    let mut rows = if dev_mode {
+        super::winrust_dev_install::developer_section_rows(&dev_st, pending, installed_row)
+    } else {
+        let mut r = vec![
+            head("WinRust"),
+            installed_row,
+            Row::Info(t!("Состояние", "Status", ar: "الحالة", ja: "状態", pt: "Status", zh: "状态", es: "Estado", de: "Status", fr: "État", tr: "Durum", tw: "狀態", ko: "상태", uk: "Стан", pl: "Stan").into(), status),
+        ];
+        if let Some(label) = &st.prog_label {
+            r.push(Row::Progress(label.clone(), st.prog_pct));
+        }
+        r.push(Row::Switch(
+            t!("Автообновление (при запуске и раз в час при сети)", "Auto-update (at boot and hourly when online)", ar: "التحديث التلقائي (عند بدء التشغيل وكل ساعة عند الاتصال)", ja: "自動更新 (起動時とオンライン時に1時間ごと)", pt: "Atualização automática (ao iniciar e a cada hora online)", zh: "自动更新（启动时及联网后每小时）", es: "Actualización automática (al iniciar y cada hora con conexión)", de: "Auto-Update (beim Start und stündlich bei Verbindung)", fr: "Mise à jour auto (au démarrage et toutes les heures en ligne)", tr: "Otomatik güncelleme (açılışta ve çevrimiçiyken saatlik)", tw: "自動更新（開機時及連線後每小時）", ko: "자동 업데이트 (부팅 시 및 온라인 상태일 때 매시간)", uk: "Автооновлення (під час запуску та щогодини за наявності мережі)", pl: "Automatyczne aktualizacje (przy starcie i co godzinę online)").into(),
+            winrust_autoupdate_on,
+            Op::WinRustAutoUpdate,
         ));
-        if dev_mode {
-            rows.extend(super::winrust_channel_io::dev_action_rows(&dev_st, pending));
-        } else if let Some(v) = st.latest.as_deref().filter(|v| winrust_common::install::parse_ver(v).is_some()) {
-            rows.push(Row::Item(
-                tf!("Обновить сейчас ({v})", "Update now ({v})", ar: "التحديث الآن ({v})", ja: "今すぐ更新 ({v})", pt: "Atualizar agora ({v})", zh: "立即更新 ({v})", es: "Actualizar ahora ({v})", de: "Jetzt aktualisieren ({v})", fr: "Mettre à jour maintenant ({v})", tr: "Şimdi güncelle ({v})", tw: "立即更新 ({v})", ko: "지금 업데이트 ({v})", uk: "Оновити зараз ({v})", pl: "Zaktualizuj teraz ({v})"),
+        r.push(Row::Switch(
+            t!("Только уведомлять (спрашивать перед установкой)", "Notify only (ask before installing)", ar: "الإعلام فقط (السؤال قبل التثبيت)", ja: "通知のみ (インストール前に確認)", pt: "Apenas notificar (perguntar antes de instalar)", zh: "仅通知（安装前询问）", es: "Solo notificar (preguntar antes de instalar)", de: "Nur benachrichtigen (vor Installation fragen)", fr: "Notifier seulement (demander avant d’installer)", tr: "Yalnızca bildir (yüklemeden önce sor)", tw: "僅通知（安裝前詢問）", ko: "알림만 표시 (설치 전 확인)", uk: "Лише сповіщати (питати перед встановленням)", pl: "Tylko powiadamiaj (pytaj przed instalacją)").into(),
+            winrust_notify_only_on,
+            Op::WinRustNotifyOnly,
+        ));
+        if !st.busy && !super::winrust_channel_io::channel_op_busy() {
+            r.push(Row::Item(
+                t!("Проверить обновления WinRust", "Check for WinRust updates", ar: "التحقق من تحديثات WinRust", ja: "WinRust の更新を確認", pt: "Procurar atualizações do WinRust", zh: "检查 WinRust 更新", es: "Buscar actualizaciones de WinRust", de: "Nach WinRust-Updates suchen", fr: "Rechercher des mises à jour de WinRust", tr: "WinRust güncellemelerini denetle", tw: "檢查 WinRust 更新", ko: "WinRust 업데이트 확인", uk: "Перевірити оновлення WinRust", pl: "Sprawdź aktualizacje WinRust").into(),
                 String::new(),
-                Cmd::WinRustApply(v.to_string()),
+                Cmd::WinRustUpdate,
             ));
+            if let Some(v) = st.latest.as_deref().filter(|v| winrust_common::install::parse_ver(v).is_some()) {
+                r.push(Row::Item(
+                    tf!("Обновить сейчас ({v})", "Update now ({v})", ar: "التحديث الآن ({v})", ja: "今すぐ更新 ({v})", pt: "Atualizar agora ({v})", zh: "立即更新 ({v})", es: "Actualizar ahora ({v})", de: "Jetzt aktualisieren ({v})", fr: "Mettre à jour maintenant ({v})", tr: "Şimdi güncelle ({v})", tw: "立即更新 ({v})", ko: "지금 업데이트 ({v})", uk: "Оновити зараз ({v})", pl: "Zaktualizuj teraz ({v})"),
+                    String::new(),
+                    Cmd::WinRustApply(v.to_string()),
+                ));
+            }
         }
-        if stale_count > 0 {
-            rows.push(Row::Item(
-                t!("Перезапустить все обновлённые приложения", "Restart all updated apps", ar: "إعادة تشغيل جميع التطبيقات المحدّثة", ja: "更新されたアプリをすべて再起動", pt: "Reiniciar todos os apps atualizados", zh: "重启所有已更新的应用", es: "Reiniciar todas las aplicaciones actualizadas", de: "Alle aktualisierten Apps neu starten", fr: "Redémarrer toutes les applications mises à jour", tr: "Güncellenen tüm uygulamaları yeniden başlat", tw: "重新啟動所有已更新的應用程式", ko: "업데이트된 모든 앱 다시 시작", uk: "Перезапустити всі оновлені програми", pl: "Uruchom ponownie wszystkie zaktualizowane aplikacje").into(),
-                tf!("{stale_count}", "{stale_count}", ar: "{stale_count}", tw: "{stale_count}", uk: "{stale_count}", es: "{stale_count}", fr: "{stale_count}", de: "{stale_count}", tr: "{stale_count}", pl: "{stale_count}"),
-                Cmd::WinRustRestartAll,
-            ));
-        }
+        r
+    };
+    let primary_busy = if dev_mode { dev_st.busy } else { st.busy } || super::winrust_channel_io::channel_op_busy();
+    if !primary_busy && stale_count > 0 {
+        rows.push(Row::Item(
+            t!("Перезапустить все обновлённые приложения", "Restart all updated apps", ar: "إعادة تشغيل جميع التطبيقات المحدّثة", ja: "更新されたアプリをすべて再起動", pt: "Reiniciar todos os apps atualizados", zh: "重启所有已更新的应用", es: "Reiniciar todas las aplicaciones actualizadas", de: "Alle aktualisierten Apps neu starten", fr: "Redémarrer toutes les applications mises à jour", tr: "Güncellenen tüm uygulamaları yeniden başlat", tw: "重新啟動所有已更新的應用程式", ko: "업데이트된 모든 앱 다시 시작", uk: "Перезапустити всі оновлені програми", pl: "Uruchom ponownie wszystkie zaktualizowane aplikacje").into(),
+            tf!("{stale_count}", "{stale_count}", ar: "{stale_count}", tw: "{stale_count}", uk: "{stale_count}", es: "{stale_count}", fr: "{stale_count}", de: "{stale_count}", tr: "{stale_count}", pl: "{stale_count}"),
+            Cmd::WinRustRestartAll,
+        ));
     }
 
     rows.push(head(if stale_count > 0 {
@@ -258,7 +270,9 @@ pub(crate) fn winrust_update_rows() -> Vec<Row> {
             }
         }
     }
-    rows.extend(super::winrust_channel_io::winrust_dev_rows());
+    if !dev_mode {
+        rows.extend(super::winrust_channel_io::winrust_dev_rows());
+    }
     rows
 }
 
@@ -288,19 +302,22 @@ mod tests {
 
     #[test]
     fn filter_latest_version_accepts_only_valid_newer_or_unknown_cur() {
-        assert_eq!(filter_latest_version(Some("v0.9.0".into()), Some("v0.8.9")).as_deref(), Some("v0.9.0"));
-        assert_eq!(filter_latest_version(Some("0.10.0".into()), Some("0.9.9")).as_deref(), Some("0.10.0"));
-        assert_eq!(filter_latest_version(Some("v0.8.9".into()), Some("v0.8.9")), None);
-        assert_eq!(filter_latest_version(Some("v0.8.8".into()), Some("v0.8.9")), None);
-        assert_eq!(filter_latest_version(Some("v0.9.0".into()), None).as_deref(), Some("v0.9.0"));
-        assert_eq!(filter_latest_version(Some("0.9.0".into()), Some("-")).as_deref(), Some("0.9.0"));
-        assert_eq!(filter_latest_version(None, Some("v0.8.9")), None);
+        use winrust_common::install::UpdateChannel::{Developer, Stable};
+        assert_eq!(filter_latest_version_for(Some("v0.9.0".into()), Some("v0.8.9"), None, Stable).as_deref(), Some("v0.9.0"));
+        assert_eq!(filter_latest_version_for(Some("0.10.0".into()), Some("0.9.9"), None, Stable).as_deref(), Some("0.10.0"));
+        assert_eq!(filter_latest_version_for(Some("v0.8.9".into()), Some("v0.8.9"), None, Stable), None);
+        assert_eq!(filter_latest_version_for(Some("v0.8.8".into()), Some("v0.8.9"), None, Stable), None);
+        assert_eq!(filter_latest_version_for(Some("v0.9.0".into()), None, None, Stable).as_deref(), Some("v0.9.0"));
+        assert_eq!(filter_latest_version_for(Some("0.9.0".into()), Some("-"), None, Stable).as_deref(), Some("0.9.0"));
+        assert_eq!(filter_latest_version_for(None, Some("v0.8.9"), None, Stable), None);
+        assert_eq!(filter_latest_version_for(Some("v0.9.0".into()), Some("v0.8.9"), None, Developer), None);
         assert_eq!(filter_latest_with_wait(Some("v0.8.9".into()), Some("v0.8.8"), Some("v0.8.9")), None);
         assert_eq!(filter_latest_with_wait(Some("v0.8.10".into()), Some("v0.8.8"), Some("v0.8.9")).as_deref(), Some("v0.8.10"));
     }
 
     #[test]
     fn filter_latest_version_rejects_malformed_and_injected_values() {
+        use winrust_common::install::UpdateChannel::Stable;
         for bad in [
             "",
             "v9.9.9 --lang=en",
@@ -313,8 +330,8 @@ mod tests {
             "v+0.9.0",
             "arbitrary text",
         ] {
-            assert_eq!(filter_latest_version(Some(bad.into()), Some("v0.8.9")), None, "installed Some: {bad:?}");
-            assert_eq!(filter_latest_version(Some(bad.into()), None), None, "installed None: {bad:?}");
+            assert_eq!(filter_latest_version_for(Some(bad.into()), Some("v0.8.9"), None, Stable), None, "installed Some: {bad:?}");
+            assert_eq!(filter_latest_version_for(Some(bad.into()), None, None, Stable), None, "installed None: {bad:?}");
         }
     }
 }

@@ -75,24 +75,29 @@ pub(super) fn watch_media() {
                 unsafe { PostMessageW(h, WM_MEDIA, 0, 0) };
             }
         }
-        // the session whose events we hear, with its two tokens; swapped when another player becomes current
-        static CUR: std::sync::Mutex<Option<(Session, i64, i64)>> = std::sync::Mutex::new(None);
+        // every session we hear, with its two tokens; refreshed when the list of players changes
+        static CUR: std::sync::Mutex<Vec<(Session, i64, i64)>> = std::sync::Mutex::new(Vec::new());
         fn hook(m: &Manager) {
             let mut cur = CUR.lock().unwrap();
-            if let Some((old, a, b)) = cur.take() {
+            for (old, a, b) in cur.drain(..) {
                 let _ = old.RemoveMediaPropertiesChanged(a);
                 let _ = old.RemovePlaybackInfoChanged(b);
             }
-            if let Some(s) = crate::quick::preferred_session(m) {
-                let a = s.MediaPropertiesChanged(&TypedEventHandler::new(|_, _| {
-                    refresh();
-                    Ok(())
-                }));
-                let b = s.PlaybackInfoChanged(&TypedEventHandler::new(|_, _| {
-                    refresh();
-                    Ok(())
-                }));
-                *cur = Some((s, a.unwrap_or(0), b.unwrap_or(0)));
+            // all sessions, not only the preferred one: a paused or stale fallback must not hide events from the
+            // player that starts playing
+            if let Ok(list) = m.GetSessions() {
+                for i in 0..list.Size().unwrap_or(0) {
+                    let Ok(s) = list.GetAt(i) else { continue };
+                    let a = s.MediaPropertiesChanged(&TypedEventHandler::new(|_, _| {
+                        refresh();
+                        Ok(())
+                    }));
+                    let b = s.PlaybackInfoChanged(&TypedEventHandler::new(|_, _| {
+                        refresh();
+                        Ok(())
+                    }));
+                    cur.push((s, a.unwrap_or(0), b.unwrap_or(0)));
+                }
             }
         }
         fn on_change(m: windows::core::Ref<Manager>) {

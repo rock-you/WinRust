@@ -118,3 +118,24 @@ pub fn discover_latest(arch: Arch, http: &impl HttpClient) -> Result<DevBuild, D
     }
     Err(DevError::NoEligibleBuild)
 }
+
+/// Finds a specific eligible `main` push build by `(run_id, artifact_id)` anonymously.
+pub fn find_build_by_ids(arch: Arch, run_id: u64, artifact_id: u64, http: &impl HttpClient) -> Result<DevBuild, DevError> {
+    let resp = http.get_json(&runs_api_url())?;
+    if !(200..300).contains(&resp.status) {
+        return Err(map_http_status(resp.status, &resp.headers, &String::from_utf8_lossy(&resp.body)));
+    }
+    let run = parse_eligible_runs(&resp.body)?
+        .into_iter()
+        .find(|r| r.run_id == run_id)
+        .ok_or(DevError::NoEligibleBuild)?;
+    let aresp = http.get_json(&run.artifacts_url)?;
+    if !(200..300).contains(&aresp.status) {
+        return Err(map_http_status(aresp.status, &aresp.headers, &String::from_utf8_lossy(&aresp.body)));
+    }
+    let build = pick_artifact_for_arch(&run, &aresp.body, arch)?.ok_or(DevError::NotFound)?;
+    if build.artifact_id != artifact_id {
+        return Err(DevError::InvalidResponse("artifact id mismatch".into()));
+    }
+    Ok(build)
+}

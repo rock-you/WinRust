@@ -102,8 +102,10 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             FH.set(null_mut()); RECLAIM_TRIES.set(0);
             START_HW.store(0, Release); READ_TARGET.store(0, Relaxed);
             match FLY.replace(None) {
-                Some(Kind::Start) => start_changed(),
-                Some(Kind::Menu) => { MPICK.take(); MBACK.take(); }
+                Some(k @ (Kind::Start | Kind::Menu)) => {
+                    if k == Kind::Menu { MPICK.take(); MBACK.take(); }
+                    flyout_changed();
+                }
                 Some(Kind::Mixer) => mixer::on_close(),
                 _ => {}
             }
@@ -205,6 +207,10 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             InvalidateRect(hw, null(), 0);
         }
         FLY_DISMISS => close(),
+        WM_ACTIVATE if wp & 0xffff != 0 && GetFocus() != hw && !PREVIEW.load(Relaxed) => {
+            unfocused_unwatch();
+            SetFocus(hw); // owner-drawn fields have no child edit control: activation may not focus them (#1744)
+        }
         WM_ACTIVATE if wp & 0xffff != 0 => unfocused_unwatch(),
         WM_ACTIVATE if wp & 0xffff == 0 && !PREVIEW.load(Relaxed) => {
             // A file drag that began elsewhere (desktop icon, folder window) deactivates this panel with the button still
@@ -287,6 +293,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             return wnd_mouse::on_mouse(hw, msg, wp, lp, k, x, y);
         }
+        WM_CONTEXTMENU if k == Kind::Mixer && lp == -1 => mixer::context::keyboard(hw),
         WM_KEYDOWN | WM_CHAR => {
             return wnd_key::on_key(hw, msg, wp, lp, k);
         }

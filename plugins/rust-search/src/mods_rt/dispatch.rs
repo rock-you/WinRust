@@ -1,4 +1,10 @@
+use super::kb::{KB_QUEUE_CAP, KbMsg, KbSnap, KbState, enqueue_kb};
 use super::*;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicU64, Ordering},
+    mpsc::{self, SyncSender},
+};
 
 /// Calls `go` for every `on <name>` block of the loaded mods.
 pub(super) fn event(name: &str, mut go: impl FnMut(Arc<Script>, rhai::FnPtr)) {
@@ -68,61 +74,99 @@ pub fn search_rows(q: &str, all: &Scripts) -> Vec<String> {
     v
 }
 
-/// Text expansions: the last typed characters, matched against the mods' triggers. Only the user's own keystrokes count
-/// (injected ones, ours included, are skipped); Ctrl / Alt shortcuts, Enter, Tab, arrows and clicks start over.
-pub(super) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    let k = &*(l as *const KBDLLHOOKSTRUCT);
-    if n >= 0 && (w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize) && k.flags & LLKHF_INJECTED == 0 {
-        let down = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
-        let mut typed = TYPED.lock().unwrap();
-        // another window, or a click since the last key: the letters before went somewhere else
-        static LAST: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-        let front = GetForegroundWindow() as isize;
-        if LAST.swap(front, Relaxed) != front || GetAsyncKeyState(VK_LBUTTON as i32) != 0 {
-            typed.clear();
-        }
-        match k.vkCode as u16 {
-            VK_BACK => _ = typed.pop(),
-            VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_CAPITAL | VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_MENU | VK_LMENU | VK_RMENU => {}
-            _ if (down(VK_CONTROL) && !down(VK_MENU)) || (down(VK_MENU) && !down(VK_CONTROL)) || down(VK_LWIN) || down(VK_RWIN) => typed.clear(),
-            vk => {
-                let mut state = [0u8; 256];
-                if down(VK_SHIFT) {
-                    state[VK_SHIFT as usize] = 0x80;
-                }
-                if down(VK_CONTROL) && down(VK_MENU) { // AltGr: @ { [ on many layouts
-                    state[VK_CONTROL as usize] = 0x80;
-                    state[VK_MENU as usize] = 0x80;
-                }
-                if GetKeyState(VK_CAPITAL as i32) & 1 != 0 {
-                    state[VK_CAPITAL as usize] = 1;
-                }
-                let layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), null_mut()));
-                let mut buf = [0u16; 8];
-                // flag 4: do not change the keyboard state (dead keys keep working in the app)
-                let r = ToUnicodeEx(vk as u32, k.scanCode, state.as_ptr(), buf.as_mut_ptr(), buf.len() as i32, 4, layout);
-                match String::from_utf16(&buf[..r.max(0) as usize]) {
-                    Ok(s) if r > 0 && !s.chars().any(char::is_control) => {
-                        typed.push_str(&s);
-                        let cut = typed.char_indices().rev().nth(63).map_or(0, |(i, _)| i);
-                        typed.drain(..cut);
-                        let hit = EXPAND.lock().unwrap().iter().position(|(t, _, _)| typed.ends_with(t.as_str()));
-                        if let Some(i) = hit {
-                            typed.clear();
-                            PostMessageW(MAIN.load(Relaxed) as HWND, WM_EXPAND, i, 0);
+static KB_TX: OnceLock<Option<SyncSender<KbMsg>>> = OnceLock::new();
+static KB_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+unsafe fn snap_to_unicode(ev: &KbSnap) -> Option<String> {
+    let mut state = [0u8; 256];
+    if ev.shift {
+        state[VK_SHIFT as usize] = 0x80;
+    }
+    if ev.ctrl && ev.alt { // AltGr: @ { [ on many layouts
+        state[VK_CONTROL as usize] = 0x80;
+        state[VK_MENU as usize] = 0x80;
+    }
+    if ev.caps {
+        state[VK_CAPITAL as usize] = 1;
+    }
+    let mut buf = [0u16; 8];
+    // flag 4: do not change the keyboard state (dead keys keep working in the app)
+    let r = ToUnicodeEx(ev.vk as u32, ev.scan, state.as_ptr(), buf.as_mut_ptr(), buf.len() as i32, 4, ev.hkl as _);
+    if r > 0 { String::from_utf16(&buf[..r as usize]).ok() } else { None }
+}
+
+pub(super) fn ensure_kb_worker() -> bool {
+    KB_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<KbMsg>(KB_QUEUE_CAP);
+        std::thread::Builder::new().name("rs-kb-expand".into()).spawn(move || {
+            let mut state = KbState::default();
+            while let Ok(msg) = rx.recv() {
+                let current_gen = EXPAND_GEN.load(Ordering::Acquire);
+                let hit = state.step(
+                    msg,
+                    current_gen,
+                    |ev| unsafe { snap_to_unicode(ev) },
+                    |typed| {
+                        let guard = EXPAND.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard.0 != current_gen {
+                            return None;
                         }
-                    }
-                    _ => typed.clear(),
+                        guard.1.iter().position(|(t, _, _)| typed.ends_with(t.as_str()))
+                    },
+                );
+                if let Some((i, reload_gen)) = hit {
+                    unsafe { PostMessageW(MAIN.load(Relaxed) as HWND, WM_EXPAND, i, reload_gen as LPARAM) };
                 }
+            }
+        }).ok().map(|_| tx)
+    }).is_some()
+}
+
+pub(super) fn clear_kb_buffer() {
+    if let Some(Some(tx)) = KB_TX.get() {
+        enqueue_kb(tx, &KB_EPOCH, KbMsg::Clear);
+    }
+}
+
+/// Text expansions: captures a Copy snapshot of the keystroke and forwards it without blocking
+/// to the mods_rt worker thread (no locks, allocations or ToUnicodeEx inside WH_KEYBOARD_LL).
+pub(super) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if n >= 0 && l != 0 && (w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize) {
+        let k = &*(l as *const KBDLLHOOKSTRUCT);
+        if k.flags & LLKHF_INJECTED == 0 {
+            if let Some(Some(tx)) = KB_TX.get() {
+                let down = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
+                let fg = GetForegroundWindow();
+                let hkl = GetKeyboardLayout(GetWindowThreadProcessId(fg, null_mut())) as isize;
+                let snap = KbSnap {
+                    vk: k.vkCode as u16,
+                    scan: k.scanCode,
+                    shift: down(VK_SHIFT),
+                    ctrl: down(VK_CONTROL),
+                    alt: down(VK_MENU),
+                    win: down(VK_LWIN) || down(VK_RWIN),
+                    caps: GetKeyState(VK_CAPITAL as i32) & 1 != 0,
+                    clicked: GetAsyncKeyState(VK_LBUTTON as i32) != 0,
+                    front: fg as isize,
+                    hkl,
+                    epoch: KB_EPOCH.load(Ordering::Acquire),
+                    reload_gen: EXPAND_GEN.load(Ordering::Acquire),
+                };
+                enqueue_kb(tx, &KB_EPOCH, KbMsg::Key(snap));
             }
         }
     }
     CallNextHookEx(null_mut(), n, w, l)
 }
 
-/// WM_EXPAND: the trigger was just typed; erase it and type the block's text.
-pub fn expand(i: usize) {
-    let Some((trigger, si, bi)) = EXPAND.lock().unwrap().get(i).cloned() else { return };
+/// WM_EXPAND: the trigger was just typed; erase it and type the block's text if the reload generation still matches.
+pub fn expand(i: usize, reload_gen: usize) {
+    let guard = EXPAND.lock().unwrap();
+    if guard.0 != reload_gen {
+        return;
+    }
+    let Some((trigger, si, bi)) = guard.1.get(i).cloned() else { return };
+    drop(guard);
     let Some(sc) = scripts().get(si).cloned().flatten() else { return };
     std::thread::spawn(move || {
         let Some(f) = sc.expand.get(bi).map(|x| x.1.clone()) else { return };

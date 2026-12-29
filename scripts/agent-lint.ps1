@@ -50,6 +50,18 @@ foreach ($m in [regex]::Matches($cargoToml, '(?s)\[\[test\]\](.*?)(?=\r?\n\[|\z)
         [void]$registeredTests.Add($pm.Groups[1].Value.Replace('\', '/'))
     }
 }
+# Upstream also registers a src/ file's tests indirectly: a registered test file pulls it in with `#[path = "..."] mod`
+# (tests/update_swap.rs -> src/update/swap.rs). Honor those references too.
+foreach ($tp in @($registeredTests)) {
+    $tf = Join-Path $root ($tp.Replace('/', '\'))
+    if (Test-Path -LiteralPath $tf) {
+        $tc = [System.IO.File]::ReadAllText($tf)
+        foreach ($pm in [regex]::Matches($tc, '#\[path\s*=\s*"([^"]+)"\]')) {
+            $resolved = [System.IO.Path]::GetFullPath((Join-Path (Split-Path $tf -Parent) $pm.Groups[1].Value.Replace('/', '\')))
+            [void]$registeredTests.Add((Get-RelPath $resolved))
+        }
+    }
+}
 $srcFiles = Get-ChildItem -Path (Join-Path $root 'src') -Recurse -Filter '*.rs' -File
 foreach ($f in $srcFiles) {
     $content = [System.IO.File]::ReadAllText($f.FullName)
@@ -184,6 +196,8 @@ function Test-RefExists {
         [bool]$AllowCrateSrcRelative
     )
     $clean = ($RawRef -split '#', 2)[0].Trim()
+    # The fork's docs anchor code with `path/to/file.rs:123`; the line number is not part of the path.
+    $clean = ($clean -replace ':\d+$', '').Trim()
     if (Should-SkipRef $clean) { return $true }
     $norm = $clean.Replace('\', '/').TrimEnd('/')
     if (-not $norm) { return $true }

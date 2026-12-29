@@ -111,6 +111,7 @@ pub(crate) fn drag_shown(key: &str, target: &str) {
     move_registered(&mut cur, keys, key, target);
     let _ = std::fs::write(appdata_file("topbar-tray.txt"), cur.join("\n"));
     SHOWN.set(Some(cur));
+    unsafe { second::invalidate(); }
 }
 
 /// Windows 11 keeps a "show on the taskbar" choice per icon (Settings, Personalization, Taskbar, other system tray icons):
@@ -257,6 +258,7 @@ pub(super) fn flip_shown(cur: &mut Vec<String>, key: &str) {
 pub(crate) fn reset_shown() {
     let _ = std::fs::remove_file(appdata_file("topbar-tray.txt"));
     SHOWN.set(windows_promoted());
+    unsafe { second::invalidate(); }
     OVER_ORDER.with_borrow_mut(|order| { let _ = std::fs::remove_file(&order.file); order.keys.clear(); });
 }
 
@@ -265,5 +267,6 @@ pub(crate) fn toggle_shown(key: &str) {
     flip_shown(&mut cur, key);
     let _ = std::fs::write(appdata_file("topbar-tray.txt"), cur.join("\n"));
     SHOWN.set(Some(cur));
+    unsafe { second::invalidate(); }
 }
 

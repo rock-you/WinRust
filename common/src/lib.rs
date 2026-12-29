@@ -36,6 +36,7 @@ pub mod files;
 pub mod gdi;
 pub mod icons;
 pub mod install;
+pub mod ipv4_backup;
 pub mod journal;
 pub mod locksmith;
 pub mod lunar;
@@ -62,6 +63,7 @@ pub mod portal;
 pub mod power;
 pub mod power_mode;
 pub mod proc;
+pub mod proxy;
 pub mod recstate;
 pub mod redact;
 pub mod quiet;
@@ -77,6 +79,7 @@ pub mod shell_block;
 pub mod shortcuts;
 pub mod startmenu;
 pub mod startup;
+pub mod storage;
 pub mod store;
 pub mod binstore; // the fork's checked binary files (CRC, .bak, DPAPI); upstream's `store` is the WinRust Store
 pub mod style;
@@ -96,6 +99,7 @@ pub mod wallpaper;
 pub mod zipx;
 pub mod window_list;
 pub mod wintools;
+pub mod zip_temp;
 
 pub use i18n::{Lang, lang, oem_to_utf8, reload_lang, set_lang};
 #[cfg(test)]
@@ -135,9 +139,8 @@ pub fn program_files() -> PathBuf {
     }).clone()
 }
 
-/// Loads a system DLL strictly from System32 (`LOAD_LIBRARY_SEARCH_SYSTEM32`) so elevated processes never search
-/// the current working directory or user `PATH`.
-pub fn sys_dll(name: &str) -> windows_sys::Win32::Foundation::HMODULE {
+/// Loads a Windows system DLL from System32 only, never from the current directory or PATH.
+pub fn load_system_dll(name: &str) -> windows_sys::Win32::Foundation::HMODULE {
     use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
     let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
     unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) }
@@ -148,11 +151,7 @@ pub fn sys_dll(name: &str) -> windows_sys::Win32::Foundation::HMODULE {
 /// a delay-loaded call into a missing DLL ends the process.
 pub fn wlan_api() -> bool {
     static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *OK.get_or_init(|| {
-        use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-        let name: Vec<u16> = "wlanapi.dll".encode_utf16().chain([0]).collect();
-        !unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_null() // stays loaded for the delay-load stubs
-    })
+    *OK.get_or_init(|| !load_system_dll("wlanapi.dll").is_null()) // stays loaded for the delay-load stubs
 }
 
 /// The installed rust-explorer.
@@ -519,5 +518,13 @@ mod tests {
         // any Windows these programs run on is 10 or later; 0 would mean the registry read broke
         assert!(super::windows_build() >= 10240, "{}", super::windows_build());
         assert_eq!(super::win11(), super::windows_build() >= 22000);
+    }
+
+    #[test]
+    fn load_system_dll_loads_system32_and_rejects_missing() {
+        let h = super::load_system_dll("kernel32.dll");
+        assert!(!h.is_null(), "kernel32.dll must load from System32");
+        unsafe { windows_sys::Win32::Foundation::FreeLibrary(h) };
+        assert!(super::load_system_dll("no_such_winrust_dll_4106.dll").is_null());
     }
 }

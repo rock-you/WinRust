@@ -30,7 +30,7 @@ pub(crate) fn read() {
         return;
     }
     std::thread::spawn(|| {
-        unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED).ok().ok() };
+        crate::com::hold_mta();
         loop {
             let data = Data { adapters: net::adapters(), radio: wifi::radio(), networks: wifi::list(), vpns: ext::vpns() };
             if let Ok(mut d) = DATA.lock() {

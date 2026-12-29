@@ -261,7 +261,7 @@ pub(super) fn forget_asked() {
 mod tests {
     use super::*;
 
-    fn row_named(name: &str, icon: i32) -> Row { Row { display_date: None, name: name.into(), dir: false, size: 0, time: 0, icon, thumb: -2, hdr: false, grp: -1 } }
+    fn row_named(name: &str, icon: i32) -> Row { Row { avail: 0, display_date: None, name: name.into(), dir: false, size: 0, time: 0, icon, thumb: -2, hdr: false, grp: -1 } }
     fn found(dir: &str, i: usize, name: &str) -> FoundRow { FoundRow { era: 0, epoch: 0, dir: dir.into(), i, name: name.into(), is_dir: false, icon: 7 } }
 
     #[test]

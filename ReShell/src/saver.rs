@@ -1,5 +1,6 @@
 //! Replacement for SuperSaver.ps1: 60 Hz, Power Saver-based scheme, launchers closed.
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, os::windows::process::CommandExt, path::PathBuf, process::Command};
+use winrust_common::launch::NO_WINDOW;
 use windows_sys::Win32::Graphics::Gdi::*;
 
 const NAME: &str = "SuperSaver";
@@ -13,10 +14,10 @@ fn hz_file() -> PathBuf {
     crate::data_dir().join("saver_hz.txt")
 }
 
-fn devmode() -> DEVMODEA {
-    let mut dm: DEVMODEA = unsafe { std::mem::zeroed() };
-    dm.dmSize = size_of::<DEVMODEA>() as u16;
-    unsafe { EnumDisplaySettingsA(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut dm) };
+fn devmode() -> DEVMODEW {
+    let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
+    dm.dmSize = size_of::<DEVMODEW>() as u16;
+    unsafe { EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut dm) };
     dm
 }
 
@@ -27,11 +28,11 @@ fn set_hz(hz: u32) -> bool {
     dm.dmDisplayFrequency = hz;
     dm.dmFields = DM_DISPLAYFREQUENCY;
     // CDS_TEST first so an unsupported rate never touches the display; flags 0 = this session only
-    unsafe { ChangeDisplaySettingsA(&dm, CDS_TEST) == DISP_CHANGE_SUCCESSFUL && ChangeDisplaySettingsA(&dm, 0) == DISP_CHANGE_SUCCESSFUL }
+    unsafe { ChangeDisplaySettingsW(&dm, CDS_TEST) == DISP_CHANGE_SUCCESSFUL && ChangeDisplaySettingsW(&dm, 0) == DISP_CHANGE_SUCCESSFUL }
 }
 
 fn powercfg(args: &[&str]) -> String {
-    Command::new(winrust_common::sys_exe("powercfg")).args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+    Command::new(winrust_common::sys_exe("powercfg")).args(args).creation_flags(NO_WINDOW).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
 }
 
 /// GUID of our scheme from `powercfg /l`, if it exists.
@@ -60,8 +61,10 @@ pub fn run(on: bool) -> i32 {
         if !hz_file().exists() { let _ = fs::write(hz_file(), cur.to_string()); } // remember for 'off'
         if !set_hz(60) { eprintln!("{}", winrust_common::t!("60 Hz not supported on this display", "60 Hz not supported on this display", ar: "60 Hz غير مدعومة على شاشة العرض هذه", tw: "這部顯示器不支援 60 Hz", uk: "60 Гц не підтримується на цьому дисплеї", es: "60 Hz no es compatible con esta pantalla", de: "60 Hz werden von diesem Bildschirm nicht unterstützt", pl: "Ten ekran nie obsługuje 60 Hz")); }
     }
+
     let mut kill = Command::new(winrust_common::sys_exe("taskkill"));
-    kill.arg("/F");
+    kill.arg("/F").creation_flags(NO_WINDOW);
+
     for n in LAUNCHERS { kill.args(["/IM", &format!("{n}.exe")]); }
     let _ = kill.output(); // not running -> error exit, ignored on purpose
 

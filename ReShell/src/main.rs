@@ -21,7 +21,7 @@ fn main() {
                 CreateMutexW(std::ptr::null(), 0, name.as_ptr());
                 if GetLastError() == ERROR_ALREADY_EXISTS { std::process::exit(0); }
             }
-            detach_console(); // console exe, but the watchdog needs no window
+            winrust_common::launch::detach_console(); // console exe, but the watchdog needs no window
             watchdog::run(); // brings the taskbar back if topbar dies (global Win+ hotkeys live in topbar's elevated hook)
             0
         }
@@ -38,20 +38,6 @@ fn data_dir() -> std::path::PathBuf {
     let dir = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("reshell");
     let _ = std::fs::create_dir_all(&dir);
     dir
-}
-
-/// Leaves the console reshell was started with (the logon task and `launch::program` give a console exe one of its own).
-/// FreeConsole closes the console's handles but leaves them set as the std handles, and `Command` hands the std handles to
-/// every child: each start failed with "The handle is invalid" (os error 6), so the watchdog never brought anything back.
-/// With no std handles a child simply gets none.
-fn detach_console() {
-    use windows_sys::Win32::System::Console::{FreeConsole, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
-    unsafe {
-        FreeConsole();
-        for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-            SetStdHandle(id, std::ptr::null_mut());
-        }
-    }
 }
 
 #[cfg(test)]
@@ -79,7 +65,7 @@ mod tests {
             }
             CloseHandle(gone);
         }
-        super::detach_console();
+        winrust_common::launch::detach_console();
         let run = Command::new("cmd").args(["/c", "exit", "7"]).creation_flags(NO_WINDOW).status();
         assert_eq!(run.map(|s| s.code()).map_err(|e| e.raw_os_error()), Ok(Some(7)));
     }

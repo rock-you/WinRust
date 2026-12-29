@@ -4,20 +4,15 @@ use super::*;
 /// Leftovers of earlier swaps whose program has exited since.
 pub(super) fn sweep() {
     let names = PAYLOAD.iter().map(|(n, _)| *n).chain(["WinRust.exe"]);
-    names.clone().flat_map(targets).for_each(|t| { let _ = super::swap::recover(&t); });
-    let dirs: Vec<PathBuf> = names.flat_map(targets).filter_map(|t| t.parent().map(Path::to_path_buf)).collect();
-    for d in dirs {
-        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
-            let n = e.file_name().to_string_lossy().to_lowercase();
-            if n.contains(".exe.old") || n.ends_with(".exe.new") {
-                let _ = fs::remove_file(e.path());
-            }
-        }
+    for t in names.flat_map(targets) {
+        swap::sweep_target(&t, true);
     }
+    // Settings deliberately retires the standalone updater by renaming it to .old.
+    swap::sweep_target(&i18n::install::updater_exe(), !i18n::install::settings_installed());
     let _ = fs::remove_dir_all(home().join("update")); // legacy fixed staging dir
     // staging dirs of updates that were cut short; ours is made later and the lock keeps others out (not `update-self-*`)
     for e in fs::read_dir(home()).into_iter().flatten().flatten() {
-        if e.file_name().to_string_lossy().strip_prefix("update-").is_some_and(|pid| pid.parse::<u32>().is_ok()) {
+        if swap::is_staging_dir(&e.file_name().to_string_lossy()) {
             let _ = fs::remove_dir_all(e.path());
         }
     }
@@ -83,8 +78,8 @@ pub(crate) fn autoupdate_apply() -> Result<String, String> {
     );
     let _ = fs::remove_dir_all(&work);
     sync_updater_presence(&self_exe());
-    if autoupdate_enabled() && PLUGINS.iter().any(|p| (p.installed)()) {
-        let _ = register_watch_task();
+    if PLUGINS.iter().any(|p| (p.installed)()) {
+        let _ = dev_install::sync_watch_task();
     }
     r
 }
@@ -170,6 +165,10 @@ pub(crate) fn autoupdate(approved: Option<&str>) -> Result<String, String> {
         }
     }
     let outcome = combine_outcomes(r, own);
+    // swapped files do nothing for a bar that is already running (#4401)
+    if i18n::install::restart_stale_topbar(|t| crate::task::run(t).is_ok()) == Some(false) {
+        log("autoupdate: topbar stopped, its task did not start it");
+    }
     if outcome.is_ok() {
         if approved.is_some() {
             mark_notified(&tracked_version()); // the person has just updated: no popup about the same version
@@ -182,8 +181,6 @@ pub(crate) fn autoupdate(approved: Option<&str>) -> Result<String, String> {
     outcome
 }
 
-// The fork's payload has no view-bar-spotify.exe, so upstream's update_widget step is left out: the plugin
-// refresh below runs for the payload it carries, and the version markers are written once it is done.
 /// A release may ship WinRust.exe alone (the plugins ride inside it). Once the auto-updater has put such a release in
 /// (version.txt is this copy's own version), this copy replaces installed plugins that differ from the ones it carries,
 /// once per version (plugins.txt). A plugin updated by hand afterwards (`update`, a dev build) is left alone.
@@ -195,37 +192,21 @@ pub(super) fn from_self(work: &Path) -> Result<String, String> {
     if !dev_channel::should_refresh_plugins(&read("version.txt"), &own, &read("plugins.txt"), &read("plugins-build.txt"), &marker) || me != self_exe().canonicalize().ok() {
         return Ok(String::new());
     }
-    let (mut done, mut errs) = (vec![], vec![]);
-    for (name, bytes) in PAYLOAD.iter() {
-        let sha = sha256_hex(bytes);
-        let mut stale = vec![];
-        let mut read_err = false;
-        for t in targets(name) {
-            match needs_update(name, &t, &sha) {
-                Ok(true) => stale.push(t),
-                Ok(false) => {}
-                Err(e) => {
-                    errs.push(e);
-                    read_err = true;
-                }
-            }
-        }
-        if read_err || stale.is_empty() {
-            continue;
-        }
-        let tmp = work.join(name);
-        match fs::write(&tmp, bytes).map_err(|e| format!("{name}: {e}")).and_then(|_| apply_targets(&tmp, &stale, &put)) {
-            Ok(()) => done.push(*name),
-            Err(e) => errs.push(e),
+    if let Some(inst) = i18n::install::installed_dev_build() {
+        let Some(emb) = dev_channel::embedded_dev_build() else {
+            return Err(format!("{}: missing embedded metadata", dev_install_logic::IDENTITY_MISMATCH_ERR));
+        };
+        if inst.commit_sha != emb.commit_sha || inst.run_id != emb.run_id || inst.run_number != emb.run_number || inst.arch != emb.arch || emb.version != own {
+            return Err(dev_install_logic::IDENTITY_MISMATCH_ERR.into());
         }
     }
-    let msg = if done.is_empty() { String::new() } else { tf!("{own}: обновлено {}", "{own}: updated {}", ar: "{own}: حُدّث {}", ja: "{own}: {} を更新しました", pt: "{own}: atualizado {}", zh: "{own}：已更新 {}", es: "{own}: actualizado {}", de: "{own}: {} aktualisiert", fr: "{own} : {} mis à jour", tr: "{own}: {} güncellendi", tw: "{own}：已更新 {}", uk: "{own}: оновлено {}", pl: "{own}: zaktualizowano {}", done.join(", ")) };
-    if errs.is_empty() {
-        if let Err(e) = dev_channel::write_plugin_markers_in(&home(), &own, &marker) {
-            return Err(if msg.is_empty() { e } else { format!("{msg}; {e}") });
-        }
-        sync_arp_version(&own);
-        Ok(msg)
-    } else { Err(format!("{msg}; {}", errs.join("; "))) }
+    // The fork's payload has no view-bar-spotify.exe, so upstream's update_widget step is left out: the plugin
+    // refresh below runs for the payload it carries, and the version markers are written once it is done.
+    let msg = engine::apply_embedded(
+        work, &own, &PAYLOAD, targets, &put, || None,
+        || dev_channel::write_plugin_markers_in(&home(), &own, &marker),
+    )?;
+    sync_arp_version(&own);
+    Ok(msg)
 }
 

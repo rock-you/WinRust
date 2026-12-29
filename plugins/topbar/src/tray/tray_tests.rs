@@ -571,7 +571,7 @@ mod tray_cases {
     #[test]
     fn answers_get_taskbar_pos_through_the_shared_copy() {
         unsafe {
-            let lib = LoadLibraryW(wide("shlwapi.dll").as_ptr());
+            let lib = winrust_common::load_system_dll("shlwapi.dll");
             assert!(!lib.is_null());
             let alloc = GetProcAddress(lib, c"SHAllocShared".as_ptr().cast()).expect("SHAllocShared");
             let free = GetProcAddress(lib, c"SHFreeShared".as_ptr().cast()).expect("SHFreeShared");

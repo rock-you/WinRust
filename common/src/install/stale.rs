@@ -259,6 +259,26 @@ pub fn restart_stale_component(
     Ok(())
 }
 
+/// After an unattended update (#4401): ends a topbar.exe still running the replaced binary and starts it again through
+/// its logon task, which keeps the user's session and run level. The caller may be SYSTEM, so there is no direct spawn.
+/// `None`: the running bar is current (or there is none). `Some(false)`: ended, but the task did not start it.
+pub fn restart_stale_topbar(run_task: impl Fn(&str) -> bool) -> Option<bool> {
+    let path = component_exe_paths("topbar").swap_remove(0);
+    let (target, mtime) = (path.to_string_lossy().to_lowercase(), file_mtime_100ns(&path));
+    let stale: Vec<u32> = running_exe_snapshot().into_iter()
+        .filter(|(_, p, created)| is_running_stale(p, &target, *created, mtime))
+        .map(|(pid, ..)| pid)
+        .collect();
+    if stale.is_empty() {
+        return None;
+    }
+    for pid in stale {
+        crate::proc::kill(pid);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    Some(run_task("topbar"))
+}
+
 /// Restarts all stale installed components, restarting `rust-settings` last.
 pub fn restart_all_stale_components(
     run_task: impl Fn(&str) -> bool,

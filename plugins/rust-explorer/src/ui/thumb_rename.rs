@@ -25,8 +25,8 @@ pub fn row_height(list: HWND, on: bool) {
     }
 }
 
-/// Room per thumbnail across: the picture plus a margin, never narrower than a short name needs.
-pub(crate) fn thumb_cell_w() -> i32 { (thumb() + sc(24)).max(sc(88)) }
+/// Room per thumbnail across: the picture plus a bounded margin so high-DPI icon cells stay proportionate.
+pub(crate) fn thumb_cell_w() -> i32 { (thumb() + sc(18).min(48)).max(sc(72).min(152)) }
 
 /// Thumbnail cells of the grouped icon view: thumb() px for the picture plus `GROUP_HEAD_PAD` blank pixels above it
 /// for the date heading, and room for two lines of the list's current font, at any DPI.

@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 use winrust_common::{
-    dev_updates::DevBuild,
+    dev_updates::{DevBuild, DevManifest},
     install::{
         DevBuildIdentity, DevUpdateDecision, PendingStable, UpdateChannel, clear_dev_build_in,
         compare_dev_build, expected_marker_for_home,
@@ -34,6 +34,7 @@ pub(crate) enum DevProbeOutcome {
     UpToDate,
     RefreshPending(Option<DevBuildIdentity>),
     UpdateAvailable(DevBuild),
+    SignedAvailable(DevManifest),
 }
 
 pub(crate) fn expected_plugin_marker(home_dir: &Path, own_ver: &str) -> String {
@@ -64,6 +65,34 @@ pub(crate) fn record_manual_build_in(
     };
     let need_plugin_refresh = wrote_dev || cleared_dev || plugins_refresh_pending_in(home_dir, own_ver);
     Ok(ManualPlacement { wrote_dev, cleared_dev, need_plugin_refresh })
+}
+
+/// Compares an installed identity with a signed manifest using exact SHA equality and `(run_number, run_id)`.
+pub(crate) fn compare_dev_manifest(installed: Option<&DevBuildIdentity>, m: &DevManifest) -> DevUpdateDecision {
+    let Some(cur) = installed else { return DevUpdateDecision::UpdateAvailable };
+    if cur.commit_sha.eq_ignore_ascii_case(&m.commit_sha) {
+        return DevUpdateDecision::UpToDate;
+    }
+    match (m.run_number, m.run_id).cmp(&(cur.run_number, cur.run_id)) {
+        std::cmp::Ordering::Greater => DevUpdateDecision::UpdateAvailable,
+        std::cmp::Ordering::Equal => DevUpdateDecision::UpToDate,
+        std::cmp::Ordering::Less => DevUpdateDecision::DowngradeRefused,
+    }
+}
+
+/// Evaluates whether local plugin refresh retry is pending, a newer signed manifest is available, or up to date.
+pub(crate) fn evaluate_signed_dev_probe(
+    installed: Option<&DevBuildIdentity>,
+    manifest: &DevManifest,
+    plugins_pending: bool,
+) -> DevProbeOutcome {
+    if plugins_pending {
+        return DevProbeOutcome::RefreshPending(installed.cloned());
+    }
+    match compare_dev_manifest(installed, manifest) {
+        DevUpdateDecision::UpdateAvailable => DevProbeOutcome::SignedAvailable(manifest.clone()),
+        DevUpdateDecision::UpToDate | DevUpdateDecision::DowngradeRefused => DevProbeOutcome::UpToDate,
+    }
 }
 
 /// Evaluates whether local plugin refresh retry is pending, a newer build is available, or up to date.

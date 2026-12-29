@@ -27,26 +27,8 @@ struct Jobs {
 
 enum ReadError { Os(u32), TooMany, Stopped }
 
-fn drive_seeks(drive: char) -> Option<bool> {
-    let path: Vec<u16> = format!("\\\\.\\{drive}:").encode_utf16().chain([0]).collect();
-    let h = unsafe { CreateFileW(path.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, ptr::null(), OPEN_EXISTING, 0, ptr::null_mut()) };
-    if h == INVALID_HANDLE_VALUE { return None; }
-    let h = Handle(h);
-    let query = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceSeekPenaltyProperty, QueryType: PropertyStandardQuery, AdditionalParameters: [0] };
-    let mut out: DEVICE_SEEK_PENALTY_DESCRIPTOR = unsafe { std::mem::zeroed() };
-    let mut n = 0u32;
-    let ok = unsafe {
-        DeviceIoControl(h.0, IOCTL_STORAGE_QUERY_PROPERTY, &query as *const _ as _, size_of::<STORAGE_PROPERTY_QUERY>() as u32, &mut out as *mut _ as _, size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32, &mut n, ptr::null_mut())
-    };
-    (ok != 0 && (n as usize) >= size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>()).then_some(out.IncursSeekPenalty)
-}
-
-pub(crate) fn walk_threads(available: usize, seeks: Option<bool>) -> usize {
-    match seeks {
-        Some(true) => 1,
-        Some(false) => available.clamp(1, 8),
-        None => available.clamp(1, 2),
-    }
+pub(crate) fn walk_threads(available: usize, media: winrust_common::storage::MediaKind) -> usize {
+    media.recommended_workers(available)
 }
 
 fn next_walk_id(next: &mut u32, end: &mut u32, counter: &AtomicU32) -> Option<u32> {
@@ -249,7 +231,8 @@ pub(crate) fn scan_drive_bg(drive: char) -> Result<Index, String> {
 fn scan_drive_with_io(drive: char, low_io: bool) -> Result<Index, String> {
     let root: Vec<u16> = format!("\\\\?\\{drive}:\\").encode_utf16().chain([0]).collect();
     let avail = thread::available_parallelism().map_or(4, |n| n.get());
-    let threads = walk_threads(avail, drive_seeks(drive));
+    let media = winrust_common::storage::probe_volume(drive).map_or(winrust_common::storage::MediaKind::UnknownConservative, |p| p.media);
+    let threads = walk_threads(avail, media);
     walk_root_with_io(root, &format!("{drive}:\\"), threads, low_io)
 }
 
@@ -364,10 +347,13 @@ mod tests {
 
     #[test]
     fn walk_threads_respects_seek_penalty() {
-        assert_eq!(walk_threads(16, Some(true)), 1);
-        assert_eq!(walk_threads(16, Some(false)), 8);
-        assert_eq!(walk_threads(4, Some(false)), 4);
-        assert_eq!(walk_threads(16, None), 2);
-        assert_eq!(walk_threads(1, None), 1);
+        use winrust_common::storage::MediaKind;
+        assert_eq!(walk_threads(16, MediaKind::Hdd), 1);
+        assert_eq!(walk_threads(16, MediaKind::Nvme), 8);
+        assert_eq!(walk_threads(4, MediaKind::Nvme), 4);
+        assert_eq!(walk_threads(16, MediaKind::Ssd), 8);
+        assert_eq!(walk_threads(2, MediaKind::Ssd), 2);
+        assert_eq!(walk_threads(16, MediaKind::UnknownConservative), 2);
+        assert_eq!(walk_threads(1, MediaKind::UnknownConservative), 1);
     }
 }

@@ -87,6 +87,7 @@ pub(crate) fn updater_sync() {
         let _ = crate::task::delete(TASK);
         let _ = fs::remove_file(start_lnk(UPDATER_LNK));
         let _ = fs::remove_file(i18n::install::updater_exe());
+        let _ = fs::remove_file(i18n::install::dev_dl_exe());
         notify_ui::unregister_toast();
         let _ = run("reg", &["delete", ARP, "/f"]);
         // removed from "Installed apps" this very copy runs from there: its own exe has to stay
@@ -141,6 +142,9 @@ pub(crate) fn set_autoupdate(on: bool) -> Result<String, String> {
 pub(crate) fn sync_updater_presence(source_exe: &Path) {
     let upd_exe = i18n::install::updater_exe();
     let lnk = start_lnk(UPDATER_LNK);
+    if PLUGINS.iter().any(|p| (p.installed)()) {
+        sync_dev_dl_helper();
+    }
     if i18n::install::settings_installed() {
         let _ = fs::remove_file(&lnk);
         if upd_exe.is_file() && fs::remove_file(&upd_exe).is_err() {
@@ -165,6 +169,22 @@ pub(crate) fn sync_updater_presence(source_exe: &Path) {
         soft(UPDATER_LNK, shortcut(&lnk, &target, "--updater"));
     }
     notify_ui::refresh_toast_if_registered();
+}
+
+/// Ensures the dedicated `asInvoker` `winrust-dev-dl.exe` helper sits in `%ProgramFiles%\WinRust`.
+pub(crate) fn sync_dev_dl_helper() {
+    let Some((_, bytes)) = PAYLOAD.iter().find(|(n, _)| *n == "winrust-dev-dl.exe") else { return };
+    let dst = i18n::install::dev_dl_exe();
+    if dst.is_file() && fs::read(&dst).ok().is_some_and(|b| b == *bytes) {
+        return;
+    }
+    let _ = fs::create_dir_all(home());
+    let tmp = home().join(format!(".winrust-dev-dl-{}.tmp", std::process::id()));
+    if fs::write(&tmp, bytes).is_ok() {
+        let res = if dst.is_file() { swap::swap_all(&tmp, std::slice::from_ref(&dst)) } else { put(&tmp, &dst) };
+        let _ = fs::remove_file(&tmp);
+        soft("winrust-dev-dl.exe", res);
+    }
 }
 
 pub(super) fn register_watch_task() -> Result<(), String> {
@@ -217,8 +237,5 @@ pub(super) fn enable() -> Result<(), String> {
     if need_plugin_refresh && dev_channel::plugins_refresh_pending_in(&home(), current()) {
         soft("plugins (retry without redownloading)", run_self_apply().map(|_| ()));
     }
-    if !autoupdate_enabled() {
-        return crate::task::set_enabled(TASK, false);
-    }
-    register_watch_task()
+    dev_install::sync_watch_task()
 }

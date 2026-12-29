@@ -39,9 +39,39 @@ fn slots_track_bars_and_reset_when_explorer_restarts() {
     assert!(s.manages_hwnd(1));
     assert!(s.manages_monitor(m2));
 
+    // Invalidation clears cached position so ABN_POSCHANGED or drift repair re-sends ABM_SETPOS.
+    s.invalidate_pos(1);
+    assert!(s.has(1));
+    assert_eq!(s.last_pos(1), None);
+    assert!(!s.manages_hwnd(1));
+
     // Explorer restart gives a new Shell_TrayWnd HWND: all stale slots clear.
     s.sync_tray(200);
     assert!(!s.has(1));
     assert!(!s.has(2));
     assert!(!s.manages_monitor(m1));
+}
+
+#[test]
+fn strip_intact_detects_lost_edge_and_allows_third_party_appbars() {
+    let mon = [0, 0, 1920, 1080];
+    let bottom = [0, 0, 1920, 1032];
+    assert!(strip_intact(mon, bottom, bottom));
+    assert!(strip_intact(mon, bottom, [0, 32, 1920, 1032]), "third-party top AppBar shrinks further");
+    assert!(!strip_intact(mon, bottom, mon), "full-monitor reset loses bottom strip");
+    assert!(!strip_intact(mon, bottom, [0, 0, 1920, 1050]), "partial intrusion loses bottom strip");
+
+    let top = [0, 48, 1920, 1080];
+    assert!(strip_intact(mon, top, [0, 48, 1880, 1080]));
+    assert!(!strip_intact(mon, top, mon));
+
+    let left_mon = [-1920, 0, 0, 1080];
+    assert!(strip_intact(left_mon, [-1872, 0, 0, 1080], [-1872, 0, 0, 1080]));
+    assert!(!strip_intact(left_mon, [-1872, 0, 0, 1080], left_mon));
+
+    assert!(strip_intact(mon, [0, 0, 1872, 1080], [0, 0, 1872, 1080]));
+    assert!(!strip_intact(mon, [0, 0, 1872, 1080], mon));
+
+    // Autohide / floating bar reserves no strip.
+    assert!(strip_intact(mon, mon, mon));
 }

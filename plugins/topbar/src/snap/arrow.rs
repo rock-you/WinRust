@@ -52,8 +52,8 @@ unsafe fn place_frame(w: HWND, target: [i32; 4]) {
     }
 }
 
-/// The whole rectangle and the DPI of the monitor a work area belongs to.
-unsafe fn monitor_of_area(area: [i32; 4]) -> Option<([i32; 4], i32)> {
+/// The work area, whole rectangle and DPI of the monitor a work area belongs to.
+unsafe fn monitor_of_area(area: [i32; 4]) -> Option<([i32; 4], [i32; 4], i32)> {
     let r = RECT { left: area[0], top: area[1], right: area[2], bottom: area[3] };
     let m = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
     let mut mi: MONITORINFO = zeroed();
@@ -63,7 +63,7 @@ unsafe fn monitor_of_area(area: [i32; 4]) -> Option<([i32; 4], i32)> {
     }
     let (mut dx, mut dy) = (96u32, 96u32);
     windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(m, 0, &mut dx, &mut dy); // 0: MDT_EFFECTIVE_DPI
-    Some((arr(mi.rcMonitor), dx.max(96) as i32))
+    Some((arr(mi.rcWork), arr(mi.rcMonitor), dx.max(96) as i32))
 }
 
 /// Moves `w` from the work area `from` to `to` with as few size changes as possible, each of them is a visible flicker:
@@ -72,7 +72,7 @@ unsafe fn monitor_of_area(area: [i32; 4]) -> Option<([i32; 4], i32)> {
 ///   back made it lay itself out two more times.
 unsafe fn to_monitor(w: HWND, state: crate::winkeys::State, from: [i32; 4], to: [i32; 4], sizable: bool) {
     use crate::winkeys::{State, move_to, slot_rect, with_border};
-    let (Some((from_mon, from_dpi)), Some((to_mon, to_dpi))) = (monitor_of_area(from), monitor_of_area(to)) else { return };
+    let (Some((_, from_mon, from_dpi)), Some((_, to_mon, to_dpi))) = (monitor_of_area(from), monitor_of_area(to)) else { return };
     let window = || {
         let mut r: RECT = zeroed();
         GetWindowRect(w, &mut r);
@@ -175,7 +175,7 @@ pub(crate) unsafe fn win_arrow(key: usize, shift: bool) {
 }
 
 unsafe fn arrow(key: usize, shift: bool) {
-    use crate::winkeys::{Arrow, State, Step, is_portrait, neighbour, slot_for_monitor, slot_rect, state_of, step_for};
+    use crate::winkeys::{Arrow, State, Step, cycle, is_portrait, restore_rect, slot_for_monitor, slot_rect, state_of, step_for};
     let Some(key) = [Arrow::Left, Arrow::Right, Arrow::Up, Arrow::Down].get(key).copied() else { return };
     let w = GetForegroundWindow();
     if w.is_null() || IsIconic(w) != 0 || IsHungAppWindow(w) != 0 || !app_windows().contains(&w) {
@@ -189,7 +189,7 @@ unsafe fn arrow(key: usize, shift: bool) {
     let state = state_of(IsZoomed(w) != 0, arr(frame(w)), work, 16 * dpi / 96);
     if shift {
         // Win+Shift+Left/Right: the same window on the next monitor, maximized stays maximized, a half stays that half
-        let Some(next) = crate::winkeys::cycle(work, &works, key).map(|i| works[i]) else { return };
+        let Some(next) = cycle(work, &works, key).map(|i| works[i]) else { return };
         to_monitor(w, state, work, next, sizable);
         return;
     }
@@ -207,7 +207,7 @@ unsafe fn arrow(key: usize, shift: bool) {
             tell_drag(w);
         }
         Step::SnapNext(s) if sizable => {
-            if let Some((next, next_mon)) = neighbour(work, &works, key).map(|i| all[i]) {
+            if let Some((next, next_mon)) = cycle(work, &works, key).map(|i| all[i]) {
                 place_frame(w, slot_rect(slot_for_monitor(s, is_portrait(next_mon)), next));
                 tell_drag(w);
             }
@@ -222,7 +222,13 @@ unsafe fn arrow(key: usize, shift: bool) {
             if state == State::Maximized {
                 ShowWindow(w, SW_RESTORE);
             } else if let Some((_, r)) = BEFORE_SNAP.with_borrow_mut(|v| v.iter().position(|&(x, _)| x == w).map(|i| v.swap_remove(i))) {
-                SetWindowPos(w, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                let [l, t, right, b] = match (monitor_of_area(arr(r)), monitor_of_area(work)) {
+                    (Some((saved_work, _, saved_dpi)), Some((_, _, cur_dpi))) => {
+                        restore_rect(arr(r), saved_work, work, saved_dpi, cur_dpi)
+                    }
+                    _ => arr(r),
+                };
+                SetWindowPos(w, null_mut(), l, t, right - l, b - t, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
             }
         }
         Step::Minimize if style & WS_MINIMIZEBOX != 0 => {

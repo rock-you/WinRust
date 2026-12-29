@@ -15,6 +15,8 @@ pub(super) struct AppEntry {
     pub(super) is_store: bool,
     pub(super) is_group: bool,
     pub(super) loose: bool,
+    pub(super) pin_search: bool, // a search-only entry for a pin absent from the app catalog
+    pub(super) program: String, // the .exe it starts, lower case (`catalog::program`); "" when that says nothing about the app
     pub(super) group: Option<String>, // the folder row it is listed under: its Start menu folder, or Windows Tools
 }
 
@@ -70,8 +72,11 @@ impl AppEntry {
         let is_store = path_str.starts_with("shell:");
         let is_group = path_str.starts_with(GROUP);
         let group = catalog::group_of(&path_str).map(str::to_string);
-        Self { name, lower, initials, pinyin, path, path_str, path_folded, is_store, is_group, loose, group }
+        Self { name, lower, initials, pinyin, path, path_str, path_folded, is_store, is_group, loose, pin_search: false, program: String::new(), group }
     }
+
+    /// A search-only pin does not extend Start's existing administrator eligibility.
+    pub(super) fn admin_eligible(&self) -> bool { !self.pin_search }
 
     /// Whether this entry's path is `folded`, a path lower-cased with `to_lowercase`, without allocating.
     pub(super) fn path_is(&self, folded: &str) -> bool {

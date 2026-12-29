@@ -6,10 +6,14 @@ mod registration;
 use registration::{Owner, parse};
 use menu::assets::{is_local, open_local};
 
-// Keep our IDs below the layout and ShellNew ranges.
-const FIRST: i32 = 100;
+// App commands run first. Reserve room for every group between Styles and Smart folders.
+const FIRST: i32 = 300;
 const MAX_GROUPS: usize = 16;
 const MAX_BYTES: u64 = 16 * 1024;
+
+#[cfg(test)]
+pub(super) const IDS: std::ops::RangeInclusive<usize> =
+    FIRST as usize..=(FIRST as usize + MAX_GROUPS * registration::MAX_ACTIONS - 1);
 
 impl Owner {
     fn alive(self) -> bool {
@@ -133,6 +137,29 @@ mod tests {
             DestroyMenu(parent);
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn full_registration_uses_only_the_reserved_commands() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetMenuItemID, GetSubMenu};
+        let group = format!("App\nC:\\app.exe\n{}", "Run\n".repeat(registration::MAX_ACTIONS));
+        unsafe {
+            let parent = CreatePopupMenu();
+            assert!(!parent.is_null());
+            let mut choices = Menu::default();
+            let mut ids = IDS;
+            for i in 0..MAX_GROUPS {
+                assert!(choices.append_group(parent, &group, None));
+                let sub = GetSubMenu(parent, i as i32);
+                assert!(!sub.is_null());
+                for row in 0..registration::MAX_ACTIONS {
+                    assert_eq!(Some(GetMenuItemID(sub, row as i32) as usize), ids.next());
+                }
+            }
+            DestroyMenu(parent);
+            assert_eq!(ids.next(), None);
+            assert_eq!(choices.0.len(), IDS.count());
+        }
     }
 
     #[test]

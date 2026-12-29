@@ -118,7 +118,23 @@ pub(super) unsafe fn draw_crisp_marquee(g: *mut GpGraphics, mr: RECT, accent: u3
     GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
 }
 
+thread_local! {
+    static LINE_HEIGHT: std::cell::Cell<Option<(u32, i32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Use the same GDI line height as the label renderer. Measure once per font / DPI.
+pub(crate) unsafe fn label_line_height() -> i32 {
+    let dpi = crate::ui::dpi_default();
+    if let Some((d, height)) = LINE_HEIGHT.get() && d == dpi { return height; }
+    let lf = desktop_logfont_for_dpi(dpi);
+    let height = gdi_text_mask(&lf, "Ag", 128, 1, 2).map_or(0, |mask| mask.3);
+    if height <= 0 { return (lf.lfHeight.abs() * 4 / 3).max(1); }
+    LINE_HEIGHT.set(Some((dpi, height)));
+    height
+}
+
 pub unsafe fn clear_label_cache() {
+    LINE_HEIGHT.set(None);
     LABELS.with_borrow_mut(|m| m.clear());
     SYS_FONT.with_borrow_mut(|f| *f = None);
     super::font::clear_font_cache();
@@ -235,6 +251,31 @@ fn label_bitmaps_are_cached_per_monitor_dpi() {
         assert_eq!(LABELS.with_borrow(|m| m.keys().filter(|k| k.dpi == 96 || k.dpi == 192 || k.dpi == 240).count()), 3, "each monitor DPI needs its own cached bitmap");
         clear_label_cache();
         assert!(LABELS.with_borrow(|m| m.is_empty()));
+    }
+}
+
+#[test]
+fn last_row_uses_the_rendered_two_line_height_after_a_dpi_switch() {
+    unsafe {
+        let initial = crate::ui::sc(96) as u32;
+        for (dpi, height) in [(192, 1704), (96, 1032), (144, 1368), (96, 1032), (192, 1704)] {
+            crate::ui::set_dpi(dpi);
+            clear_label_cache();
+            let px = |v: i32| (v * dpi as i32 + 48) / 96;
+            let lf = desktop_logfont_for_dpi(dpi);
+            let text = gdi_text_mask(&lf, "A long desktop label to wrap over two lines", px(64), 2, 4).unwrap();
+            let line = gdi_text_mask(&lf, "Ag", px(64), 1, 4).unwrap().3;
+            assert_eq!(text.3, 2 * line);
+            let usable = height - px(8) - px(4);
+            let minimum = px(48) + px(5) + text.3 + px(2);
+            let pitch = crate::desktop::readable_row_spacing(usable, px(98), minimum);
+            let y = px(8) + (usable / pitch - 1) * pitch;
+            let (_, _, top) = super::compute_tile_rect(px(40), y, px(48), px(80), text.3,
+                px(6), px(5), px(6), px(1920), height);
+            assert!(top + text.3 <= height, "label clipped at {dpi} DPI");
+        }
+        crate::ui::set_dpi(initial);
+        clear_label_cache();
     }
 }
 

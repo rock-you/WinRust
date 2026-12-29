@@ -224,7 +224,12 @@ pub(crate) unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
         } else if v.renaming {
             winrust_common::t!("Новое имя     ↵ переименовать     Esc отмена", "Type the new name     \u{21B5} rename     Esc cancel", ar: "اكتب الاسم الجديد     ↵ إعادة التسمية     Esc إلغاء", ja: "新しい名前     ↵ 名前の変更     Esc キャンセル", pt: "Novo nome     ↵ renomear     Esc cancelar", zh: "新名称     ↵ 重命名     Esc 取消", es: "Escribe el nombre nuevo     \u{21B5} cambiar nombre     Esc cancelar", de: "Neuen Namen eingeben     ↵ umbenennen     Esc abbrechen", fr: "Saisissez le nouveau nom     ↵ renommer     Esc annuler", tr: "Yeni adı yaz     ↵ yeniden adlandır     Esc iptal", tw: "輸入新名稱     ↵ 重新命名     Esc 取消", uk: "Введіть нову назву     \u{21B5} перейменувати     Esc скасувати", pl: "Wpisz nową nazwę     \u{21B5} zmień nazwę     Esc anuluj").to_string()
         } else {
-            let hint: String = winrust_common::tf!("\u{2191}\u{2193} выбор     \u{21B5} открыть     Ctrl+\u{21B5} папка     ПКМ меню     Esc закрыть{}", "\u{2191}\u{2193} select     \u{21B5} open     Ctrl+\u{21B5} folder     Right-click menu     Esc close{}", ar: "↑↓ تحديد     ↵ فتح     Ctrl+↵ مجلد     النقر بزر الماوس الأيمن للقائمة     Esc إغلاق{}", ja: "\u{2191}\u{2193} 選択     \u{21B5} 開く     Ctrl+\u{21B5} フォルダー     右クリック メニュー     Esc 閉じる{}", pt: "\u{2191}\u{2193} selecionar     \u{21B5} abrir     Ctrl+\u{21B5} pasta     Menu do botão direito     Esc fechar{}", zh: "\u{2191}\u{2193} 选择     \u{21B5} 打开     Ctrl+\u{21B5} 文件夹     右键菜单     Esc 关闭{}", es: "\u{2191}\u{2193} seleccionar     \u{21B5} abrir     Ctrl+\u{21B5} carpeta     Clic derecho: menú     Esc cerrar{}", de: "↑↓ auswählen     ↵ öffnen     Strg+↵ Ordner     Rechtsklick Menü     Esc schließen{}", fr: "↑↓ sélectionner     ↵ ouvrir     Ctrl+↵ dossier     menu clic droit     Esc fermer{}", tr: "↑↓ seç     ↵ aç     Ctrl+↵ klasör     Sağ tık menüsü     Esc kapat{}", tw: "\u{2191}\u{2193} 選擇     \u{21B5} 開啟     Ctrl+\u{21B5} 資料夾     右鍵選單     Esc 關閉{}", uk: "\u{2191}\u{2193} вибір     \u{21B5} відкрити     Ctrl+\u{21B5} тека     ПКМ меню     Esc закрити{}", pl: "\u{2191}\u{2193} wybierz     \u{21B5} otwórz     Ctrl+\u{21B5} folder     Prawy przycisk: menu     Esc zamknij{}", more);
+            let hint = search_hint(
+                winrust_common::shortcuts::get(winrust_common::shortcuts::Action::SearchUp),
+                winrust_common::shortcuts::get(winrust_common::shortcuts::Action::SearchDown),
+                winrust_common::shortcuts::get(winrust_common::shortcuts::Action::SearchMenu),
+                &more,
+            );
             if v.recent {
                 format!("{}   \u{00B7}   {hint}", winrust_common::t!("Недавние", "Recent", ar: "الأخيرة", ja: "最近", pt: "Recentes", zh: "最近打开", es: "Recientes", de: "Zuletzt geöffnet", fr: "Récents", tr: "Son kullanılanlar", tw: "最近開啟", ko: "최근 항목", uk: "Нещодавні", pl: "Ostatnie"))
             } else {
@@ -265,3 +270,48 @@ pub(crate) unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
     }
 }
 
+/// Footer hint in Search mode: the configurable up/down and context-menu keys, plus the result count.
+pub(crate) fn search_hint(up: winrust_common::shortcuts::Shortcut, down: winrust_common::shortcuts::Shortcut, menu: winrust_common::shortcuts::Shortcut, more: &str) -> String {
+    winrust_common::tf!(
+        "{}/{} выбор     \u{21B5} открыть     Ctrl+\u{21B5} папка     {} меню     Esc закрыть{}",
+        "{}/{} select     \u{21B5} open     Ctrl+\u{21B5} folder     {} menu     Esc close{}",
+        ar: "{}/{} تحديد     ↵ فتح     Ctrl+↵ مجلد     {} للقائمة     Esc إغلاق{}",
+        ja: "{}/{} 選択     \u{21B5} 開く     Ctrl+\u{21B5} フォルダー     {} メニュー     Esc 閉じる{}",
+        pt: "{}/{} selecionar     \u{21B5} abrir     Ctrl+\u{21B5} pasta     {} menu     Esc fechar{}",
+        zh: "{}/{} 选择     \u{21B5} 打开     Ctrl+\u{21B5} 文件夹     {} 菜单     Esc 关闭{}",
+        es: "{}/{} seleccionar     \u{21B5} abrir     Ctrl+\u{21B5} carpeta     {} menú     Esc cerrar{}",
+        de: "{}/{} auswählen     ↵ öffnen     Strg+↵ Ordner     {} Menü     Esc schließen{}",
+        fr: "{}/{} sélectionner     ↵ ouvrir     Ctrl+↵ dossier     menu {}     Esc fermer{}",
+        tr: "{}/{} seç     ↵ aç     Ctrl+↵ klasör     {} menüsü     Esc kapat{}",
+        tw: "{}/{} 選擇     \u{21B5} 開啟     Ctrl+\u{21B5} 資料夾     {} 選單     Esc 關閉{}",
+        uk: "{}/{} вибір     \u{21B5} відкрити     Ctrl+\u{21B5} тека     {} меню     Esc закрити{}",
+        pl: "{}/{} wybierz     \u{21B5} otwórz     Ctrl+\u{21B5} folder     {} menu     Esc zamknij{}",
+        up.display(),
+        down.display(),
+        menu.display(),
+        more
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winrust_common::shortcuts::{Action, MOD_ALT, NONE, Shortcut, defaults};
+
+    #[test]
+    fn footer_hint_shows_configured_nav_shortcuts() {
+        let t = defaults();
+        let hint = search_hint(t[Action::SearchUp as usize], t[Action::SearchDown as usize], t[Action::SearchMenu as usize], "");
+        assert!(hint.contains("Ctrl+K/Ctrl+J"), "{hint}");
+        assert!(hint.contains("Shift+Enter"), "{hint}");
+        let up = Shortcut::new(MOD_ALT, 0x57);
+        let down = NONE;
+        let menu = Shortcut::new(0, 0x7B); // F12
+        let hint = search_hint(up, down, menu, "   •   12");
+        assert!(hint.contains("Alt+W"), "{hint}");
+        assert!(hint.contains("F12"), "{hint}");
+        assert!(hint.contains("12"), "{hint}");
+        assert!(!hint.contains("Ctrl+K/Ctrl+J"), "the old defaults must not show after a remap: {hint}");
+        assert!(!hint.contains("Shift+Enter"), "{hint}");
+    }
+}

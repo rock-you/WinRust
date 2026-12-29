@@ -35,10 +35,10 @@ struct RawSession {
 }
 
 /// Balances `CoInitializeEx` with `CoUninitialize` after all COM locals drop (STA for Shell + Core Audio).
-struct ComGuard(bool);
+pub(super) struct ComGuard(bool);
 
 impl ComGuard {
-    fn enter() -> Self {
+    pub(super) fn enter() -> Self {
         Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok())
     }
 }
@@ -58,7 +58,7 @@ fn is_shared_host(exe: &str) -> bool {
         .any(|h| file.eq_ignore_ascii_case(h))
 }
 
-fn fnv1a_64(s: &str) -> u64 {
+pub(super) fn fnv1a_64(s: &str) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for b in s.bytes() {
         h ^= u64::from(b);

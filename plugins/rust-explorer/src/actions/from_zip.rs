@@ -14,18 +14,7 @@ pub(crate) fn materialize(arc: &Path, names: &[String]) -> Result<Vec<PathBuf>, 
 fn temp_out() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
     let root = env::temp_dir().join("WinRust-zip");
-    for e in fs::read_dir(&root).into_iter().flatten().flatten() {
-        if e.path().is_dir() && e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > std::time::Duration::from_secs(86_400)) {
-            // a folder somebody has worked in stays: those edits exist nowhere else
-            let marker = e.path().with_extension("done");
-            let since = fs::metadata(&marker).and_then(|m| m.modified())
-                .or_else(|_| e.metadata().and_then(|m| m.created()).map(|t| t + std::time::Duration::from_secs(60)));
-            if since.is_ok_and(|since| !changed_after(&e.path(), since)) {
-                let _ = fs::remove_dir_all(e.path());
-                let _ = fs::remove_file(marker);
-            }
-        }
-    }
+    clean_old(&root, std::time::SystemTime::now());
     // never into a folder an earlier run (same process id) left behind
     loop {
         let out = root.join(format!("{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
@@ -67,13 +56,19 @@ pub(crate) fn copy_paths(h: HWND, paths: &[PathBuf], cut: bool) {
     }
 }
 
-/// Some file under `dir` was written after `since`.
-pub(super) fn changed_after(dir: &Path, since: std::time::SystemTime) -> bool {
-    fs::read_dir(dir).into_iter().flatten().flatten().any(|e| match e.metadata() {
-        Ok(m) if m.is_dir() => changed_after(&e.path(), since),
-        Ok(m) => m.modified().is_ok_and(|t| t > since),
-        Err(_) => true,
-    })
+/// Only a completion marker gives us a baseline. Directory creation time cannot tell us
+/// whether someone edited a file during the first minute after extraction.
+pub(super) fn clean_old(root: &Path, now: std::time::SystemTime) {
+    use std::os::windows::fs::MetadataExt;
+    use winrust_common::zip_temp::{remove_extraction, zip_marker};
+    let Some(before) = now.checked_sub(std::time::Duration::from_secs(86_400)) else { return };
+    if !std::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir() && m.file_attributes() & 0x400 == 0) { return; }
+    let Ok(entries) = fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        if entry.file_name().to_str().is_some_and(zip_marker) {
+            let _ = remove_extraction(&entry.path(), Some(before));
+        }
+    }
 }
 
 /// `paths` as files on disk: unchanged, or taken out of the archive they are in first.

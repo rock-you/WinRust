@@ -60,7 +60,7 @@ pub fn install(app: &'static str) {
     // dbghelp must already be in the process before the filter runs: MiniDumpWriteDump loads it on demand, and a
     // crash under the loader lock (inside DllMain) would deadlock there instead of dumping.
     // Load strictly from System32 so an elevated process never loads a planted dbghelp.dll from app dir/cwd/PATH.
-    let _ = crate::sys_dll("dbghelp.dll");
+    let _ = crate::load_system_dll("dbghelp.dll");
     unsafe { SetUnhandledExceptionFilter(Some(filter)) };
 }
 

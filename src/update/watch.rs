@@ -35,6 +35,19 @@ pub(crate) fn internet_online() -> bool {
     }
 }
 
+/// Whether Windows counts the data of the connection used for the internet: mobile broadband, a phone's hotspot, or "Metered
+/// connection" switched on in Windows' settings. False when Windows does not tell.
+pub(crate) fn metered() -> bool {
+    use windows::Win32::Networking::NetworkListManager::{INetworkCostManager, NetworkListManager};
+    use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+    let mut cost = 0;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        CoCreateInstance::<_, INetworkCostManager>(&NetworkListManager, None, CLSCTX_ALL).and_then(|m| m.GetCost(&mut cost, null())).is_ok()
+            && schedule::is_metered(cost)
+    }
+}
+
 pub(super) fn save_state(latest: Option<&str>, note: &str) {
     let _ = i18n::install::write_update_state(now_secs(), latest, note);
 }
@@ -44,16 +57,30 @@ pub(super) fn save_state(latest: Option<&str>, note: &str) {
 /// Up to 0.8.8 this was a loop that never ended; the name stays because installed tasks call it.
 pub(crate) fn autoupdate_watch() -> Result<String, String> {
     crate::install::purge_old_quarantine();
-    if !autoupdate_enabled() {
-        return Ok(t!("автообновление отключено", "autoupdate: disabled", ar: "التحديث التلقائي: معطّل", ja: "自動更新: 無効", pt: "autoupdate: desativado", zh: "自动更新：已禁用", es: "autoupdate: desactivado", de: "autoupdate: deaktiviert", fr: "autoupdate : désactivé", tr: "autoupdate: devre dışı", tw: "自動更新：已停用", ko: "자동 업데이트: 사용 안 함", uk: "автооновлення: вимкнено", pl: "autoaktualizacja: wyłączona").into());
-    }
-    if !internet_online() {
-        return Ok("autoupdate watch: offline".into()); // the task only knows that some network is up
-    }
     if i18n::install::update_channel() == i18n::install::UpdateChannel::Developer {
-        // Developer channel is strictly anonymous and notify-only under SYSTEM (never calls GCM).
+        if !i18n::install::dev_autoupdate_enabled() {
+            return Ok(t!("автообновление отключено", "autoupdate: disabled", ar: "التحديث التلقائي: معطّل", ja: "自動更新: 無効", pt: "autoupdate: desativado", zh: "自动更新：已禁用", cs: "autoaktualizace: vypnuta", es: "autoupdate: desactivado", de: "autoupdate: deaktiviert", fr: "autoupdate : désactivé", tr: "autoupdate: devre dışı", tw: "自動更新：已停用", ko: "자동 업데이트: 사용 안 함", uk: "автооновлення: вимкнено", pl: "autoaktualizacja: wyłączona").into());
+        }
+        if !internet_online() {
+            return Ok("autoupdate watch: offline".into());
+        }
+        let notify = i18n::install::dev_notify_only_enabled() || metered();
         match dev_channel::probe_dev_outcome().map_err(|e| e.message()).inspect_err(|e| log(&format!("autoupdate watch (dev): {e}")))? {
-            dev_channel::DevProbeOutcome::UpdateAvailable(build) => remind(&format!("dev-{}", build.short_sha()), Some(schedule::AGAIN)),
+            dev_channel::DevProbeOutcome::SignedAvailable(m) => {
+                match i18n::install::dev_watch_action(true, notify, true, true) {
+                    i18n::install::DevWatchAction::InstallSigned => {
+                        return dev_install::install_signed_dev(&m.commit_sha, m.run_id, true);
+                    }
+                    i18n::install::DevWatchAction::Notify => remind(&format!("dev-{}", m.short_sha()), Some(schedule::AGAIN)),
+                    i18n::install::DevWatchAction::Skip => {}
+                }
+            }
+            dev_channel::DevProbeOutcome::UpdateAvailable(build) => {
+                // Unsigned artifacts never auto-install; always notify and require explicit per-build confirmation.
+                if i18n::install::dev_watch_action(true, notify, false, true) == i18n::install::DevWatchAction::Notify {
+                    remind(&format!("dev-{}", build.short_sha()), Some(schedule::AGAIN));
+                }
+            }
             dev_channel::DevProbeOutcome::RefreshPending(Some(id)) => {
                 log(&format!("autoupdate watch (dev): plugin refresh pending for Commit {}", id.short_sha()));
                 remind(&format!("dev-{}-refresh", id.short_sha()), Some(schedule::AGAIN));
@@ -65,6 +92,12 @@ pub(crate) fn autoupdate_watch() -> Result<String, String> {
             dev_channel::DevProbeOutcome::UpToDate => {}
         }
         return Ok(String::new());
+    }
+    if !autoupdate_enabled() {
+        return Ok(t!("автообновление отключено", "autoupdate: disabled", ar: "التحديث التلقائي: معطّل", ja: "自動更新: 無効", pt: "autoupdate: desativado", zh: "自动更新：已禁用", cs: "autoaktualizace: vypnuta", es: "autoupdate: desactivado", de: "autoupdate: deaktiviert", fr: "autoupdate : désactivé", tr: "autoupdate: devre dışı", tw: "自動更新：已停用", ko: "자동 업데이트: 사용 안 함", uk: "автооновлення: вимкнено", pl: "autoaktualizacja: wyłączona").into());
+    }
+    if !internet_online() {
+        return Ok("autoupdate watch: offline".into()); // the task only knows that some network is up
     }
     if i18n::install::dev_wait_baseline().is_some() {
         let Some(v) = probe().inspect_err(|e| log(&format!("autoupdate watch (wait-stable): {e}")))? else {
@@ -79,6 +112,15 @@ pub(crate) fn autoupdate_watch() -> Result<String, String> {
             remind(&v, Some(schedule::AGAIN));
         }
         return Ok(String::new());
+    }
+    // A release is about 50 MB: where the data is counted, ask first. Back on another connection it installs by itself.
+    if metered() && let Some(v) = probe_latest().inspect_err(|e| log(&format!("autoupdate watch: {e}")))? {
+        let dev = i18n::install::installed_dev_build().is_some();
+        if schedule::needs_download(&v, fs::read_to_string(version_file()).ok().as_deref(), dev) {
+            log(&format!("autoupdate watch: {v}: metered connection, not downloaded"));
+            remind(&v, Some(schedule::AGAIN));
+            return Ok(String::new());
+        }
     }
     // Default matches upstream behavior: silent background apply when Auto-update is on.
     let r = autoupdate(None);

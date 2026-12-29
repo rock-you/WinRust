@@ -36,7 +36,7 @@ pub(super) fn import(h: HWND) {
     }
     if reg_exe(&["import".as_ref(), file.as_os_str()]) {
         info(h, t!("Импортировано", "Imported", ar: "تم الاستيراد", zh: "已导入", tw: "已匯入", uk: "Імпортовано", es: "Importado", fr: "Importé", de: "Importiert", tr: "İçe aktarıldı", pl: "Zaimportowano"));
-        show_values();
+        super::refresh::all();
     } else {
         info(h, t!("Не удалось импортировать (для HKLM нужен администратор)", "Import failed (HKLM needs administrator)", ar: "فشل الاستيراد (يتطلب HKLM صلاحيات المسؤول)", zh: "导入失败 (HKLM 需要管理员权限)", tw: "匯入失敗 (HKLM 需要系統管理員權限)", uk: "Не вдалося імпортувати (для HKLM потрібні права адміністратора)", es: "Error al importar (HKLM necesita administrador)", fr: "Échec de l’importation (HKLM demande un administrateur)", de: "Import fehlgeschlagen (HKLM erfordert Administratorrechte)", tr: "İçe aktarılamadı (HKLM için yönetici gerekir)", pl: "Import nie powiódł się (HKLM wymaga administratora)"));
     }
@@ -188,7 +188,7 @@ pub(super) fn delete(h: HWND) {
             // RegDeleteTreeW leaves the key itself on some builds
             0 => {
                 unsafe { RegDeleteKeyW(root, sub.as_ptr()) };
-                send(tree_h(), TVM_DELETEITEM, 0, item);
+                super::refresh::remove_item(tree_h(), item);
             }
             e => os_error(h, &path, e),
         }
@@ -222,7 +222,7 @@ pub(super) fn new_key(h: HWND) {
                 c = tree_next(tree_h(), TVGN_NEXT, c);
             }
             if c == 0 {
-                node(tree_h(), item, &name, 0, true);
+                node(tree_h(), item, &name, 0, I_CHILDRENCALLBACK);
                 expand(tree_h(), item);
             }
         }

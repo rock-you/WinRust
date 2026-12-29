@@ -102,7 +102,7 @@ pub(crate) unsafe fn text(dc: HDC, s: &str, r: RECT, c: u32, flags: u32) {
     winrust_common::dwrite::draw_text(dc, s, r, c, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
-pub(crate) unsafe fn icon_of(h: HWND) -> HICON {
+unsafe fn window_icon(h: HWND) -> HICON {
     for which in [1usize, 2, 0] {
         // ICON_BIG, ICON_SMALL2, ICON_SMALL
         let mut r = 0usize;
@@ -116,8 +116,30 @@ pub(crate) unsafe fn icon_of(h: HWND) -> HICON {
     }
     let c = GetClassLongPtrW(h, GCLP_HICON);
     let c = if c != 0 { c } else { GetClassLongPtrW(h, GCLP_HICONSM) };
-    if c != 0 {
-        return c as HICON;
+    c as HICON
+}
+
+pub(crate) unsafe fn icon_of(h: HWND) -> HICON {
+    let ic = window_icon(h);
+    if !ic.is_null() {
+        return ic;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(h, &mut pid);
+    let mut cur = GetWindow(h, GW_OWNER);
+    for _ in 0..16 {
+        if cur.is_null() || cur == h {
+            break;
+        }
+        let mut opid = 0u32;
+        GetWindowThreadProcessId(cur, &mut opid);
+        if pid != 0 && opid == pid && winrust_common::window_list::app_style(GetWindowLongW(cur, GWL_EXSTYLE) as u32) {
+            let ic = window_icon(cur);
+            if !ic.is_null() {
+                return ic;
+            }
+        }
+        cur = GetWindow(cur, GW_OWNER);
     }
     exe_icon_of(h)
 }

@@ -1,4 +1,4 @@
-use super::{REQUEST_MAX, sort_paths};
+use super::{REQUEST_MAX, is_wildcard, sort_paths, wildcard_match};
 use std::{fs, io, path::{Path, PathBuf}};
 
 /// One line of `%APPDATA%\WinRust\search-exclude.txt`. `D:\Builds` hides that folder and everything in it, `W:` the whole
@@ -13,11 +13,15 @@ pub struct Exclude {
 impl Exclude {
     /// `comps`: a path's names below the drive's root, outermost first, as stored (any case).
     pub fn hides(&self, drive: char, comps: &[&str]) -> bool {
-        let same = |c: &&str, p: &String| c.eq_ignore_ascii_case(p) || (!c.is_ascii() && lower_eq(c, p));
         match self.drive {
-            Some(d) => d == drive.to_ascii_uppercase() && comps.len() >= self.parts.len() && comps.iter().zip(&self.parts).all(|(c, p)| same(c, p)),
-            None => comps.windows(self.parts.len()).any(|w| w.iter().zip(&self.parts).all(|(c, p)| same(c, p))),
+            Some(d) => d == drive.to_ascii_uppercase() && comps.len() >= self.parts.len() && comps.iter().zip(&self.parts).all(|(c, p)| same_name(c, p)),
+            None => comps.windows(self.parts.len()).any(|w| w.iter().zip(&self.parts).all(|(c, p)| same_name(c, p))),
         }
+    }
+
+    /// False: no path that ends with `name` is hidden by this rule unless its folder is.
+    pub fn may_end_at(&self, name: &str) -> bool {
+        self.parts.last().is_none_or(|p| same_name(name, p))
     }
 
     /// The whole drive `d`.
@@ -30,6 +34,10 @@ impl Exclude {
         let rest = self.parts.join("\\");
         self.drive.map_or_else(|| format!("\\{rest}"), |d| format!("{d}:\\{rest}"))
     }
+}
+
+fn same_name(name: &str, lower: &str) -> bool {
+    name.eq_ignore_ascii_case(lower) || (!name.is_ascii() && lower_eq(name, lower))
 }
 
 /// `name.to_lowercase() == lower` without building the lowered name: the service asks this for every hit, rule and
@@ -155,7 +163,7 @@ pub fn pin_first(paths: &mut Vec<String>, q: &str, pins: &[String], exists: impl
     for pin in pins {
         let l = pin.to_lowercase();
         let file = l.rsplit('\\').next().unwrap_or(&l);
-        if !terms.iter().all(|t| file.contains(t.as_str())) || front.iter().any(|f| f.eq_ignore_ascii_case(pin)) {
+        if !terms.iter().all(|t| if is_wildcard(t) { wildcard_match(file, t) } else { file.contains(t.as_str()) }) || front.iter().any(|f| f.eq_ignore_ascii_case(pin)) {
             continue;
         }
         match paths.iter().position(|p| p.eq_ignore_ascii_case(pin)) {

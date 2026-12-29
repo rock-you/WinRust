@@ -88,7 +88,7 @@ unsafe fn window_class(w: HWND) -> String {
     String::from_utf16_lossy(&buf[..n.min(buf.len())])
 }
 
-unsafe fn target_foreground() -> Option<HWND> {
+pub(crate) unsafe fn target_foreground() -> Option<HWND> {
     let raw = GetForegroundWindow();
     if raw.is_null() {
         return None;

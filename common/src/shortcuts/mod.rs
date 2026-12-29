@@ -8,12 +8,14 @@
 //! Intentionally outside `shortcuts.txt`:
 //! - Standard Windows clipboard, selection, and dialog keys (`Ctrl+C`/`X`/`V`/`A`, `Ctrl+Insert`/`Shift+Insert`, `Esc`,
 //!   `Enter`, `Tab`, arrows, `PgUp`/`PgDn`, `Home`/`End`, `Apps`, `Shift+F10`, `Shift+Delete`, `Ctrl+Enter`/`Ctrl+Shift+Enter`,
-//!   date-group folding).
+//!   date-group folding; plain `Enter` and arrows stay unregistered fallbacks in rust-search, whereas `Shift+Enter` is
+//!   registered there as `search.menu`).
 //! - OS shell and multi-key preset families (lone `Win` Start, `Alt+Tab` switcher, `Win+Space`/`Win+Shift+Space` layout,
 //!   `Win+1..9` bar apps, `CapsLock`/volume OSD, `Alt+PrtSc`/`Win+PrtSc` companions when `BarScreenshot` is default `PrtSc`,
 //!   Explorer `Ctrl+Shift+1..4`/`6` view-size and desktop-scale presets).
-//! - Guarded secondary fallbacks (`Win+Q` for `SearchWinS`, `Win+;` for `BarEmoji`, Explorer `Ctrl+N`/`Ctrl+D`/`F3`/`F4`/`Alt+D`/
-//!   `Alt+Up`, PhotoView `Space`/`PgDn`/`Backspace`/`PgUp`/`0`) that yield when overridden or disabled.
+//! - Guarded secondary fallbacks (`Win+Q` for `SearchWinS` when `BarCloseWindow` frees or yields it, `Win+;` for `BarEmoji`,
+//!   Explorer `Ctrl+N`/`Ctrl+D`/`F3`/`F4`/`Alt+D`/`Alt+Up`, PhotoView `Space`/`PgDn`/`Backspace`/`PgUp`/`0`)
+//!   that yield when overridden or disabled.
 //! - Excluded tools: `wintools`, `rust-settings`, `rust-shortcuts`, `rust-search` user mod hotkeys/hotstrings,
 //!   and non-interactive utilities (`ReShell`, `debloat`, `purge`, `rs-du`, `rs-wallpaper`, `oxid-settings`).
 use crate::t;
@@ -261,6 +263,16 @@ mod tests {
         // Assigning BarTile's global Win+Alt+T to TaskmgrToggle is detected as a conflict
         assert_eq!(conflict_for(Action::TaskmgrToggle, sc(W | A, 0x54), &t, false), Some(Action::BarTile));
         assert_eq!(conflict_for(Action::ExplorerRename, sc(0, 0x74), &t, false), Some(Action::ExplorerRefresh));
+    }
+
+    #[test]
+    fn close_window_shortcut_default_and_disable() {
+        assert!(Action::BarCloseWindow.global());
+        assert_eq!(Action::BarCloseWindow.default(), sc(W, 0x51));
+        assert!(Action::BarCloseWindow.default().matches(W, 0x51));
+        let t = parse_table("topbar.close_window = none\n");
+        assert_eq!(t[Action::BarCloseWindow as usize], NONE);
+        assert_eq!(format_table(&t), "topbar.close_window = none\n");
     }
 
     #[test]

@@ -1,5 +1,27 @@
 1 24 "app.manifest"
 1 ICON "icons/notepad.ico"
+
+1 VERSIONINFO
+FILEVERSION 0,9,0,0
+PRODUCTVERSION 0,9,0,0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "WinRust"
+            VALUE "FileDescription", "WinRust Tools"
+            VALUE "FileVersion", "0.9.0.0"
+            VALUE "OriginalFilename", "wintools.exe"
+            VALUE "ProductName", "WinRust"
+            VALUE "ProductVersion", "0.9.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
 2 ICON "icons/calc.ico"
 3 ICON "icons/regedit.ico"
 4 ICON "icons/events.ico"

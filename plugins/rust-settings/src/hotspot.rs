@@ -24,7 +24,7 @@ pub fn state() -> State {
 }
 
 fn manager() -> Option<NetworkOperatorTetheringManager> {
-    unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+    crate::com::hold_mta();
     let p = NetworkInformation::GetInternetConnectionProfile().ok()?;
     NetworkOperatorTetheringManager::CreateFromConnectionProfile(&p).ok()
 }

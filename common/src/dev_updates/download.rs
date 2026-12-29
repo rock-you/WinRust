@@ -147,7 +147,7 @@ pub fn download_and_verify(build: &DevBuild, dst_dir: &Path, http: &impl HttpCli
         return Err(DevError::DigestMismatch);
     }
     let (installer_bytes, installer_sha256) = inspect_installer_archive(&part)?;
-    let short = build.commit_sha[..7].to_ascii_lowercase();
+    let short = build.short_sha().to_ascii_lowercase();
     let final_path = dst_dir.join(format!("WinRust-{}-{short}-run{}.zip", build.arch.label(), build.run_number));
     // Never delete an existing verified archive before rename succeeds; TempGuard cleans up `.part` on error.
     fs::rename(&part, &final_path).map_err(|e| DevError::Io(e.to_string()))?;
@@ -159,4 +159,93 @@ pub fn download_and_verify(build: &DevBuild, dst_dir: &Path, http: &impl HttpCli
         installer_bytes,
         installer_sha256,
     })
+}
+
+fn open_verified_regular_file(path: &Path) -> Result<File, DevError> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_READ, GetFileInformationByHandle,
+    };
+    let f = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)
+        .map_err(|e| DevError::Io(e.to_string()))?;
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut info) } == 0 {
+        return Err(DevError::Io("GetFileInformationByHandle failed".into()));
+    }
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.nNumberOfLinks != 1 || !f.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(DevError::InvalidArchive("archive must be a plain regular file with no links".into()));
+    }
+    Ok(f)
+}
+
+/// Opens `zip_path` once (rejecting symlinks/junctions/hardlinks), verifies its exact size and SHA-256
+/// on that same handle, and extracts the sole regular `plugin-launcher.exe` entry into `dst_exe`.
+pub fn extract_verified_installer_to(
+    zip_path: &Path,
+    expected_sha256: &str,
+    expected_size: u64,
+    dst_exe: &Path,
+) -> Result<(u64, String), DevError> {
+    use std::io::{Seek, SeekFrom};
+    if expected_size == 0 || expected_size > MAX_ARCHIVE_BYTES || expected_sha256.len() != 64 {
+        return Err(DevError::InvalidResponse("invalid expected archive metadata".into()));
+    }
+    let mut f = open_verified_regular_file(zip_path)?;
+    let mut hasher = Sha256::new();
+    let mut total = 0u64;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| DevError::Io(e.to_string()))?;
+        if n == 0 { break; }
+        total = total.checked_add(n as u64).ok_or(DevError::SizeMismatch { expected: expected_size, actual: total })?;
+        if total > expected_size {
+            return Err(DevError::SizeMismatch { expected: expected_size, actual: total });
+        }
+        hasher.update(&buf[..n]);
+    }
+    if total != expected_size {
+        return Err(DevError::SizeMismatch { expected: expected_size, actual: total });
+    }
+    if !hex_lower(&hasher.finalize()).eq_ignore_ascii_case(expected_sha256) {
+        return Err(DevError::DigestMismatch);
+    }
+    f.seek(SeekFrom::Start(0)).map_err(|e| DevError::Io(e.to_string()))?;
+    let mut archive = zip::ZipArchive::new(f).map_err(|e| DevError::InvalidArchive(e.to_string()))?;
+    if archive.len() != 1 {
+        return Err(DevError::InvalidArchive(format!("expected 1 entry, found {}", archive.len())));
+    }
+    let entry = archive.by_index(0).map_err(|e| DevError::InvalidArchive(e.to_string()))?;
+    if entry.name().ok().as_deref() != Some(INSTALLER_ENTRY)
+        || entry.enclosed_name().as_deref() != Some(Path::new(INSTALLER_ENTRY))
+        || entry.is_dir() || entry.is_symlink()
+    {
+        return Err(DevError::InvalidArchive("unexpected or unsafe archive entry".into()));
+    }
+    if let Some(mode) = entry.unix_mode() {
+        let kind = mode & 0o170000;
+        if kind != 0 && kind != 0o100000 {
+            return Err(DevError::InvalidArchive("entry has non-regular file mode".into()));
+        }
+    }
+    let declared = entry.size();
+    if declared == 0 || declared > MAX_INSTALLER_BYTES {
+        return Err(DevError::InvalidArchive(format!("invalid installer size: {declared}")));
+    }
+    if let Some(parent) = dst_exe.parent() {
+        fs::create_dir_all(parent).map_err(|e| DevError::Io(e.to_string()))?;
+    }
+    let mut out = OpenOptions::new().write(true).create_new(true).open(dst_exe).map_err(|e| DevError::Io(e.to_string()))?;
+    let mut guard = TempGuard(Some(dst_exe.to_path_buf()));
+    let mut bounded = entry.take(MAX_INSTALLER_BYTES + 1);
+    let mut hw = HashingWriter { inner: &mut out, hasher: Sha256::new(), written: 0, limit: MAX_INSTALLER_BYTES };
+    std::io::copy(&mut bounded, &mut hw).map_err(|e| DevError::InvalidArchive(e.to_string()))?;
+    hw.flush().map_err(|e| DevError::Io(e.to_string()))?;
+    let (actual, exe_sha) = (hw.written, hex_lower(&hw.hasher.finalize()));
+    if actual != declared {
+        return Err(DevError::InvalidArchive(format!("decompressed size {actual} != declared {declared}")));
+    }
+    out.sync_all().map_err(|e| DevError::Io(e.to_string()))?;
+    guard.0 = None;
+    Ok((actual, exe_sha))
 }

@@ -46,7 +46,7 @@ fn group_title(pool: &PoolState) -> String {
         Some(Layout::Raid0) => "RAID 0",
         Some(Layout::Raid1) => "RAID 1",
         Some(Layout::Raid5) => "RAID 5",
-        Some(Layout::Spanned) => t!("Составной том", "Spanned volume", ar: "وحدة تخزين ممتدة", ja: "スパン ボリューム", pt: "Volume estendido", zh: "跨区卷", cs: "Rozložený svazek", es: "Volumen distribuido", de: "Übergreifendes Volume", fr: "Volume fractionné", tr: "Dağıtılmış birim", tw: "跨距磁碟區", ko: "스팬 볼륨", uk: "Складений том"),
+        Some(Layout::Spanned) => t!("Составной том", "Spanned volume", ar: "وحدة تخزين ممتدة", ja: "スパン ボリューム", pt: "Volume estendido", zh: "跨区卷", cs: "Rozložený svazek", es: "Volumen distribuido", de: "Übergreifendes Volume", fr: "Volume fractionné", tr: "Dağıtılmış birim", tw: "跨距磁碟區", ko: "스팬 볼륨", uk: "Складений том", pl: "Wolumin łączony"),
     };
     format!("{name} ({letters})")
 }

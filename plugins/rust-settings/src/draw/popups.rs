@@ -27,13 +27,34 @@ pub(super) unsafe fn paint_bar(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32) {
                 Prompt::Proxy(false) => t!("Прокси: адрес:порт (пусто: убрать)", "Proxy: host:port (empty: remove)", ja: "プロキシ: ホスト:ポート (空欄で削除)", pt: "Proxy: host:porta (vazio: remover)", zh: "代理：主机:端口（留空：移除）", es: "Proxy: host:puerto (vacío: quitar)", de: "Proxy: Host:Port (leer: entfernen)", fr: "Proxy : hôte :port (vide : supprimer)", tr: "Proxy: sunucu:port (boş bırak: kaldır)", tw: "Proxy：主機:連接埠（留空：移除）", uk: "Проксі: адреса:порт (порожньо: прибрати)", ar: "الوكيل: host:port (فارغ: إزالة)", pl: "Proxy: host:port (puste: usuń)").into(),
                 Prompt::Proxy(true) => t!("Адрес скрипта PAC (пусто: убрать)", "PAC script address (empty: remove)", ja: "PAC スクリプトのアドレス (空欄で削除)", pt: "Endereço do script PAC (vazio: remover)", zh: "PAC 脚本地址（留空：移除）", es: "Dirección del script PAC (vacío: quitar)", de: "Adresse des PAC-Skripts (leer: entfernen)", fr: "Adresse du script PAC (vide : supprimer)", tr: "PAC betiği adresi (boş bırak: kaldır)", tw: "PAC 指令碼位址（留空：移除）", uk: "Адреса скрипту PAC (порожньо: прибрати)", ar: "عنوان برنامج PAC النصي (فارغ: إزالة)", pl: "Adres skryptu PAC (puste: usuń)").into(),
                 Prompt::Dns(_) => t!("DNS: основной, запасной (пусто: DHCP)", "DNS: primary, secondary (empty: DHCP)", ar: "DNS: الأساسي، الثانوي (فارغ: DHCP)", ja: "DNS: 優先、代替 (空欄: DHCP)", pt: "DNS: primário, secundário (vazio: DHCP)", zh: "DNS：首选、备用（留空：DHCP）", cs: "DNS: primární, sekundární (prázdné: DHCP)", es: "DNS: primario, secundario (vacío: DHCP)", de: "DNS: primär, sekundär (leer: DHCP)", fr: "DNS\u{00a0}: primaire, secondaire (vide\u{00a0}: DHCP)", tr: "DNS: birincil, ikincil (boş: DHCP)", tw: "DNS：主要、次要（留空：DHCP）", ko: "DNS: 기본, 보조 (비움: DHCP)", uk: "DNS: основний, запасний (порожньо: DHCP)", pl: "DNS: podstawowy, zapasowy (puste: DHCP)").into(),
+                Prompt::Ipv4(_) => t!("IPv4/префикс, шлюз (связь прервётся на 1-2 с)", "IPv4/prefix, gateway (drops connection for 1-2 s)", ar: "IPv4/البادئة، البوابة (ينقطع الاتصال 1-2 ث)", ja: "IPv4/プレフィックス、ゲートウェイ (1-2秒切断されます)", pt: "IPv4/prefixo, gateway (a conexão cai por 1-2 s)", zh: "IPv4/前缀，网关（应用时会短暂断网 1-2 秒）", cs: "IPv4/prefix, brána (připojení se na 1-2 s přeruší)", es: "IPv4/prefijo, puerta de enlace (se corta 1-2 s)", de: "IPv4/Präfix, Gateway (Verbindung bricht 1-2 s ab)", fr: "IPv4/préfixe, passerelle (coupure de 1-2 s)", tr: "IPv4/önek, ağ geçidi (bağlantı 1-2 sn kesilir)", tw: "IPv4/首碼，閘道（套用時會短暫斷線 1-2 秒）", ko: "IPv4/접두사, 게이트웨이 (1-2초간 연결이 끊깁니다)", uk: "IPv4/префікс, шлюз (зв'язок перерветься на 1-2 с)", pl: "IPv4/prefiks, brama (połączenie przerwie się na 1-2 s)").into(),
                 Prompt::EapUser(n) => tf!("Имя пользователя для «{}» (домен\\имя)", "User name for \"{}\" (domain\\name)", ja: "「{}」のユーザー名 (ドメイン\\名前)", pt: "Nome de usuário para \"{}\" (domínio\\nome)", zh: "“{}”的用户名（域\\用户名）", es: "Nombre de usuario para «{}» (dominio\\nombre)", de: "Benutzername für „{}“ (Domäne\\Name)", fr: "Nom d’utilisateur pour « {} » (domain\\name)", tr: "\"{}\" için kullanıcı adı (etki alanı\\ad)", tw: "「{}」的使用者名稱（網域\\名稱）", uk: "Ім'я користувача для «{}» (домен\\ім'я)", ar: "اسم المستخدم لـ\"{}\" (domain\\name)", pl: "Nazwa użytkownika dla „{}” (domena\\nazwa)", n.ssid),
                 Prompt::EapPass(n, _) => tf!("Пароль «{}»", "Password for \"{}\"", ja: "「{}」のパスワード", pt: "Senha de \"{}\"", zh: "“{}”的密码", es: "Contraseña para «{}»", de: "Kennwort für „{}“", fr: "Mot de passe pour « {} »", tr: "\"{}\" için parola", tw: "「{}」的密碼", uk: "Пароль «{}»", ar: "كلمة المرور لـ\"{}\"", pl: "Hasło do „{}”", n.ssid),
                 Prompt::Key(n, true) => tf!("Пароль «{}» (пусто: открытая)", "Password for \"{}\" (empty: open)", ja: "「{}」のパスワード (空欄: オープン)", pt: "Senha de \"{}\" (vazio: aberta)", zh: "“{}”的密码（留空：开放网络）", es: "Contraseña para «{}» (vacía: red abierta)", de: "Kennwort für „{}“ (leer: offen)", fr: "Mot de passe pour « {} » (vide : réseau ouvert)", tr: "\"{}\" için parola (boş bırakın: açık ağ)", tw: "「{}」的密碼（留空：開放式網路）", uk: "Пароль «{}» (порожньо: відкрита)", ar: "كلمة المرور لـ\"{}\" (فارغ: مفتوحة)", pl: "Hasło do „{}” (puste: sieć otwarta)", n.ssid),
                 Prompt::Key(n, false) => tf!("Пароль «{}»", "Password for \"{}\"", ja: "「{}」のパスワード", pt: "Senha de \"{}\"", zh: "“{}”的密码", es: "Contraseña para «{}»", de: "Kennwort für „{}“", fr: "Mot de passe pour « {} »", tr: "\"{}\" için parola", tw: "「{}」的密碼", uk: "Пароль «{}»", ar: "كلمة المرور لـ\"{}\"", pl: "Hasło do „{}”", n.ssid),
             };
-            let label = a.msg.clone().unwrap_or(ask);
-            text(mem, body, &label, RECT { left: r.left + p(18), right: e.left - p(14), ..r }, if a.msg.is_some() { winrust_common::style::BAD } else { t.fg }, DT_LEFT);
+            let mut label = RECT { left: r.left + p(18), right: e.left - p(14), ..r };
+            if matches!(pr, Prompt::Ipv4(_)) || matches!((pr, &a.msg), (Prompt::Dns(_), Some(_))) {
+                use winrust_common::dwrite::{draw_text, measure_text};
+                label.top += p(4);
+                label.bottom -= p(4);
+                let shown = a.msg.as_deref().unwrap_or(&ask);
+                let color = if a.msg.is_some() { winrust_common::style::BAD } else { t.fg };
+                let flags = DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS;
+                SetBkMode(mem, TRANSPARENT as _);
+                // A narrow window may need the smaller hint font to fit wrapped prompt text or errors beside the edit.
+                for font in [body, a.fonts[3]] {
+                    SelectObject(mem, font as _);
+                    let h = measure_text(mem, shown, label.right - label.left, flags).1;
+                    if h <= label.bottom - label.top {
+                        label.top += (label.bottom - label.top - h) / 2;
+                        break;
+                    }
+                }
+                draw_text(mem, shown, label, color, flags);
+            } else {
+                text(mem, body, a.msg.as_deref().unwrap_or(&ask), label, if a.msg.is_some() { winrust_common::style::BAD } else { t.fg }, DT_LEFT);
+            }
         } else if let Some(m) = &a.msg {
             shape(mem, r, t.sep, rad);
             shape(mem, inset(r, 1), t.card, rad);

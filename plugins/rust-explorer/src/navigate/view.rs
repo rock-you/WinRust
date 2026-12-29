@@ -18,7 +18,7 @@ pub(crate) fn apply_folder_view(size: i32, thumbs: bool) {
     VIEW_SIZE.store(size, Relaxed);
     viewmode::size_set(size);
     let (px, old_px, himl, ghiml, main_list, glist) = ST.with_borrow(|st| {
-        (ui::sc(size), THUMB_PX.load(Relaxed), st.himl, st.ghiml, st.main_list, st.glist)
+        (thumb_px_for(size), THUMB_PX.load(Relaxed), st.himl, st.ghiml, st.main_list, st.glist)
     });
     if px != old_px {
         THUMB_PX.store(px, Relaxed);
@@ -45,7 +45,7 @@ pub(crate) fn apply_folder_view(size: i32, thumbs: bool) {
 /// The window came to a monitor with another scaling: the pictures are asked for again at their new size. Call before
 /// `ui::restyle`, which spaces them. A search still streaming in keeps its size: new pictures would stop it.
 pub(crate) fn rescale_thumbs() {
-    if !ST.with_borrow(|st| st.thumbs) || viewmode::list() || ui::sc(view_size()) == thumb() || search_live() { return; }
+    if !ST.with_borrow(|st| st.thumbs) || viewmode::list() || thumb_px_for(view_size()) == thumb() || search_live() { return; }
     reset_thumbs();
     apply_folder_view(view_size(), true);
 }
@@ -167,7 +167,7 @@ pub(super) fn set_thumb_size_opt(h: HWND, size: i32, persist: bool) {
     viewmode::list_set(false);
     VIEW_SIZE.store(size, Relaxed);
     if persist && !ui::searching() && !in_zip() { folders::remember_view(h, &cur_dir(), (true, size)); }
-    let (px, on, himl, ghiml, main_list, glist) = ST.with_borrow(|st| (ui::sc(size), st.thumbs, st.himl, st.ghiml, st.main_list, st.glist));
+    let (px, on, himl, ghiml, main_list, glist) = ST.with_borrow(|st| (thumb_px_for(size), st.thumbs, st.himl, st.ghiml, st.main_list, st.glist));
     let mut relisted = false;
     if px != thumb() {
         THUMB_PX.store(px, Relaxed);

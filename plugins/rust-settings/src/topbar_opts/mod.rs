@@ -34,7 +34,6 @@ const FLAGS: &[(usize, &str, bool)] = &[
     (15, "topbar-search-pill.txt", false),
     (16, "topbar-no-taskview.txt", true),
     (17, "topbar-no-store.txt", true),
-    (18, "topbar-start-grid.txt", false),
     (19, "topbar-start-all-shortcuts.txt", true),
     (20, "topbar-no-discord-count.txt", true),
     (21, "topbar-keyboard.txt", false),
@@ -60,7 +59,6 @@ const FLAGS: &[(usize, &str, bool)] = &[
     (39, "topbar-no-kill.txt", true),
     (40, "topbar-big-alttab.txt", false),
     (41, "topbar-no-alttab-hover.txt", true),
-    (42, "topbar-no-toasts.txt", true),
     (43, "topbar-no-low-battery.txt", true),
     (44, "topbar-no-snip.txt", true),
     (45, "topbar-shot-lens.txt", false),
@@ -84,6 +82,9 @@ const FLAGS: &[(usize, &str, bool)] = &[
     (98, "topbar-no-bar-hibernate.txt", true),
     (99, "topbar-join-copies.txt", false), // 90..=96 are the Start power buttons, 97 the tiler
     (102, "topbar-cal-jump.txt", true), (108, "topbar-no-aot-border.txt", true), // on: the months glide; accent border on always-on-top windows
+    (109, "topbar-opaque-maximized.txt", false), // 1: bar turns 100% opaque while a window is maximized on its monitor (#4153)
+    (110, "topbar-no-tray-line.txt", false), // 1: no hairline between the app buttons and the tray side
+    (111, "topbar-record-autocopy.txt", false),
 ];
 fn appdata_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(PathBuf::from)
@@ -209,6 +210,7 @@ pub(super) fn flag_state(id: u8) -> Option<bool> {
     let on = match id {
         0 => read_opt("topbar-island.txt") != 0,
         1 => island_hud_on(),
+        18 => winrust_common::startmenu::load().layout == winrust_common::startmenu::StartLayout::Grid,
         47 => read_opt("topbar-prtsc-region.txt") == 1,
         49 => read_opt("topbar-shot-no-clipboard.txt") == 0,
         50 => read_opt("topbar-shot-no-file.txt") == 0,
@@ -235,6 +237,7 @@ pub(crate) fn toggle_flag(id: u8) {
         // topbar-island-quiet.txt stays as it is: 0 follows this switch, so an island switched off is silent too (#3417)
         0 => write_opt("topbar-island.txt", (read_opt("topbar-island.txt") == 0) as u32, 0),
         1 => write_opt("topbar-island-quiet.txt", if island_hud_on() { 1 } else { 2 }, 0),
+        18 => { let mut p = winrust_common::startmenu::load(); p.toggle_list(); if winrust_common::startmenu::save(p) { winrust_common::startmenu::broadcast(); } }
         47 => write_opt("topbar-prtsc-region.txt", if read_opt("topbar-prtsc-region.txt") == 1 { 2 } else { 1 }, 0),
         49 => {
             let next = (read_opt("topbar-shot-no-clipboard.txt") == 0) as u32;
@@ -403,6 +406,33 @@ mod tests {
         assert_eq!(read_opt_in(&dir, HIDE_SLIDE_FILE), None);
         assert!(!dir.join(HIDE_SLIDE_FILE).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn toast_mode_choice_round_trips_and_is_cleared_on_reset() {
+        let (labels, sel) = choices(34);
+        assert_eq!(labels, ["Авто", "Всегда", "Выкл."]);
+        assert!(sel.is_some_and(|i| i < 3));
+        assert_eq!(sections::toast_mode_index(0), 0);
+        assert_eq!(sections::toast_mode_index(2), 1);
+        assert_eq!(sections::toast_mode_index(1), 2);
+        assert_eq!(sections::toast_mode_index(99), 2);
+        assert_eq!(sections::toast_mode_value(0), 0);
+        assert_eq!(sections::toast_mode_value(1), 2);
+        assert_eq!(sections::toast_mode_value(2), 1);
+        let dir = std::env::temp_dir().join(format!("wr_toast_mode_opt_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        write_opt_in(&dir, sections::NO_TOASTS_FILE, sections::toast_mode_value(1));
+        assert_eq!(read_opt_in(&dir, sections::NO_TOASTS_FILE), Some(2));
+        write_opt_in(&dir, sections::NO_TOASTS_FILE, sections::toast_mode_value(2));
+        assert_eq!(read_opt_in(&dir, sections::NO_TOASTS_FILE), Some(1));
+        write_opt_in(&dir, sections::NO_TOASTS_FILE, sections::toast_mode_value(0));
+        assert_eq!(read_opt_in(&dir, sections::NO_TOASTS_FILE), None);
+        assert!(!dir.join(sections::NO_TOASTS_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(editors::extra_choices(34).is_none());
+        assert!(include_str!("editors.rs").contains("\"topbar-no-toasts.txt\""));
     }
 
     #[test]
@@ -617,5 +647,33 @@ mod tests {
         assert_eq!(read_opt_in(&dir, "topbar-widget-vram.txt"), None);
         assert!(!dir.join("topbar-widget-vram.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opaque_maximized_flag_is_unique_defaults_off_and_exposed_on_taskbar_page() {
+        let mut seen = std::collections::HashSet::new();
+        for &(id, _, _) in FLAGS {
+            assert!(seen.insert(id), "duplicate flag id {id}");
+        }
+        assert!(FLAGS.contains(&(109, "topbar-opaque-maximized.txt", false)));
+        assert!(!(START_POWER_FLAG_BASE..=96).contains(&109));
+        assert_ne!(109, tiler::FLAG);
+        assert!(editors::extra_flag_state(109).is_none());
+        let taskbar = sections::rows_for(cards::TopbarView::Taskbar);
+        assert!(taskbar.iter().any(|r| matches!(r, Row::Hint(inner, _) if matches!(inner.as_ref(), Row::Switch(_, _, Op::BarFlag(109))))));
+    }
+
+    #[test]
+    fn no_tray_line_flag_is_unique_defaults_off_and_exposed_on_taskbar_page() {
+        let mut seen = std::collections::HashSet::new();
+        for &(id, _, _) in FLAGS {
+            assert!(seen.insert(id), "duplicate flag id {id}");
+        }
+        assert!(FLAGS.contains(&(110, "topbar-no-tray-line.txt", false)));
+        assert!(!(START_POWER_FLAG_BASE..=96).contains(&110));
+        assert_ne!(110, tiler::FLAG);
+        assert!(editors::extra_flag_state(110).is_none());
+        let taskbar = sections::rows_for(cards::TopbarView::Taskbar);
+        assert!(taskbar.iter().any(|r| matches!(r, Row::Hint(inner, _) if matches!(inner.as_ref(), Row::Switch(_, _, Op::BarFlag(110))))));
     }
 }

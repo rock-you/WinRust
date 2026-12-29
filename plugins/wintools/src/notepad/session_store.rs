@@ -38,8 +38,8 @@ pub(super) struct LoadedTab {
 pub(super) struct SavedSession {
     pub(super) active: usize,
     pub(super) tabs: Vec<LoadedTab>,
-    /// Something saved could not be read just now: the session on disk must not be written over (#2649).
-    pub(super) busy: bool,
+    /// An incomplete restore must not overwrite or sweep the recovery files (#2649).
+    pub(super) incomplete: bool,
 }
 
 fn enc_code(enc: Enc) -> &'static str {
@@ -225,27 +225,25 @@ fn read_bounded(path: &Path) -> Option<Vec<u8>> {
 }
 
 pub(super) fn load_session_in(dir: &Path) -> Option<SavedSession> {
+    let unreadable = || SavedSession { active: 0, tabs: Vec::new(), incomplete: true };
     let raw = match fs::read_to_string(dir.join(MANIFEST_FILE)) {
         Ok(raw) => raw,
-        Err(e) => return busy_error(&e).then(|| SavedSession { active: 0, tabs: Vec::new(), busy: true }),
+        Err(e) => return busy_error(&e).then(unreadable),
     };
-    let mut busy = false;
-    let mut lines = raw.lines();
-    let header = lines.next()?;
-    let (ver, active_s) = header.split_once('\t')?;
-    if ver != HEADER {
-        return None;
-    }
-    let want_active = active_s.parse::<usize>().ok()?;
+    // Never open a truncated last path as if it were a complete file name.
+    let Some((complete, tail)) = raw.rsplit_once('\n') else { return Some(unreadable()) };
+    let mut lines = complete.lines();
+    let Some((HEADER, active_s)) = lines.next().and_then(|s| s.split_once('\t')) else { return Some(unreadable()) };
+    let Ok(want_active) = active_s.parse::<usize>() else { return Some(unreadable()) };
+    let mut expected = lines.clone().count();
+    let mut incomplete = !tail.is_empty() || want_active >= expected;
     let mut tabs = Vec::new();
     let mut seen_text_ids = HashSet::new();
     let mut seen_base_ids = HashSet::new();
     let mut active = 0usize;
     for (raw_idx, line) in lines.enumerate() {
         let cols: Vec<&str> = line.split('\t').collect();
-        if cols.len() != 6 {
-            continue;
-        }
+        if cols.len() != 6 { continue; }
         let (Some(raw_text_id), Some(raw_base_id), Some(enc)) = (parse_manifest_id(cols[0]), parse_manifest_id(cols[1]), parse_enc(cols[2])) else { continue };
         let lf = match cols[3] { "0" => false, "1" => true, _ => continue };
         let modified = match cols[4] { "0" => false, "1" => true, _ => continue };
@@ -268,7 +266,8 @@ pub(super) fn load_session_in(dir: &Path) -> Option<SavedSession> {
             // no size limit: this is unsaved text, and a file that opened under the limit can be larger as UTF-8
             let bytes = match fs::read(tab_file(dir, text_id)) {
                 Ok(bytes) => bytes,
-                Err(e) => { busy |= busy_error(&e); continue }
+                Err(e) if e.kind() == ErrorKind::NotFound => { expected -= 1; continue; }
+                Err(_) => continue,
             };
             let Ok(s) = String::from_utf8(bytes) else { continue };
             Some(s)
@@ -277,7 +276,7 @@ pub(super) fn load_session_in(dir: &Path) -> Option<SavedSession> {
         };
         let disk = (base_id != 0).then(|| read_bounded(&base_file(dir, base_id))).flatten();
         if disk.is_none() {
-            busy |= base_id != 0 && fs::File::open(base_file(dir, base_id)).is_err_and(|e| busy_error(&e));
+            incomplete |= base_id != 0 && fs::File::open(base_file(dir, base_id)).is_err_and(|e| busy_error(&e));
             base_id = 0;
         }
         if text_id != 0 {
@@ -291,10 +290,9 @@ pub(super) fn load_session_in(dir: &Path) -> Option<SavedSession> {
         }
         tabs.push(LoadedTab { text_id, base_id, path, enc, lf, modified, text, disk });
     }
-    if tabs.is_empty() && !busy {
-        return None;
-    }
-    Some(SavedSession { active, tabs, busy })
+    // A missing file has no draft to protect. A skipped row may still have one on disk.
+    incomplete |= expected != tabs.len();
+    (incomplete || !tabs.is_empty()).then_some(SavedSession { active, tabs, incomplete })
 }
 
 #[cfg(test)]
@@ -352,13 +350,13 @@ mod tests {
         let dir = TempDir::new("busy");
         let tab = |id| SaveTab { path: None, enc: Enc::Utf8, lf: false, modified: true, text: Payload::Write(id, "draft".into()), disk: Payload::Absent };
         save_session_in(&dir.0, 0, &[tab(1), tab(2)]).unwrap();
-        assert!(!load_session_in(&dir.0).unwrap().busy);
+        assert!(!load_session_in(&dir.0).unwrap().incomplete);
         let held = fs::OpenOptions::new().read(true).share_mode(0).open(tab_file(&dir.0, 2)).unwrap();
         let got = load_session_in(&dir.0).unwrap();
-        assert!(got.busy && got.tabs.len() == 1);
+        assert!(got.incomplete && got.tabs.len() == 1);
         drop(held);
         let _manifest = fs::OpenOptions::new().read(true).share_mode(0).open(dir.0.join(MANIFEST_FILE)).unwrap();
-        assert!(load_session_in(&dir.0).unwrap().busy);
+        assert!(load_session_in(&dir.0).unwrap().incomplete);
     }
 
     #[test]
@@ -387,14 +385,30 @@ mod tests {
     }
 
     #[test]
+    fn only_complete_records_can_supply_a_save_path() {
+        let dir = TempDir::new("short-path");
+        let index = dir.0.join(MANIFEST_FILE);
+        assert!(load_session_in(&dir.0).is_none());
+        write_atomic(&tab_file(&dir.0, 7), b"draft").unwrap();
+        write_atomic(&index, b"v1\t0\n7\t0\tutf8\t0\t1\tnotes").unwrap();
+        let got = load_session_in(&dir.0).unwrap();
+        assert!(got.incomplete && got.tabs.is_empty());
+        write_atomic(&index, b"v1\t0\n7\t0\tutf8\t0\t1\tnotes.txt\n").unwrap();
+        let got = load_session_in(&dir.0).unwrap();
+        assert!(!got.incomplete);
+        assert_eq!(got.tabs[0].path.as_deref(), Some(Path::new("notes.txt")));
+    }
+
+    #[test]
     fn load_skips_corrupt_entries_and_missing_tab_files() {
         let dir = TempDir::new("corrupt");
         write_atomic(&dir.0.join(MANIFEST_FILE), b"v2\t0\n").unwrap();
-        assert!(load_session_in(&dir.0).is_none());
+        assert!(load_session_in(&dir.0).unwrap().incomplete);
         write_atomic(&tab_file(&dir.0, 7), b"ok").unwrap();
         let bad = "v1\t99\nbad-line\n1\t0\tutf8\t0\t1\t\n2\t0\tbogus\t0\t1\t\n0\t0\tutf8\t0\t1\t\n7\t0\tutf8\t0\t0\t\n";
         write_atomic(&dir.0.join(MANIFEST_FILE), bad.as_bytes()).unwrap();
         let got = load_session_in(&dir.0).unwrap();
+        assert!(got.incomplete);
         assert_eq!((got.active, got.tabs.len(), got.tabs[0].text_id), (0, 1, 7));
         assert_eq!(got.tabs[0].text.as_deref(), Some("ok"));
 

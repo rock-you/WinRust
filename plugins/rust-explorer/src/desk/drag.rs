@@ -1,5 +1,5 @@
 use crate::*;
-use super::{DRAG_FROM, DROP_AT, DragItem, DragPreview, Grid, PREVIEW, icon_pos, origin, placed_targets, pos, save, set_pos, snapshot};
+use super::{DRAG_FROM, DROP_AT, DragItem, DragPreview, Grid, PREVIEW, icon_pos, origin, pos, save, set_pos, snapshot};
 use std::collections::HashSet;
 
 thread_local! { static INSERTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
@@ -60,6 +60,26 @@ pub fn drag_update_preview() {
     drag_update_preview_at((cursor.x, cursor.y));
 }
 
+/// (over a folder icon, over the desktop itself) for the row under the pointer: -1 is an empty place and a dragged
+/// icon counts as the desktop; the Recycle Bin and program icons are neither, their default actions follow.
+fn over_kinds(tgt: isize, is_selected: bool) -> (bool, bool) {
+    if tgt < 0 || is_selected { (false, true) }
+    else {
+        ST.with_borrow(|st| st.rows.get(tgt as usize).filter(|r| !r.hdr).map_or((false, true), |r| {
+            if r.dir { (true, false) }
+            else if r.name == BIN || sh::takes_files(Path::new(&r.name)) { (false, false) }
+            else { (false, true) }
+        }))
+    }
+}
+
+/// The copy/shortcut plan for the modifiers held now (#4152): Ctrl copies, Alt and Ctrl+Shift link.
+fn modifier_plan(over_folder: bool, over_desktop: bool) -> crate::drop_effect::DesktopDrag {
+    use winrust_common::shortcuts::{current_mods, MOD_ALT, MOD_CONTROL, MOD_SHIFT};
+    let mods = current_mods();
+    crate::drop_effect::desktop_drag(mods & MOD_CONTROL != 0, mods & MOD_ALT != 0, mods & MOD_SHIFT != 0, over_folder, over_desktop)
+}
+
 /// Same as above with the screen point supplied by IDropTarget::DragOver, which is the authoritative drag position.
 pub(crate) fn drag_update_preview_at(at: (i32, i32)) {
     if PREVIEW.with_borrow(|p| p.is_none()) { return; }
@@ -69,21 +89,25 @@ pub(crate) fn drag_update_preview_at(at: (i32, i32)) {
     let mut pt = POINT { x: at.0, y: at.1 };
     unsafe { ScreenToClient(list, &mut pt); }
     let tgt = unsafe { desk_alpha::drop_row(list, pt) };
-    let ins = super::autosort::insertion_mark(list, (pt.x - origin().0, pt.y - origin().1));
+    let is_selected = tgt >= 0 && (put(list, LVM_GETITEMSTATE, tgt as usize, LVIS_SELECTED as isize) as u32 & LVIS_SELECTED) != 0;
+    let (over_folder, over_desktop) = over_kinds(tgt, is_selected);
+    let plan = modifier_plan(over_folder, over_desktop);
+    // a copy/shortcut onto the desktop neither rearranges the icons nor previews a move (#4152)
+    if !crate::drop_effect::rearranges_icons(plan) && over_desktop {
+        hide_preview_ghost(list);
+        return;
+    }
+    let ins = crate::drop_effect::rearranges_icons(plan).then(|| super::autosort::insertion_mark(list, (pt.x - origin().0, pt.y - origin().1))).flatten();
     INSERTING.set(ins.is_some());
-    if ins.is_none() && tgt >= 0 {
-        let is_selected = (put(list, LVM_GETITEMSTATE, tgt as usize, LVIS_SELECTED as isize) as u32 & LVIS_SELECTED) != 0;
-        if !is_selected {
-            let target = ST.with_borrow(|st| st.rows.get(tgt as usize).is_some_and(|r| !r.hdr && (r.dir || r.name == BIN || sh::takes_files(Path::new(&r.name)))));
-            if target { hide_preview_ghost(list); return; }
-        }
+    if ins.is_none() && tgt >= 0 && !is_selected {
+        let target = ST.with_borrow(|st| st.rows.get(tgt as usize).is_some_and(|r| !r.hdr && (r.dir || r.name == BIN || sh::takes_files(Path::new(&r.name)))));
+        if target { hide_preview_ghost(list); return; }
     }
     let ghost = PREVIEW.with_borrow(|p| {
         let p = p.as_ref()?;
-        let (dx, dy) = (pt.x - from.0, pt.y - from.1);
         let mut taken = p.taken.clone();
         let cells: Vec<(i32, i32)> = p.items.iter().map(|item| item.cell).collect();
-        let targets = placed_targets(&p.grid, &cells, dx, dy, &mut taken);
+        let targets = p.grid.placed_targets(&cells, from, (pt.x, pt.y), &mut taken);
         let mut icons = Vec::with_capacity(p.items.len());
         for (item, cell) in p.items.iter().zip(targets) {
             let (from, to) = (p.grid.cell_icon(item.cell), p.grid.cell_icon(cell));
@@ -168,21 +192,27 @@ pub fn drag_end(h: HWND, list: HWND) -> bool {
     }
     // onto a folder icon or a file icon
     let tgt = unsafe { desk_alpha::drop_row(list, pt) };
-    if let Some((boundary, _)) = super::autosort::insertion_mark(list, (pt.x - origin().0, pt.y - origin().1)) {
-        let before = snapshot(list).0;
-        if super::autosort::after_insert(list, &sel, boundary) {
-            let after = snapshot(list).0;
-            super::undo::record_layout(before, after);
-            unsafe { desk_alpha::request_render(list) };
-            return true;
+    // what is under the pointer, for the modifier plan: a folder icon, the desktop itself, or a special icon
+    let (over_folder, over_desktop) = over_kinds(tgt, sel.contains(&(tgt as usize)));
+    let plan = modifier_plan(over_folder, over_desktop);
+    // a plain drag may rearrange at an insertion gap; a copy/shortcut plan never does (#4152)
+    if crate::drop_effect::rearranges_icons(plan) {
+        if let Some((boundary, _)) = super::autosort::insertion_mark(list, (pt.x - origin().0, pt.y - origin().1)) {
+            let before = snapshot(list).0;
+            if super::autosort::after_insert(list, &sel, boundary) {
+                let after = snapshot(list).0;
+                super::undo::record_layout(before, after);
+                unsafe { desk_alpha::request_render(list) };
+                return true;
+            }
         }
     }
-    if winrust_common::shortcuts::current_mods() & winrust_common::shortcuts::MOD_ALT != 0 && !paths.is_empty() {
-        // Alt+drag: a shortcut in the folder icon under the pointer, or in the desktop folder itself (#1017)
-        let to = if tgt >= 0 && !sel.contains(&(tgt as usize)) {
+    if matches!(plan, crate::drop_effect::DesktopDrag::ShortcutToFolder | crate::drop_effect::DesktopDrag::ShortcutToDesktop) && !paths.is_empty() {
+        // Alt (or Ctrl+Shift) drag: a shortcut in the folder icon under the pointer, or in the desktop folder itself (#1017, #4152)
+        let to = if over_folder {
             ST.with_borrow(|st| st.rows.get(tgt as usize).filter(|r| r.dir).map(|r| crate::exact::row_path(&st.dir, &r.name)))
         } else {
-            (tgt < 0).then(|| ST.with_borrow(|st| st.dir.clone()))
+            Some(ST.with_borrow(|st| st.dir.clone()))
         };
         if let Some(to) = to.filter(|d| d.is_dir()) {
             let mut made = false;
@@ -194,18 +224,17 @@ pub fn drag_end(h: HWND, list: HWND) -> bool {
             }
             if made {
                 unsafe { PostMessageW(h, WM_APP, 0, 0) };
-                return true;
             }
         }
+        return true; // a shortcut drag never becomes a move or copy, even when every shortcut failed (#4152)
     }
     if tgt >= 0 && !sel.contains(&(tgt as usize)) {
         let target = ST.with_borrow(|st| st.rows.get(tgt as usize).filter(|r| !r.hdr && (r.dir || r.name == BIN || sh::takes_files(std::path::Path::new(&r.name)))).map(|r| (crate::exact::row_path(&st.dir, &r.name), r.dir)));
         if let Some((t, is_dir)) = target.filter(|_| !paths.is_empty()) {
             let _ = dir;
-            use winrust_common::shortcuts::{current_mods, MOD_CONTROL};
             if is_bin(&t) { delete_in_background(h, &paths); } // onto the Recycle Bin icon: into the bin
             else if is_dir {
-                let cut = current_mods() & MOD_CONTROL == 0;
+                let cut = plan != crate::drop_effect::DesktopDrag::CopyToFolder;
                 actions::start_drop(h, paths, t, cut, None, actions::AfterTransfer::Refresh);
                 return true;
             }
@@ -217,13 +246,18 @@ pub fn drag_end(h: HWND, list: HWND) -> bool {
             return true;
         }
     }
+    if plan == crate::drop_effect::DesktopDrag::CopyToDesktop && !paths.is_empty() {
+        // Ctrl+drag to an empty place: a copy beside each original, like Explorer (#4152)
+        let to = ST.with_borrow(|st| st.dir.clone());
+        actions::start_drop(h, paths, to, false, None, actions::AfterTransfer::Refresh);
+        return true;
+    }
     let before = snapshot(list).0;
     let g = Grid::of(list);
     let n = put(list, LVM_GETITEMCOUNT, 0, 0).max(0) as usize;
     let mut taken: HashSet<(i32, i32)> = (0..n).filter(|i| !sel.contains(i)).filter_map(|i| g.cell(pos(list, &g, i))).collect();
-    let (dx, dy) = (pt.x - from.0, pt.y - from.1);
     let cells: Vec<(i32, i32)> = sel.iter().map(|&i| pos(list, &g, i)).collect();
-    let targets = placed_targets(&g, &cells, dx, dy, &mut taken);
+    let targets = g.placed_targets(&cells, from, (pt.x, pt.y), &mut taken);
     if super::autosort::after_drop(list, &sel, &targets) {
         let after = snapshot(list).0;
         super::undo::record_layout(before, after);

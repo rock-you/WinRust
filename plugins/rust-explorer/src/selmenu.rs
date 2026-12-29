@@ -2,10 +2,10 @@
 
 use super::*;
 
-/// Menu ids.
-pub(super) const ALL: usize = 67;
-pub(super) const NONE: usize = 68;
-pub(super) const INVERT: usize = 69;
+/// Folder-only commands in the shared background menu. Desktop options occupy 67 through 70.
+pub(super) const ALL: usize = 71;
+pub(super) const NONE: usize = ALL + 1;
+pub(super) const INVERT: usize = NONE + 1;
 
 /// Adds the submenu to menu `m`. What would change nothing is grey.
 pub(super) unsafe fn append(m: HMENU) {
@@ -46,13 +46,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn selection_commands_fill_the_dispatch_range() {
+        assert_eq!((ALL..=INVERT).collect::<Vec<_>>(), [ALL, NONE, INVERT]);
+    }
+
+    #[test]
     fn all_none_and_the_other_files() {
         unsafe {
             let inst = GetModuleHandleW(ptr::null());
             let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_POPUP | LVS_REPORT | LVS_OWNERDATA, 0, 0, 300, 200, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
             ST.with_borrow_mut(|st| {
                 st.list = list;
-                st.rows = (0..4).map(|i| Row { display_date: None, name: format!("f{i}"), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: i == 0, grp: 0 }).collect();
+                st.rows = (0..4).map(|i| Row { avail: 0, display_date: None, name: format!("f{i}"), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: i == 0, grp: 0 }).collect();
             });
             put(list, LVM_SETITEMCOUNT, 4, 0);
             let selected = || [1, 2, 3].map(|i| put(list, LVM_GETITEMSTATE, i, LVIS_SELECTED as isize) != 0);

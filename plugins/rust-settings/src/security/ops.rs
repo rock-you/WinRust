@@ -153,7 +153,7 @@ pub(super) fn is_admin() -> bool {
 /// Sets a Windows Firewall profile through the documented `INetFwPolicy2` COM interface.
 pub(super) fn set_firewall_profile(profile: u8, on: bool) -> bool {
     use windows::{
-        Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+        Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
         core::{GUID, Interface},
     };
     // CLSID_NetFwPolicy2 and IID_INetFwPolicy2 from Windows SDK netfw.h (frozen since Vista).
@@ -163,7 +163,7 @@ pub(super) fn set_firewall_profile(profile: u8, on: bool) -> bool {
         return false;
     }
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        crate::com::hold_mta();
         let raw: *mut c_void = match CoCreateInstance::<_, windows::core::IUnknown>(&CLSID_NET_FW_POLICY2, None, CLSCTX_INPROC_SERVER) {
             Ok(unk) => {
                 let mut ppv: *mut c_void = std::ptr::null_mut();

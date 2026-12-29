@@ -49,7 +49,7 @@ pub(crate) enum State {
 pub(crate) enum Step {
     /// snap on the window's own monitor
     Snap(Slot),
-    /// snap on the next monitor in the arrow's direction; with none there, nothing happens
+    /// snap on the next monitor in the arrow's direction (wrapping around across monitors; with only one, nothing happens)
     SnapNext(Slot),
     Maximize,
     /// back to the size and place it had before it was snapped or maximized
@@ -147,21 +147,8 @@ pub(crate) fn covers(r: [i32; 4], work: [i32; 4]) -> bool {
     r[0] <= work[0] && r[1] <= work[1] && r[2] >= work[2] && r[3] >= work[3]
 }
 
-/// The monitor (index into `all`, work areas) next to `cur` in the arrow's direction: the nearest one whose centre lies
-/// that way. Only Left and Right have a neighbour here.
-pub(crate) fn neighbour(cur: [i32; 4], all: &[[i32; 4]], key: Arrow) -> Option<usize> {
-    let cx = |r: &[i32; 4]| r[0] + (r[2] - r[0]) / 2;
-    let me = cx(&cur);
-    let side = all.iter().enumerate().filter(|(_, r)| **r != cur);
-    match key {
-        Arrow::Left => side.filter(|(_, r)| cx(r) < me).max_by_key(|(_, r)| cx(r)).map(|(i, _)| i),
-        Arrow::Right => side.filter(|(_, r)| cx(r) > me).min_by_key(|(_, r)| cx(r)).map(|(i, _)| i),
-        Arrow::Up | Arrow::Down => None,
-    }
-}
-
-/// Win+Shift+Left/Right: the previous or next monitor, left to right then top to bottom, and round again as Windows does.
-/// `neighbour` alone finds nothing when the monitors are stacked one above the other.
+/// The previous or next monitor, left to right then top to bottom, and round again as Windows does
+/// (used by Win+Left/Right across monitors and Win+Shift+Left/Right).
 pub(crate) fn cycle(cur: [i32; 4], all: &[[i32; 4]], key: Arrow) -> Option<usize> {
     let mut order: Vec<usize> = (0..all.len()).collect();
     order.sort_by_key(|&i| (all[i][0] + all[i][2], all[i][1] + all[i][3]));
@@ -197,6 +184,18 @@ pub(crate) fn move_to(r: [i32; 4], from: [i32; 4], to: [i32; 4]) -> [i32; 4] {
     let left = left.clamp(to[0], to[2] - w);
     let top = top.clamp(to[1], to[3] - h);
     [left, top, left + w, top + h]
+}
+
+/// The rectangle a snapped window restores to on `cur_work`: its saved place on the same monitor,
+/// or mapped proportionally into `cur_work` (scaled for DPI) when snapped across to another monitor.
+pub(crate) fn restore_rect(saved: [i32; 4], saved_work: [i32; 4], cur_work: [i32; 4], saved_dpi: i32, cur_dpi: i32) -> [i32; 4] {
+    if saved_work == cur_work {
+        return saved;
+    }
+    let (sw, sh) = ((saved[2] - saved[0]).max(1), (saved[3] - saved[1]).max(1));
+    let (sd, cd) = (saved_dpi.max(96) as i64, cur_dpi.max(96) as i64);
+    let (rw, rh) = ((sw as i64 * cd / sd).max(1) as i32, (sh as i64 * cd / sd).max(1) as i32);
+    move_to([saved[0], saved[1], saved[0] + rw, saved[1] + rh], saved_work, cur_work)
 }
 
 #[cfg(test)]
@@ -313,15 +312,78 @@ mod tests {
     }
 
     #[test]
-    fn the_neighbour_is_the_nearest_monitor_on_that_side() {
+    fn cycle_wraps_across_monitors_and_handles_single_or_stacked() {
         let all = [MAIN, SIDE];
-        assert_eq!(neighbour(MAIN, &all, Right), Some(1));
-        assert_eq!(neighbour(MAIN, &all, Left), None);
-        assert_eq!(neighbour(SIDE, &all, Left), Some(0));
-        assert_eq!(neighbour(SIDE, &all, Right), None);
-        assert_eq!(neighbour(MAIN, &all, Up), None);
+        assert_eq!(cycle(MAIN, &all, Right), Some(1));
+        assert_eq!(cycle(SIDE, &all, Right), Some(0));
+        assert_eq!(cycle(SIDE, &all, Left), Some(0));
+        assert_eq!(cycle(MAIN, &all, Left), Some(1));
+        assert_eq!(cycle(MAIN, &all, Up), None);
+        assert_eq!(cycle(MAIN, &[MAIN], Right), None);
         let far = [3640, 0, 5560, 1080];
-        assert_eq!(neighbour(MAIN, &[far, SIDE, MAIN], Right), Some(1));
+        assert_eq!(cycle(MAIN, &[far, SIDE, MAIN], Right), Some(1));
+        assert_eq!(cycle(far, &[far, SIDE, MAIN], Right), Some(2));
+        let top = [0, -1080, 1920, 0];
+        let bot = [0, 0, 1920, 1040];
+        assert_eq!(cycle(top, &[top, bot], Right), Some(1));
+        assert_eq!(cycle(bot, &[top, bot], Right), Some(0));
+    }
+
+    #[test]
+    fn restore_rect_keeps_same_monitor_and_projects_across_monitors() {
+        let m1 = [0, 0, 1920, 1040];
+        let m2 = [1920, 0, 3840, 1040];
+        let saved = [100, 100, 900, 700];
+        assert_eq!(restore_rect(saved, m1, m1, 96, 96), saved);
+        assert_eq!(restore_rect(saved, m1, m2, 96, 96), [2020, 100, 2820, 700]);
+        // DPI scaling and clamping when moving from a wider HiDPI monitor to a narrower 100% monitor
+        let wide = [100, 100, 1500, 900];
+        let projected = restore_rect(wide, MAIN, SIDE, 144, 96);
+        assert_eq!(projected[2] - projected[0], 933);
+        assert_eq!(projected[3] - projected[1], 533);
+        assert!(projected[0] >= SIDE[0] && projected[2] <= SIDE[2] && projected[1] >= SIDE[1] && projected[3] <= SIDE[3]);
+    }
+
+    #[test]
+    fn win_right_and_left_loop_through_all_halves_of_two_monitors() {
+        let works = [[0, 0, 1920, 1040], [1920, 0, 3840, 1040]];
+        let mut mon = 0usize;
+        let mut rect = [100, 100, 900, 700];
+        let mut saved = None;
+        let mut visited = Vec::new();
+        for _ in 0..7 {
+            let st = state_of(false, rect, works[mon], 16);
+            match step_for(st, Right, false) {
+                Step::Snap(slot) => {
+                    if st == State::Normal {
+                        saved = Some((rect, works[mon]));
+                    }
+                    rect = slot_rect(slot, works[mon]);
+                }
+                Step::SnapNext(slot) => {
+                    mon = cycle(works[mon], &works, Right).unwrap();
+                    rect = slot_rect(slot, works[mon]);
+                }
+                Step::Restore => {
+                    let (r, sw) = saved.take().unwrap();
+                    rect = restore_rect(r, sw, works[mon], 96, 96);
+                }
+                other => panic!("unexpected step: {other:?}"),
+            }
+            visited.push((mon, state_of(false, rect, works[mon], 16)));
+        }
+        assert_eq!(
+            visited,
+            [
+                (0, State::Snapped(Slot::Right)),
+                (1, State::Snapped(Slot::Left)),
+                (1, State::Normal),
+                (1, State::Snapped(Slot::Right)),
+                (0, State::Snapped(Slot::Left)),
+                (0, State::Normal),
+                (0, State::Snapped(Slot::Right)),
+            ]
+        );
     }
 
     #[test]

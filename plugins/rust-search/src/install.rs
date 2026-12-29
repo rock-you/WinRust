@@ -1,4 +1,5 @@
 use crate::*;
+mod cleanup;
 
 pub(crate) const TASK: &str = "rs-search";
 
@@ -117,9 +118,7 @@ pub(crate) fn uninstall_script() -> String {
 
 pub(crate) fn uninstall() -> Result<(), String> {
     ps(&uninstall_script())?;
-    let _ = std::fs::remove_dir_all(install_dir());
-    // the service's saved indexes live in SYSTEM's profile
-    let _ = std::fs::remove_dir_all(system_cache_dir());
+    cleanup::uninstall_files(&install_dir(), &system_cache_dir())?;
     println!("{}", winrust_common::t!("удалено", "uninstalled", zh: "已卸载", ja: "アンインストールしました", pt: "Desinstalado", cs: "Odinstalováno", de: "Deinstalliert", fr: "Désinstallation terminée", tr: "Kaldırıldı", ko: "제거됨", tw: "已解除安裝", uk: "видалено", ar: "أُلغي التثبيت", es: "desinstalado", pl: "odinstalowano"));
     Ok(())
 }

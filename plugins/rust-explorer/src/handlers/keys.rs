@@ -145,7 +145,7 @@ pub(crate) unsafe fn handle_list_key(h: HWND, vk: u32, mods: u32) -> bool {
             }
             Action::ExplorerRefresh if ui::recent() => { rowicons::refresh_types(); thumbicons::clear_cache(); listing::pictures::clear_caches(); show_recent(h); }
             Action::ExplorerRefresh => { // reload, then keep the selected rows (the renamed file) selected and in view
-                if showing_drives() { ui::nav_refresh(); }
+                if showing_drives() || is_home(&dir) || sh::is_portable(&dir) { ui::nav_refresh(); }
                 if !desk() { rowicons::refresh_types(); thumbicons::clear_cache(); listing::pictures::clear_caches(); }
                 forget_sizes();
                 reload_kept(h);

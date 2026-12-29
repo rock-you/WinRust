@@ -1,5 +1,27 @@
 1 ICON "app.ico"
 
+1 VERSIONINFO
+FILEVERSION 0,9,0,0
+PRODUCTVERSION 0,9,0,0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "WinRust"
+            VALUE "FileDescription", "WinRust Photo Viewer"
+            VALUE "FileVersion", "0.9.0.0"
+            VALUE "OriginalFilename", "photoview.exe"
+            VALUE "ProductName", "WinRust"
+            VALUE "ProductVersion", "0.9.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
+
 // window icons by style and variant (scripts/make-icons.mjs): id * 100 + variant * 10 + look
 100 ICON "../../assets/icons/photoview/a0.ico"
 101 ICON "../../assets/icons/photoview/a1.ico"

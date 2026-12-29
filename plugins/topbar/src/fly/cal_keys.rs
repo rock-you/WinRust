@@ -35,14 +35,19 @@ fn step((mut y, mut m, mut d): Day, vk: u16) -> Option<Day> {
     Some((y, m, d))
 }
 
+/// The day the keys start from in the month in view: the picked one's number (year 0: none is picked), else today's.
+/// The buttons may have left the month of either, and that number may be past the end of this one.
+fn start((y, m): (i32, i32), picked: Day, today: Day) -> Day {
+    let day = if picked.0 == 0 { today.2 } else { picked.2 };
+    (y, m, day.min(cal_grid(y, m).1))
+}
+
 /// Picks the day a key of the calendar goes to; false for any other key.
 pub(super) unsafe fn press(hw: HWND, vk: u16) -> bool {
     if vk == VK_HOME {
         run_panel_act(Act::CalToday, RECT::default(), 0);
     } else {
-        // the buttons may have left the picked day's month: go on in the one in view
-        let ((y, m), d) = (CAL.get(), pick_day().2);
-        let Some(to) = step((y, m, d.min(cal_grid(y, m).1)), vk) else { return false };
+        let Some(to) = step(start(CAL.get(), SELDAY.get(), cal_today()), grid_key(vk, cal_rtl())) else { return false };
         CAL.set((to.0, to.1));
         SELDAY.set(to);
         REM_PAST.set(false);
@@ -52,6 +57,15 @@ pub(super) unsafe fn press(hw: HWND, vk: u16) -> bool {
     hover_calendar(hw);
     InvalidateRect(hw, null(), 0);
     true
+}
+
+#[test]
+fn keys_start_from_the_picked_day_or_the_calendars_today() {
+    let (none, today) = ((0, 0, 0), (2026, 10, 1)); // by the bar's clock; the system's may still say 30 September (#3914)
+    assert_eq!(step(start((2026, 10), none, today), VK_RIGHT), Some((2026, 10, 2)));
+    assert_eq!(step(start((2026, 10), none, today), VK_LEFT), Some((2026, 9, 30)));
+    assert_eq!(start((2026, 10), (2026, 10, 20), today), (2026, 10, 20));
+    assert_eq!(start((2026, 11), (2026, 10, 31), today), (2026, 11, 30)); // another month in view
 }
 
 #[test]

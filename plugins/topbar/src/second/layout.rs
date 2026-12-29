@@ -1,7 +1,7 @@
 //! Secondary bar layout, tray icon selection, and hit testing.
 
 use super::*;
-use super::monitors::invalidate;
+use super::tray_prefs::icons;
 
 /// (left of the first button, button width) for `n` buttons on a bar `w` wide whose right `side` pixels hold the tray
 /// and the clock. Centred on the whole bar like the main one, pushed left only when the row would reach the right group;
@@ -19,6 +19,8 @@ pub(super) fn row(w: i32, n: i32, gap: i32, min: i32, max: i32, side: i32, left:
 /// pixels, so the slots, the hit test, the paint and the tray's icon rectangles all place it the same way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Side {
+    pub(super) system: i32,
+    pub(super) grid: Option<tray::Rows>,
     pub(super) tray: bool,
     pub(super) clock: bool,
     pub(super) icons: usize, // the tray icons shown: 0 with the tray hidden
@@ -29,7 +31,7 @@ pub(super) struct Side {
 
 impl Side {
     pub(super) fn new(tray: bool, clock: bool, icons: usize, clock_w: i32, cell: i32) -> Side {
-        Side { tray, clock, icons: if tray { icons } else { 0 }, clock_w: if clock { clock_w.max(0) } else { 0 }, cell: cell.max(1), widgets_w: 0 }
+        Side { system: 0, grid: None, tray, clock, icons: if tray { icons } else { 0 }, clock_w: if clock { clock_w.max(0) } else { 0 }, cell: cell.max(1), widgets_w: 0 }
     }
 
     pub(super) fn with_widgets(self, widgets_w: i32) -> Side {
@@ -38,11 +40,17 @@ impl Side {
 
     /// The room the row of buttons leaves free on the right: the clock, the chevron, the icons shown and the widgets, 0 with all hidden.
     pub(super) fn width(&self) -> i32 {
-        self.widgets_w + self.clock_w + if self.tray { (self.icons as i32 + 1) * self.cell } else { 0 }
+        self.widgets_w + self.clock_w + self.system + if self.tray { self.grid.map_or((self.icons as i32 + 1) * self.cell, tray::Rows::height) } else { 0 }
+    }
+
+    pub(super) fn system_span(&self, axis: i32) -> (i32, i32) {
+        let end = axis - self.clock_w;
+        (end - self.system, end)
     }
 
     /// Left edge of tray cell `k` (the chevron is the leftmost, k = 0) on a bar `width` wide.
     pub(super) fn tray_x(&self, width: i32, k: usize) -> i32 {
+        if let Some(g) = self.grid { return g.bounds(self.system_span(width).0 - g.height(), k).top; }
         width - self.clock_w - (self.icons as i32 + 1 - k as i32) * self.cell
     }
 
@@ -74,50 +82,13 @@ pub(super) const BTN_W: i32 = 36; // button width, logical px
 const BTN_GAP: i32 = 2; // gap between buttons, logical px
 
 pub(super) fn clock_w() -> i32 {
-    // Measure under at_monitor's scale (kept until a font, the scale or a text changes). The paint rectangle also leaves
+    // Reserve under at_monitor's scale (shared with the primary clock). The paint rectangle also leaves
     // a 6 px outer inset.
     super::clock_width::clock_cell() + sc(6)
 }
 
 pub(super) const CHEV: i32 = -20; // chooses the tray icons of this monitor
 const TRAY_W: i32 = 28; // one tray cell, logical px
-
-/// topbar-tray-monitors.txt: one "left,top<TAB>icon key" line per icon kept on a monitor.
-pub(super) fn kept(file: &str, monitor: [i32; 4]) -> Vec<String> {
-    let id = format!("{},{}\t", monitor[0], monitor[1]);
-    file.lines().filter_map(|l| l.strip_prefix(&id)).map(str::to_string).collect()
-}
-
-pub(super) fn flipped(file: &str, monitor: [i32; 4], key: &str) -> String {
-    let line = format!("{},{}\t{key}", monitor[0], monitor[1]);
-    let mut v: Vec<&str> = file.lines().filter(|l| *l != line).collect();
-    if v.len() == file.lines().count() {
-        v.push(&line);
-    }
-    v.join("\n")
-}
-
-fn tray_file() -> PathBuf {
-    appdata_file("topbar-tray-monitors.txt")
-}
-
-thread_local! {
-    pub(super) static KEPT: RefCell<Option<String>> = const { RefCell::new(None) }; // the file, read once: paint asks all the time
-}
-
-fn kept_file() -> String {
-    KEPT.with_borrow_mut(|k| k.get_or_insert_with(|| std::fs::read_to_string(tray_file()).unwrap_or_default()).clone())
-}
-
-pub(super) fn monitor_of(hwnd: HWND) -> [i32; 4] {
-    bars().into_iter().find(|b| b.0 == hwnd).map_or([0; 4], |b| b.1)
-}
-
-/// Indices into TAPPS of the running icons this bar shows.
-pub(super) fn icons(hwnd: HWND) -> Vec<usize> {
-    let keys = kept(&kept_file(), monitor_of(hwnd));
-    TAPPS.with_borrow(|t| (0..t.len()).filter(|&i| !t[i].hidden && keys.contains(&t[i].key)).collect())
-}
 
 /// This bar's end group at the scale in effect, and the TAPPS indices of the tray icons it shows (none with the tray hidden).
 pub(super) fn right(hwnd: HWND) -> (Side, Vec<usize>) {
@@ -126,7 +97,15 @@ pub(super) fn right(hwnd: HWND) -> (Side, Vec<usize>) {
     let clock = crate::opt(crate::Opt::SecondNoClock) == 0;
     let clock_len = if !clock { 0 } else if vert() { vertical::clock_h() } else { clock_w() };
     let widgets = if crate::opt(crate::Opt::SecondNoWidgets) == 0 { crate::widgets::width() } else { 0 };
-    (Side::new(tray, clock, shown.len(), clock_len, sc(TRAY_W)).with_widgets(widgets), shown)
+    let mut side = Side::new(tray, clock, shown.len(), clock_len, sc(TRAY_W)).with_widgets(widgets);
+    if tray && side_titles() {
+        let mut client = RECT::default();
+        unsafe { GetClientRect(hwnd, &mut client); }
+        side.grid = Some(tray::Rows::side(client.right, shown.len() + 1));
+        let sys = sys_w();
+        side.system = if sys > 0 { sys + sc(4) } else { 0 };
+    }
+    (side, shown)
 }
 
 /// Tray icon `slot` of `side`, `size` px square, on a bar whose client area is `client`.
@@ -149,25 +128,6 @@ pub(crate) unsafe fn tray_icon_rects(index: usize) -> Vec<(HWND, RECT)> {
                 .then_some((window, if vert() { vertical::tray_icon_bounds(client, &side, slot, size) } else { tray_icon_bounds(client, &side, slot, size) }))
         })
     }).collect()
-}
-
-pub(super) unsafe fn choose(hwnd: HWND) {
-    let monitor = monitor_of(hwnd);
-    let keys = kept(&kept_file(), monitor);
-    let all: Vec<(String, String)> = TAPPS.with_borrow(|t| t.iter().filter(|x| !x.hidden).map(|x| (x.key.clone(), x.tip.lines().next().unwrap_or("").trim().to_string())).collect());
-    let items = all.iter().map(|(key, tip)| fly::MItem::new(if tip.is_empty() { key.clone() } else { tip.clone() }).on(keys.contains(key))).collect();
-    let head = (null_mut(), "\u{E7F4}", t!("Значки на этом мониторе", "Icons on this monitor", ja: "このモニターのアイコン", pt: "Ícones neste monitor", zh: "此显示器上的图标", es: "Iconos en este monitor", de: "Symbole auf diesem Monitor", fr: "Icônes sur cet écran", tr: "Bu ekrandaki simgeler", tw: "此顯示器上的圖示", uk: "Значки на цьому моніторі", ar: "الأيقونات على هذه الشاشة", pl: "Ikony na tym monitorze").to_string(), t!("Нажмите, чтобы показать или убрать", "Click to show or hide", ja: "クリックで表示 / 非表示", pt: "Clique para mostrar ou ocultar", zh: "点击显示或隐藏", es: "Haz clic para mostrar u ocultar", de: "Klicken zum Ein- oder Ausblenden", fr: "Cliquez pour afficher ou masquer", tr: "Göstermek veya gizlemek için tıklayın", tw: "按一下以顯示或隱藏", uk: "Натисніть, щоб показати або сховати", ar: "انقر للإظهار أو الإخفاء", pl: "Kliknij, aby pokazać lub ukryć").to_string());
-    let mut b: RECT = zeroed();
-    GetWindowRect(hwnd, &mut b);
-    fly::menu(if vert() { (b.top + b.bottom) / 2 } else { (b.left + b.right) / 2 }, Some(head), items, move |i| {
-        if let Some((key, _)) = all.get(i) {
-            let new = flipped(&kept_file(), monitor, key);
-            let _ = std::fs::write(tray_file(), &new);
-            KEPT.set(Some(new));
-            invalidate();
-        }
-    });
-    fly::move_to_bar(fly::Kind::Menu, hwnd, at_top());
 }
 
 /// What choosing a bar's buttons needs of a BTNS entry: its monitor (`mon_id`, 0 = the primary bar's), its pin, its windows.
@@ -216,7 +176,7 @@ pub(super) fn entries() -> Vec<Entry> {
 
 /// The BTNS indices this bar shows, Start first (unless hidden), and Search's slots (`SEARCH_SLOT`) next to Start.
 pub(super) unsafe fn shown(w: HWND) -> Vec<usize> {
-    let own = if crate::opt(crate::Opt::OwnMonitor) != 0 { Some(crate::mon_id(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST))) } else { None };
+    let own = if crate::opt(crate::Opt::OwnMonitor) != 0 { Some(crate::mon_id(super::monitor_of(w).unwrap_or_else(|| MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST)))) } else { None };
     search::placed(pick(&entries(), own, crate::opt(crate::Opt::SecondNoStart) != 0, crate::opt(crate::Opt::SecondNoPins) != 0))
 }
 
@@ -233,8 +193,21 @@ pub(super) unsafe fn slots(width: i32, list: &[usize], side: i32) -> Vec<(i32, i
     if list.is_empty() {
         return Vec::new();
     }
+    if side_titles() {
+        let gap = bar_gap();
+        let inset = sc(GEAR_X.0);
+        let room = (width - side - sc(8) - inset).max(1);
+        let n = list.len() as i32;
+        let bh = fit::side_cell(n, room, gap, icon_px(), icon_air(), sc(16));
+        let used = n * (bh + gap) - gap;
+        let top = if i18n::style::align_left() { inset } else { ((width - used) / 2).min(inset + room - used).max(inset) };
+        return (0..n).map(|i| (top + i * (bh + gap), bh)).collect();
+    }
     let gap = sc(BTN_GAP);
-    if vert() || (!crate::uncombine() && !crate::win7()) {
+    if vert() {
+        return fit::side_slots(width, list.len(), side, bar_gap(), icon_px(), icon_air(), sc(16), i18n::style::align_left());
+    }
+    if !crate::uncombine() && !crate::win7() {
         return row_slots(width, list.len(), gap, sc(16), sc(BTN_W + crate::spacing_delta()), side, i18n::style::align_left());
     }
     let own = crate::opt(crate::Opt::OwnMonitor) != 0;
@@ -273,7 +246,8 @@ pub(super) fn classify(side: &Side, width: i32, x: i32, slots: &[(i32, i32)], li
 
 /// CLOCK, CHEV, TAPP + the icon's place on this bar, SEARCH, a button index (0 = Start) or NONE.
 /// `pos` is client x on horizontal bars and client y on vertical bars.
-pub(super) unsafe fn hit(w: HWND, pos: i32) -> i32 {
+pub(super) unsafe fn hit(w: HWND, x: i32, y: i32) -> i32 {
+    let pos = if vert() { y } else { x };
     if crate::mac_dock() {
         return dock::hit(w, pos);
     }
@@ -281,6 +255,18 @@ pub(super) unsafe fn hit(w: HWND, pos: i32) -> i32 {
     GetClientRect(w, &mut r);
     let axis = if vert() { r.bottom } else { r.right };
     let (side, _) = right(w);
+    if let Some(g) = side.grid {
+        let (sys, end) = side.system_span(axis);
+        if (sys..end).contains(&y) { return if y < end - sc(4) { system_hit(y - sys) } else { NONE }; }
+        let start = side.tray_x(axis, 0);
+        if (start..sys).contains(&y) {
+            return match g.hit(start, x, y) {
+                Some(0) => CHEV,
+                Some(k) => TAPP + k as i32 - 1,
+                None => NONE,
+            };
+        }
+    }
     if let Some(h) = side.hit(axis, pos) {
         return h;
     }
@@ -294,7 +280,7 @@ pub(crate) unsafe fn button_at_cursor(hwnd: HWND) -> i32 {
         let mut p = POINT { x: 0, y: 0 };
         GetCursorPos(&mut p);
         ScreenToClient(hwnd, &mut p);
-        hit(hwnd, if vert() { p.y } else { p.x })
+        hit(hwnd, p.x, p.y)
     })
 }
 

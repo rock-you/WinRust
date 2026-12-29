@@ -12,6 +12,7 @@ pub mod atmos;
 mod bar;
 mod cache;
 mod corners;
+mod dwm;
 mod font_probe;
 mod fonts;
 mod glass;
@@ -36,6 +37,7 @@ pub use bar::{
     try_set_icon_size, try_set_side, try_set_start_left,
 };
 pub use corners::{CORNERS, Corners, corners, try_set_corners};
+pub use dwm::{dark_title_bar_attr, set_dark_title_bar};
 pub use font_probe::icon_face_for;
 pub use fonts::{
     custom_ui_font, icon_face, load_private_fonts, mac_face, sans_face,
@@ -89,9 +91,10 @@ pub enum Style {
     Mac,      // Oxid: a Liquid Glass dock hugging its icons, glass menus, Inter type
     Sakura,     // blush pink, light, with soft glows
     Lagoon,     // deep turquoise, dark, with soft glows
+    Caelestia,  // a side bar on the left inside a rounded screen frame, coloured from the wallpaper
 }
 
-pub const ALL: [Style; 14] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Win98, Style::Win7, Style::Win7Dark, Style::Win11Light, Style::Win11Dark, Style::Mac, Style::Sakura, Style::Lagoon];
+pub const ALL: [Style; 15] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Win98, Style::Win7, Style::Win7Dark, Style::Win11Light, Style::Win11Dark, Style::Mac, Style::Sakura, Style::Lagoon, Style::Caelestia];
 
 impl Style {
     pub fn name(self) -> &'static str {
@@ -104,6 +107,7 @@ impl Style {
             Style::Ruby => "ruby",
             Style::Sakura => "sakura",
             Style::Lagoon => "lagoon",
+            Style::Caelestia => "caelestia",
             Style::Win98 => "win98",
             Style::Win7 => "win7",
             Style::Win7Dark => "win7-dark",
@@ -127,6 +131,7 @@ impl Style {
             Style::Win11Light => crate::t!("Windows 11 (светлая)", "Windows 11 Light", ar: "Windows 11 فاتح", ja: "Windows 11 ライト", pt: "Windows 11 claro", zh: "Windows 11 浅色", es: "Windows 11 claro", tw: "Windows 11 淺色", uk: "Windows 11 (світла)", de: "Windows 11 (hell)", pl: "Windows 11 (jasny)"),
             Style::Win11Dark => crate::t!("Windows 11 (тёмная)", "Windows 11 Dark", ar: "Windows 11 داكن", ja: "Windows 11 ダーク", pt: "Windows 11 escuro", zh: "Windows 11 深色", es: "Windows 11 oscuro", tw: "Windows 11 深色", uk: "Windows 11 (темна)", de: "Windows 11 (dunkel)", pl: "Windows 11 (ciemny)"),
             Style::Mac => "Oxid",
+            Style::Caelestia => "Caelestia",
             Style::Sakura => crate::t!("Сакура", "Sakura", ar: "ساكورا", ja: "さくら", pt: "Sakura", zh: "樱花", es: "Sakura", tw: "櫻花", uk: "Сакура", fr: "Sakura", de: "Sakura", tr: "Sakura", ko: "벚꽃", pl: "Sakura"),
             Style::Lagoon => crate::t!("Лагуна", "Lagoon", ar: "لاغون", ja: "ラグーン", pt: "Lagoa", zh: "泻湖", es: "Laguna", tw: "潟湖", uk: "Лагуна", fr: "Lagon", de: "Lagune", tr: "Lagün", ko: "라군", pl: "Laguna"),
         }
@@ -168,7 +173,7 @@ impl Style {
     }
     /// Dark text on a light background.
     pub fn light(self) -> bool {
-        matches!(self, Style::Road | Style::Win98 | Style::Win11Light | Style::Sakura) || (self == Style::Mac && mac_light())
+        matches!(self, Style::Road | Style::Win98 | Style::Win11Light | Style::Sakura) || (self == Style::Mac && mac_light()) || (self == Style::Caelestia && scheme::light())
     }
 }
 
@@ -203,6 +208,14 @@ fn reload_manual_style() {
     store(Style::parse(&name.unwrap_or_default()));
 }
 
+pub mod caelestia_ini;
+pub mod scheme;
+
+/// The Caelestia bar, frame and colours are on.
+pub fn caelestia() -> bool {
+    bar_style() == Style::Caelestia
+}
+
 /// The style this program shows: the shared one, unless it has its own (`set_own_style`).
 pub fn style() -> Style {
     own::active().unwrap_or_else(bar_style)
@@ -219,7 +232,14 @@ pub fn bar_style() -> Style {
 
 /// Switches this process, writes the choice and tells the other WinRust windows to repaint in it.
 pub fn try_set_style(s: Style) -> io::Result<()> {
+    let picked_caelestia = s == Style::Caelestia && !caelestia();
     write_file("style.txt", s.name())?;
+    if picked_caelestia {
+        // the style's own defaults, set once when it is picked: the user can change them afterwards
+        set_autohide_mode(AutoHide::Off);
+        set_align_left(true);
+        set_start_left(true);
+    }
     windows_looks::clear();
     store(s);
     broadcast();

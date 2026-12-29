@@ -61,7 +61,7 @@ unsafe fn refresh_layout(list: HWND, cw: i32, ch: i32) {
         let (sel, drop_lit) = ((st_bits & LVIS_SELECTED) != 0, (st_bits & LVIS_DROPHILITED) != 0);
         let max_lbl_w = m.label_w();
         let (ref raw, ref name, is_dir, hdr, sys_idx) = rows_snap[i];
-        let link = crate::desk_arrow::is_shortcut_name(raw); let clip = if hdr || !crate::clipcue::any() { crate::clipcue::NONE } else { crate::clipcue::state(&dir.join(raw.as_str())) };
+        let link = crate::desk_arrow::is_shortcut_name(raw); let clip = if hdr || !crate::clipcue::any() { crate::clipcue::NONE } else { crate::clipcue::state(&crate::exact::row_path(&dir, raw.as_str())) };
         let (tile, _, lbl_top) = m.tile(cx, iy, label_height(name, max_lbl_w, &m, sel), cw, ch);
         let thumb_path = crate::desk_thumbs::thumb_path(&dir, raw, is_dir, hdr);
         items.push(ItemLayout { idx: i, name: name.clone(), sys_idx, link, thumb_path, cx, iy, lbl_top, max_lbl_w, tile, sel, drop_lit, clip, m });
@@ -106,16 +106,17 @@ unsafe fn fill_bg_dirty(surf: &mut Surface, dirty: RECT, live: bool, cutouts: &[
 /// The shortcut arrow, in the same square as the icon: its own canvas already puts it bottom-left.
 unsafe fn draw_link_arrow(g: *mut GpGraphics, x: i32, y: i32, px: i32, faded: bool) {
     let arrow = crate::desk_arrow::get(px); if arrow.is_null() { return; }
-    if faded { draw_faded(g, arrow, x, y, px); } else { GdipDrawImageRectI(g, arrow as *mut GpImage, x, y, px, px); }
+    if faded { draw_faded(g, arrow, x, y, px, px); } else { GdipDrawImageRectI(g, arrow as *mut GpImage, x, y, px, px); }
 }
 
-/// An icon at half strength (a cut file waiting to be pasted).
-unsafe fn draw_faded(g: *mut GpGraphics, gp: *mut GpBitmap, x: i32, y: i32, px: i32) {
+/// An icon or label at reduced strength (a cut file waiting to be pasted).
+unsafe fn draw_faded(g: *mut GpGraphics, gp: *mut GpBitmap, x: i32, y: i32, w: i32, h: i32) {
     let mut ia: *mut GpImageAttributes = ptr::null_mut();
     if GdipCreateImageAttributes(&mut ia) != 0 || ia.is_null() { return; }
-    let cm = ColorMatrix { m: [1.0,0.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0,0.0, 0.0,0.0,1.0,0.0,0.0, 0.0,0.0,0.0,0.5,0.0, 0.0,0.0,0.0,0.0,1.0] };
+    let a = crate::clipcue::CUT_INK;
+    let cm = ColorMatrix { m: [1.0,0.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0,0.0, 0.0,0.0,1.0,0.0,0.0, 0.0,0.0,0.0,a,0.0, 0.0,0.0,0.0,0.0,1.0] };
     GdipSetImageAttributesColorMatrix(ia, ColorAdjustTypeBitmap, 1, &cm, ptr::null(), ColorMatrixFlagsDefault);
-    GdipDrawImageRectRectI(g, gp as *mut GpImage, x, y, px, px, 0, 0, px, px, UnitPixel, ia, 0, ptr::null_mut());
+    GdipDrawImageRectRectI(g, gp as *mut GpImage, x, y, w, h, 0, 0, w, h, UnitPixel, ia, 0, ptr::null_mut());
     GdipDisposeImageAttributes(ia);
 }
 
@@ -229,7 +230,7 @@ pub(super) unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: 
                     let gp_thumb = it.thumb_path.as_ref().map_or(ptr::null_mut(), |p| crate::desk_thumbs::get(p, icon_px));
                     let gp_icon = if gp_thumb.is_null() { desk_icons::get_cached(it.sys_idx, icon_px) } else { gp_thumb };
                     if !gp_icon.is_null() && it.clip == crate::clipcue::CUT {
-                        draw_faded(g, gp_icon, ix, iy, icon_px); // cut: half-faded, like Explorer
+                        draw_faded(g, gp_icon, ix, iy, icon_px, icon_px); // cut: faded icon and label, like Explorer
                         if it.link { draw_link_arrow(g, ix, iy, icon_px, true); }
                     }
                     else if !gp_icon.is_null() {
@@ -239,7 +240,8 @@ pub(super) unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: 
                     if it.clip == crate::clipcue::COPY { draw_rounded_rect(g, it.tile, rad, 0, Some((argb(150, accent), 1.0))); } // copied: a thin accent outline
                     if !(edit_snap.is_some() && it.sel) {
                         if let Some((lbl, lw, lh, _, pad)) = ensure_label(&it.name, it.max_lbl_w, super::font::label_font_px_for_dpi(it.m.dpi), label_lines(it.sel), it.m.dpi) {
-                            GdipDrawImageRectI(g, lbl as *mut GpImage, it.cx - lw / 2, it.lbl_top - pad, lw, lh);
+                            if it.clip == crate::clipcue::CUT { draw_faded(g, lbl, it.cx - lw / 2, it.lbl_top - pad, lw, lh); }
+                            else { GdipDrawImageRectI(g, lbl as *mut GpImage, it.cx - lw / 2, it.lbl_top - pad, lw, lh); }
                         }
                     }
                 }

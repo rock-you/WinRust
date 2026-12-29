@@ -2,9 +2,25 @@
 
 use super::*;
 
+/// Steam's store window belongs to its CEF helper. Only the client can start a fresh session.
+fn steam_client(exe: &str, is_file: impl FnOnce(&str) -> bool) -> Option<String> {
+    let helper = exe.strip_suffix(r"\steamwebhelper.exe")?;
+    let (root, _) = helper.rsplit_once(r"\bin\cef\")?;
+    let client = format!(r"{root}\steam.exe");
+    is_file(&client).then_some(client)
+}
+
+pub(crate) unsafe fn pin_window(pid: u32, exe: &str) {
+    if let Some(client) = steam_client(exe, |p| std::path::Path::new(p).is_file()) {
+        pin_exe(&client, "");
+    } else {
+        pin_exe(exe, &proc_args(pid, exe));
+    }
+}
+
 /// What a running process was started with, minus the exe (e.g. `--profile-directory="Profile 2"`) and minus the document
 /// or link it opened: a pin starts the app.
-pub(crate) fn proc_args(pid: u32, exe: &str) -> String {
+fn proc_args(pid: u32, exe: &str) -> String {
     if pid == 0 {
         return String::new();
     }
@@ -59,6 +75,16 @@ fn without_document(args: &str, is_file: impl Fn(&str) -> bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steam_window_pins_the_installed_client() {
+        let helper = r"d:\games\bin\cef\cef.win64\steamwebhelper.exe";
+        let client = r"d:\games\steam.exe";
+        assert_eq!(steam_client(helper, |p| p == client).as_deref(), Some(client));
+        assert_eq!(steam_client(helper, |_| false), None);
+        assert_eq!(steam_client(r"d:\games\steamapps\common\game\steamwebhelper.exe", |_| true), None);
+        assert_eq!(steam_client(r"d:\games\bin\cef\cef.win64\other.exe", |_| true), None);
+    }
 
     #[test]
     fn a_pin_leaves_the_opened_document_out() {

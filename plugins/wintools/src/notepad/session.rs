@@ -198,16 +198,18 @@ pub(super) fn restore_session() -> bool {
     if !OWNS_SESSION.get() {
         return false;
     }
-    let Some(saved) = (|| {
-        let _io = lock_session_io(&dir)?;
+    let saved = {
+        let Some(_io) = lock_session_io(&dir) else {
+            OWNS_SESSION.set(false);
+            return false;
+        };
         if !enabled_in(&dir) {
-            return None;
+            return false;
         }
         load_session_in(&dir)
-    })() else {
-        return false;
     };
-    if saved.busy {
+    let Some(saved) = saved else { return false };
+    if saved.incomplete {
         OWNS_SESSION.set(false); // this window leaves the files as they are; closing it asks about unsaved text
     }
     struct RestoreGuard;

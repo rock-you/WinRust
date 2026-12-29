@@ -19,6 +19,7 @@
 // shortcut: night light is a colour filter of our own (a gamma ramp kept by a helper process), not Windows' schedule-driven one (an undocumented per-build blob).
 #[macro_use]
 extern crate winrust_common;
+mod com;
 mod glyphs;
 mod handlers;
 mod home;
@@ -1914,7 +1915,7 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                     Cmd::DefaultApps(app, _) => default_apps::open(hwnd, &app),
                     Cmd::WinSettings => {
                         say(t!("Открываю настройки Windows…", "Opening Windows Settings…", ja: "Windows の設定を開いています…", pt: "Abrindo as Configurações do Windows…", zh: "正在打开 Windows 设置…", es: "Abriendo la Configuración de Windows…", de: "Windows-Einstellungen werden geöffnet …", fr: "Ouverture des Paramètres Windows…", tr: "Windows Ayarları açılıyor…", tw: "正在開啟 Windows 設定…", ko: "Windows 설정을 여는 중…").into());
-                        winrust_common::settings::open_native_detached("ms-settings:");
+                        winrust_common::settings::open_native("ms-settings:");
                     }
                     Cmd::OpenShortcuts(tool) => {
                         if !winrust_common::shortcuts::open_tool(tool) {

@@ -1,6 +1,6 @@
 use crate::catalog::{Group, UPD_TASKS, WINGET_TASK, regs, services, upd_services};
 use crate::probe::{
-    hosts_path, ps, psq, read_hosts, reg_set, run, starts_with_any, strip_block, task_enabled, undo_path,
+    hosts_path, ps, psq, read_hosts, reg_set, run, starts_with_any, strip_block, undo_path,
     write_hosts,
 };
 use std::{
@@ -12,6 +12,8 @@ use winrust_common::{
     reg, t, tf,
     tweaks::{TELEMETRY_TASKS, bg_regs, ntfs_regs, vbs_regs},
 };
+
+mod task;
 
 /// The left-margin marker of an undo line: eight columns in every language.
 fn restored(ok: bool) -> &'static str {
@@ -136,9 +138,7 @@ pub(crate) fn restore_entry(entry: UndoEntry<'_>) -> bool {
         UndoEntry::Registry { key, value, previous } => {
             previous.parse().is_ok_and(|data| reg_set(key, value, data))
         }
-        UndoEntry::EnableTask(name) => {
-            run("schtasks.exe", &["/change", "/tn", name, "/enable"]).0 || task_enabled(name) == Some(true) || task_is_missing(name, ps)
-        }
+        UndoEntry::EnableTask(name) => task::enable(name),
         UndoEntry::DeleteTask(name) => {
             run("schtasks.exe", &["/delete", "/tn", name, "/f"]).0 || task_is_missing(name, ps)
         }

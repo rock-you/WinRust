@@ -237,6 +237,7 @@ pub fn latest_stable_version() -> Result<String, String> {
     let url = format!("{RELEASE_BASE}/latest/download/manifest.txt");
     let out = std::process::Command::new(crate::launch::system_program("curl.exe"))
         .args(["-q", "-sSL", "--retry", "1", "--max-time", "15", "-w", "\n__HTTP__%{http_code}", &url])
+        .args(crate::proxy::curl_args())
         .creation_flags(0x0800_0000).output().map_err(|e| friendly_update_error(&e.to_string()))?;
     parse_manifest_http_response(out.status.success(), &String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
 }

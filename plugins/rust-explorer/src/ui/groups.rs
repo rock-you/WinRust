@@ -18,8 +18,8 @@ struct HeadingCache {
 thread_local! {
     static HEADING_GEN: Cell<u32> = const { Cell::new(1) };
     static HEADING_CACHE: RefCell<Option<HeadingCache>> = const { RefCell::new(None) };
-    pub(crate) static COL_W: Cell<[i32; 3]> = const { Cell::new([0; 3]) }; // current widths of Date modified, Type, Size (0: not measured yet)
-    pub(crate) static COL_MIN: Cell<[i32; 3]> = const { Cell::new([0; 3]) }; // their smallest widths: the header and the widest value must fit
+    pub(crate) static COL_W: Cell<[i32; 4]> = const { Cell::new([0; 4]) }; // current widths of Date modified, Type, Size, Availability (0: not measured yet)
+    pub(crate) static COL_MIN: Cell<[i32; 4]> = const { Cell::new([0; 4]) }; // their smallest widths: the header and the widest value must fit
 }
 
 /// Invalidates cached grouped heading geometry (group fold/unfold, rebuild, view/DPI/style change).
@@ -236,6 +236,32 @@ pub(crate) unsafe fn draw_group_heading(dc: HDC, area: RECT, title: &str, folded
     fill(dc, rc(area.left + sc(16), area.bottom - 1, area.right - sc(16), area.bottom), pal().line, 0);
 }
 
+/// Replace the clipped portion of an expanded label with complete lines and an ellipsis.
+/// The native item keeps its text for editing, tooltips and accessibility.
+unsafe fn draw_bounded_label(list: HWND, cd: &NMLVCUSTOMDRAW) {
+    let dc = cd.nmcd.hdc;
+    let i = cd.nmcd.dwItemSpec;
+    let mut label = RECT { left: LVIR_LABEL as i32, ..Default::default() };
+    if SendMessageW(list, LVM_GETITEMRECT, i, &mut label as *mut _ as isize) == 0 { return; }
+    let Some((_, band, _, _)) = heading_bands(list, false).into_iter()
+        .find(|(_, r, _, _)| label.top < r.top && r.top < label.bottom) else { return };
+    let mut name = [0u16; 260];
+    let mut item: LVITEMW = std::mem::zeroed();
+    item.pszText = name.as_mut_ptr();
+    item.cchTextMax = name.len() as i32;
+    let len = SendMessageW(list, LVM_GETITEMTEXTW, i, &mut item as *mut _ as isize);
+    if len <= 0 { return; }
+    let saved = SaveDC(dc);
+    if saved == 0 { return; }
+    SelectObject(dc, SendMessageW(list, WM_GETFONT, 0, 0) as _);
+    label.bottom = band.top;
+    fill_rect_solid(dc, &label, card_bg(true, false, true));
+    SetTextColor(dc, pal().text);
+    SetBkMode(dc, TRANSPARENT as i32);
+    DrawTextW(dc, name.as_ptr(), len as i32, &mut label, DT_NOPREFIX | DT_CENTER | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
+    RestoreDC(dc, saved);
+}
+
 /// Custom draw of the grouped icon list: suppresses layout/measurement notifications (`dwItemType != LVCDI_ITEMSLIST`
 /// or empty rects) and active view transitions, records actually painted items during `CDDS_ITEMPREPAINT`, and draws
 /// full-width custom headings + visible overlays once on the completed `CDDS_POSTPAINT`.
@@ -252,7 +278,28 @@ pub(crate) unsafe fn grouped_icons_draw(lp: LPARAM) -> LRESULT {
         CDDS_ITEMPREPAINT => {
             if cd.dwItemType == overlays::LVCDI_ITEM {
                 overlays::record_painted_item(list, cd.nmcd.hdc, cd.nmcd.dwItemSpec);
+                if cd.nmcd.uItemState & CDIS_FOCUS != 0 && SendMessageW(list, LVM_GETVIEW, 0, 0) as u32 == LV_VIEW_ICON {
+                    // A focused label can grow past the next heading. Limit both the backing and the native
+                    // paint to this group, keeping the usual wrapped text and the full item name (#4359).
+                    let mut bounds = RECT { left: LVIR_BOUNDS as i32, ..Default::default() };
+                    let i = cd.nmcd.dwItemSpec;
+                    if SendMessageW(list, LVM_GETITEMRECT, i, &mut bounds as *mut _ as isize) != 0
+                        && let Some((_, band, _, _)) = heading_bands(list, false).into_iter()
+                            .find(|(_, r, _, _)| bounds.top < r.top && r.top < bounds.bottom)
+                        && SaveDC(cd.nmcd.hdc) != 0
+                    {
+                        IntersectClipRect(cd.nmcd.hdc, bounds.left, bounds.top, bounds.right, band.top);
+                        overlays::opaque_selected_backing(list, cd);
+                        return CDRF_NOTIFYPOSTPAINT as isize;
+                    }
+                }
+                overlays::opaque_selected_backing(list, cd);
             }
+            CDRF_DODEFAULT as isize
+        }
+        CDDS_ITEMPOSTPAINT => {
+            RestoreDC(cd.nmcd.hdc, -1);
+            draw_bounded_label(list, cd);
             CDRF_DODEFAULT as isize
         }
         CDDS_POSTPAINT => {
@@ -274,6 +321,7 @@ pub(crate) unsafe fn grouped_icons_draw(lp: LPARAM) -> LRESULT {
                 let title = ST.with(|c| c.try_borrow().ok().and_then(|s| s.groups.get(b).cloned())).unwrap_or_default();
                 draw_group_heading(dc, full_band, &title, folded, hot == b as isize);
             }
+            overlays::fade_cut_labels(list, dc, clip, &items);
             overlays::draw_link_arrows_for(list, dc, cr, clip, false, &items);
             if !desk() && type_badges::on() { type_badges::draw_for(list, dc, cr, clip, &items); }
             checks::draw_for(list, dc, cr, clip, &items);
@@ -290,7 +338,7 @@ pub(crate) unsafe fn draw_dimmed(himl: isize, icon: i32, dc: HDC, x: i32, y: i32
     let old = SelectObject(mdc, bmp);
     BitBlt(mdc, 0, 0, w, h, dc, x, y, SRCCOPY);
     ImageList_Draw(himl as _, icon, mdc, 0, 0, ILD_TRANSPARENT);
-    let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 115, AlphaFormat: 0 };
+    let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: crate::clipcue::CUT_ALPHA, AlphaFormat: 0 };
     AlphaBlend(dc, x, y, w, h, mdc, 0, 0, w, h, bf);
     SelectObject(mdc, old);
     DeleteObject(bmp);

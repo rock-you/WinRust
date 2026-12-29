@@ -106,16 +106,25 @@ pub(crate) fn count_text(n: usize, ru: (&str, &str, &str), en: &str, ja: &str, p
         winrust_common::Lang::Ja => format!("{n} {ja}"),
         winrust_common::Lang::Pt => format!("{n} {pt}"),
         winrust_common::Lang::Zh => format!("{n} {zh}"),
-        winrust_common::Lang::Ar => {
-            let forms = match en {
-                "file" => ("ملف", "ملفان", "ملفات", "ملفًا"),
-                "item" => ("عنصر", "عنصران", "عناصر", "عنصرًا"),
-                "registry entry" => ("إدخال في السجل", "إدخالان في السجل", "إدخالات في السجل", "إدخالًا في السجل"),
-                _ => ("نتيجة", "نتيجتان", "نتائج", "نتيجةً"),
-            };
-            format!("{n} {}", match (n, n % 100) { (1, _) => forms.0, (2, _) => forms.1, (_, 3..=10) => forms.2, (_, 11..=99) => forms.3, _ => forms.0 })
-        }
+        winrust_common::Lang::Ar => count_ar(n, en),
         winrust_common::Lang::En | winrust_common::Lang::Cs => format!("{n} {en}{}", if n == 1 { "" } else { "s" }),
+    }
+}
+
+fn count_ar(n: usize, en: &str) -> String {
+    // one, two, 3..=10, 11..=99, the rest; one and two are said by the noun itself, so they take no digit
+    let (one, two, few, many, bare) = match en {
+        "file" => ("ملف واحد", "ملفان", "ملفات", "ملفًا", "ملف"),
+        "item" => ("عنصر واحد", "عنصران", "عناصر", "عنصرًا", "عنصر"),
+        "registry entry" => ("إدخال واحد في السجل", "إدخالان في السجل", "إدخالات في السجل", "إدخالًا في السجل", "إدخال في السجل"),
+        _ => ("نتيجة واحدة", "نتيجتان", "نتائج", "نتيجةً", "نتيجة"),
+    };
+    match (n, n % 100) {
+        (1, _) => one.into(),
+        (2, _) => two.into(),
+        (_, 3..=10) => format!("{n} {few}"),
+        (_, 11..=99) => format!("{n} {many}"),
+        _ => format!("{n} {bare}"),
     }
 }
 
@@ -145,3 +154,21 @@ pub(crate) fn purge_working_hint(open: winrust_common::shortcuts::Shortcut, alt:
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::count_ar;
+
+    #[test]
+    fn arabic_one_and_two_have_no_digit() {
+        assert_eq!(count_ar(1, "file"), "ملف واحد");
+        assert_eq!(count_ar(2, "file"), "ملفان");
+        assert_eq!(count_ar(1, "item"), "عنصر واحد");
+        assert_eq!(count_ar(1, "registry entry"), "إدخال واحد في السجل");
+        assert_eq!(count_ar(2, "registry entry"), "إدخالان في السجل");
+        assert_eq!(count_ar(1, "result"), "نتيجة واحدة");
+        assert_eq!(count_ar(2, "result"), "نتيجتان");
+        assert_eq!(count_ar(3, "file"), "3 ملفات");
+        assert_eq!(count_ar(11, "file"), "11 ملفًا");
+        assert_eq!(count_ar(100, "file"), "100 ملف");
+    }
+}

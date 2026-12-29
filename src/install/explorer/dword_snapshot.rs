@@ -49,9 +49,17 @@ impl<'a> OptionalDwordBackup<'a> {
         write: impl Fn(Dword<'a>, u32) -> Result<(), String>,
         remove: impl Fn(Dword<'a>) -> Result<(), String>,
     ) -> Result<bool, String> {
-        match self.load(read)? {
-            Some(OriginalDword::Present(old)) => write(self.target, old)?,
-            Some(OriginalDword::Absent) => remove(self.target)?,
+        match self.load(&read)? {
+            Some(OriginalDword::Present(old)) => {
+                if read(self.target)? != Some(old) {
+                    write(self.target, old)?;
+                }
+            }
+            Some(OriginalDword::Absent) => {
+                if read(self.target)?.is_some() {
+                    remove(self.target)?;
+                }
+            }
             None => return Ok(false),
         }
         Ok(true)
@@ -238,6 +246,17 @@ mod tests {
         assert!(restore_shell(&reg).is_err());
         assert_eq!(reg.get(SHELL.absent), Some(1));
         assert_eq!(reg.get(SHELL.target), Some(0));
+    }
+
+    #[test]
+    fn shell_value_already_restored_skips_write_and_delete() {
+        let reg = Registry { write_error: Some(SHELL.target), ..Registry::default() };
+        reg.write(SHELL.saved, 1).unwrap();
+        reg.values.borrow_mut().insert(SHELL.target, 1);
+        assert!(restore_shell(&reg).unwrap());
+        let reg = Registry { write_error: Some(SHELL.target), ..Registry::default() };
+        reg.write(SHELL.absent, 1).unwrap();
+        assert!(restore_shell(&reg).unwrap());
     }
 
     #[test]

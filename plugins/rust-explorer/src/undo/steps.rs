@@ -217,7 +217,7 @@ fn shell_copy_and_redo_record_the_actual_new_files() {
     fs::write(&source, "original").unwrap();
     let target = dest.join("notes.txt");
     let tracker = super::copies::Tracker::default();
-    let outcome = sh::tracked_fileop(ptr::null_mut(), sh::Op::Copy, std::slice::from_ref(&source), &dest, Some(&tracker));
+    let outcome = sh::tracked_fileop(ptr::null_mut(), sh::Op::Copy, std::slice::from_ref(&source), &dest, Some(&tracker), false);
     assert!(matches!(outcome, sh::Outcome::Done));
     let old = tracker.finish(vec![(source, target.clone())]);
     assert!(old[0].unchanged(|| true));

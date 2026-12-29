@@ -13,17 +13,20 @@ pub(super) struct DevUiState {
     pub(super) busy: bool,
     pub(super) is_error: bool,
     pub(super) needs_git: bool,
+    pub(super) signed_verified: bool,
     pub(super) available: Option<DevBuild>,
     pub(super) downloaded_zip: Option<PathBuf>,
+    pub(super) prog_label: Option<String>,
+    pub(super) prog_pct: u8,
     pub(super) note: String,
     pub(super) epoch: u64,
 }
 
-static DEV_STATE: std::sync::Mutex<Option<DevUiState>> = std::sync::Mutex::new(None);
+pub(super) static DEV_STATE: std::sync::Mutex<Option<DevUiState>> = std::sync::Mutex::new(None);
 static DEV_EPOCH: AtomicU64 = AtomicU64::new(1);
 
-fn bump_epoch() -> u64 { DEV_EPOCH.fetch_add(1, Ordering::AcqRel) + 1 }
-fn current_epoch() -> u64 { DEV_EPOCH.load(Ordering::Acquire) }
+pub(super) fn bump_epoch() -> u64 { DEV_EPOCH.fetch_add(1, Ordering::AcqRel) + 1 }
+pub(super) fn current_epoch() -> u64 { DEV_EPOCH.load(Ordering::Acquire) }
 fn now_secs() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 
 pub(super) fn current_dev_ui() -> DevUiState {
@@ -31,7 +34,12 @@ pub(super) fn current_dev_ui() -> DevUiState {
         return st;
     }
     let saved = read_dev_update_state();
-    DevUiState { note: saved.note, ..Default::default() }
+    let note = if let Some(short) = saved.note.strip_prefix("Commit ").and_then(|s| s.strip_suffix(" available")) {
+        tf!("Доступна сборка: Commit {short}", "Available: Commit {short}", ar: "متوفر: Commit {short}", ja: "利用可能: Commit {short}", pt: "Disponível: Commit {short}", zh: "可用：Commit {short}", cs: "K dispozici: Commit {short}", es: "Disponible: Commit {short}", de: "Verfügbar: Commit {short}", fr: "Disponible : Commit {short}", tr: "Mevcut: Commit {short}", tw: "可用建置：Commit {short}", ko: "사용 가능: Commit {short}", uk: "Доступно: Commit {short}", pl: "Dostępna: Commit {short}")
+    } else {
+        winrust_common::dev_updates::progress_label(&saved.note).to_owned()
+    };
+    DevUiState { note, ..Default::default() }
 }
 
 pub(super) fn invalidate_dev_state() {
@@ -76,23 +84,31 @@ pub(crate) fn check_dev_builds_anon() {
             finish_dev_check(ep, Err(DevError::UnsupportedArch), None);
             return;
         };
-        let res = discover_latest(arch, &WinHttpClient);
+        let res = match winrust_common::dev_updates::probe_signed_dev(arch) {
+            Ok(Some(m)) => Ok((DevBuild {
+                run_id: m.run_id, run_number: m.run_number, arch: m.arch, download_url: m.asset_url(),
+                commit_sha: m.commit_sha, artifact_id: 0, artifact_name: m.asset_name,
+                size_bytes: 0, sha256: m.sha256, expires_at: None,
+            }, true)),
+            Ok(None) => discover_latest(arch, &WinHttpClient).map(|b| (b, false)),
+            Err(e) => Err(DevError::InvalidResponse(e)),
+        };
         let installed = installed_dev_build();
         finish_dev_check(ep, res, installed);
     });
 }
 
-fn finish_dev_check(ep: u64, res: Result<DevBuild, DevError>, installed: Option<winrust_common::install::DevBuildIdentity>) {
+fn finish_dev_check(ep: u64, res: Result<(DevBuild, bool), DevError>, installed: Option<winrust_common::install::DevBuildIdentity>) {
     if ep != current_epoch() {
         return; // discard stale result from a previous channel
     }
     let next = match res {
-        Ok(b) => match compare_dev_build(installed.as_ref(), &b) {
+        Ok((b, signed_verified)) => match compare_dev_build(installed.as_ref(), &b) {
             DevUpdateDecision::UpdateAvailable => {
                 let short = b.short_sha().to_string();
-                let _ = write_dev_update_state(now_secs(), Some(&b), &format!("Commit {short} available"));
+                let _ = winrust_common::install::write_dev_update_state_signed(now_secs(), Some(&b), signed_verified, &format!("Commit {short} available"));
                 DevUiState {
-                    available: Some(b),
+                    available: Some(b), signed_verified,
                     epoch: ep,
                     note: tf!("Доступна сборка: Commit {short}", "Available: Commit {short}", ar: "متوفر: Commit {short}", ja: "利用可能: Commit {short}", pt: "Disponível: Commit {short}", zh: "可用：Commit {short}", cs: "K dispozici: Commit {short}", es: "Disponible: Commit {short}", de: "Verfügbar: Commit {short}", fr: "Disponible : Commit {short}", tr: "Mevcut: Commit {short}", tw: "可用建置：Commit {short}", ko: "사용 가능: Commit {short}", uk: "Доступно: Commit {short}", pl: "Dostępna: Commit {short}"),
                     ..Default::default()
@@ -123,7 +139,7 @@ pub(crate) fn download_dev_build(hwnd: HWND) {
     let build = {
         let mut g = DEV_STATE.lock().unwrap();
         let Some(st) = g.as_mut() else { return };
-        if st.busy { return; }
+        if st.busy || st.signed_verified { return; }
         let Some(b) = st.available.clone() else { return };
         st.busy = true;
         st.is_error = false;
@@ -162,7 +178,7 @@ pub(crate) fn download_dev_build(hwnd: HWND) {
                         available: Some(build),
                         downloaded_zip: Some(art.zip_path),
                         epoch: ep,
-                        note: t!("Архив проверен (SHA-256). Требуется ручная установка, пока dev-сборки не подписываются.", "Archive verified (SHA-256). Manual install required until dev builds are publisher-signed.", ar: "تم التحقق من الأرشيف (SHA-256). يلزم التثبيت اليدوي حتى يتم توقيع إصدارات المطورين.", ja: "アーカイブを検証しました (SHA-256)。開発者ビルドが署名されるまで手動インストールが必要です。", pt: "Arquivo verificado (SHA-256). Instalação manual necessária até que builds de desenvolvedor sejam assinadas.", zh: "压缩包已验证 (SHA-256)。在开发者构建具备发布者签名前需要手动安装。", cs: "Archiv ověřen (SHA-256). Dokud nebudou vývojářská sestavení podepsána, je nutná ruční instalace.", es: "Archivo verificado (SHA-256). Se requiere instalación manual hasta que las compilaciones se firmen.", de: "Archiv geprüft (SHA-256). Manuelle Installation erforderlich, bis Entwickler-Builds signiert werden.", fr: "Archive vérifiée (SHA-256). Installation manuelle requise tant que les builds dev ne sont pas signés.", tr: "Arşiv doğrulandı (SHA-256). Geliştirici derlemeleri imzalanana kadar elle kurulum gerekir.", tw: "壓縮檔已驗證 (SHA-256)。在開發者建置具備發行者簽章前需手動安裝。", ko: "아카이브가 검증되었습니다(SHA-256). 개발자 빌드에 서명이 적용될 때까지 수동 설치가 필요합니다.", uk: "Архів перевірено (SHA-256). Потрібне ручне встановлення, доки dev-збірки не підписуються.", pl: "Archiwum zweryfikowane (SHA-256). Do czasu podpisywania kompilacji wymagana jest instalacja ręczna.").into(),
+                        note: t!("Архив проверен (SHA-256). Нажмите «Всё равно установить» для установки этой неподписанной сборки.", "Archive verified (SHA-256). Click Install anyway to verify and install this unsigned build.", ar: "تم التحقق من الأرشيف (SHA-256). انقر على التثبيت على أي حال لتثبيت هذا الإصدار غير الموقّع.", ja: "アーカイブを検証しました (SHA-256)。「そのままインストール」を押してこの未署名ビルドをインストールしてください。", pt: "Arquivo verificado (SHA-256). Clique em Instalar mesmo assim para instalar esta build não assinada.", zh: "压缩包已验证 (SHA-256)。点击“仍然安装”以验证并安装此未签名构建。", cs: "Archiv ověřen (SHA-256). Kliknutím na Přesto nainstalovat nainstalujete toto nepodepsané sestavení.", es: "Archivo verificado (SHA-256). Pulsa Instalar de todos modos para verificar e instalar esta compilación sin firmar.", de: "Archiv geprüft (SHA-256). Klicken Sie auf „Trotzdem installieren“, um diesen unsignierten Build zu installieren.", fr: "Archive vérifiée (SHA-256). Cliquez sur Installer quand même pour installer cette version non signée.", tr: "Arşiv doğrulandı (SHA-256). Bu imzasız derlemeyi yüklemek için Yine de yükle’ye tıklayın.", tw: "壓縮檔已驗證 (SHA-256)。按一下「仍然安裝」以驗證並安裝此未簽章建置。", ko: "아카이브가 검증되었습니다(SHA-256). 계속 설치를 클릭해 이 미서명 빌드를 설치하세요.", uk: "Архів перевірено (SHA-256). Натисніть «Все одно встановити», щоб встановити цю непідписану збірку.", pl: "Archiwum zweryfikowane (SHA-256). Kliknij Zainstaluj mimo to, aby zweryfikować i zainstalować tę niepodpisaną kompilację.").into(),
                         ..Default::default()
                     },
                     Err(e) => DevUiState { is_error: true, available: Some(build), epoch: ep, note: e.message(), ..Default::default() },

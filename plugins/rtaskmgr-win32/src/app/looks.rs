@@ -49,7 +49,7 @@ pub fn looks(ui: &Ui, d: &Data, scale: f64) -> Option<Vec<Look>> {
         for (n, &c) in lay.cols.iter().enumerate() {
             let hot = row.heat.get(c).copied().flatten().map(|(v, scale)| (heat(th, v, scale).c(), v < 0.05));
             // none, not there yet, or this one
-            let icon = row.icon_path.as_deref().filter(|_| c == 0).map(|p| d.res.get(p).map_or(0, |r| r.icon));
+            let icon = row.icon_path.as_deref().filter(|_| c == 0).map(|p| d.res.icon(p));
             let look = (base, hot, row.cells.get(c), (row.depth, row.expandable, row.expanded, icon));
             out.push((R::new(lay.cell(n).0, y, lay.cell(n).1, y + row_h), number(look)));
         }

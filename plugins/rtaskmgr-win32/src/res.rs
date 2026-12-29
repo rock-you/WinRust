@@ -111,10 +111,31 @@ impl ResCache {
 
     /// Готовые данные или None (и запрос в очередь, если ещё не запрашивали).
     pub fn get(&self, path: &str) -> Option<Res> {
+        self.lookup(path, Res::clone)
+    }
+
+    // Upstream's split draw code reads the fields one by one; this fork's flat draw takes the whole `Res` via `get`.
+    #[allow(dead_code)]
+    pub fn icon(&self, path: &str) -> isize {
+        self.lookup(path, |r| r.icon).unwrap_or(0)
+    }
+
+    #[allow(dead_code)]
+    pub fn description(&self, path: &str) -> Option<String> {
+        self.lookup(path, |r| r.desc.clone())
+    }
+
+    #[allow(dead_code)]
+    pub fn company(&self, path: &str) -> Option<String> {
+        self.lookup(path, |r| r.company.clone())
+    }
+
+    // Copy only the field the caller needs. The projection runs under the cache lock.
+    fn lookup<T>(&self, path: &str, read: impl FnOnce(&Res) -> T) -> Option<T> {
         let key = path.to_lowercase();
         let Ok(mut g) = self.map.lock() else { return None };
         match g.get(&key) {
-            Some(v) => v.clone(),
+            Some(v) => v.as_ref().map(read),
             None => {
                 g.insert(key, None);
                 let _ = self.tx.send(path.to_string());
@@ -127,6 +148,27 @@ impl ResCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn field_reads_share_one_request_and_keep_search_metadata() {
+        let (tx, rx) = mpsc::channel();
+        let cache = ResCache { map: Default::default(), tx, generic_icon: 0 };
+        let path = r"Q:\Demo\Árbol.exe";
+        let key = path.to_lowercase();
+        assert_eq!(cache.icon(path), 0);
+        assert_eq!(cache.description(&key), None);
+        assert_eq!(cache.company(path), None);
+        assert!(cache.get(path).is_none());
+        assert_eq!(rx.try_recv().unwrap(), path);
+        let res = Res { icon: 7, desc: "Tree".into(), company: "Orchard".into() };
+        assert!(cache.map.lock().unwrap().insert(key.clone(), Some(res)).unwrap().is_none());
+        assert_eq!(cache.icon(&key), 7);
+        assert_eq!(cache.description(path).as_deref(), Some("Tree"));
+        assert_eq!(cache.company(&key).as_deref(), Some("Orchard"));
+        let full = cache.get(path).unwrap();
+        assert_eq!((full.icon, full.desc.as_str(), full.company.as_str()), (7, "Tree", "Orchard"));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
 
     #[test]
     fn reads_description_and_icon_of_a_system_file() {

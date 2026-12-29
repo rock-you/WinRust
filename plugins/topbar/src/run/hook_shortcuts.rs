@@ -3,7 +3,7 @@
 use super::*;
 use super::desktops::switch_desktop;
 use super::hook::held_mods;
-use super::hook_match::{ShellHook, ctrl_esc_start, first_press, match_shell_hook, match_window_mgmt_hook, matches_bar_toggle, matches_emoji_hook, matches_win_q_fallback, owns_shell_hook, panel_key, win_digit};
+use super::hook_match::{ShellHook, ctrl_esc_start, first_press, match_shell_hook, match_window_mgmt_hook, matches_bar_toggle, matches_close_foreground, matches_emoji_hook, matches_win_q_fallback, owns_shell_hook, panel_key, win_digit};
 use super::synth::{queue_mask, suppress_start};
 
 pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool {
@@ -38,6 +38,12 @@ pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool 
     };
     // the tiling shortcut (default Ctrl+Alt+T) runs the same action as the bar settings window, once per key press
     if k.vkCode == TILE_VK.load(Relaxed) && !down0 && TILE_KEY_DOWN.swap(false, Relaxed) {
+        return true;
+    }
+    // Close the active window (#4318): async WM_CLOSE on the eligible foreground root, no focus change
+    // Before BarTile/tiler/HDR/always-on-top so an explicit close remap on their chords is not swallowed first
+    if matches_close_foreground(&sc::cached_table(), cur, k.vkCode) {
+        if first_press(&WIN_HELD, k.vkCode, down0) { eat_win(); if let Some(w) = crate::always_on_top::target_foreground() { close_window(w); } }
         return true;
     }
     if down0 && is(Action::BarTile) {
@@ -171,7 +177,7 @@ pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool 
     // bar (UIPI drops it), so it is done here too (#105). Next to explorer its switcher is only the fallback (timer 7):
     // it can stop reacting to the key until explorer restarts. One input method: nothing to switch, the key goes on.
     if k.vkCode == VK_SPACE as u32 && held_win() && !held(VK_CONTROL) && !held(VK_MENU)
-        && lang::takes_win_space(lang::CAN_SWITCH.load(Relaxed), system_switcher(), own_foreground(), lang::OWN_SWITCH.load(Relaxed))
+        && lang::takes_win_space(lang::CAN_SWITCH.load(Relaxed), system_switcher(), lang::own_foreground(), lang::OWN_SWITCH.load(Relaxed))
     {
         if down0 {
             suppress_start(); // a key between Win down and up: no Start menu on release
@@ -195,7 +201,7 @@ pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool 
                             PostMessageW(BAR.load(Relaxed) as HWND, HIDE_FLYOUTS, 0, 0);
                             crate::shared::spawn(winrust_common::desktop::toggle_shortcut);
                         }
-                        ShellHook::Settings => { crate::shared::spawn(|| winrust_common::settings::open("ms-settings:")); }
+                        ShellHook::Settings => { crate::shared::spawn(|| winrust_common::settings::open_shortcut("ms-settings:")); }
                         ShellHook::Terminal => { crate::shared::spawn(|| unsafe { open_terminal(); }); }
                     }
                 }

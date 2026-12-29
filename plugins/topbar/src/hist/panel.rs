@@ -49,8 +49,7 @@ pub(super) unsafe fn clicked() -> bool {
 
 unsafe fn apply_window_style(hw: HWND, pw_px: i32, ph_px: i32) {
     let st = crate::style();
-    let dark: i32 = (!st.light()) as i32;
-    let _ = DwmSetWindowAttribute(hw, 20, &dark as *const i32 as _, 4);
+    winrust_common::style::set_dark_title_bar(hw, !st.light());
     let corner: i32 = if st.square() { 1 } else { 2 }; // DWMWCP_DONOTROUND / DWMWCP_ROUND
     let dwm = DwmSetWindowAttribute(hw, 33, &corner as *const i32 as _, 4) == 0;
     if st.square() || dwm {

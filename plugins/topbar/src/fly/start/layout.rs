@@ -1,7 +1,6 @@
 //! Start menu geometry, side links, recent-install tracking, and scroll math.
 
 use super::*;
-use super::catalog::group_of;
 use super::favorites::{FAV_ROWS, fav_show};
 
 pub(in crate::fly) fn list_y() -> i32 { fav_y() + fav_h() + cap_h() }
@@ -254,7 +253,7 @@ pub(in crate::fly) fn start_step() -> usize {
 
 /// Whether `app` is listed under the expanded Start folder `open`.
 pub(in crate::fly) fn is_open_folder_child(app: &AppEntry, open: &str) -> bool {
-    !app.is_group && !open.is_empty() && group_of(&app.path_str) == Some(open)
+    !app.is_group && !open.is_empty() && app.group.as_deref() == Some(open)
 }
 
 /// Apps under an expanded Start folder shift right by half an icon (the macOS style's list icon is 24 px).

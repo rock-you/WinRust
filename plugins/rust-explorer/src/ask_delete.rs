@@ -5,10 +5,12 @@ use super::*;
 
 const NO_CONFIRM: i32 = 0x4; // SHELLSTATE.fNoConfirmRecycle, the 3rd flag
 
-/// The policy "Display confirmation dialog when deleting files" (user or machine) asks whatever the user picked.
-fn forced() -> bool {
-    ["HKCU", "HKLM"].iter().any(|root| winrust_common::reg::get_dword(&format!(r"{root}\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"), "ConfirmFileDelete") == Some(1))
+fn explorer_policy(name: &str) -> bool {
+    ["HKCU", "HKLM"].iter().any(|root| winrust_common::reg::get_dword(&format!(r"{root}\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"), name) == Some(1))
 }
+
+/// The policy "Display confirmation dialog when deleting files" (user or machine) asks whatever the user picked.
+fn forced() -> bool { explorer_policy("ConfirmFileDelete") }
 
 pub(super) fn on() -> bool {
     let mut f: SHELLFLAGSTATE = unsafe { std::mem::zeroed() };
@@ -55,9 +57,91 @@ pub(super) fn confirm(h: HWND, paths: &[PathBuf]) -> Option<bool> {
     yes.then_some(true)
 }
 
-/// Always asks before a permanent deletion (Shift+Delete, or portable/MTP items where the Recycle Bin is unavailable).
+/// Marker file for opting out of Windows Explorer's default-Yes button on Shift+Delete (#4160).
+fn permanent_default_no_marker() -> PathBuf {
+    mixed_marker().with_file_name("permanent-delete-default-no")
+}
+
+fn permanent_default_yes_at(marker: &Path) -> bool {
+    !marker.exists()
+}
+
+/// True when the Shift+Delete confirmation dialog defaults to Yes (matching Windows Explorer).
+pub(super) fn permanent_default_yes() -> bool {
+    permanent_default_yes_at(&permanent_default_no_marker())
+}
+
+/// Flips the default button of the Shift+Delete confirmation dialog between Yes and No (#4160).
+pub(super) fn flip_permanent_default() {
+    flip_marker(&permanent_default_no_marker());
+}
+
+pub(super) fn permanent_default_label() -> &'static str {
+    t!("По умолчанию «Да» для Shift+Delete", "Default Shift+Delete to Yes", ar: "تعيين «نعم» كخيار افتراضي لـ Shift+Delete", ja: "Shift+Delete の既定を「はい」にする", pt: "Definir Sim como padrão para Shift+Delete", zh: "Shift+Delete 默认选中“是”", cs: "Výchozí volba Ano pro Shift+Delete", es: "Establecer Sí como predeterminado para Shift+Delete", de: "Shift+Entf standardmäßig auf Ja", fr: "Sélectionner Oui par défaut pour Maj+Suppr", tr: "Shift+Delete için varsayılanı Evet yap", tw: "Shift+Delete 預設選取「是」", ko: "Shift+Delete 기본값을 '예'로 설정", uk: "За замовчуванням «Так» для Shift+Delete", pl: "Domyślnie wybieraj Tak dla Shift+Delete")
+}
+
+fn permanent_flags(default_yes: bool) -> MESSAGEBOX_STYLE {
+    let base = MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND;
+    if default_yes { base } else { base | MB_DEFBUTTON2 }
+}
+
+fn is_unc_path(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    let Some(rest) = s.strip_prefix(r"\\").or_else(|| s.strip_prefix("//")) else { return false; };
+    if let Some(after) = rest.strip_prefix(r"?\").or_else(|| rest.strip_prefix("?/")) {
+        let bytes = after.as_bytes();
+        return bytes.len() >= 4 && bytes[..3].eq_ignore_ascii_case(b"UNC") && matches!(bytes[3], b'\\' | b'/');
+    }
+    !rest.is_empty() && !rest.starts_with(['.', '?', '\\', '/'])
+}
+
+fn drive_type_bypasses_bin(drive_type: u32) -> bool {
+    matches!(drive_type, 2 | 4 | 5 | 6) // DRIVE_REMOVABLE, DRIVE_REMOTE, DRIVE_CDROM, DRIVE_RAMDISK
+}
+
+fn volume_guid(volume_name: &str) -> Option<&str> {
+    let start = volume_name.find('{')?;
+    let end = volume_name[start..].find('}')? + start;
+    (end > start + 1).then_some(&volume_name[start..=end])
+}
+
+fn volume_bypasses_bin(dir: &Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW};
+    let dir_w = w(&dir.to_string_lossy());
+    let mut vol = vec![0u16; dir_w.len().max(260) + 2];
+    if unsafe { GetVolumePathNameW(dir_w.as_ptr(), vol.as_mut_ptr(), vol.len() as u32) } == 0 {
+        return false;
+    }
+    let drive_type = unsafe { GetDriveTypeW(vol.as_ptr()) };
+    if drive_type_bypasses_bin(drive_type) { return true; }
+    if drive_type != 3 { return false; } // DRIVE_FIXED
+    let mut name = [0u16; 64];
+    if unsafe { GetVolumeNameForVolumeMountPointW(vol.as_ptr(), name.as_mut_ptr(), name.len() as u32) } == 0 {
+        return false;
+    }
+    let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    let text = String::from_utf16_lossy(&name[..len]);
+    let Some(guid) = volume_guid(&text) else { return false; };
+    winrust_common::reg::get_dword(&format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{guid}"), "NukeOnDelete") == Some(1)
+}
+
+/// True when every path in `paths` will bypass the Recycle Bin (policy, portable/MTP, UNC/network, removable media,
+/// or a fixed volume with NukeOnDelete), so callers can show one combined permanent-delete confirmation up front.
+pub(super) fn permanently_deletes(paths: &[PathBuf]) -> bool {
+    if paths.is_empty() { return false; }
+    if explorer_policy("NoRecycleFiles") { return true; }
+    let mut cache = std::collections::HashMap::<&Path, bool>::new();
+    paths.iter().all(|p| {
+        if sh::is_portable(p) || is_unc_path(p) { return true; }
+        let dir = p.parent().unwrap_or(p.as_path());
+        *cache.entry(dir).or_insert_with(|| volume_bypasses_bin(dir))
+    })
+}
+
+/// Always asks before a permanent deletion (Shift+Delete, or items where the Recycle Bin is unavailable).
 pub(super) fn confirm_permanent(h: HWND, paths: &[PathBuf]) -> bool {
-    unsafe { MessageBoxW(h, w(&permanent_question(paths)).as_ptr(), w(delete_title()).as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES }
+    let flags = permanent_flags(permanent_default_yes());
+    unsafe { MessageBoxW(h, w(&permanent_question(paths)).as_ptr(), w(delete_title()).as_ptr(), flags) == IDYES }
 }
 
 #[cfg(test)]
@@ -71,5 +155,55 @@ mod tests {
         assert_eq!(question(&v), "Переместить эти элементы (2) в корзину?");
         assert_eq!(permanent_question(&v[..1]), "Вы действительно хотите безвозвратно удалить «a.txt»?");
         assert_eq!(permanent_question(&v), "Вы действительно хотите безвозвратно удалить эти элементы (2)?");
+    }
+
+    #[test]
+    fn permanent_flags_match_default_button_choice() {
+        let yes = permanent_flags(true);
+        let no = permanent_flags(false);
+        assert_eq!(yes & MB_DEFBUTTON2, 0, "default-Yes must not set MB_DEFBUTTON2");
+        assert_eq!(no & MB_DEFBUTTON2, MB_DEFBUTTON2, "default-No must set MB_DEFBUTTON2");
+        for flags in [yes, no] {
+            assert_eq!(flags & MB_YESNO, MB_YESNO);
+            assert_eq!(flags & MB_ICONWARNING, MB_ICONWARNING);
+            assert_eq!(flags & MB_SETFOREGROUND, MB_SETFOREGROUND);
+        }
+    }
+
+    #[test]
+    fn permanent_default_marker_flips_between_yes_and_no() {
+        let dir = env::temp_dir().join(format!("rx-shift-del-default-{}", std::process::id()));
+        let marker = dir.join("permanent-delete-default-no");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(permanent_default_yes_at(&marker), "absent marker defaults to Yes");
+        flip_marker(&marker);
+        assert!(!permanent_default_yes_at(&marker), "present marker switches default to No");
+        flip_marker(&marker);
+        assert!(permanent_default_yes_at(&marker), "second flip restores default Yes");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unc_drive_type_and_volume_guid_helpers_classify_recycle_bin_bypass() {
+        assert!(is_unc_path(Path::new(r"\\server\share\file.txt")));
+        assert!(is_unc_path(Path::new(r"//server/share/file.txt")));
+        assert!(is_unc_path(Path::new(r"\\?\UNC\server\share\file.txt")));
+        assert!(is_unc_path(Path::new(r"\\?\unc\server\share")));
+        assert!(!is_unc_path(Path::new(r"C:\Users\file.txt")));
+        assert!(!is_unc_path(Path::new(r"\\?\C:\Users\file.txt")));
+        assert!(!is_unc_path(Path::new(r"\\.\C:\Users\file.txt")));
+        assert!(!is_unc_path(Path::new(r"\\?\é")));
+
+        assert!(drive_type_bypasses_bin(2)); // DRIVE_REMOVABLE
+        assert!(!drive_type_bypasses_bin(3)); // DRIVE_FIXED
+        assert!(drive_type_bypasses_bin(4)); // DRIVE_REMOTE
+        assert!(drive_type_bypasses_bin(5)); // DRIVE_CDROM
+        assert!(drive_type_bypasses_bin(6)); // DRIVE_RAMDISK
+        assert!(!drive_type_bypasses_bin(0)); // DRIVE_UNKNOWN
+        assert!(!drive_type_bypasses_bin(1)); // DRIVE_NO_ROOT_DIR
+
+        assert_eq!(volume_guid(r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}\"), Some("{12345678-1234-1234-1234-1234567890ab}"));
+        assert_eq!(volume_guid(r"\\?\Volume{}\"), None);
+        assert_eq!(volume_guid("no-guid"), None);
     }
 }

@@ -13,6 +13,8 @@ const SLIDE_MS: u32 = 5000;
 
 thread_local! { static ON: Cell<bool> = const { Cell::new(false) } }
 
+pub(crate) fn on() -> bool { ON.get() }
+
 /// Two pictures are needed.
 pub(crate) fn possible() -> bool {
     APP.with_borrow(|a| a.files.len() > 1)
@@ -44,7 +46,7 @@ fn wait(hwnd: HWND) {
     unsafe { SetTimer(hwnd, TIMER_SLIDE, SLIDE_MS, None) };
 }
 
-const fn after(idx: usize, count: usize) -> usize {
+pub(crate) const fn after(idx: usize, count: usize) -> usize {
     if idx + 1 < count { idx + 1 } else { 0 }
 }
 

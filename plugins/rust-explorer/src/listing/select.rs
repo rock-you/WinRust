@@ -127,7 +127,7 @@ pub(crate) unsafe fn set_selection(paths: &[PathBuf], clear_on_miss: bool) -> (H
 #[test]
 fn restoring_selection_uses_row_order_and_ignores_headers_and_missing_paths() {
     let dir = Path::new(r"C:\folder");
-    let row = |name: &str, hdr| Row { display_date: None, name: name.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr, grp: 0 };
+    let row = |name: &str, hdr| Row { avail: 0, display_date: None, name: name.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr, grp: 0 };
     let rows = [row("a", true), row("b", false), row("a", false), row("c", false)];
     let paths = ["a", "gone", "a", "b"].map(|name| dir.join(name));
     assert_eq!(selection_indices(dir, &rows, &paths), vec![1, 2]);
@@ -162,7 +162,7 @@ fn a_refresh_keeps_the_selection() {
         select_paths(&keep);
         assert_eq!((keep, chosen()), (two.clone(), two));
 
-        let drive = |n: &str| Row { display_date: None, name: n.into(), dir: true, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 };
+        let drive = |n: &str| Row { avail: 0, display_date: None, name: n.into(), dir: true, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 };
         ST.with_borrow_mut(|st| { st.dir = THIS_PC.into(); st.rows = vec![drive(r"C:\"), drive(r"D:\")]; });
         put(list, LVM_SETITEMCOUNT, 2, 0);
         select_paths(&[r"D:\".into()]);

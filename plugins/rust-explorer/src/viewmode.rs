@@ -7,7 +7,7 @@ pub(super) const SMALL: i32 = 16;
 /// Saved size sentinel for "List" view (`l` in folders.txt): never collides with `THUMB_SIZES`.
 pub(super) const LIST_SIZE: i32 = 0;
 /// Menu ids: `FIRST + i` is `VIEWS[i]`, then List, Details and the View toggles (kept strictly below `ownstyle::FIRST`
-/// and disjoint from `desktop/menu.rs`'s 1..=99 ids; `CHECKS` stays last so `FIRST..=CHECKS` covers all View items).
+/// and disjoint from `desktop/menu.rs`'s 1..=99 ids; `FIRST..=date_format::LAST` covers the View commands).
 pub(super) const FIRST: usize = 200;
 pub(super) const LIST: usize = FIRST + VIEWS.len();
 pub(super) const DETAILS: usize = LIST + 1;
@@ -90,6 +90,7 @@ pub(super) unsafe fn append(m: HMENU) {
         menu::item(m, TYPE_BADGES, "\u{EB9F}", ui::type_badges::label(), ui::type_badges::on());
         menu::item(m, ICONS_ONLY, "\u{E8A5}", icons_only::label(), icons_only::on());
         menu::item(m, SHORTCUT_ARROWS, "\u{E8A7}", desk_arrow::label(), desk_arrow::shown());
+        date_format::append(m);
         ownstyle::append(m);
     }
 }
@@ -103,6 +104,7 @@ fn compact_label() -> &'static str { t!("Уменьшить интервал м�
 
 /// The view picked as menu id `id`.
 pub(super) fn pick(h: HWND, id: usize) {
+    if (date_format::FIRST..=date_format::LAST).contains(&id) { return date_format::pick(h, id); }
     if id == APPLY_ALL {
         if can_apply_all() {
             navigate::zoom::discard_pending_save(h);

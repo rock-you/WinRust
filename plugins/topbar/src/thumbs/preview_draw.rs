@@ -2,7 +2,14 @@
 
 use super::*;
 use super::icons::{CardIcon, Thumbnail, fit_thumbnail, load_card_icon, resolve_icon};
-use super::preview_state::{PreviewCard, PvState, group_canvas, group_pane_rect, group_title};
+use super::preview_state::{PreviewCard, PvState, group_canvas, group_pane_rect, group_title, pv_window_hwnds};
+
+/// Attention flag per card, parallel to `cards`: group cards never carry it.
+fn card_attention(cards: &[PreviewCard]) -> Vec<bool> {
+    let flags = crate::attention::flashing_windows(&pv_window_hwnds(cards));
+    let mut k = 0;
+    cards.iter().map(|c| if c.window_hwnd().is_some() { k += 1; flags[k - 1] } else { false }).collect()
+}
 
 pub(super) unsafe fn release_pv(state: &mut PvState) {
     for group in state.icons.drain(..) {
@@ -127,6 +134,7 @@ pub(super) unsafe fn paint_pv(host: HWND, p: &PvState) {
     let inner = RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 };
     fill(mem, inner, pal().bg, sc(18));
     crate::paint::atmosphere::paper(mem, inner, sc(18));
+    let attn = card_attention(&p.cards);
     let f = CreateFontW(-sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr());
     let of = SelectObject(mem, f);
     SetBkMode(mem, TRANSPARENT as i32);
@@ -156,7 +164,14 @@ pub(super) unsafe fn paint_pv(host: HWND, p: &PvState) {
                 let ic = p.icons.get(k).and_then(|v| v.first()).map_or(null_mut(), resolve_icon);
                 let ic = if ic.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { ic };
                 DrawIconEx(mem, c.left + sc(8), c.top + (t - sc(16)) / 2, ic, sc(16), sc(16), 0, null_mut(), DI_NORMAL);
-                text_clipped(mem, &win_title(*w), RECT { left: c.left + sc(30), top: c.top, right: x.left - sc(4), bottom: c.top + t }, paint, pal().text, 0);
+                // the attention dot sits in the title row, outside the DWM thumbnail that covers the preview area (#4139)
+                let dot_d = sc(8).max(6);
+                let wants = attn.get(k).copied().unwrap_or(false);
+                let dot = RECT { left: x.left - sc(4) - dot_d, top: c.top + (t - dot_d) / 2, right: x.left - sc(4), bottom: c.top + (t - dot_d) / 2 + dot_d };
+                text_clipped(mem, &win_title(*w), RECT { left: c.left + sc(30), top: c.top, right: dot.left - sc(4), bottom: c.top + t }, paint, pal().text, 0);
+                if wants && crate::flash_phase() {
+                    fill(mem, dot, BAD, dot_d);
+                }
                 if on {
                     let hot = close_hot(host, c);
                     if hot {

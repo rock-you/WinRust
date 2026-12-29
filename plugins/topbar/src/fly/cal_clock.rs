@@ -6,6 +6,47 @@ use super::*;
 
 pub(super) const CAL_CLOCK_H: i32 = 76;
 
+/// Arabic reads the week from the right: the month is mirrored.
+pub(super) fn cal_rtl() -> bool {
+    lang!() == i18n::Lang::Ar
+}
+
+/// Left edge, in the month's units, of day column `col` (0 = the week's first day).
+pub(super) fn col_left(col: i32, rtl: bool) -> i32 {
+    18 + 42 * if rtl { 6 - col } else { col }
+}
+
+/// A span of the month's header, from the other edge when it is mirrored.
+pub(super) fn head_span(left: i32, right: i32, rtl: bool) -> (i32, i32) {
+    mirror_span(CAL_W, left, right, rtl)
+}
+
+/// [`head_span`] on the panel.
+pub(super) fn head_rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+    let (left, right) = head_span(left, right, cal_rtl());
+    rm(left, top, right, bottom)
+}
+
+/// A span of a panel `w` wide, from the other edge when it is mirrored.
+pub(super) fn mirror_span(w: i32, left: i32, right: i32, rtl: bool) -> (i32, i32) {
+    if rtl { (w - right, w - left) } else { (left, right) }
+}
+
+/// [`r`] in a panel `w` wide, mirrored for Arabic.
+pub(super) fn side_r(w: i32, left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+    let (left, right) = mirror_span(w, left, right, cal_rtl());
+    r(left, top, right, bottom)
+}
+
+/// The key as the grid sees it: mirrored, Left is the next day.
+pub(super) fn grid_key(vk: u16, rtl: bool) -> u16 {
+    match vk {
+        VK_LEFT if rtl => VK_RIGHT,
+        VK_RIGHT if rtl => VK_LEFT,
+        _ => vk,
+    }
+}
+
 /// Height of the live digital clock header above the calendar month grid (logical px).
 pub(super) fn cal_clock_height(show_clock: bool, mini: bool) -> i32 {
     if show_clock && !mini { CAL_CLOCK_H } else { 0 }
@@ -218,6 +259,30 @@ mod tests {
         assert_eq!((mini.clock_h, mini.show_clock, mini.show_rem, mini.show_notifs), (0, false, false, false));
         assert_eq!(mini.total_h, mz(CAL_H));
         CAL_MINI.set(prev);
+    }
+
+    #[test]
+    fn arabic_month_runs_from_the_right() {
+        assert_eq!([0, 6].map(|c| col_left(c, false)), [18, 270]);
+        assert_eq!([0, 6].map(|c| col_left(c, true)), [270, 18]);
+        assert_eq!([VK_LEFT, VK_RIGHT, VK_UP].map(|k| grid_key(k, false)), [VK_LEFT, VK_RIGHT, VK_UP]);
+        assert_eq!([VK_LEFT, VK_RIGHT, VK_UP].map(|k| grid_key(k, true)), [VK_RIGHT, VK_LEFT, VK_UP]);
+    }
+
+    #[test]
+    fn arabic_month_header_is_mirrored() {
+        assert_eq!(head_span(16, 230, false), (16, 230)); // the title
+        assert_eq!(head_span(16, 230, true), (100, 314));
+        assert_eq!(head_span(246, 278, true), (52, 84)); // the month before
+        assert_eq!(head_span(282, 314, true), (16, 48)); // the month after
+    }
+
+    #[test]
+    fn arabic_reminders_and_notifications_are_mirrored() {
+        assert_eq!(mirror_span(330, 16, 222, false), (16, 222)); // the input
+        assert_eq!(mirror_span(330, 16, 222, true), (108, 314));
+        assert_eq!(mirror_span(330, 264, 314, true), (16, 66)); // Add
+        assert_eq!(mirror_span(400, 286, 312, true), (88, 114)); // a wider panel
     }
 
     #[test]

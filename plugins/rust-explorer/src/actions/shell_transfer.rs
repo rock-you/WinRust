@@ -81,10 +81,14 @@ pub(crate) fn start_fileop(
     async_drop: Option<u64>,
 ) -> bool {
     let clash = dir.starts_with(sh::PORTABLE) || jobs::clashes(&paths, &dir);
+    let mut replace = Vec::new(); // the files the person has agreed to replace
     let paths = if !cut && clash && dir.is_absolute() {
         if let Some(taken) = copy_conflicts::local(&paths, &dir) {
             match copy_conflicts::prompt(h, &paths, &dir, &taken) {
-                Ok(Some(keep)) if !keep.is_empty() => keep.into_iter().map(|i| paths[i].clone()).collect(),
+                Ok(Some(keep)) if !keep.is_empty() => {
+                    replace = keep.iter().filter(|&&i| taken[i]).map(|&i| paths[i].clone()).collect();
+                    keep.into_iter().map(|i| paths[i].clone()).collect()
+                }
                 Ok(_) => { sh::end_async_drop(async_drop, false); return false; }
                 Err(e) => { warn(h, &e); sh::end_async_drop(async_drop, false); return false; }
             }
@@ -100,7 +104,7 @@ pub(crate) fn start_fileop(
     let hw = h as isize;
     let op = if cut { sh::Op::Move } else { sh::Op::Copy };
     let spawned = std::thread::Builder::new().name("shell-transfer".into()).spawn(move || {
-        let done = run_fileop_worker(id, hw, op, cut, &paths, &dir, plan, pidls);
+        let done = run_fileop_worker(id, hw, op, cut, &paths, &replace, &dir, plan, pidls);
         let _ = wm::SHELL_TRANSFER.post(hw, done);
     });
     if let Err(e) = spawned {
@@ -124,6 +128,7 @@ fn run_fileop_worker(
     op: sh::Op,
     cut: bool,
     paths: &[PathBuf],
+    replace: &[PathBuf],
     dir: &PathBuf,
     plan: Vec<(PathBuf, PathBuf)>,
     pidls: Vec<(PathBuf, sh::PortablePidl)>,
@@ -135,7 +140,13 @@ fn run_fileop_worker(
     let tracker = undo::copies::Tracker::default();
     let outcome = {
         let _portable = sh::enter_portable(pidls);
-        sh::tracked_fileop(hw as _, op, paths, dir, (!cut && !plan.is_empty()).then_some(&tracker))
+        let tracker = (!cut && !plan.is_empty()).then_some(&tracker);
+        // Two operations: only the agreed files go unasked, so a name taken since then still gets Windows' question.
+        let fresh: Vec<PathBuf> = paths.iter().filter(|p| !replace.contains(p)).cloned().collect();
+        let mut outcome = sh::Outcome::Done;
+        if !fresh.is_empty() { outcome = sh::tracked_fileop(hw as _, op, &fresh, dir, tracker, false); }
+        if !replace.is_empty() && matches!(outcome, sh::Outcome::Done) { outcome = sh::tracked_fileop(hw as _, op, replace, dir, tracker, true); }
+        outcome
     };
     unsafe { OleUninitialize() };
     let (done, undo, invalidate_undo) = undo::classify_shell_outcome(&outcome, cut, paths.len(), plan, &tracker);
@@ -303,7 +314,7 @@ mod tests {
         let worker = std::thread::spawn(move || {
             s2.store(true, Ordering::Release);
             let plan = undo::paste_plan(std::slice::from_ref(&src_c), &dst_c, false);
-            let done = run_fileop_worker(1, hw, sh::Op::Copy, false, std::slice::from_ref(&src_c), &dst_c, plan, Vec::new());
+            let done = run_fileop_worker(1, hw, sh::Op::Copy, false, std::slice::from_ref(&src_c), &[], &dst_c, plan, Vec::new());
             f2.store(true, Ordering::Release);
             done
         });
@@ -329,6 +340,23 @@ mod tests {
         assert!(res.undo.is_some(), "clean copy produces undo record");
         assert!(!res.invalidate_undo);
         assert_eq!(std::fs::read(dst_dir.join("payload.bin")).unwrap().len(), 256 * 1024);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn an_agreed_replacement_runs_without_windows_asking_again() {
+        // #4380: with Windows' own box this would not finish on its own.
+        let base = std::env::temp_dir().join(format!("winrust-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (from, to) = (base.join("from"), base.join("to"));
+        for d in [&from, &to] { std::fs::create_dir_all(d).unwrap(); }
+        let src = from.join("same.txt");
+        std::fs::write(&src, "new").unwrap();
+        std::fs::write(to.join("same.txt"), "old").unwrap();
+        let one = std::slice::from_ref(&src);
+        let done = run_fileop_worker(1, 0, sh::Op::Copy, false, one, one, &to, undo::paste_plan(one, &to, true), Vec::new());
+        assert!(done.done, "{:?}", done.error);
+        assert_eq!(std::fs::read_to_string(to.join("same.txt")).unwrap(), "new");
         let _ = std::fs::remove_dir_all(&base);
     }
 

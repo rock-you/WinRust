@@ -88,8 +88,8 @@ pub(crate) unsafe fn primary(hwnd: HWND, key: i32) {
     if (TAPP+1..TAPP+100).contains(&key) {
         let n = (key - TAPP - 1) as usize;
         if let Some(&index) = bar_idx().get(n) {
-            let along = layout.apps.0 + sc(24) * tray_slot(n, chevron_shown()) as i32;
-            start(hwnd, Some(index), NONE, main_icon_bounds(client, along));
+            let grid = side_titles().then(|| Rows::side(client.right, tray_count()));
+            start(hwnd, Some(index), NONE, slot_bounds(client, layout.apps.0, tray_slot(n, chevron_shown()), grid));
         }
     } else {
         let along = tip_cx(&layout, key) - if vert() { crate::barmon::top() } else { bar_x_w().0 };

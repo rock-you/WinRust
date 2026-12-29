@@ -6,9 +6,9 @@ use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 /// Command ids of the Action menu; 0 = separator.
 fn commands(absent: bool, problem: u32) -> &'static [usize] {
     match (absent, problem) {
-        (true, _) => &[8],
-        (_, 22) => &[1, 0, 6, 7, 0, 8], // disabled
-        _ => &[2, 0, 6, 7, 0, 8],
+        (true, _) => &[8, 0, 10],
+        (_, 22) => &[1, 0, 6, 7, 0, 8, 0, 10], // disabled
+        _ => &[2, 0, 6, 7, 0, 8, 0, 10],
     }
 }
 
@@ -50,7 +50,7 @@ mod tests {
 
     #[test]
     fn the_menu_offers_what_the_state_allows() {
-        assert_eq!(commands(true, 0), [8]);
+        assert_eq!(commands(true, 0), [8, 0, 10]);
         assert!(commands(false, 22).contains(&1) && !commands(false, 22).contains(&2));
         assert!(commands(false, 0).contains(&2) && !commands(false, 28).contains(&1));
     }

@@ -85,7 +85,7 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
             0
         }
         mods_rt::WM_EXPAND => {
-            mods_rt::expand(wp);
+            mods_rt::expand(wp, lp as usize);
             0
         }
         0x031D => {
@@ -107,7 +107,10 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
         WM_KEYDOWN | WM_SYSKEYDOWN if copy_path_key(wp as u32) => 0,
         drives::WM_DRIVES => { drives::receive(h); 0 }
         WM_KEYDOWN | WM_SYSKEYDOWN if lp & (1 << 30) == 0 && drives::key(h, wp as u32) => 0,
-        WM_KEYDOWN => {
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let mods = winrust_common::shortcuts::current_mods();
+            let nav = nav_key(wp as u32, mods, &winrust_common::shortcuts::snapshot(), m == WM_KEYDOWN);
+            if m == WM_SYSKEYDOWN && nav.is_none() { return DefWindowProcW(h, m, wp, lp); }
             // A held Enter must not open another prompt or retry a cancelled launch.
             if wp == VK_RETURN as usize && lp & (1 << 30) != 0 && st(|s| s.run) { return 0; }
             if st(|s| s.purge.is_some()) {
@@ -135,14 +138,15 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
             if st(|s| s.menu.is_some()) {
                 match wp as u16 {
                     VK_ESCAPE => close_menu(h),
-                    VK_RETURN => {
+                    VK_RETURN if lp & (1 << 30) == 0 => {
                         let admin = st(|s| s.run) && GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_SHIFT as i32) < 0;
                         run_menu(h, if admin { 1 } else { st(|s| s.menu.as_ref().map_or(0, |m| m.hot)) });
                     }
-                    k @ (VK_UP | VK_DOWN) => {
+                    _ if nav.is_some_and(|k| k.dir() != 0) => {
+                        let delta = nav.unwrap().dir();
                         st(|s| {
                             if let Some(m) = s.menu.as_mut() {
-                                m.hot = if k == VK_DOWN { (m.hot + 1) % m.len } else { (m.hot + m.len - 1) % m.len };
+                                m.hot = (m.hot as isize + delta).rem_euclid(m.len as isize) as usize;
                             }
                         });
                         InvalidateRect(h, null(), 0);
@@ -156,11 +160,15 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
                 VK_ESCAPE => {
                     if st(|s| s.rename.is_some()) { end_rename(h, None) } else { hide(h) }
                 }
+                _ if nav == Some(NavKey::Menu) && st(|s| s.rename.is_none()) => {
+                    if lp & (1 << 30) == 0 { open_selected_menu(h); }
+                    return 0;
+                }
                 VK_RETURN => {
                     if st(|s| s.rename.is_some()) { finish_rename(h) } else if let Some(ctrl) = st(|s| s.press_enter(ctrl, Instant::now())) { open(h, ctrl) }
                 }
-                VK_DOWN => move_sel(1),
-                VK_UP => move_sel(-1),
+                _ if nav == Some(NavKey::Down) => move_sel(1),
+                _ if nav == Some(NavKey::Up) => move_sel(-1),
                 VK_NEXT => move_sel(st(|s| drives::rows(s)) as isize),
                 VK_PRIOR => move_sel(-(st(|s| drives::rows(s)) as isize)),
                 key @ (VK_BACK | VK_DELETE) => {
@@ -275,5 +283,15 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
         }
         _ => DefWindowProcW(h, m, wp, lp),
     }
+}
+
+/// Keyboard equivalent of a right click on the selected row, placed near that row.
+unsafe fn open_selected_menu(h: HWND) {
+    finish_ime(h);
+    let (row, x, y) = st(|s| {
+        let p = |v: i32| (v as f32 * s.scale).round() as i32;
+        (s.sel, p(W / 3), p(history_h(s) + INPUT_H + PAD + (s.sel.saturating_sub(s.top)) as i32 * ROW_H + ROW_H / 2))
+    });
+    if st(|s| s.rename.is_none() && s.purge.is_none() && s.results.get(row).is_some_and(|r| s.run || quick::split(r).is_none())) { open_menu(h, row, x, y); }
 }
 

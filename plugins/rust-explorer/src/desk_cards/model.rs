@@ -51,6 +51,26 @@ pub(super) fn reminder_days(text: &str) -> HashSet<(i32, i32, i32)> {
     }).collect()
 }
 
+/// The day's reminders as (`hh:mm`, text), sorted by time: the lines of topbar's file dated `y-m-d`.
+pub(super) fn reminders_of_day(text: &str, y: i32, m: i32, d: i32) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = text.lines().filter_map(|l| {
+        let (date, rest) = l.split_once(' ')?;
+        let (time, text) = rest.split_once('|')?;
+        let mut n = date.split('-');
+        if (n.next()?.parse().ok()?, n.next()?.parse().ok()?, n.next()?.parse().ok()?) != (y, m, d) { return None; }
+        let text = text.trim();
+        (!text.is_empty()).then(|| (time.trim().to_string(), text.to_string()))
+    }).collect();
+    v.sort();
+    v
+}
+
+/// The agenda's room under the grid when `n` reminders are listed: the section's title row, at most five rows
+/// and the bottom padding; none when there are no reminders today.
+pub(super) fn list_h(n: i32, s: &dyn Fn(i32) -> i32) -> i32 {
+    if n > 0 { s(30) + n.min(5) * s(26) + s(6) } else { 0 }
+}
+
 /// A set of days as one number: the same for the same days whatever order they are kept in.
 pub(super) fn digest(days: &HashSet<(i32, i32, i32)>) -> u64 {
     let mut v: Vec<(i32, i32, i32)> = days.iter().copied().collect();
@@ -61,6 +81,12 @@ pub(super) fn digest(days: &HashSet<(i32, i32, i32)>) -> u64 {
 /// Several numbers as one, for a repaint to be owed only when one of them changed.
 pub(super) fn mix(parts: impl IntoIterator<Item = u64>) -> u64 {
     parts.into_iter().fold(0xcbf2_9ce4_8422_2325_u64, |a, p| (a ^ p).wrapping_mul(0x100_0000_01b3))
+}
+
+/// One number for the agenda's contents: a repaint is owed when a time or a text changed.
+pub(super) fn digest_agenda(rows: &[(String, String)]) -> u64 {
+    let h = |s: &str| s.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |a, b| (a ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    rows.iter().fold(0xcbf2_9ce4_8422_2325_u64, |a, (t, x)| (a ^ h(t) ^ h(x)).wrapping_mul(0x100_0000_01b3))
 }
 
 /// What one line of the layout file says of a card.
@@ -286,6 +312,30 @@ mod tests {
         let days: HashSet<_> = [(2026, 12, 25), (2027, 1, 1)].into_iter().collect();
         assert_eq!(reminder_days(text), days);
         assert!(reminder_days("").is_empty());
+    }
+
+    #[test]
+    fn the_day_s_reminders_come_out_sorted_by_time() {
+        let text = "2026-12-30 09:00|buy a tree\n2026-12-30 07:15|water it\n2026-12-31 08:00|next year\n2026-12-30 18:30|wrap the gifts\nnot a line\n2026-12-30 10:00|\n\n";
+        assert_eq!(reminders_of_day(text, 2026, 12, 30), vec![
+            ("07:15".to_string(), "water it".to_string()),
+            ("09:00".to_string(), "buy a tree".to_string()),
+            ("18:30".to_string(), "wrap the gifts".to_string()),
+        ]);
+        assert_eq!(reminders_of_day(text, 2026, 12, 31).len(), 1); // another day's own
+        assert!(reminders_of_day("", 2026, 12, 30).is_empty());
+    }
+
+    #[test]
+    fn the_agenda_room_grows_with_the_rows_it_lists() {
+        assert_eq!(list_h(0, &id), 0); // no reminders today: the grid alone
+        assert_eq!(list_h(1, &id), 30 + 26 + 6);
+        assert_eq!(list_h(3, &id), 30 + 3 * 26 + 6);
+        assert_eq!(list_h(9, &id), 30 + 5 * 26 + 6); // five listed, however many there are
+        let row = [("09:00".to_string(), "a".to_string())];
+        assert_eq!(digest_agenda(&row), digest_agenda(&row));
+        assert_ne!(digest_agenda(&row), digest_agenda(&[("09:05".to_string(), "a".to_string())]));
+        assert_ne!(digest_agenda(&row), digest_agenda(&[("09:00".to_string(), "b".to_string())]));
     }
 
     #[test]

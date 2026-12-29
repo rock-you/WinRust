@@ -6,6 +6,10 @@ Chaque élément indique le niveau de vérification : **tests** (tests unitaires
 
 ## Terminé
 
+### Après v0.17.1 — le calendrier liste les rappels du jour
+
+- L’agenda de la carte calendrier (*compilé, testé ; peint dans un fichier pour un coup d’œil*) : sous la grille du mois, la carte liste les rappels du jour issus du fichier de topbar (`%APPDATA%\topbar-reminders.txt`, en lecture seule comme les points) — un en-tête de section avec le compte, au plus cinq lignes `hh:mm texte`, et la carte grandit pour elles ; pas de rappels aujourd’hui, pas de section.
+
 ### Audit de la file (2026-12-30) : le désépinglage par glissement, Win+., les arguments des épingles et la barre de défilement sont déjà expédiés
 
 - **Désépingler en faisant glisser un bouton hors de la barre** (#6) et **Win+.** (#65) (*exécuté*) : tous deux sont entrés dans a6626e8d (14/12/2026) — un bouton épinglé tiré hors de la barre au-delà d’une marge perpendiculaire nette affiche « relâchez pour désépingler » (`dragged_off_bar`, pure et testée) et désépingle au relâchement ; le panneau d’emoji et de symboles s’ouvre depuis le crochet clavier (`WIN_DOT`) sans Explorer.

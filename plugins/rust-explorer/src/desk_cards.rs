@@ -5,9 +5,9 @@
 //! (`desktop-cards.txt`); the icon grid leaves their cells free (`desk::card_cells`).
 //! This file is what every card shares: the windows, the layout, the menu and the mouse. What needs no Windows call
 //! is in `desk_cards/model.rs`, what they are painted with in `desk_cards/draw.rs`; a card is a module of its own:
-//! `calendar` (the month grid with the lunar line and the reminders), `clock` (the time, the date and the lunar
-//! date of today), `resources` (the processor, the memory, the network; its second form adds the last minutes of the
-//! two loads as lines), `note` (a sticky note, written in place).
+//! `calendar` (the month grid with the lunar line and the reminders, today's agenda under the grid), `clock` (the
+//! time, the date and the lunar date of today), `resources` (the processor, the memory, the network; its second form
+//! adds the last minutes of the two loads as lines), `note` (a sticky note, written in place).
 //! A card is dragged by its header — the calendar's and the note's top row, any other card's whole face; the
 //! desktop's menu opens over it like over the wallpaper.
 #![allow(unsafe_op_in_unsafe_fn)]
@@ -16,7 +16,7 @@ use std::{cell::{Cell, RefCell}, collections::HashSet};
 use windows_sys::Win32::{Foundation::SYSTEMTIME, Graphics::Gdi::{BeginPaint, CreateRoundRectRgn, EndPaint, HDC, PAINTSTRUCT, SetWindowRgn}, System::SystemInformation::GetLocalTime, UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent}};
 
 mod model;
-use model::{Cal, Hit, Month, Rect, Saved, column_width, digest, kept_on_screen, layout_lines, leafed, mix, month_title, on_a_monitor, parse_layout, reminder_days, stacked, weekday_initials};
+use model::{Cal, Hit, Month, Rect, Saved, column_width, digest, digest_agenda, kept_on_screen, layout_lines, leafed, list_h, mix, month_title, on_a_monitor, parse_layout, reminder_days, reminders_of_day, stacked, weekday_initials};
 mod draw;
 use draw::{bar, chevron, circle, line, polyline, surface, text_width};
 mod calendar;
@@ -489,7 +489,8 @@ mod tests {
         unsafe {
             ui::set_dpi(120);
             calendar::MONTH.set(Some(Month { y: 2026, m: 12 }));
-            calendar::REMINDERS.with_borrow_mut(|r| *r = (None, [(2026, 12, 24), (2026, 12, 26), (2026, 12, 31)].into_iter().collect()));
+            // topbar's file as it would read today: dots on 24/26/30/31 and five reminders dated today, all five listed
+            calendar::REMINDERS.with_borrow_mut(|r| *r = (None, "2026-12-24 09:00|买牛奶\n2026-12-26 14:00|还书\n2026-12-30 09:00|团队周会\n2026-12-30 13:30|修水龙头\n2026-12-30 18:45|健身房\n2026-12-30 21:00|给花浇水\n2026-12-30 22:30|读书半小时\n2026-12-31 00:00|跨年\n".to_string()));
             resources::RES.set(resources::Res { cpu: 37, ram: 62, up: 12 * 1024, down: 1_500_000 });
             note::NOTE.with_borrow_mut(|n| *n = (None, "买牛奶、面包\nCall the dentist before Friday\n这一行很长，用来看自动换行：便签卡片的高度会跟着文字一起长，长到一定程度就不再长，多出来的字在编辑框里还能看到。\n\n浇花".to_string()));
             // the column of a 1920×1080 screen: the clock over the calendar over the resources over the note, the calendar's › hovered

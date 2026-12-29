@@ -6,6 +6,10 @@ Each item says how far it was checked: **tests** (unit tests), **built** (compil
 
 ## Done
 
+### After v0.17.1 — the calendar card lists today's reminders
+
+- The calendar card's agenda (*built, tests; painted to a file for a look*): under the month grid the card lists today's reminders from topbar's file (`%APPDATA%\topbar-reminders.txt`, read-only as the dots were) — a section header with the count, at most five rows of `hh:mm text`, and the card grows for them; no reminders today, no section.
+
 ### The queue audit (2026-12-30): the drag-off unpin, Win+., the pin arguments and the pane scrollbar turn out to be already shipped
 
 - **Unpin by dragging a button off the bar** (#6) and **Win+.** (#65) (*run on a live system*): both landed in a6626e8d (2026-12-14) — dragging a pinned button off the bar past a clear perpendicular margin shows "release to unpin" (`dragged_off_bar`, pure and tested) and unpins on release; the emoji and symbol picker opens from the keyboard hook (`WIN_DOT`) without Explorer.

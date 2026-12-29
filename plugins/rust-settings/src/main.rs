@@ -537,7 +537,10 @@ fn pick_item(a: &App, cw: i32, ch: i32, x: i32, y: i32) -> Option<usize> {
     let (r, n, _) = pick_geom(a, cw, ch)?;
     let row = a.dpi * PICK_ROW / 96;
     let pad = a.dpi * 6 / 96;
-    (x >= r.left && x < r.right && y >= r.top + pad && y < r.top + pad + row * n as i32).then(|| a.pick.as_ref().unwrap().top + ((y - r.top - pad) / row) as usize)
+    if x >= r.left && x < r.right && y >= r.top + pad && y < r.top + pad + row * n as i32 {
+        return Some(a.pick.as_ref()?.top + ((y - r.top - pad) / row) as usize);
+    }
+    None
 }
 
 fn night_labels() -> Vec<String> {
@@ -2193,6 +2196,13 @@ unsafe fn wifi_menu(hwnd: HWND, x: i32, y: i32) {
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // the panic net, same contract as the other programs' window procedures: a panic (the TLS re-entry class
+    // among them) is logged by the hook to crash.log, and the window stays alive instead of ending the process
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { proc_body(hwnd, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
+}
+
+unsafe fn proc_body(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if msg == winrust_common::style::msg() {
             winrust_common::style::reload(); // the style or UI font changed: repaint in it

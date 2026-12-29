@@ -20,8 +20,10 @@ use std::{
 mod common;
 mod content;
 mod mcp;
+mod usn_parse;
 mod watch;
 use common::*;
+use usn_parse::records;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 // up_content: the upstream service-free content search (common/src/content.rs); the plugin's own
 // paths-based one is the local `mod content` below, and both are used.
@@ -135,7 +137,7 @@ impl Index {
                     })
                 })
                 .collect();
-            jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+            jobs.into_iter().flat_map(|j| j.join().unwrap_or_default()).collect()
         })
     }
 
@@ -172,7 +174,7 @@ impl Index {
             let mut hits = Vec::new();
             let mut total = 0;
             for job in jobs {
-                let (best, count) = job.join().unwrap();
+                let (best, count) = job.join().unwrap_or_default();
                 hits.extend(best);
                 total += count;
             }
@@ -264,26 +266,6 @@ fn open_volume(drive: char) -> Result<HANDLE, String> {
     Ok(h)
 }
 
-/// Calls f(frn, parent frn, reason, name) for each USN_RECORD_V2 in an ioctl reply (first 8 bytes = next cursor).
-fn records(b: &[u8], mut f: impl FnMut(u64, u64, u32, String)) {
-    let mut off = 8;
-    while off + 60 <= b.len() {
-        let r = &b[off..];
-        let len = u32::from_le_bytes(r[0..4].try_into().unwrap()) as usize;
-        if len == 0 || u16::from_le_bytes(r[4..6].try_into().unwrap()) != 2 {
-            break; // only V2 (NTFS)
-        }
-        let frn = u64::from_le_bytes(r[8..16].try_into().unwrap());
-        let parent = u64::from_le_bytes(r[16..24].try_into().unwrap());
-        let reason = u32::from_le_bytes(r[40..44].try_into().unwrap());
-        let nlen = u16::from_le_bytes(r[56..58].try_into().unwrap()) as usize;
-        let noff = u16::from_le_bytes(r[58..60].try_into().unwrap()) as usize;
-        let name: Vec<u16> = r[noff..noff + nlen].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        f(frn, parent, reason, String::from_utf16_lossy(&name));
-        off += len;
-    }
-}
-
 fn scan(h: HANDLE) -> Result<Index, String> {
     let mut idx = Index::new();
     let mut med = MFT_ENUM_DATA_V0 { StartFileReferenceNumber: 0, LowUsn: 0, HighUsn: i64::MAX };
@@ -310,6 +292,9 @@ fn scan(h: HANDLE) -> Result<Index, String> {
             } else { Err(winrust_common::tf!("FSCTL_ENUM_USN_DATA failed (error {e})", "FSCTL_ENUM_USN_DATA failed (error {e})", tw: "FSCTL_ENUM_USN_DATA 失敗（錯誤 {e}）")) };
         }
         let b = &buf[..n as usize];
+        if b.len() < 8 {
+            return Err(winrust_common::tf!("короткий ответ USN ({n} байт)", "short USN reply ({n} bytes)"));
+        }
         med.StartFileReferenceNumber = u64::from_le_bytes(b[..8].try_into().unwrap());
         records(b, |frn, parent, _, name| {
             idx.insert(frn, parent, &name);
@@ -365,7 +350,7 @@ fn tail(drive: char, sh: &Mutex<Shared>) {
     let mask = USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_RENAME_NEW_NAME;
     let mut buf = vec![0u8; 1 << 16];
     let (jid, mut usn) = {
-        let g = sh.lock().unwrap();
+        let g = sh.lock().unwrap_or_else(|e| e.into_inner());
         (g.jid, g.usn)
     };
     loop {
@@ -381,7 +366,7 @@ fn tail(drive: char, sh: &Mutex<Shared>) {
         }
         let b = &buf[..n as usize];
         usn = i64::from_le_bytes(b[..8].try_into().unwrap());
-        let mut g = sh.lock().unwrap();
+        let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
         if !g.sleeping && b.len() > 8 {
             records(b, |frn, parent, reason, name| {
                 if reason & USN_REASON_FILE_DELETE != 0 {
@@ -417,7 +402,7 @@ fn maintain(drive: char, sh: Arc<Mutex<Shared>>) {
                 r
             }) {
                 Ok((idx, j)) => {
-                    *sh.lock().unwrap() = Shared { idx, jid: j.UsnJournalID, usn: j.NextUsn, dirty: true, sleeping: false };
+                    *sh.lock().unwrap_or_else(|e| e.into_inner()) = Shared { idx, jid: j.UsnJournalID, usn: j.NextUsn, dirty: true, sleeping: false };
                     eprintln!("{}", winrust_common::t!("index rebuilt", "index rebuilt", tw: "已重建索引"));
                     break;
                 }
@@ -448,7 +433,7 @@ fn load_saved(drive: char, j: &USN_JOURNAL_DATA_V0) -> Option<(Index, i64)> {
 fn save_with(sh: &Mutex<Shared>, persist: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<()> {
     let mut bytes = Vec::new();
     {
-        let mut g = sh.lock().unwrap();
+        let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
         if !g.dirty {
             return Ok(());
         }
@@ -457,18 +442,20 @@ fn save_with(sh: &Mutex<Shared>, persist: impl FnOnce(&[u8]) -> io::Result<()>) 
         g.idx.write_to(&mut bytes, g.jid, g.usn)?;
         g.dirty = false;
     }
-    persist(&bytes).inspect_err(|_| sh.lock().unwrap().dirty = true)
+    persist(&bytes).inspect_err(|_| sh.lock().unwrap_or_else(|e| e.into_inner()).dirty = true)
 }
 
 /// Queries and journal updates can run while the filesystem writes and renames the snapshot.
 fn save(drive: char, sh: &Mutex<Shared>) {
     let Some(path) = index_path(drive) else { return };
-    if sh.lock().unwrap().sleeping {
+    if sh.lock().unwrap_or_else(|e| e.into_inner()).sleeping {
         return; // the idle threshold put the drive to sleep: no snapshot writes
     }
     let r = save_with(sh, |bytes| {
         let tmp = path.with_extension("tmp");
-        fs::create_dir_all(path.parent().unwrap())?;
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
         fs::write(&tmp, bytes)?;
         fs::rename(&tmp, &path)
     });
@@ -836,7 +823,7 @@ fn serve_walk(drive: char, allow: Option<String>) -> Result<(), String> {
     thread::spawn(move || loop {
         thread::sleep(RESCAN_EVERY);
         match walk_index(drive) {
-            Ok(fresh) => sh.lock().unwrap().idx = fresh,
+            Ok(fresh) => sh.lock().unwrap_or_else(|e| e.into_inner()).idx = fresh,
             Err(e) => eprintln!("rescan {drive}: {e}"),
         }
     });
@@ -847,7 +834,7 @@ fn serve_walk(drive: char, allow: Option<String>) -> Result<(), String> {
         thread::sleep(Duration::from_secs(15));
         let cfg = winrust_common::config::load().search;
         let idle = now_secs().saturating_sub(LAST_QUERY_SECS.load(Relaxed));
-        let mut g = sh.lock().unwrap();
+        let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
         if g.sleeping {
             continue;
         }
@@ -916,10 +903,10 @@ fn answer(pipe: HANDLE, drive: char, idx: &Mutex<Shared>) -> ! {
                 let req_trim = raw_req.trim();
                 let out = if req_trim == "WAKE" {
                     // the memory governor dropped the walked index: rebuild it here, outside the lock
-                    if idx.lock().unwrap().sleeping {
+                    if idx.lock().unwrap_or_else(|e| e.into_inner()).sleeping {
                         match walk_index(drive) {
                             Ok(fresh) => {
-                                let mut g = idx.lock().unwrap();
+                                let mut g = idx.lock().unwrap_or_else(|e| e.into_inner());
                                 g.idx = fresh;
                                 g.sleeping = false;
                                 g.dirty = false;
@@ -934,7 +921,7 @@ fn answer(pipe: HANDLE, drive: char, idx: &Mutex<Shared>) -> ! {
                     if terms.is_empty() {
                         String::new()
                     } else {
-                        let g = idx.lock().unwrap();
+                        let g = idx.lock().unwrap_or_else(|e| e.into_inner());
                         let (hits, _) = g.idx.candidates(&terms);
                         let dirs: Vec<String> = hits
                             .into_iter()
@@ -953,13 +940,13 @@ fn answer(pipe: HANDLE, drive: char, idx: &Mutex<Shared>) -> ! {
                     let (q, rest) = req_trim.split_once('\n').unwrap_or((req_trim, ""));
                     let rules: Vec<Exclude> = parse_excludes(rest).into_iter().filter(|r| r.drive.is_none_or(|d| d == drive)).collect();
                     if let Some(l) = q.strip_prefix(LIST) {
-                        list_files(&idx.lock().unwrap().idx, drive, l, &rules)
+                        list_files(&idx.lock().unwrap_or_else(|e| e.into_inner()).idx, drive, l, &rules)
                     } else {
                         let terms = split_terms(q);
                         if terms.is_empty() {
                             String::new()
                         } else {
-                            render(&idx.lock().unwrap().idx, drive, &terms, &rules)
+                            render(&idx.lock().unwrap_or_else(|e| e.into_inner()).idx, drive, &terms, &rules)
                         }
                     }
                 };
@@ -1032,7 +1019,7 @@ fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
                     let out = if terms.is_empty() {
                         String::new()
                     } else {
-                        let g = idx.lock().unwrap();
+                        let g = idx.lock().unwrap_or_else(|e| e.into_inner());
                         let (hits, _) = g.idx.candidates(&terms);
                         let dirs: Vec<String> = hits
                             .into_iter()

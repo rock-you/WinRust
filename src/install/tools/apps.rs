@@ -113,9 +113,11 @@ pub(crate) fn pv_uninstall() -> Result<(), String> {
             if let Some((ext, prev)) = line.split_once('=') {
                 let key = format!(r"HKCU\Software\Classes\.{ext}");
                 if prev.is_empty() {
-                    let _ = winrust_common::reg::delete_value(&key, "");
-                } else {
-                    let _ = winrust_common::reg::set_text(&key, "", prev);
+                    if !winrust_common::reg::delete_value(&key, "") {
+                        soft("photoview default", Err(format!("{key}: could not reset the default")));
+                    }
+                } else if !winrust_common::reg::set_text(&key, "", prev) {
+                    soft("photoview default", Err(format!("{key}: could not restore {prev}")));
                 }
             }
         }

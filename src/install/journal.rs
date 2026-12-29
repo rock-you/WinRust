@@ -30,6 +30,13 @@ impl Journal {
         ops::record_and_apply(&self.0, entry, || reg_add_typed(key, name, ty, data))
     }
 
+    /// Removes a value, recording what was there (ours from an earlier install, or another program's):
+    /// uninstall puts it back, like with every other journaled write.
+    pub(crate) fn del_reg(&self, key: &str, name: &str) -> Result<(), String> {
+        let entry = Entry::Reg { key: key.into(), name: name.into(), old: reg_get(key, name)? };
+        ops::record_and_apply(&self.0, entry, || reg_del_val(key, name))
+    }
+
     pub(crate) fn set_svc(&self, name: &str, mode: &str) -> Result<(), String> {
         let k = svc_key(name);
         let old = svc_mode(reg_dword(&k, "Start"), reg_dword(&k, "DelayedAutostart")).ok_or(tf!("служба {name}: неизвестный тип запуска", "service {name}: unknown start type", ar: "الخدمة {name}: نوع بدء غير معروف", ja: "サービス {name}: 開始の種類が不明です", pt: "serviço {name}: tipo de início desconhecido", zh: "服务 {name}：未知的启动类型", es: "servicio {name}: tipo de inicio desconocido", de: "Dienst {name}: unbekannter Starttyp", fr: "service {name} : type de démarrage inconnu", tr: "servis {name}: bilinemeyen başlangıç tipi", tw: "服務 {name}：未知的啟動類型", uk: "служба {name}: невідомий тип запуску", pl: "usługa {name}: nieznany typ uruchamiania"))?;

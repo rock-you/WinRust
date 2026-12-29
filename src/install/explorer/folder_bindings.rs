@@ -139,9 +139,12 @@ pub(super) fn export_sids() -> Vec<String> {
 
 pub(super) fn clear_user_switches(sid: &str) {
     let run_key = i18n::reg::for_user(RUN_KEY, sid);
-    let _ = reg_del_val(&run_key, "rs-overlay");
+    soft("rs-overlay run key", reg_del_val(&run_key, "rs-overlay"));
     // Only undo the installer-owned switch. NativeDesktop is a user preference that must survive a reinstall.
-    let _ = winrust_common::reg::delete_value(&i18n::reg::for_user(RX_SWITCH, sid), "ReplaceExplorer");
+    let switch = i18n::reg::for_user(RX_SWITCH, sid);
+    if !winrust_common::reg::delete_value(&switch, "ReplaceExplorer") {
+        soft("ReplaceExplorer switch", Err(format!("{switch}: could not remove the value")));
+    }
 }
 
 pub(super) fn ensure_user_hive_loaded(sid: &str) -> Result<(), String> {

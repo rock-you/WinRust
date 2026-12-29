@@ -75,6 +75,24 @@ pub(crate) fn topbar_journal() -> Result<Journal, String> {
     Journal::open("topbar", Vec::new)
 }
 
+/// The Run-key fallback values go through the bar's journal like every other write: whatever was there
+/// before (ours from an earlier install, or another program's) is recorded, and uninstall puts it back.
+fn run_del(j: &Option<Journal>, name: &str) {
+    if let Some(j) = j {
+        soft(&format!("run {name}"), j.del_reg(RUN_KEY, name));
+    } else {
+        let _ = reg_del_val(RUN_KEY, name);
+    }
+}
+
+fn run_set(j: &Option<Journal>, name: &str, data: &str) -> Result<(), String> {
+    if let Some(j) = j {
+        j.set_reg(RUN_KEY, name, "REG_SZ", data)
+    } else {
+        reg_add_str(RUN_KEY, name, data)
+    }
+}
+
 pub(crate) fn feeds_hidden() -> bool {
     i18n::reg::get_dword(FEEDS_PREF_KEY, HIDE_FEEDS) == Some(1)
 }
@@ -132,10 +150,11 @@ pub(crate) fn bar_install() -> Result<(), String> {
         let rsh = bar_dir().join("reshell.exe"); // Win+1/2/3 desktop hotkeys, no args = hotkeys
         let _ = run("taskkill", &["/f", "/im", "reshell.exe"]);
         put(&d.join("reshell.exe"), &rsh)?;
+        let j = topbar_journal().ok(); // the Run-key fallback goes through the journal too: whatever was there is put back on uninstall
         if logon_task("reshell", &rsh) {
-            let _ = reg_del_val(RUN_KEY, "reshell");
+            run_del(&j, "reshell");
         } else {
-            reg_add_str(RUN_KEY, "reshell", &format!("\"{}\"", rsh.display()))?; // fallback
+            run_set(&j, "reshell", &format!("\"{}\"", rsh.display()))?; // fallback
         }
         let _ = winrust_common::launch::program(&rsh.to_string_lossy());
         run(dst.to_str().unwrap(), &["--restore"])?; // clean state in case a killed instance left the taskbar hidden
@@ -143,10 +162,10 @@ pub(crate) fn bar_install() -> Result<(), String> {
         // elevated windows and click elevated apps' tray icons. It starts everything else through explorer, i.e. unelevated.
         // Fallback when the task cannot be made: the plain Run key and a normal-rights bar.
         if user_task("topbar", &dst, "", true, crate::task::When::Logon).is_ok() && crate::task::run("topbar").is_ok() {
-            let _ = reg_del_val(RUN_KEY, "topbar");
+            run_del(&j, "topbar");
         } else {
-            WARN.lock().unwrap().push(t!("задача topbar не создана: запуск через Run, без прав администратора", "topbar task was not created: it starts via Run, without administrator rights", ar: "لم تُنشأ مهمة topbar: فهي تبدأ عبر Run، دون صلاحيات المسؤول", ja: "topbar タスクを作成できませんでした: 管理者権限なしで Run 経由で起動します", pt: "a tarefa topbar não foi criada: ela inicia pelo Run, sem direitos de administrador", zh: "topbar 计划任务未创建：它将通过 Run 启动，没有管理员权限", es: "no se creó la tarea topbar: se inicia mediante Run, sin permisos de administrador", de: "Aufgabe topbar wurde nicht erstellt: Start über Run, ohne Administratorrechte", fr: "la tâche topbar n’a pas été créée : elle démarre via Run, sans droits d’administrateur", tr: "topbar görevi oluşturulamadı: yönetici izni olmadan Çalıştır üzerinden başlayacak", tw: "未建立 topbar 排程工作：它將透過 Run 機碼啟動，且不具系統管理員權限", uk: "завдання topbar не створено: запуск через Run, без прав адміністратора", pl: "nie utworzono zadania topbar: uruchamia się przez Run, bez uprawnień administratora").into());
-            reg_add_str(RUN_KEY, "topbar", &format!("\"{}\"", dst.display()))?;
+            WARN.lock().unwrap().push(t!("задача topbar не создана: запуск через Run, без прав администратора", "topbar task was not created: it starts via Run, without administrator rights", ar: "لم تُنشأ مهمة topbar: فهي تبدأ عبر Run، دون صلاحيات المسؤول", ja: "topbar タスクを作成できませんでした: 管理者権限なしで Run 経由で起動します", pt: "a tarefa topbar não foi criada: ela inicia pelo Run, sem direitos de administrador", zh: "topbar 计划任务未创建：它将通过 Run 启动，没有管理员权限", es: "no se creó la tarea topbar: se inicia mediante Run, sin permisos de administrador", de: "Aufgabe topbar wurde nicht erstellt: Start über Run, ohne Administratorrechte", fr: "la tâche topbar n’a pas été créée : elle démarre via Run, sans droits d’administrateur", tr: "topbar görevi oluşturulamadı: yönetici izni olmadan Çalıştır üzerinden başlayacak", tw: "未建立 topbar 排程工作：它將透過 Run 機碼啟動，且不具系統管理員權限", uk: "завдання topbar не створено: запуск через Run, без прав адміністратора", pl: "nie utworzono zadania topbar: uruchamia się przez Run, bez uprawnień administratora").into());
+            run_set(&j, "topbar", &format!("\"{}\"", dst.display()))?;
             let _ = winrust_common::launch::program(&dst.to_string_lossy()); // normal user token, like rs-launcher
         }
         if feeds_hidden() {
@@ -178,10 +197,10 @@ pub(crate) fn bar_uninstall() -> Result<(), String> {
     }
     wer_dumps_clear(&["topbar.exe", "rust-capture.exe", "rs-du.exe", "reshell.exe"]);
     unblock_start();
-    let _ = reg_del_val(RUN_KEY, "topbar");
-    let _ = crate::task::delete("topbar");
-    let _ = reg_del_val(RUN_KEY, "reshell");
-    let _ = crate::task::delete("reshell");
+    soft("run topbar", reg_del_val(RUN_KEY, "topbar"));
+    soft("task topbar", crate::task::delete("topbar"));
+    soft("run reshell", reg_del_val(RUN_KEY, "reshell"));
+    soft("task reshell", crate::task::delete("reshell"));
     let _ = run("taskkill", &["/f", "/im", "reshell.exe"]);
     let _ = run("taskkill", &["/f", "/im", "rust-capture.exe"]);
     let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);

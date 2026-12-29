@@ -24,7 +24,7 @@ unsafe extern "C" fn no_input_method() {
 
 #[cfg(test)]
 mod pin_match_tests {
-    use super::pin_of_other_exe;
+    use super::{pin_choices, pin_of_other_exe};
 
     #[test]
     fn windows_find_their_pin_across_exes() {
@@ -49,6 +49,15 @@ mod pin_match_tests {
         assert!(!of(""));
         // a program that only ends in "steam.exe" keeps the usual match
         assert!(pin_of_other_exe(r"c:\a\app-1.0\mysteam.exe", "", "", r"c:\a\app-1.1\mysteam.exe", ""));
+    }
+
+    #[test]
+    fn pin_offers_one_row_per_distinct_command_line() {
+        let row = |title: &str, args: &str| (title.to_string(), args.to_string());
+        assert_eq!(pin_choices(&[row("a", "--x"), row("b", "--x")]), vec![0]); // one line everywhere: the plain row stays
+        assert_eq!(pin_choices(&[row("a", "--profile=1"), row("b", "--profile=1"), row("c", "--profile=2")]), vec![0, 2]); // two profiles: the first window of each
+        assert_eq!(pin_choices(&[row("a", "--p2"), row("a", "--p1"), row("a", "--p2")]), vec![0, 1]); // the first of each line, whatever the order
+        assert!(pin_choices(&[]).is_empty());
     }
 }
 

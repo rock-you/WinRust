@@ -3960,6 +3960,17 @@ fn windows_ru(n: usize) -> String {
     format!("{n} {w}")
 }
 
+/// The windows "pin this window" offers: the index of the first of each distinct command line — windows of
+/// one exe that run different ones are different invocations (two browser profiles, #79). `items` is a
+/// window's (title, args) in menu order; one entry when every window runs the same line, none without windows.
+fn pin_choices(items: &[(String, String)]) -> Vec<usize> {
+    let mut v: Vec<usize> = Vec::new();
+    for (i, (_, args)) in items.iter().enumerate() {
+        if !v.iter().any(|&j| items[j].1 == *args) { v.push(i); }
+    }
+    v
+}
+
 /// Right-click menu of an app button, like the Windows 11 jump list: the app on top, its windows (when there are several),
 /// open / pin / Start, then close and end process in red.
 unsafe fn app_menu(hwnd: HWND, h: i32) {
@@ -3968,6 +3979,7 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
         Win(HWND),
         Open,
         Pin,
+        PinWin(HWND),
         Left,
         Right,
         Start,
@@ -4003,7 +4015,25 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
     if pin.is_some() {
         items.push((fly::MItem::new(t!("Открепить от панели", "Unpin from the bar", ja: "バーから固定を外す", pt: "Desafixar da barra", zh: "从任务栏取消固定", es: "Desanclar de la barra", de: "Von Leiste lösen", fr: "Désépingler de la barre", tr: "Çubuktan kaldır", tw: "從工作列取消釘選")), A::Pin));
     } else if !exe.is_empty() {
-        items.push((fly::MItem::new(t!("Закрепить на панели", "Pin to the bar", ja: "バーに固定する", pt: "Fixar na barra", zh: "固定到任务栏", es: "Anclar a la barra", de: "An Leiste anheften", fr: "Épingler à la barre", tr: "Çubuğa sabitle", tw: "釘選到工作列")), A::Pin));
+        // a running app is pinned by its command line (`proc_args`); windows of one exe that run different
+        // ones are different invocations (two browser profiles, #79) — a pin row per line, titled by the
+        // window that runs it; one line everywhere stays the one plain row. The file manager pins by its path.
+        let mut lines: Vec<(HWND, String, String)> = Vec::new(); // a window, its title, its command line
+        for &w in wins.iter().take(6) {
+            let (mut title, args) = (win_title(w), proc_args(pid_of(w)));
+            if title.is_empty() { title = std::path::Path::new(&exe_of(w)).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(); }
+            if !lines.iter().any(|(_, _, a)| *a == args) { lines.push((w, title, args)); }
+        }
+        let choices = pin_choices(&lines.iter().map(|(_, t, a)| (t.clone(), a.clone())).collect::<Vec<_>>());
+        if manager.is_none() && choices.len() > 1 {
+            for (n, &i) in choices.iter().enumerate() {
+                let (w, title, _) = &lines[i];
+                let it = fly::MItem::new(tf!("Закрепить «{}»", "Pin «{}»", ja: "「{}」を固定", pt: "Fixar «{}»", zh: "固定「{}」", es: "Fijar «{}»", de: "„{}“ anheften", fr: "Épingler « {} »", tr: "«{}» sabitle", tw: "釘選「{}」", ko: "'{}' 고정", title));
+                items.push((if n == 0 && !items.is_empty() { it.sep() } else { it }, A::PinWin(*w)));
+            }
+        } else {
+            items.push((fly::MItem::new(t!("Закрепить на панели", "Pin to the bar", ja: "バーに固定する", pt: "Fixar na barra", zh: "固定到任务栏", es: "Anclar a la barra", de: "An Leiste anheften", fr: "Épingler à la barre", tr: "Çubuğa sabitle", tw: "釘選到工作列")), A::Pin));
+        }
     }
     if let Some(p) = pin.filter(|_| !lnk.is_empty()) {
         let n = PINS.with_borrow(|p| p.len());
@@ -4047,6 +4077,11 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
                     None if lnk.is_empty() => pin_exe(&exe, &proc_args(first_pid)),
                     None => {}
                 }
+                refresh_buttons(); // the buttons hold indices into PINS: a stale one would index past the end on the next paint
+            }
+            Some(A::PinWin(w)) => {
+                // that window's own invocation: its exe and the command line it runs (two profiles pin apart, #79)
+                pin_exe(&exe_of(w), &proc_args(pid_of(w)));
                 refresh_buttons(); // the buttons hold indices into PINS: a stale one would index past the end on the next paint
             }
             Some(a @ (A::Left | A::Right)) => {

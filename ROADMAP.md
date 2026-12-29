@@ -6,6 +6,10 @@ Each item says how far it was checked: **tests** (unit tests), **built** (compil
 
 ## Done
 
+### After v0.17.1 — pinning offers a choice of window
+
+- **topbar: a choice of window when pinning** (#79, the second half) (*built, tests; not run on a live system*): when an app runs several windows with different command lines (two browser profiles), the button's menu offers a pin row per line — `pin_choices` picks the first window of each, the row is titled by its window («Pin «title»»), and pinning takes that window's own exe and `proc_args`; one line everywhere stays the one plain row, the file manager pins by its path as before.
+
 ### After v0.17.1 — the calendar card lists today's reminders
 
 - The calendar card's agenda (*built, tests; painted to a file for a look*): under the month grid the card lists today's reminders from topbar's file (`%APPDATA%\topbar-reminders.txt`, read-only as the dots were) — a section header with the count, at most five rows of `hh:mm text`, and the card grows for them; no reminders today, no section.
@@ -244,7 +248,6 @@ emoved.txt`. `purge.exe` lists, `--ask` asks for YES (the bar's right-click menu
 0. **Scripted shell customization** (#39, Windhawk-style): the mod store with command and script mods is in (see above). Next: script functions for the bar, Start panel and file manager; needs a sandbox and a stable API of the shell parts first.
 0. **Phones in rust-explorer, the rest** (#2): browsing a phone and opening its files work (#19, through the shell), and the left pane's right-click menu ejects a drive. Copying to and from a phone is in (#160). Missing: moving (cut pastes a copy), a live test of delete and drag and drop, and a tray icon for safe removal (the bar's menu has it).
 0. **Windows 98 / 7 themes, the rest** (#101): the bar, its panels and Explorer have the bevels and the glass; Settings, the task manager and search are still flat.
-0. **topbar: a choice of window when pinning** (#79): a running app's arguments are already kept (`proc_args` — the PEB first, WMI as the fallback), and pins of one exe tell their windows apart by AppUserModelID (#132); what is missing is picking which of several windows to pin from.
 0. **topbar: Snap Assist's suggestions step** (#78): the drag preview, the zones and Win+Arrow snapping are in; what is missing is Windows 11's step that offers the other windows to fill the rest.
 0. **rust-explorer: a Network entry** (#75): the left pane's visible scrollbar is in (`nav_thumb`, draggable, #326); what is missing is a Network entry (shares, computers).
 1. **Test on a clean Windows 11 VM**: install, uninstall, rollback, reboot, for each plugin. Nothing has been checked on another machine yet.

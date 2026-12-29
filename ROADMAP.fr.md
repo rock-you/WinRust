@@ -6,6 +6,10 @@ Chaque élément indique le niveau de vérification : **tests** (tests unitaires
 
 ## Terminé
 
+### Après v0.17.1 — l’épinglage propose le choix de la fenêtre
+
+- **topbar : choisir la fenêtre à épingler** (#79, la seconde moitié) (*compilé, testé ; pas exécuté sur un système réel*) : quand une application fait tourner plusieurs fenêtres avec des lignes de commande différentes (deux profils de navigateur), le menu du bouton propose une ligne d’épinglage par ligne de commande — `pin_choices` prend la première fenêtre de chacune, la ligne est titrée par sa fenêtre (« Épingler « titre » »), et épingler prend l’exe et les `proc_args` de cette fenêtre ; une seule ligne de commande partout reste la simple ligne unique, le gestionnaire de fichiers s’épingle par son chemin comme avant.
+
 ### Après v0.17.1 — le calendrier liste les rappels du jour
 
 - L’agenda de la carte calendrier (*compilé, testé ; peint dans un fichier pour un coup d’œil*) : sous la grille du mois, la carte liste les rappels du jour issus du fichier de topbar (`%APPDATA%\topbar-reminders.txt`, en lecture seule comme les points) — un en-tête de section avec le compte, au plus cinq lignes `hh:mm texte`, et la carte grandit pour elles ; pas de rappels aujourd’hui, pas de section.
@@ -191,7 +195,6 @@ Chaque élément indique le niveau de vérification : **tests** (tests unitaires
 0. **Personnalisation du shell par scripts** (#39, à la Windhawk) : la boutique de mods pour commandes et scripts est en place (voir ci-dessus). Prochaine étape : fonctions de script pour la barre, le menu Démarrer et le gestionnaire de fichiers ; cela nécessite d’abord un bac à sable et une API stable des composants du shell.
 0. **Téléphones dans rust-explorer : le reste** (#2) : parcourir un téléphone et ouvrir ses fichiers fonctionne (#19, via le shell), et le menu contextuel du volet gauche permet d’éjecter un lecteur. La copie vers et depuis le téléphone est faite (#160). Restent : déplacer (Couper colle une copie), tester en conditions réelles la suppression et le glisser-déposer, et ajouter une icône de retrait sécurisé dans la zone de notification (le menu de la barre l’a déjà).
 0. **Thèmes Windows 98 / 7, le reste** (#101) : la barre, ses panneaux et l’explorateur ont les biseaux et le verre ; les Paramètres, le gestionnaire des tâches et la recherche restent plats.
-0. **topbar : choisir la fenêtre à épingler** (#79) : les arguments d’une application en cours d’exécution sont déjà conservés (`proc_args` — le PEB d’abord, WMI en secours), et les épingles d’un même exe distinguent leurs fenêtres par AppUserModelID (#132) ; il manque de choisir laquelle des plusieurs fenêtres épingler.
 0. **topbar : l’étape de suggestions de Snap Assist** (#78) : l’aperçu pendant le déplacement, les zones et l’ancrage par Win+Flèches sont en place ; il manque l’étape de Windows 11 qui propose les autres fenêtres pour remplir les zones restantes.
 0. **rust-explorer : une entrée Réseau** (#75) : la barre de défilement visible du volet gauche est en place (`nav_thumb`, déplaçable, #326) ; il manque une entrée Réseau (partages, ordinateurs).
 1. **Tester sur une machine virtuelle Windows 11 vierge** : installation, désinstallation, restauration et redémarrage pour chaque module. Rien n’a encore été vérifié sur une autre machine.

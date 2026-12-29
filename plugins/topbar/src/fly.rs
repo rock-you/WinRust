@@ -258,20 +258,24 @@ fn icon_worker() -> &'static (Mutex<IconQueue>, Condvar) {
             let (lock, cvar) = ICON_WORK.get().unwrap();
             loop {
                 let item = {
-                    let mut q = lock.lock().unwrap();
+                    let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
                     while q.fifo.is_empty() {
-                        q = cvar.wait(q).unwrap();
+                        q = cvar.wait(q).unwrap_or_else(|e| e.into_inner());
                     }
-                    let it = q.fifo.pop_front().unwrap();
+                    let it = q.fifo.pop_front().unwrap_or_default();
                     q.queued.remove(&it.0);
                     it
                 };
-                let ic = lnk_icon_at(&item.0, item.1);
-                ICON_DONE.lock().unwrap().push((item.0, ic as isize));
-                let hw = START_HW.load(Relaxed);
-                if hw != 0 && !ICON_POSTED.swap(true, Release) {
-                    PostMessageW(hw as HWND, WM_APP_ICON, 0, 0);
-                }
+                // one bad shortcut must not kill the only icon worker (it would never be re-spawned): the hook
+                // logs the panic to crash.log, the loop goes on with the next icon
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let ic = lnk_icon_at(&item.0, item.1);
+                    ICON_DONE.lock().unwrap_or_else(|e| e.into_inner()).push((item.0, ic as isize));
+                    let hw = START_HW.load(Relaxed);
+                    if hw != 0 && !ICON_POSTED.swap(true, Release) {
+                        PostMessageW(hw as HWND, WM_APP_ICON, 0, 0);
+                    }
+                }));
             }
         });
         pair
@@ -821,52 +825,56 @@ fn loose_worker() -> &'static (Mutex<Option<(u64, String, isize)>>, Condvar) {
             let mut last_done = 0u64;
             loop {
                 let (gen_, q, hw) = {
-                    let mut g = lock.lock().unwrap();
+                    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
                     loop {
                         if let Some((gn, ref qs, h)) = *g {
                             if gn != last_done {
                                 break (gn, qs.clone(), h);
                             }
                         }
-                        g = cvar.wait(g).unwrap();
+                        g = cvar.wait(g).unwrap_or_else(|e| e.into_inner());
                     }
                 };
                 // Debounce 150ms: if another keystroke arrives during the wait, wake up and restart on the newer query.
-                let (g, _) = cvar.wait_timeout_while(lock.lock().unwrap(), std::time::Duration::from_millis(150), |req| {
+                let (g, _) = cvar.wait_timeout_while(lock.lock().unwrap_or_else(|e| e.into_inner()), std::time::Duration::from_millis(150), |req| {
                     req.as_ref().is_none_or(|(gn, ..)| *gn == gen_)
-                }).unwrap();
+                }).unwrap_or_else(|e| e.into_inner());
                 if g.as_ref().is_some_and(|(gn, ..)| *gn != gen_) {
                     continue;
                 }
                 drop(g);
                 last_done = gen_;
-                if q.chars().count() < 2 || !rs.is_file() {
-                    continue;
-                }
-                // straight to the service's pipe: no rs.exe process per query (and no full disk scan when the service is down)
-                let found = winrust_common::search::ask_all(&q);
-                if EXE_GEN.load(Relaxed) != gen_ {
-                    continue;
-                }
-                let mut apps = APPS.lock().unwrap();
-                apps.retain(|a| !a.loose);
-                let mut added = false;
-                for line in found.iter().filter(|l| has_exe_suffix(l)).take(12) {
-                    let w = wide(line);
-                    if apps.iter().any(|a| a.path == w) {
-                        continue;
+                // one failed query must not kill the only loose-exe worker (never re-spawned): the hook logs it,
+                // the loop waits for the next keystroke
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if q.chars().count() < 2 || !rs.is_file() {
+                        return;
                     }
-                    let name = std::path::Path::new(line).file_stem().unwrap_or_default().to_string_lossy().to_string();
-                    apps.push(AppEntry::new(name, w, true));
-                    added = true;
-                }
-                drop(apps);
-                if added {
-                    APPS_GEN.fetch_add(1, Release);
-                    if START_HW.load(Relaxed) == hw {
-                        unsafe { PostMessageW(hw as HWND, WM_APP_APPS, 0, 0) };
+                    // straight to the service's pipe: no rs.exe process per query (and no full disk scan when the service is down)
+                    let found = winrust_common::search::ask_all(&q);
+                    if EXE_GEN.load(Relaxed) != gen_ {
+                        return;
                     }
-                }
+                    let mut apps = APPS.lock().unwrap_or_else(|e| e.into_inner());
+                    apps.retain(|a| !a.loose);
+                    let mut added = false;
+                    for line in found.iter().filter(|l| has_exe_suffix(l)).take(12) {
+                        let w = wide(line);
+                        if apps.iter().any(|a| a.path == w) {
+                            continue;
+                        }
+                        let name = std::path::Path::new(line).file_stem().unwrap_or_default().to_string_lossy().to_string();
+                        apps.push(AppEntry::new(name, w, true));
+                        added = true;
+                    }
+                    drop(apps);
+                    if added {
+                        APPS_GEN.fetch_add(1, Release);
+                        if START_HW.load(Relaxed) == hw {
+                            unsafe { PostMessageW(hw as HWND, WM_APP_APPS, 0, 0) };
+                        }
+                    }
+                }));
             }
         });
         pair

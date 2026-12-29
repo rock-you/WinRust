@@ -246,7 +246,14 @@ fn spawn(h: isize, what: String, f: impl FnOnce(&Progress) -> Result<JobProduct,
     });
     std::thread::spawn(move || {
         background_io(); // the whole job (walking, copying, deleting) stays friendly to the UI and other apps
-        let r = f(&p);
+        // A panic in the job body must not leave RUNNING stuck true — every later job would be refused while the
+        // progress window hangs for ever. The unwind is caught (the hook has already logged crash.log by then),
+        // and the cleanup below turns it into an ordinary failed job with the panic text as its message.
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&p))).unwrap_or_else(|e| Err(JobError {
+            message: e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&'static str>().map(|s| (*s).to_string()))
+                .unwrap_or_else(|| t!("внутренняя ошибка операции", "internal operation error").into()),
+            invalidate_undo: true,
+        }));
         let last = snapshot_of(&p, false);
         LAST_CANCELLED.store(p.cancelled(), Relaxed);
         LAST_FAILED.store(r.is_err(), Relaxed);
@@ -694,7 +701,7 @@ fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progress) -> Res
         let name = src.file_name().ok_or_else(|| format!("{}: no name", src.display()))?.to_string_lossy().into_owned();
         let top = free_name_beside(to, &name, src.is_dir(), &mut taken);
         tops.push((src.clone(), top.clone()));
-        walk_in(src, PathBuf::from(top.file_name().unwrap()), &mut entries, Some(&p.cancel), false).map_err(|e| format!("{}: {e}", src.display()))?;
+        walk_in(src, top.file_name().map(PathBuf::from).unwrap_or_else(|| top.clone()), &mut entries, Some(&p.cancel), false).map_err(|e| format!("{}: {e}", src.display()))?;
         if !p.wait() { return Ok(Copied::Cancelled); }
     }
     p.total_files.store(entries.iter().filter(|e| e.2.is_some()).count() as u64, Relaxed);
@@ -734,7 +741,7 @@ fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progress) -> Res
                         }
                         Err(err) => {
                             if fs::symlink_metadata(&dst).is_ok() { mutated.store(true, Relaxed); } // a partial file may remain
-                            errors.lock().unwrap().push(format!("{}: {err}", e.0.display()));
+                            errors.lock().unwrap_or_else(|e| e.into_inner()).push(format!("{}: {err}", e.0.display()));
                         }
                     }
                 }
@@ -745,7 +752,7 @@ fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progress) -> Res
         rollback_tops(&tops);
         return Ok(Copied::Cancelled);
     }
-    let errors = errors.into_inner().unwrap();
+    let errors = errors.into_inner().unwrap_or_else(|e| e.into_inner());
     if !errors.is_empty() {
         let more = if errors.len() > 5 { tf!("\n… и ещё {}", "\n… and {} more", ja: "\n… ほか {} 件", pt: "\n… e mais {}", zh: "\n… 还有 {} 个", es: "\n… y {} más", de: "\n… und {} weitere", fr: "\n… et {} de plus", tr: "\n… ve {} tane daha", tw: "\n… 還有 {} 個", errors.len() - 5) } else { String::new() };
         let kept = if then_delete { t!("\nИз источника ничего не удалено.", "\nNothing was deleted from the source.", ja: "\nコピー元からは何も削除されていません。", pt: "\nNada foi excluído da origem.", zh: "\n源位置未删除任何内容。", es: "\nNo se eliminó nada del origen.", de: "\nAus der Quelle wurde nichts gelöscht.", fr: "\nRien n’a été supprimé de la source.", tr: "\nKaynaktan hiçbir şey silinmedi.", tw: "\n來源未刪除任何項目。") } else { "" };
@@ -806,7 +813,7 @@ pub fn delete(h: isize, from: Vec<PathBuf>) -> bool {
                                 p.bytes.fetch_add(len, Relaxed);
                                 p.files.fetch_add(1, Relaxed);
                             }
-                            Err(e) => errors.lock().unwrap().push(format!("{}: {e}", path.display())),
+                            Err(e) => errors.lock().unwrap_or_else(|e| e.into_inner()).push(format!("{}: {e}", path.display())),
                         }
                     }
                 });
@@ -823,12 +830,12 @@ pub fn delete(h: isize, from: Vec<PathBuf>) -> bool {
             p.set_current(dir);
             if let Err(e) = remove_entry(dir, true) {
                 if e.kind() != std::io::ErrorKind::NotFound {
-                    errors.lock().unwrap().push(format!("{}: {e}", dir.display()));
+                    errors.lock().unwrap_or_else(|e| e.into_inner()).push(format!("{}: {e}", dir.display()));
                 }
             }
             p.files.fetch_add(1, Relaxed);
         }
-        let errors = errors.into_inner().unwrap();
+        let errors = errors.into_inner().unwrap_or_else(|e| e.into_inner());
         if !errors.is_empty() {
             return Err(JobError { message: tf!("Не удалено: {}", "Could not delete: {}", ja: "削除できませんでした: {}", pt: "Não foi possível excluir: {}", zh: "无法删除：{}", es: "No se pudo eliminar: {}", de: "Konnte nicht löschen: {}", fr: "Impossible de supprimer : {}", tr: "Silinemedi: {}", tw: "無法刪除：{}", errors[..errors.len().min(5)].join("\n")), invalidate_undo: true });
         }

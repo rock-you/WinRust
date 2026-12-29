@@ -191,7 +191,7 @@ impl IShellView_Impl for View_Impl {
         let path = item_path(pidl, &cur(&self.dir)).ok_or(E_FAIL)?;
         if self.resident {
             let exe = std::env::current_exe().map_err(|_| E_FAIL)?;
-            std::process::Command::new(exe).raw_arg(format!("/select,\"{}\"", path.display())).spawn().map_err(|_| E_FAIL)?;
+            std::process::Command::new(exe).raw_arg(format!("/select,{}", winrust_common::launch::quoted_arg(&path.display().to_string()))).spawn().map_err(|_| E_FAIL)?;
         } else {
             unsafe { PostMessageW(Some(HWND(self.hwnd as *mut c_void)), WM_SHELL_SELECT, WPARAM(0), LPARAM(Box::into_raw(Box::new(path)) as isize))? };
         }

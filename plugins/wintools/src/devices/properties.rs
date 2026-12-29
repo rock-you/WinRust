@@ -4,9 +4,10 @@ use crate::gui::*;
 use std::os::windows::process::CommandExt;
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::SetupDiGetDeviceInstanceIdW;
 
-/// The command line after `rundll32.exe`.
+/// The command line after `rundll32.exe`. The id is argv-quoted: it comes from a device descriptor,
+/// and a `"` in it must not end the argument early.
 fn arguments(id: &str) -> String {
-    format!("devmgr.dll,DeviceProperties_RunDLL /DeviceID \"{id}\"")
+    format!("devmgr.dll,DeviceProperties_RunDLL /DeviceID {}", winrust_common::launch::quoted_arg(id))
 }
 
 pub(super) fn open(h: HWND) {
@@ -31,5 +32,10 @@ mod tests {
     #[test]
     fn the_id_is_passed_in_quotes() {
         assert_eq!(super::arguments(r"USB\VID_1&PID_2\A B"), r#"devmgr.dll,DeviceProperties_RunDLL /DeviceID "USB\VID_1&PID_2\A B""#);
+    }
+
+    #[test]
+    fn a_quote_in_the_id_is_escaped_not_an_argument_break() {
+        assert_eq!(super::arguments(r#"USB\A"B\C"#), r#"devmgr.dll,DeviceProperties_RunDLL /DeviceID "USB\A\"B\C""#);
     }
 }

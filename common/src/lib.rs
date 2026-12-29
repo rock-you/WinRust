@@ -168,9 +168,11 @@ pub fn replacement_file_manager() -> Option<PathBuf> {
 /// "Show in folder": opens `path`'s folder with the file selected in the installed rust-explorer, else in Windows Explorer.
 pub fn reveal(path: &str) {
     use std::{os::windows::process::CommandExt, process::Command};
+    // the path is quoted by the Windows argv rules (`quoted_arg`): a `"` is legal in a file name and a raw
+    // `/select,"{path}"` would let it end the argument early
     let _ = match file_manager() {
-        Some(rx) => Command::new(rx).raw_arg(format!("/select,\"{path}\"")).spawn(),
-        None => Command::new(sys_exe("explorer.exe")).raw_arg(format!("/select,\"{path}\"")).spawn(),
+        Some(rx) => Command::new(rx).raw_arg(format!("/select,{}", launch::quoted_arg(path))).spawn(),
+        None => Command::new(sys_exe("explorer.exe")).raw_arg(format!("/select,{}", launch::quoted_arg(path))).spawn(),
     };
 }
 

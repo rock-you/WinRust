@@ -85,7 +85,8 @@ fn look(h: isize) -> Seen {
 /// The command line that opens `dir` here, `file` selected: what rust-explorer's start understands.
 pub(crate) fn open_args(dir: &std::path::Path, file: Option<&std::path::Path>) -> String {
     match file {
-        Some(f) => format!("/select,\"{}\"", f.display()),
+        // argv-quoted (`quoted_arg`): a `"` in the name must not end the argument early
+        Some(f) => format!("/select,{}", winrust_common::launch::quoted_arg(&f.display().to_string())),
         // "C:\" quoted would end in \" (an escaped quote): the backslash is doubled before the closing quote
         None => {
             let d = dir.display().to_string();

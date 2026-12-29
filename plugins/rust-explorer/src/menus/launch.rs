@@ -134,7 +134,8 @@ pub(crate) fn link_path(lnk: &Path) -> Option<PathBuf> {
 /// Opens a folder window on `target`'s folder with it selected (the file manager's own `/select` command line).
 pub(crate) fn show_in_folder(target: &Path) {
     use std::os::windows::process::CommandExt;
-    let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).raw_arg(format!("/select,\"{}\"", target.display())).spawn();
+    // argv-quoted: a `"` in the name must not end the argument early
+    let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).raw_arg(format!("/select,{}", winrust_common::launch::quoted_arg(&target.display().to_string()))).spawn();
 }
 
 /// Always opens a dedicated new window on `target`'s folder with `target` selected (bypasses single-window forwarding).
@@ -142,7 +143,7 @@ pub(crate) fn show_in_new_window(target: &Path) {
     use std::os::windows::process::CommandExt;
     let _ = std::process::Command::new(env::current_exe().unwrap_or_default())
         .arg("--new-window")
-        .raw_arg(format!("/select,\"{}\"", target.display()))
+        .raw_arg(format!("/select,{}", winrust_common::launch::quoted_arg(&target.display().to_string())))
         .spawn();
 }
 

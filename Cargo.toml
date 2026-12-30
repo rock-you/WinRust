@@ -119,6 +119,7 @@ members = [
     "plugins/rust-capture",
     "plugins/rtaskmgr-win32",
     "plugins/rs-du",
+    "plugins/rs-butler",
     "plugins/rust-explorer",
     "plugins/rust-explorer/picker",
     "plugins/rs-shell",

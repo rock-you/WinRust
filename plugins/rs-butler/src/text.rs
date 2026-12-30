@@ -22,10 +22,6 @@ pub fn review_title() -> &'static str {
     t!("Отчёт за сутки", "Daily review", ja: "1日分のレポート", pt: "Resumo do dia", zh: "每日巡检", cs: "Denní přehled", es: "Resumen del día", de: "Tagesbericht", fr: "Bilan de la journée", tr: "Günlük özet", tw: "每日巡檢", ko: "일일 점검", uk: "Підсумок за добу", ar: "مراجعة اليوم", pl: "Podsumowanie dnia")
 }
 
-pub fn already_running() -> &'static str {
-    t!("rs-butler уже работает", "rs-butler is already running", ja: "rs-butler はすでに実行中です", pt: "rs-butler já está em execução", zh: "rs-butler 已在运行", cs: "rs-butler už běží", es: "rs-butler ya se está ejecutando", de: "rs-butler läuft bereits", fr: "rs-butler fonctionne déjà", tr: "rs-butler zaten çalışıyor", tw: "rs-butler 已在執行", ko: "rs-butler가 이미 실행 중입니다", uk: "rs-butler уже працює", ar: "rs-butler يعمل بالفعل", pl: "rs-butler już działa")
-}
-
 // ---------- the short labels of --once, --status and --set ----------
 
 pub fn nothing_to_report() -> &'static str {

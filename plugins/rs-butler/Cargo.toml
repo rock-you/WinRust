@@ -12,6 +12,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_System_EventLog",
     "Win32_System_SystemInformation",
     "Win32_System_ProcessStatus",

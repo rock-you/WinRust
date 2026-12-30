@@ -395,7 +395,6 @@ fn phase(app: &mut App, name: &str, f: impl FnOnce(&mut App)) {
 /// Stays until the session ends. 0 when another copy is already running, or the butler is switched off.
 pub fn resident() -> i32 {
     let Some(_instance) = take_instance() else {
-        eprintln!("{}", text::already_running());
         return 0;
     };
     run_calmly();
@@ -406,7 +405,11 @@ pub fn resident() -> i32 {
     let mut app = match App::open(cfg) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("rs-butler: {e}");
+            // a windowless program's stderr is seen by nobody: the ledger gets it, and the owner
+            if let Ok(mut l) = Ledger::open(&paths::ledger()) {
+                l.log(&json!({"t": now(), "k": "start", "error": e}));
+            }
+            let _ = crate::act::notify::toast("rs-butler", &e);
             return 1;
         }
     };

@@ -9,7 +9,9 @@ into `ProgramFiles\rs-butler\`, started at logon by a limited task (`rs-butler`)
 - `src/main.rs` — argument dispatch: no arguments = the resident loop; `--once [--json]` one look (read only),
   `--status [-n N] [--json]` the state file and the ledger's tail, `--doctor` every probe with ok/fail,
   `--rules [--check]` show or check `%LOCALAPPDATA%\WinRust\butler\rules.txt`, `--set k=v` write the `butler` section
-  of `config.json`.
+  of `config.json`. A windowed exe (`windows_subsystem = "windows"`): the task that starts the resident would give a
+  console program a visible console window; a command writes to the stdout its caller gave it, or borrows the console
+  of the cmd / PowerShell that ran it (`console()`), and nothing is printed when there is nowhere to write.
 - `src/run.rs` — the loop: a 10 s tick (sample → detect → act), a minute step (history, baselines, process rates,
   rules on a clock, state file). One instance: a named mutex `Local\WinRust.Butler`.
 - `src/sample.rs`, `procs.rs`, `evtlog.rs` — the readings: CPU/memory/network counters, fixed drives' free space,

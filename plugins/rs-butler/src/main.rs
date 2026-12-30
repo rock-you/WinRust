@@ -8,6 +8,10 @@
 // What it does by itself: files in %TEMP% a week old go when a drive runs low (config "auto_clean"); a warning or an alarm
 // goes to the ledger, as a toast, and to the model for a diagnosis; the model reviews the day at 03:30. The model's
 // proposals are written down, never run. `rules.txt` adds tasks of the owner's own: every, at, on.
+//
+// A windowed exe: the resident, started by its task, never shows a console; a command borrows the console of the
+// program that ran it (or writes to the stdout it was given), see `console`.
+#![windows_subsystem = "windows"]
 mod act;
 mod boots;
 mod brain;
@@ -32,15 +36,23 @@ mod trend;
 
 fn main() {
     winrust_common::crash::install("rs-butler");
-    winrust_common::utf8_console();
     let args: Vec<String> = winrust_common::launch::args().skip(1).collect();
     let has = |f: &str| args.iter().any(|a| a == f);
     let code = if args.is_empty() {
         run::resident()
-    } else if has("--once") {
+    } else {
+        console();
+        winrust_common::utf8_console();
+        command(&args, has)
+    };
+    std::process::exit(code);
+}
+
+fn command(args: &[String], has: impl Fn(&str) -> bool) -> i32 {
+    if has("--once") {
         cli::once(has("--json"), has("--ask"))
     } else if has("--status") {
-        cli::status(n_after(&args, "-n"), has("--json"))
+        cli::status(n_after(args, "-n"), has("--json"))
     } else if has("--doctor") {
         cli::doctor()
     } else if has("--rules") {
@@ -51,11 +63,40 @@ fn main() {
     } else {
         eprintln!("{}", USAGE);
         2
-    };
-    std::process::exit(code);
+    }
 }
 
 const USAGE: &str = "rs-butler [--once [--json] [--ask] | --status [-n N] [--json] | --doctor | --set key=value... | --rules [--check]]";
+
+/// A windowed exe has no console of its own. A command's output goes to the stdout its caller gave it (a pipe, a file);
+/// from cmd or PowerShell that is the handle of *their* console, which works only once it is borrowed; with nowhere to
+/// write at all the output is dropped rather than a print failing.
+fn console() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_CHAR, GetFileType};
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetConsoleMode, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+    // the handle outlives the `File`: it is the process's stdout from here on
+    let open = |name: &str| {
+        std::fs::OpenOptions::new().read(true).write(true).open(name).ok().map(|f| {
+            let f: &'static std::fs::File = Box::leak(Box::new(f));
+            f.as_raw_handle()
+        })
+    };
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        let mut mode = 0u32;
+        let given = !out.is_null() && out != INVALID_HANDLE_VALUE && (GetFileType(out) != FILE_TYPE_CHAR || GetConsoleMode(out, &mut mode) != 0);
+        if given {
+            return; // a pipe or a file, or a console this process is already attached to
+        }
+        let target = (if AttachConsole(ATTACH_PARENT_PROCESS) != 0 { open("CONOUT$") } else { None }).or_else(|| open("NUL"));
+        if let Some(h) = target {
+            SetStdHandle(STD_OUTPUT_HANDLE, h);
+            SetStdHandle(STD_ERROR_HANDLE, h);
+        }
+    }
+}
 
 fn n_after(args: &[String], flag: &str) -> usize {
     args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(30)

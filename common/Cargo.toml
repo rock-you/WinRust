@@ -28,6 +28,7 @@ vdesk = ["dep:windows"]
 radios = ["dep:windows", "dep:windows-core", "windows/Devices_Radios", "windows/Foundation_Collections"]
 apps = ["dep:windows", "dep:windows-core", "windows/Win32_Storage_FileSystem", "windows-sys/Win32_Storage_Packaging_Appx"]
 dwrite = ["dep:windows", "dep:windows-core", "windows/Win32_Foundation", "windows/Win32_Graphics_Gdi", "windows/Win32_Graphics_Direct2D", "windows/Win32_Graphics_Direct2D_Common", "windows/Win32_Graphics_DirectWrite", "windows/Win32_Graphics_Dxgi_Common"]
+toast = ["dep:windows", "windows/Data_Xml_Dom", "windows/UI_Notifications", "windows/Win32_Foundation", "windows/Win32_System_WinRT"]
 
 [lib]
 doctest = false # there are none, and not every toolchain ships rustdoc

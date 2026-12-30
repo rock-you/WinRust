@@ -38,6 +38,7 @@ pub struct Config {
     pub input: InputConfig,
     pub presentation: PresentationConfig,
     pub backup: BackupConfig,
+    pub butler: ButlerConfig,
 }
 
 impl Default for Config {
@@ -56,6 +57,7 @@ impl Default for Config {
             input: InputConfig::default(),
             presentation: PresentationConfig::default(),
             backup: BackupConfig::default(),
+            butler: ButlerConfig::default(),
         }
     }
 }
@@ -565,6 +567,56 @@ impl Default for BackupConfig {
             provider: "none".into(),
             sync_dir: String::new(),
             encrypted: true,
+        }
+    }
+}
+
+/// `rs-butler`, the resident assistant: what it does by itself, and which OpenAI-compatible endpoint answers its questions.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ButlerConfig {
+    /// The resident process watches and acts; off = it exits at once (`--once`, `--status` and `--doctor` still work).
+    pub enabled: bool,
+    /// An OpenAI-compatible `chat/completions` URL. The fork's default is a llama-server on this machine.
+    pub endpoint: String,
+    /// Sent as `model`; empty = the first model the server lists.
+    pub model: String,
+    /// `Authorization: Bearer`: this text, or the first line of `api_key_file` when that is set.
+    pub api_key: String,
+    pub api_key_file: String,
+    /// Warnings and alarms as toasts (the ledger is kept either way; "Do not disturb" wins over this).
+    pub toast: bool,
+    /// What a finding is sent to the model for: `off` = nothing, `warn` = warnings and alarms, `all` = information too.
+    pub ask_ai: String,
+    /// When the butler runs the disk cleaner's safe items by itself: `off`, `lowdisk` (a drive under its warning line), `always` (daily).
+    pub auto_clean: String,
+    /// A drive warns under this share of its size, and is critical under the next line's.
+    pub disk_warn_pct: u8,
+    pub disk_crit_pct: u8,
+    /// ... and under this many free megabytes it warns whatever its size.
+    pub disk_min_free_mb: u32,
+    /// Memory in use, per cent, that counts as high.
+    pub mem_warn_pct: u8,
+    /// CPU busy, per cent, that counts as busy when it holds for ten minutes.
+    pub cpu_warn_pct: u8,
+}
+
+impl Default for ButlerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            endpoint: "http://127.0.0.1:8080/v1/chat/completions".into(),
+            model: String::new(),
+            api_key: String::new(),
+            api_key_file: String::new(),
+            toast: true,
+            ask_ai: "warn".into(),
+            auto_clean: "lowdisk".into(),
+            disk_warn_pct: 10,
+            disk_crit_pct: 5,
+            disk_min_free_mb: 10_240,
+            mem_warn_pct: 90,
+            cpu_warn_pct: 90,
         }
     }
 }

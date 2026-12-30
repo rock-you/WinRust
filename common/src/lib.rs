@@ -52,6 +52,7 @@ pub mod mods;
 pub mod numbers;
 pub mod frames;
 pub mod hdr;
+pub mod http; // the fork's one-request WinHTTP client (rs-butler talks to a model server with it)
 pub mod motion;
 pub mod pinyin;
 pub mod pipesec;
@@ -85,6 +86,8 @@ pub mod binstore; // the fork's checked binary files (CRC, .bak, DPAPI); upstrea
 pub mod style;
 pub mod tables;
 pub mod terminal;
+#[cfg(feature = "toast")]
+pub mod toast;
 pub mod touch;
 pub mod tweaks;
 pub mod usage;

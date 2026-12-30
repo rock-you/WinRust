@@ -116,6 +116,13 @@ pub(crate) unsafe fn art(ui: &Ui, plugin: &Plugin, b: Box4, on: bool) {
                 }
             }
         }
+        "rs-butler" => {
+            // a pulse that is fine, and a tick over it
+            p.rect(8.0, 22.0, 144.0, 56.0, c, 45);
+            p.line(&[(18.0, 50.0), (40.0, 50.0), (52.0, 34.0), (66.0, 64.0), (78.0, 44.0), (96.0, 50.0), (142.0, 50.0)], 3.0, c);
+            p.round(112.0, 26.0, 30.0, 30.0, 15.0, c, 255);
+            p.line(&[(120.0, 41.0), (127.0, 48.0), (137.0, 34.0)], 3.0, rgb(20, 40, 52));
+        }
         // a component without its own picture yet
         _ => ui.text_in(plugin.glyph, b, 40.0, 400, c, DT_CENTER | DT_VCENTER | DT_SINGLELINE, winrust_common::style::icon_face()),
     }

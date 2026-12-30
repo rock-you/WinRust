@@ -6,6 +6,13 @@ Chaque élément indique le niveau de vérification : **tests** (tests unitaires
 
 ## Terminé
 
+### Après v0.17.2 — le majordome IA (rs-butler) : itération 1 et 2a
+
+- **rs-butler, le majordome IA** (*compilé, testé ; installé sur un système réel le 2026-12-30, son registre observé pour le bruit*) : un gardien résident, jamais élevé, démarré par une tâche d’ouverture de session — processeur, mémoire, disques et trafic toutes les dix secondes, tous les processus et les journaux System et Application chaque minute. Constats : seuils avec hystérésis, tendance d’un disque qui se remplit, bases p95 par heure de la semaine, événements connus comme mauvais, plantages des programmes WinRust, rafales d’erreurs, processus qui accapare le processeur, processus qui fuit. Actions : un registre JSONL, des toasts, le %TEMP% d’une semaine de l’utilisateur nettoyé quand un disque se remplit, le `rules.txt` du propriétaire (`every`, `at`, `on`) et un modèle local compatible OpenAI interrogé pour un diagnostic aux avertissements et pour un bilan de la journée à 03:30 — ses propositions sont notées, jamais exécutées. `--once [--ask]`, `--status`, `--doctor`, `--set`, `--rules`.
+- **La durée du dernier démarrage** (*idem*) : lue dans les marques du journal System lui-même (Kernel-General 12, Kernel-Boot 27, Winlogon 7001 — le journal Diagnostics-Performance demande un administrateur) ; un démarrage plus lent que l’habitude de son genre est un constat et l’événement de règle `slow_boot`. Une règle `at` exécutée aujourd’hui reste faite après un redémarrage ; un serveur de modèle arrêté est réinterrogé dans le quart d’heure.
+- **La suite du majordome** : une carte du bureau avec l’état et le dernier bilan ; l’auto-réparation des composants de WinRust (il faut la ligne du propriétaire entre ce qu’il peut relancer et ce qu’il ne peut pas) ; SMART et températures (lecture d’administrateur, presque toujours).
+
+
 ### Après v0.17.1 — l’épinglage propose le choix de la fenêtre
 
 - **topbar : choisir la fenêtre à épingler** (#79, la seconde moitié) (*compilé, testé ; pas exécuté sur un système réel*) : quand une application fait tourner plusieurs fenêtres avec des lignes de commande différentes (deux profils de navigateur), le menu du bouton propose une ligne d’épinglage par ligne de commande — `pin_choices` prend la première fenêtre de chacune, la ligne est titrée par sa fenêtre (« Épingler « titre » »), et épingler prend l’exe et les `proc_args` de cette fenêtre ; une seule ligne de commande partout reste la simple ligne unique, le gestionnaire de fichiers s’épingle par son chemin comme avant.

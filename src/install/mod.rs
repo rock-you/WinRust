@@ -1,6 +1,7 @@
 //! Install logic, shared by the window and the command line so both do exactly the same thing:
 //! process/registry helpers, the embedded payload, and one file per plugin with its install/uninstall pair.
 use crate::*;
+mod butler;
 mod explorer;
 mod journal;
 use winrust_common::install::owned;
@@ -17,7 +18,7 @@ mod topbar;
 mod trial;
 mod winreg;
 mod wintools_links;
-pub(crate) use {explorer::*, journal::*, put::*, search::*, session::*, sid::*, taskmgr::*, tools::*, topbar::*, trial::*, winreg::*};
+pub(crate) use {butler::*, explorer::*, journal::*, put::*, search::*, session::*, sid::*, taskmgr::*, tools::*, topbar::*, trial::*, winreg::*};
 
 fn child_command(resolved: &str, args: &[String]) -> Command {
     let mut cmd = Command::new(resolved);
@@ -267,7 +268,7 @@ fn starts_at_logon(name: &str, exe: &Path, args: &str) -> bool {
 pub(crate) fn leftovers(name: &str) -> bool {
     match name {
         "rust-search" => program_files().join(r"WinRust\journal\rust-search.txt").is_file(),
-        "topbar" | "wiztree" | "photoview" | "rust-settings" | "rust-shortcuts" | "rust-explorer-app" | "wintools" | "purge" => {
+        "topbar" | "wiztree" | "photoview" | "rust-settings" | "rust-shortcuts" | "rust-explorer-app" | "wintools" | "purge" | "rs-butler" => {
             tool_files(name).is_ok_and(|files| !files.is_empty()) || tool_link(name).is_some() || match name {
                 "topbar" => ["topbar", "reshell"].iter().any(|n| {
                     let exe = bar_dir().join(format!("{n}.exe"));

@@ -151,6 +151,7 @@ pub(crate) fn tile_color(name: &str) -> u32 {
         "wintools" => rgb(48, 176, 199),
         "debloat" => rgb(100, 210, 255),
         "purge" => rgb(255, 69, 58),
+        "rs-butler" => rgb(52, 199, 89),
         _ => rgb(142, 142, 147),
     }
 }

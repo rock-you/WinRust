@@ -237,6 +237,15 @@ Configuración de atajos de teclado (`WinRust Shortcuts` en el menú Inicio): co
 </details>
 
 <details>
+<summary><b>rs-butler</b> · Mayordomo de IA: residente, avisa pronto, limpia %TEMP%, pregunta a un modelo local</summary>
+<br>
+
+El mayordomo de IA: un vigilante residente que avisa pronto (un toast) cuando un disco se llena, la memoria o la CPU están altas, el tráfico supera lo habitual de esta hora, un disco o controlador da errores, un programa de WinRust se bloquea, un proceso gotea o se desboca, un arranque tarda mucho más de lo habitual; lleva un libro y un repaso diario; limpia el %TEMP% del usuario cuando el disco escasea; pregunta a un modelo local (llama-server, compatible con OpenAI; sección `"butler"` de `config.json`) qué opina. Tus propias tareas en `%LOCALAPPDATA%\WinRust\butler\rules.txt` (`every 6h clean`, `at "09:00" review`, `on disk_low clean safe C:`). `rs-butler --once` mira una vez, `--doctor` comprueba cada sonda, `--status` muestra el estado y el libro.
+
+**Qué cambia en Windows:** el archivo y una tarea de inicio de sesión (`rs-butler`, sin elevación). Nunca elevado: rs-du solo cuando lo está. Las propuestas del modelo se anotan y no se ejecutan.
+
+</details>
+<details>
 <summary><b>debloat</b> · Desactiva: telemetría (también sus tareas programadas), diagnósticos, Copilot, Recall, anuncios de Inicio, Edge en segundo plano</summary>
 <br>
 

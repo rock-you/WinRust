@@ -8,7 +8,7 @@ param(
         'all',
         'explorer', 'search', 'session', 'taskmgr', 'tools', 'topbar', 'trial',
         'rust-explorer', 'rust-explorer-app', 'rust-search', 'rtaskmgr-win32', 'rust-capture',
-        'rust-settings', 'rust-shortcuts', 'wiztree', 'photoview', 'wintools', 'debloat', 'purge', 'oxid-settings'
+        'rust-settings', 'rust-shortcuts', 'wiztree', 'photoview', 'wintools', 'debloat', 'purge', 'oxid-settings', 'rs-butler'
     )][string]$Name,
     [switch]$Json
 )
@@ -29,6 +29,7 @@ $aliases = @{
     'wintools'          = 'tools'
     'debloat'           = 'tools'
     'purge'             = 'tools'
+    'rs-butler'         = 'butler'
 }
 
 $resolved = if ($aliases.ContainsKey($Name)) { $aliases[$Name] } else { $Name }

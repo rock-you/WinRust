@@ -199,6 +199,7 @@ pub fn component_label(id: &str) -> &'static str {
         "wintools" => t!("Блокнот, Калькулятор и др.", "Notepad, Calculator & co.", ar: "المفكرة والحاسبة وغيرها.", ja: "メモ帳、電卓など", pt: "Bloco de Notas, Calculadora e mais", zh: "记事本、计算器等", es: "Bloc de notas, Calculadora y más", de: "Editor, Rechner & Co.", fr: "Bloc-notes, Calculatrice, etc.", tr: "Not Defteri, Hesap Makinesi vb.", tw: "記事本、小算盤等", ko: "메모장, 계산기 등", uk: "Блокнот, Калькулятор та ін.", pl: "Notatnik, Kalkulator i inne"),
         "debloat" => t!("Отключить лишнее", "Debloat", ar: "إزالة الزوائد", ja: "不要な機能をオフ", pt: "Desativar o lixo", zh: "精简优化", es: "Desactivar extras", de: "Entfernen unnötiger Extras", fr: "Allègement", tr: "Gereksizleri kapat", tw: "停用多餘功能", ko: "불필요한 기능 끄기", uk: "Вимкнути зайве", pl: "Wyłączanie zbędnych funkcji"),
         "purge" => t!("Удалить приложения", "Purge", ar: "التطهير", ja: "アプリを削除", pt: "Remover apps", zh: "移除应用", es: "Eliminar apps", de: "Apps entfernen", fr: "Suppression d’apps", tr: "Uygulamaları kaldır", tw: "移除應用程式", ko: "앱 제거", uk: "Видалити програми", pl: "Usuwanie aplikacji"),
+        "rs-butler" => t!("AI-дворецкий", "AI butler", ar: "الخادم الذكي", ja: "AI バトラー", pt: "Mordomo de IA", zh: "AI 管家", cs: "AI komorník", es: "Mayordomo de IA", de: "KI-Butler", fr: "Majordome IA", tr: "Yapay zekâ uşak", tw: "AI 管家", ko: "AI 집사", uk: "AI-дворецький", pl: "AI kamerdyner"),
         _ => "WinRust",
     }
 }
@@ -220,6 +221,7 @@ pub fn installed_components_in(pf: &Path) -> Vec<(&'static str, &'static str)> {
         ("wintools", r"wintools\wintools.exe"),
         ("debloat", r"debloat\debloat.exe"),
         ("purge", r"purge\purge.exe"),
+        ("rs-butler", r"rs-butler\rs-butler.exe"),
     ];
     checks
         .iter()

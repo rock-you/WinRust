@@ -94,6 +94,7 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 | **photoview** | 一个很快的图片查看器 | 把它加到「打开方式」里（不会成为默认程序） |
 | **wintools** | 自带的记事本、计算器、注册表编辑器、事件查看器、设备管理器、磁盘管理、播放器和通知弹窗。只能格式化、调整大小和删除非系统卷；只显示自己的通知 | 跟随所选的 WinRust 样式。通过 IFEO 替换记事本、计算器、regedit、事件查看器、设备管理器、磁盘管理和 Windows Media Player；卸载后恢复 |
 | **rust-settings** 面向 WinRust 处理程序的「默认应用」页面；存储页显示磁盘型号和 SSD/HDD。 | 用 Rust 写的设置：显示（分辨率、刷新率）、声音（音量）、电源计划和驱动器空间、按应用调音量和选设备、夜间模式、拖动排列显示器、网络适配器、每个适配器上的 Wi-Fi（密码或 802.1X）、VPN 和代理、移动热点（名称、密码）、蓝牙、应用、Windows 更新、磁盘清理、主题、关于**右键菜单** 页面可以关闭各程序添加到右键菜单的项目（可恢复，文件管理器重启后生效）。蓝牙文件传输、每个网卡的收发流量、程序的大小和安装日期。 | 除了一个文件和一个快捷方式，什么都不改。Win+I 和栏上的菜单会打开这个窗口而不是 Windows 设置（只有少数罕见页面仍然打开系统自带的） |
+| **rs-butler** | AI 管家：常驻后台，发现异常就早提醒（弹通知）——硬盘快满、内存或 CPU 过高、流量超过这个时段的平常值、磁盘或驱动报错、WinRust 程序崩溃、进程泄漏或失控、开机比平时慢很多；记流水账并每天巡检；硬盘快满时清理用户 %TEMP%；把判断交给本地模型（llama-server，OpenAI 兼容，`config.json` 的 `"butler"` 段）。自己的任务写在 `%LOCALAPPDATA%\WinRust\butler\rules.txt`（`every 6h clean`、`at "09:00" review`、`on disk_low clean safe C:`）。 | 文件，和一个登录任务（`rs-butler`，不提权）。从不提权：只有提权时才会用 rs-du。模型的建议只记录，不执行。 |
 | **debloat** | 关闭：遥测、诊断、Copilot、Recall、开始菜单广告、后台 Edge | 服务和注册表策略；旧值会被保存，卸载时还原。**仅命令行：** `install debloat --yes` |
 | **purge** | 像 Tiny11 那样移除捆绑的垃圾：Clipchamp、新闻、天气、Xbox 覆盖层、Teams、Cortana、小组件、Skype 等等，外加遥测任务 | **不可逆，无法撤销。** 应用会对所有用户和镜像一并移除；应用商店、设置、开始菜单和运行库保留。先运行 `purge.exe`：它只列出清单。**仅命令行：** `install purge --yes`（OneDrive 和 Edge：`purge.exe --apply --onedrive --edge`） |
 

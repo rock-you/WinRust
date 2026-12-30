@@ -232,6 +232,18 @@ const PLUGINS: &[Plugin] = &[
         bulk: false, // destructive and permanent: only on request, never as part of "install everything"
         glyph: "\u{E74D}", // delete
     },
+    Plugin {
+        name: "rs-butler",
+        title: Tr("AI-дворецкий", "AI butler", "AI バトラー", "Mordomo de IA", "AI 管家"), // the fork's resident assistant
+        group: APPS,
+        desc: Tr("Следит за компьютером в фоне: процессор, память, диски, сеть и системный журнал. Заметит то, что портится медленно, предупредит, почистит временные файлы, когда место заканчивается, и спросит у вашей модели, что происходит. Всё пишет в журнал.", "Watches the computer in the background: CPU, memory, drives, network and the event log. Notices what goes wrong slowly, warns, cleans temp files when a drive runs low, and asks your own model what is happening. Keeps a ledger of it all.", "バックグラウンドでコンピュータを監視します：CPU、メモリ、ドライブ、ネットワーク、イベント ログ。ゆっくり悪化するものに気づき、警告し、ドライブの空きが少なくなると一時ファイルを掃除し、自分のモデルに状況を尋ねます。すべてを記録に残します。", "Observa o computador em segundo plano: CPU, memória, unidades, rede e log de eventos. Percebe o que piora devagar, avisa, limpa arquivos temporários quando uma unidade fica cheia e pergunta ao seu próprio modelo o que está acontecendo. Guarda um registro de tudo.", "在后台看护电脑：CPU、内存、磁盘、网络和系统事件日志。发现慢慢变坏的趋势会预警，磁盘快满时清理临时文件，并问你自己配置的模型发生了什么。一切记入账本。"),
+        warn: Tr("Ничего системного не меняется: файл в Program Files и задача входа. Сам помощник удаляет только старые временные файлы пользователя; остальное — записи в журнале и уведомления. Ответы модели нужны свой OpenAI-совместимый сервер (config.json, «butler»).", "Nothing in the system is changed: a file in Program Files and a sign-in task. By itself the assistant deletes only the user's old temp files; everything else is ledger entries and toasts. The model's answers need an OpenAI-compatible server of your own (config.json, \"butler\").", "システム設定は変更しません：Program Files 内のファイルとサインイン タスクのみです。アシスタントが自ら削除するのはユーザーの古い一時ファイルだけで、他はすべて記録と通知です。モデルの回答には、独自の OpenAI 互換サーバーが必要です (config.json の \"butler\")。", "Nada no sistema é alterado: um arquivo em Program Files e uma tarefa de logon. Por conta própria, o assistente exclui apenas os arquivos temporários antigos do usuário; o resto são registros e notificações. As respostas do modelo precisam de um servidor compatível com OpenAI próprio (config.json, \"butler\").", "不更改系统里的任何东西：只在 Program Files 里放一个文件，并建一个登录任务。助手自己只会删除用户一周以上的临时文件；其余都是账本记录和通知。模型的回答需要一个你自己的 OpenAI 兼容服务（config.json 的 \"butler\" 段）。"),
+        installed: bl_installed,
+        actions: Some((bl_install, bl_uninstall)),
+        settings: false,
+        bulk: false, // acts by itself: only on request, never as part of "install everything"
+        glyph: "\u{E9D9}", // diagnostic
+    },
 ];
 
 static BUSY: AtomicBool = AtomicBool::new(false);

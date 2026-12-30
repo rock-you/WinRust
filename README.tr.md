@@ -256,6 +256,12 @@ Başlat menüsündeki **WinRust Shortcuts** ile kayıtlı altı aracın (`rust-s
 
 Program dosyası, kısayol ve `%APPDATA%\WinRust\shortcuts.txt` eklenir. Standart Windows, iletişim kutusu ve kabuk kısayolları (`Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Ctrl+A`, `Esc`, `Shift+Delete`, `Alt+Tab`, `Win+1..9` vb.), `wintools`, `rust-settings` ve `rust-search` mod kısayolları bilinçli olarak bu dosyanın dışında tutulur.
 
+### rs-butler
+
+AI uşak: makineyi izleyen ve erken haber veren (bildirim) yerleşik bir gözcü — disk dolarken, bellek ya da işlemci yüksekken, trafik bu saatin alışılanının üstündeyken, disk ya da sürücü hata verirken, bir WinRust programı çökerken, bir süreç sızıyorsa, kontrolsüzce işlem yerken ya da açılış her zamankinden çok daha uzun sürüyorsa; bir defter ve günlük bir gözden geçirme tutar; disk bitmek üzereyken kullanıcının %TEMP% klasörünü temizler; yerel bir modele (llama-server, OpenAI uyumlu; `config.json` içindeki `"butler"` bölümü) ne düşündüğünü sorar. Kendi görevleriniz `%LOCALAPPDATA%\WinRust\butler\rules.txt` içinde (`every 6h clean`, `at "09:00" review`, `on disk_low clean safe C:`). `rs-butler --once` bir kez bakar, `--doctor` her sondayı denetler, `--status` durumu ve defteri gösterir.
+
+Dosya ve oturum açma görevi (`rs-butler`, yükseltmesiz) eklenir. Asla yükseltilmez: rs-du yalnızca yetki varken. Modelin önerileri kaydedilir, asla çalıştırılmaz.
+
 ### debloat
 
 Telemetriyi ve ilgili zamanlanmış görevleri, tanılamayı, Copilot’u, Recall’u, Başlat reklamlarını ve Edge’in arka planda çalışmasını kapatır. Hizmetler, zamanlanmış görevler ve kayıt defteri ilkeleri değişir. Önceki değerler kaydedilir ve kaldırma sırasında geri yüklenir. Yalnızca komut satırından `install debloat --yes` ile kullanılabilir.

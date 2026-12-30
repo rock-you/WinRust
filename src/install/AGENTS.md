@@ -16,6 +16,7 @@ What each plugin changes in Windows and how that is undone. Used by the window a
 | `stage.rs`, `staging.rs` | staging folder upkeep: plain-`home` check, leftover sweeps (current and legacy names), fresh folder per run; per-target `.new`/`.old*` bookkeeping (test target) |
 | `search.rs` | rust-search: service task, Alt+Space launcher, disables Windows Search (`SearchUI.exe` / `SearchApp.exe` / `SearchHost.exe` by Windows build) unless `KeepWindowsSearch` keeps it |
 | `taskmgr.rs` | rtaskmgr-win32: IFEO Debugger for `taskmgr.exe`, rs-du next to it |
+| `butler.rs` | rs-butler: the exe into `ProgramFiles\rs-butler`, a limited logon task (`rs-butler`) started at once, the toast AUMID `WinRust.Butler` under HKCU; uninstall deletes the task and the key |
 | `topbar.rs` | topbar, reshell hotkeys, PowerShell profile block (`profile.ps1`), optional journal-backed HKLM Feeds/Widgets policy (`EnableFeeds` / `AllowNewsAndInterests`, deleted on uninstall if absent beforehand) |
 | `explorer/` | rust-explorer as folder handler and (with rs-shell) shell (`mod.rs`, `service_trim.rs`, `folder_bindings.rs`, `folder_backup.rs`, `service_control.rs`, `service_state.rs`, `dword_snapshot.rs`, `guests.rs`) |
 | `tools/` | wiztree, photoview, rust-settings, debloat, purge, wintools: one exe each in its own Program Files folder (`mod.rs` shared helpers, `assoc.rs` Default Apps/`SHChangeNotify`, `wintools.rs`, `apps.rs`) |

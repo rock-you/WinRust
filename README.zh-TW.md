@@ -238,6 +238,15 @@ Windows 搜尋是可選項：在精簡過的 Windows 上（例如已移除 Windo
 </details>
 
 <details>
+<summary><b>rs-butler</b> · AI 管家：常駐背景、早提醒、清 %TEMP%、問本地模型的監控助手</summary>
+<br>
+
+AI 管家：常駐背景，發現異常就早提醒（快顯通知）——硬碟快滿、記憶體或 CPU 過高、流量超過這個時段的平常值、磁碟或驅動程式報錯、WinRust 程式當機、處理程序洩漏或失控、開機比平常慢很多；記流水帳並每天巡檢；硬碟快滿時清理使用者 %TEMP%；把判斷交給本地模型（llama-server，OpenAI 相容，`config.json` 的 `"butler"` 段）。自己的任務寫在 `%LOCALAPPDATA%\WinRust\butler\rules.txt`（`every 6h clean`、`at "09:00" review`、`on disk_low clean safe C:`）。`rs-butler --once` 只看一次，`--doctor` 檢查每個探針，`--status` 看狀態與流水帳。
+
+**對 Windows 的變更：** 檔案，和一個登入工作（`rs-butler`，不提升權限）。從不提升權限：只有提升時才會用 rs-du。模型的建議只記錄，不執行。
+
+</details>
+<details>
 <summary><b>debloat</b> · 關閉遙測、診斷、Copilot、Recall、開始功能表廣告及背景執行的 Edge</summary>
 <br>
 

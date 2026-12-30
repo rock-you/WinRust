@@ -238,6 +238,15 @@ Tastenkürzel-Einstellungen (`WinRust Shortcuts` im Startmenü): globale und fen
 </details>
 
 <details>
+<summary><b>rs-butler</b> · AI-Butler: resident, warnt früh, räumt %TEMP% auf, fragt ein lokales Modell</summary>
+<br>
+
+Der AI-Butler: ein residenter Wächter, der früh warnt (Toast), wenn sich eine Platte füllt, Arbeitsspeicher oder CPU hoch sind, der Traffic über dem Üblichen dieser Stunde liegt, Platte oder Treiber Fehler melden, ein WinRust-Programm abstürzt, ein Prozess leckt oder aus dem Ruder läuft, ein Start viel länger dauert als sonst; führt ein Protokoll und einen Tagesrückblick; räumt den %TEMP% des Benutzers auf, wenn die Platte knapp wird; fragt ein lokales Modell (llama-server, OpenAI-kompatibel; Abschnitt `"butler"` in `config.json`) um seine Meinung. Eigene Aufgaben in `%LOCALAPPDATA%\WinRust\butler\rules.txt` (`every 6h clean`, `at "09:00" review`, `on disk_low clean safe C:`). `rs-butler --once` schaut einmal, `--doctor` prüft jede Sonde, `--status` zeigt Zustand und Protokoll.
+
+**Was es in Windows ändert:** Die Datei und eine Anmeldeaufgabe (`rs-butler`, ohne Erhöhung). Nie erhöht: rs-du nur, wenn Rechte da sind. Vorschläge des Modells werden nur notiert, nie ausgeführt.
+
+</details>
+<details>
 <summary><b>debloat</b> · Aus: Telemetrie (auch ihre geplanten Aufgaben), Diagnose, Copilot, Recall, Werbung im Startmenü, Edge im Hintergrund</summary>
 <br>
 

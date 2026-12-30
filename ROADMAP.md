@@ -6,6 +6,13 @@ Each item says how far it was checked: **tests** (unit tests), **built** (compil
 
 ## Done
 
+### After v0.17.2 — the AI butler (rs-butler): iteration 1 and 2a
+
+- **rs-butler, the AI butler** (*built, tests; installed on a live system on 2026-12-30, its ledger watched for noise*): a resident, never-elevated watcher started by a logon task — the processor, memory, drives and traffic every ten seconds, every process and the System and Application logs every minute. Findings: thresholds with hysteresis, a filling drive's trend, hour-of-week p95 baselines, known-bad events, WinRust's own crashes, error bursts, a runaway CPU, a leaking process. Actions: a JSONL ledger, toasts, the user's week-old %TEMP% cleaned when a drive runs low, the owner's `rules.txt` (`every`, `at`, `on`), and a local OpenAI-compatible model asked for a diagnosis on warnings and a review of the day at 03:30 — its proposals are written down, never run. `--once [--ask]`, `--status`, `--doctor`, `--set`, `--rules`.
+- **How long the last boot took** (*the same*): read from the System log's own marks (Kernel-General 12, Kernel-Boot 27, Winlogon 7001 — the Diagnostics-Performance log needs an administrator); a boot slower than the usual of its kind is a finding and the `slow_boot` rule event. An `at` rule that ran today stays done across a restart; a model server that is down is asked again within fifteen minutes.
+- **Next for the butler**: a desktop card with the state and the last review; self-healing of WinRust's own components (needs the owner's line between what it may restart and what it may not); SMART and temperatures (mostly an administrator's read).
+
+
 ### After v0.17.1 — pinning offers a choice of window
 
 - **topbar: a choice of window when pinning** (#79, the second half) (*built, tests; not run on a live system*): when an app runs several windows with different command lines (two browser profiles), the button's menu offers a pin row per line — `pin_choices` picks the first window of each, the row is titled by its window («Pin «title»»), and pinning takes that window's own exe and `proc_args`; one line everywhere stays the one plain row, the file manager pins by its path as before.

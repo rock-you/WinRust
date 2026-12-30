@@ -30,6 +30,7 @@ parts of Windows. Each program is its own exe; none of them links to another. Th
 | `rust-shortcuts` | `rust-shortcuts.exe` | Keyboard shortcut settings UI backed by `%APPDATA%\WinRust\shortcuts.txt` (`common/src/shortcuts/`). See `docs/agents/shortcuts.md`. |
 | `wintools` | `wintools.exe` | Notepad, calculator, registry editor, event viewer and other small tools. `plugins/wintools/AGENTS.md`. |
 | `debloat`, `purge` | `debloat.exe`, `purge.exe` | Turn off / remove Windows junk. `purge` has no undo. |
+| `rs-butler` | `rs-butler.exe` | The AI butler: a resident, never-elevated watcher (logon task `rs-butler`) that samples CPU, memory, drives, traffic and the event logs, raises findings (thresholds, baselines, known-bad events, leaks, a boot slower than usual), keeps a ledger and a daily review, cleans the user's %TEMP% when a drive runs low, and asks a local OpenAI-compatible model what it thinks (proposals are written down, never run). Owner tasks in `%LOCALAPPDATA%\WinRustutlerules.txt`. `plugins/rs-butler/AGENTS.md`. |
 | (no entry) | `oxid-settings.exe` | Settings dock for the glass style, installed with topbar. |
 | (no entry) | `rusty-lyrics.exe` | Synced Spotify lyrics over the bar, installed with topbar, off until the user switches it on. `plugins/rusty-lyrics/README.md`. |
 

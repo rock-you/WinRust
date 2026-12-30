@@ -161,7 +161,8 @@ pub fn headline(f: &Finding) -> String {
         Kind::Leak => {
             let name = f.key.trim_start_matches("leak:").to_string();
             let mb = num("grew_mb");
-            let mins = num("minutes");
+            // a line of the first rule (before iteration 3) names no window: that rule looked at ten minutes
+            let mins = f.detail("minutes").unwrap_or("10").to_string();
             tf!("{name} продолжает расти: +{mb} МБ за {mins} минут, ничего не отдавая", "{name} keeps growing: +{mb} MB in {mins} minutes, nothing given back", ja: "{name} が成長し続けています：{mins}分で +{mb} MB", pt: "{name} continua crescendo: +{mb} MB em {mins} minutos", zh: "{name} 持续增长：{mins} 分钟内增加 {mb} MB，只增不减", cs: "{name} dál roste: +{mb} MB za {mins} minut", es: "{name} sigue creciendo: +{mb} MB en {mins} minutos", de: "{name} wächst weiter: +{mb} MB in {mins} Minuten", fr: "{name} ne cesse de grandir : +{mb} Mo en {mins} minutes", tr: "{name} büyümeye devam ediyor: {mins} dakikada +{mb} MB", tw: "{name} 持續成長：{mins} 分鐘內增加 {mb} MB，只增不減", ko: "{name}이(가) 계속 커지고 있습니다: {mins}분에 +{mb} MB", uk: "{name} продовжує зростати: +{mb} МБ за {mins} хвилин, нічого не віддаючи", ar: "{name} لا يزال ينمو: +{mb} ميغابايت في {mins} دقيقة", pl: "{name} dalej rośnie: +{mb} MB w ciągu {mins} minut")
         }
     }
@@ -228,6 +229,8 @@ mod tests {
         assert_eq!(headline(&f(Kind::Burst, "burst:foo:5001", &[("count", "5")])), "5 ошибок от foo за пятнадцать минут");
         assert_eq!(headline(&f(Kind::Crash, "crash:topbar.exe", &[])), "topbar.exe (программа WinRust) упала");
         assert_eq!(headline(&f(Kind::Runaway, "runaway:chrome.exe", &[("cpu_pct", "80")])), "chrome.exe держит 80% процессора уже десять минут");
+        assert_eq!(headline(&f(Kind::Leak, "leak:kline.exe", &[("grew_mb", "1500"), ("minutes", "60")])), "kline.exe продолжает расти: +1500 МБ за 60 минут, ничего не отдавая");
+        assert_eq!(headline(&f(Kind::Leak, "leak:kline.exe", &[("grew_mb", "335")])), "kline.exe продолжает расти: +335 МБ за 10 минут, ничего не отдавая", "a line of the first rule still reads right");
         assert_eq!(toast_title(&Finding { level: Level::Crit, ..d.clone() }), format!("{}: {}", attention(), title()));
         assert_eq!(cleaned('C', 12), "Очистил диск C: освободилось 12 МБ");
     }

@@ -41,6 +41,14 @@ pub(super) fn covering() -> Vec<(i32, i32, i32, i32)> {
     v
 }
 
+/// Which display rests now. The two questions cost something twice a second, so each is asked only when its answer counts:
+/// none with pausing off, and no list of windows while the Game profile rests every display (#4623).
+pub(super) fn resting(pause: bool, game: impl FnOnce() -> bool, front: impl FnOnce() -> Vec<(i32, i32, i32, i32)>) -> impl Fn((i32, i32, i32, i32)) -> bool {
+    let game = pause && game();
+    let front = if pause && !game { front() } else { vec![] };
+    move |display| game || front.iter().any(|&w| covers(w, display))
+}
+
 pub(super) fn covers(w: (i32, i32, i32, i32), d: (i32, i32, i32, i32)) -> bool {
     w.0 <= d.0 && w.1 <= d.1 && w.2 >= d.2 && w.3 >= d.3
 }

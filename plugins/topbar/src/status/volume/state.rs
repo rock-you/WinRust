@@ -32,6 +32,12 @@ pub(super) fn scalar_to_percent(scalar: f32) -> Option<i32> {
     Some((scalar.clamp(0.0, 1.0) * 100.0).round() as i32)
 }
 
+/// Whether the sound is muted after a step of `delta` that brought the volume to `v`: turning it down keeps a mute the
+/// user chose, turning it up ends it (#4806).
+pub(super) fn mute_after_step(v: i32, delta: i32, muted: bool) -> bool {
+    v == 0 || (muted && delta < 0)
+}
+
 /// Whether `IMMNotificationClient::OnDefaultDeviceChanged` affects our tracked endpoint (`eRender` = 0, `eConsole` = 0).
 pub(super) fn should_rebind_on_default(flow: i32, role: i32) -> bool {
     flow == 0 && role == 0
@@ -141,6 +147,15 @@ impl VolumeSync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turning_the_volume_down_keeps_the_mute() {
+        assert!(mute_after_step(26, -2, true));
+        assert!(!mute_after_step(30, 2, true), "turning it up is heard");
+        assert!(!mute_after_step(26, -2, false));
+        assert!(mute_after_step(0, -2, false) && mute_after_step(0, -2, true), "0 is always muted (#340)");
+        assert!(!mute_after_step(2, 2, true), "up from 0");
+    }
 
     #[test]
     fn scalar_to_percent_rounds_clamps_and_rejects_non_finite() {

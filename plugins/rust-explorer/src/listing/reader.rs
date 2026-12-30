@@ -44,7 +44,13 @@ pub(crate) fn loading() -> bool { LOADING.get().is_some() }
 /// The list shows a folder's rows now.
 pub(super) fn loaded() { LOADING.set(None); }
 
-/// Reads `dir` in its own order; on a worker.
+/// Reads a folder after its inherited Windows settings are available.
+fn read_on_worker(dir: PathBuf, portable_pidl: Option<sh::PortablePidl>) -> Read {
+    if !no_folder(&dir) && !sh::is_portable(&dir) { shellbags::load_on_worker(); }
+    read(dir, portable_pidl)
+}
+
+/// Reads `dir` in its own order.
 fn read(dir: PathBuf, portable_pidl: Option<sh::PortablePidl>) -> Read {
     if sh::is_portable(&dir) {
         let sort = folders::for_dir(&dir).0;
@@ -131,7 +137,7 @@ pub(crate) fn start(h: HWND) {
     let work = move || {
         let (dir, pick) = window_target();
         let dir = folder_path::normalize(dir);
-        let read = if ui_only(&dir) { Read { dir, seen: None, sort: (0, true), rows: Err(None), gone: false, portable: None } } else { read(dir, None) };
+        let read = if ui_only(&dir) { Read { dir, seen: None, sort: (0, true), rows: Err(None), gone: false, portable: None } } else { read_on_worker(dir, None) };
         Opened { request, to: To::Start(pick), read }
     };
     match on_worker(h, work, Answer::Opened) {
@@ -170,7 +176,7 @@ fn open(h: HWND, to: To, dir: PathBuf, then: Box<dyn FnOnce()>) -> Result<bool, 
     let request = wm::NETWORK_NAV.bump();
     let portable_pidl = sh::marshal_portable_dir(&dir);
     OPENED.set(Some((request, then)));
-    if let Some(o) = on_worker(h, move || Opened { request, to, read: read(dir, portable_pidl) }, Answer::Opened)? { opened(h, o); return Ok(true); }
+    if let Some(o) = on_worker(h, move || Opened { request, to, read: read_on_worker(dir, portable_pidl) }, Answer::Opened)? { opened(h, o); return Ok(true); }
     Ok(false)
 }
 
@@ -191,7 +197,7 @@ pub(crate) fn reload_then(h: HWND, then: impl FnOnce() + 'static) {
     RELOADS.set(request);
     RELOADED.with_borrow_mut(|v| v.push((request, Box::new(then))));
     let portable_pidl = sh::marshal_portable_dir(&dir);
-    match on_worker(h, { let dir = dir.clone(); move || Again { request, search, read: read(dir, portable_pidl) } }, Answer::Again) {
+    match on_worker(h, { let dir = dir.clone(); move || Again { request, search, read: read_on_worker(dir, portable_pidl) } }, Answer::Again) {
         Ok(Some(a)) => again(h, a),
         Ok(None) => {}
         Err(()) => { load(h, dir); reloaded(); } // no thread to be had

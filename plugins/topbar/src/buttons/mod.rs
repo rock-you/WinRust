@@ -4,7 +4,7 @@
 use super::*;
 
 pub(super) static SHELL_EXPLORER: AtomicBool = AtomicBool::new(true); // Explorer is the shell, even without a taskbar of its own
-pub(super) static NATIVE_TOAST_HOST: AtomicBool = AtomicBool::new(false); // Windows 11 ShellExperienceHost/ShellAppRuntime/ShellHost active with ToastEnabled
+pub(super) static NATIVE_TOAST_HOST: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1); // 1/0: there or not, -1: not looked for; Windows 11 ShellExperienceHost/ShellAppRuntime/ShellHost active with ToastEnabled
 thread_local! {
     pub(super) static TICK: Cell<u32> = const { Cell::new(0) };
     // hwnd -> (pid, when read, AppUserModelID, icon): the AUMID is a COM call and a host app's icon up to two 40 ms

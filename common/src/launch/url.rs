@@ -43,7 +43,7 @@ pub(super) fn is_allowed_url(target: &str) -> bool {
     t.len() > 7
         && t.len() <= MAX_URL_LEN
         && t.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:"))
-        && !t.bytes().any(|b| b < 0x20 || b == 0x7F || matches!(b, b'"' | b'<' | b'>' | b'\\'))
+        && !t.bytes().any(|b| b <= 0x20 || b == 0x7F || matches!(b, b'"' | b'<' | b'>' | b'\\'))
 }
 
 /// Open a URL with the shell's default handler, without `cmd.exe` parsing it.
@@ -91,6 +91,7 @@ mod tests {
     fn allowed_url_keeps_mailto_and_rejects_non_ascii_scheme() {
         assert!(is_allowed_url("mailto:support@example.com"));
         assert!(!is_allowed_url("mailto:"));
+        assert!(!is_allowed_url("mailto:support @example.com"));
         assert!(!is_allowed_url("https\u{e9}x"));
         assert!(!is_allowed_url("cmd.exe"));
     }

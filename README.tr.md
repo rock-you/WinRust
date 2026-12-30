@@ -388,7 +388,7 @@ Aynı bilgisayarda sürekli çalışan programlar, v0.5.7’de olay tabanlı iş
 
 [Discord topluluğunda](https://discord.gg/5H4r7kBsxP) diğer kullanıcılarla ve geliştiriciyle İngilizce veya Rusça sohbet edebilir, yardım alabilir, fikirlerinizi ve masaüstü düzeninizi paylaşabilirsiniz.
 
-- **Hata mı buldunuz veya bir özellik mi istiyorsunuz?** [Yeni bir kayıt açın](https://github.com/HuhDept/WinRust/issues/new). Windows sürümünüzü ve kurulu eklentileri belirtin. Sorun kurulumla ilgiliyse `%ProgramData%\plugin-launcher\install.log` dosyasının son kısmını ekleyin. İngilizce veya Rusça yazabilirsiniz.
+- **Hata mı buldunuz veya bir özellik mi istiyorsunuz?** [Yeni bir kayıt açın](https://github.com/HuhDept/WinRust/issues/new). Windows sürümünüzü ve kurulu eklentileri belirtin. Sorun kurulumla ilgiliyse `%ProgramData%\plugin-launcher\install.log`, `rs-shell` ile ilgiliyse `%LOCALAPPDATA%\rs-shell\log.txt` dosyasının son kısmını ekleyin. İngilizce veya Rusça yazabilirsiniz.
 - **Çekme isteklerinizi bekliyoruz.** Her çekme isteği (PR) tek bir düzeltme veya özellik içermelidir. Kodu derleyip test edin (`cargo test --workspace`). Çok sayıda farklı değişikliği birleştiren büyük PR’lar incelemesi zor olduğundan kapatılır.
 - **Çeviriler** kaynak kodda, `common/` içindeki `t!` ve `tf!` makrolarında yer alır. Yeni bir dili hem burada hem de her metinde tanımlamanız gerekir.
 

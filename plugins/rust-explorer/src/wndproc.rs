@@ -54,11 +54,12 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
         match m {
             WM_CREATE => on_create(h),
             WM_DPICHANGED => {
-                let old = ui::sc(96) as isize;
-                let dpi = (wp & 0xFFFF) as isize;
-                if dpi == 0 || dpi == old { return 0; }
+                let old = ui::sc(96) as u32;
+                let raw_dpi = (wp & 0xFFFF) as u32;
+                let dpi = ui::window_dpi(desk(), raw_dpi, ui::dpi_default());
+                if raw_dpi == 0 || dpi == 0 || dpi == old { return 0; }
                 let list = ST.with_borrow(|st| st.list);
-                ui::set_dpi(dpi as u32);
+                ui::set_dpi(dpi);
                 if desk() {
                     // The desktop spans the virtual screen, independently of the suggested window rectangle.
                     apply_icon_size(list);

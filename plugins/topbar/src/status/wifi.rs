@@ -124,6 +124,11 @@ fn set_probe_wanted(wanted: bool) {
     }
 }
 
+/// Nobody looks at the network now: the probe stops, and the next reading starts it again if it has to (#4630).
+pub(crate) fn rest_probe() {
+    set_probe_wanted(false);
+}
+
 /// The probe thread: blocks with zero wakeups while online; when the NCSI hint goes dark, probes after 2 s,
 /// then backs off to 15 s and 30 s until online again.
 fn start_probe() {

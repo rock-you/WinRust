@@ -9,7 +9,7 @@ pub(crate) use state::{
     DEFAULT_STRENGTH, DELAY_CHOICES, STRENGTH_CHOICES, darken_pixels,
 };
 
-use state::{BarDim, Config, NEAR_PX, delay_ms_of, next_tick_ms, rect_contains, rect_intersects, strength_pct};
+use state::{BarDim, Config, delay_ms_of, next_tick_ms, rect_contains, rect_intersects, strength_pct};
 
 thread_local! {
     static BARS: RefCell<HashMap<isize, BarDim>> = RefCell::new(HashMap::new());
@@ -162,7 +162,6 @@ pub(crate) unsafe fn tick(main: HWND) {
 
     let mut any_visible = false;
     let mut any_animating = false;
-    let mut any_near = false;
     let mut dirty: Vec<HWND> = Vec::new();
 
     BARS.with_borrow_mut(|map| {
@@ -179,12 +178,10 @@ pub(crate) unsafe fn tick(main: HWND) {
             let hidden = base_hidden || empty;
             let hover = !hidden && (rect_contains(br, pt.x, pt.y, 0) || (w == main && mac_dock() && shelf::under(pt)));
             let menu_near = !hidden && menu_rects.iter().any(|&mr| rect_intersects(mr, br, 8));
-            let near = !hidden && rect_contains(br, pt.x, pt.y, NEAR_PX);
             let out = map.entry(w as isize).or_default().step(now, hidden, reveal_all || hover || menu_near, cfg);
             if !hidden {
                 any_visible = true;
                 any_animating |= out.animating;
-                any_near |= near;
             }
             if out.changed {
                 dirty.push(w);
@@ -195,5 +192,5 @@ pub(crate) unsafe fn tick(main: HWND) {
     for w in dirty {
         InvalidateRect(w, null(), 0);
     }
-    set_timer(main, next_tick_ms(true, any_visible, any_animating, any_near));
+    set_timer(main, next_tick_ms(true, any_visible, any_animating));
 }

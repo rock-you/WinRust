@@ -48,9 +48,10 @@ pub(crate) fn detect_native_toast_host() -> bool {
     native_toast_host_active(procs.iter().map(|(_, name)| name.as_str()), reg_val)
 }
 
-/// Refresh native toast host state on shell changes and every 5 s to avoid walking processes every 1 s tick.
-pub(crate) fn should_poll_native_toast_host(tick: u32, shell_changed: bool) -> bool {
-    shell_changed || tick.is_multiple_of(5)
+/// Refresh native toast host state on shell changes and every 5 s to avoid walking processes every 1 s tick. Only `Auto`
+/// asks for it (#4626); coming back to it, `known` is still -1 and the host is looked for at once.
+pub(crate) fn should_poll_native_toast_host(mode: ToastMode, tick: u32, shell_changed: bool, known: i8) -> bool {
+    mode == ToastMode::Auto && (shell_changed || known < 0 || tick.is_multiple_of(5))
 }
 
 /// Pure gating: WinRust pops app notifications in `Always` mode, never in `Off` mode, and in `Auto` mode
@@ -102,11 +103,21 @@ mod tests {
 
     #[test]
     fn native_toast_host_poll_cadence_runs_on_shell_change_and_every_5s() {
-        assert!(should_poll_native_toast_host(0, false));
-        assert!(!should_poll_native_toast_host(1, false));
-        assert!(should_poll_native_toast_host(1, true));
-        assert!(!should_poll_native_toast_host(4, false));
-        assert!(should_poll_native_toast_host(5, false));
+        let auto = |tick, shell_changed| should_poll_native_toast_host(ToastMode::Auto, tick, shell_changed, 0);
+        assert!(auto(0, false));
+        assert!(!auto(1, false));
+        assert!(auto(1, true));
+        assert!(!auto(4, false));
+        assert!(auto(5, false));
+    }
+
+    #[test]
+    fn native_toast_host_is_looked_for_in_auto_only_and_at_once_when_auto_returns() {
+        for mode in [ToastMode::Off, ToastMode::Always] {
+            assert!(!should_poll_native_toast_host(mode, 5, true, -1));
+        }
+        assert!(should_poll_native_toast_host(ToastMode::Auto, 1, false, -1));
+        assert!(!should_poll_native_toast_host(ToastMode::Auto, 1, false, 1));
     }
 
     #[test]

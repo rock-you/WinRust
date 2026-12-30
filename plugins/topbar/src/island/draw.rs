@@ -175,7 +175,7 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
                         }
                         text(dc, &line2, RECT { left: scaled(17), top: cy - scaled(10), right, bottom: cy + scaled(10) }, if date_hot { white } else { dim }, DT_LEFT);
                         if pct >= 0 {
-                            let bat_c = if ac { rgb(48, 209, 88) } else if pct <= 15 { rgb(255, 69, 58) } else { dim };
+                            let bat_c = battery_color(pct, ac, SAVER.load(Relaxed), dim);
                             battery(dc, RECT { left: w - scaled(100), top: cy - scaled(10), right: w - scaled(16), bottom: cy + scaled(10) }, pct, ac, bat_c, dim, &fonts, zoom);
                         }
                     }

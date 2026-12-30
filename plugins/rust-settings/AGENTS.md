@@ -42,6 +42,8 @@ Upstream changes of the eighth merge (181 commits past b407cb12, 2026-12-29) por
 
 Upstream changes of the ninth merge (82 commits past 916b144b, 2026-12-30): common's Night Light preview strength (`common::night_light::preview`) came in, the Settings page that previews it live and the Quick Settings toggle did not (#4429), nor the settings of the taskbar power buttons (#4686), the Dynamic Island size option (#4534), the three-way never-combine choice (#4104) and the real folder chooser (#4443). The fork's `ext::set_night` keeps returning `()`; `night_light::shutdown()` runs at exit as upstream does.
 
+Upstream changes of the tenth merge (27 commits past 42b5caf5, 2026-12-30) not ported: copying the Windows details from About (#4631: `rows/pages.rs`, `input/commands.rs`, unwired).
+
 Upstream changes of the fifth merge not ported: stationary sidebar repaints and idle frame work limited (#3156),
 expandable context menu entries with program, feature and file details (#3252 — its rewrite of the fork's own `menu.rs`
 and its `menu/` submodules were reverted; the fork keeps its flat right-click menu), and the shared option to hide the

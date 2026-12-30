@@ -160,8 +160,8 @@ pub(super) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 GetClientRect(hwnd, &mut r);
                 (hit(hwnd, pt.x, pt.y), dropopen::inside(r.right, r.bottom, pt.x, pt.y))
             });
-            // Only app buttons gain a drop handler here. Never pin a miss or a drop over this bar's tray.
-            let files = if inside && button_key(h).is_some() { pins::dropped_files(hd) } else { Vec::new() };
+            // Only app buttons and the Recycle Bin gain a drop handler here. Never pin a miss or a drop over this bar's tray.
+            let files = if inside && (button_key(h).is_some() || h == TRASH) { pins::dropped_files(hd) } else { Vec::new() };
             DragFinish(hd);
             if !files.is_empty() {
                 pins::drop_files(hwnd, h, files);

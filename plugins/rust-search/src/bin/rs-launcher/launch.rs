@@ -111,7 +111,11 @@ pub(crate) unsafe fn run_selected(h: HWND, line: &str, admin: bool) {
 }
 
 pub(crate) fn command_parts(line: &str) -> (String, String) {
-    run::split_cmd(&run::expand(line), |p| std::path::Path::new(p).exists())
+    let (mut file, args) = run::split_cmd(&run::expand(line), |p| std::path::Path::new(p).exists());
+    if args.is_empty() {
+        run::drive_root(&mut file);
+    }
+    (file, args)
 }
 
 /// Only interactive Run supplies a line to try as an app name if the shell cannot find the command.
@@ -173,6 +177,7 @@ pub(crate) fn not_found(file: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod drive_root;
 
     #[test]
     fn overlay_app_detects_xbox_game_bar_only() {

@@ -38,34 +38,22 @@ pub(in crate::fly::draw) unsafe fn paint_open_group(dc: HDC, w: i32, h: i32, app
         RestoreDC(dc, us);
         SelectObject(dc, f_title);
         let inner = RECT { left: title_rc.left + sc(10), right: title_rc.right - sc(10), ..title_rc };
-        let mut full_rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        if !ren.buf.is_empty() {
-            DrawTextW(dc, wide(&ren.buf).as_ptr(), -1, &mut full_rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-        }
-        let tx = ((inner.left + inner.right - full_rc.right) / 2).max(inner.left);
+        let full_w = winrust_common::dwrite::measure_text(dc, &ren.buf, 0, DT_SINGLELINE | DT_NOPREFIX).0;
+        let caret_off = winrust_common::dwrite::caret_x(dc, &ren.buf, ren.cursor, DT_SINGLELINE | DT_NOPREFIX);
+        let tx = group_rename_text_x(inner, full_w, caret_off, sc(2));
         let (lo, hi) = ren.sel_range();
         if lo < hi {
-            let measure = |ci: usize| -> i32 {
-                if ci == 0 {
-                    return 0;
-                }
-                let b = char_byte_idx(&ren.buf, ci);
-                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                DrawTextW(dc, wide(&ren.buf[..b]).as_ptr(), -1, &mut rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-                rc.right
-            };
-            let (x0, x1) = ((tx + measure(lo)).max(inner.left), (tx + measure(hi)).min(inner.right));
-            fill_alpha(dc, RECT { left: x0 - sc(1), top: title_rc.top + sc(4), right: x1 + sc(1), bottom: title_rc.bottom - sc(5) }, accent_argb(0x48), sc(4));
-        }
-        text(dc, &ren.buf, RECT { left: tx, right: inner.right, ..title_rc }, pal().text, DT_LEFT);
-        if lo == hi && CARET_ON.get() {
-            let b = char_byte_idx(&ren.buf, ren.cursor.min(ren.buf.chars().count()));
-            let mut pre_rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-            if b > 0 {
-                DrawTextW(dc, wide(&ren.buf[..b]).as_ptr(), -1, &mut pre_rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+            let x0 = (tx + winrust_common::dwrite::caret_x(dc, &ren.buf, lo, DT_SINGLELINE | DT_NOPREFIX)).max(inner.left);
+            let x1 = (tx + winrust_common::dwrite::caret_x(dc, &ren.buf, hi, DT_SINGLELINE | DT_NOPREFIX)).min(inner.right);
+            if x0 < x1 {
+                fill_alpha(dc, RECT { left: x0 - sc(1), top: title_rc.top + sc(4), right: x1 + sc(1), bottom: title_rc.bottom - sc(5) }, accent_argb(0x48), sc(4));
             }
-            let caret_x = (tx + pre_rc.right).min(inner.right - sc(2));
-            fill(dc, RECT { left: caret_x, top: title_rc.top + sc(6), right: caret_x + sc(2).max(1), bottom: title_rc.bottom - sc(6) }, pal().accent, 0);
+        }
+        let text_rc = RECT { left: tx, right: (tx + full_w).max(inner.right), ..title_rc };
+        winrust_common::dwrite::draw_text_clipped(dc, &ren.buf, text_rc, inner, pal().text, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        if lo == hi && CARET_ON.get() {
+            let cx = (tx + caret_off).clamp(inner.left, inner.right - sc(2));
+            fill(dc, RECT { left: cx, top: title_rc.top + sc(6), right: cx + sc(2).max(1), bottom: title_rc.bottom - sc(6) }, pal().accent, 0);
         }
     } else {
         glow(dc, title_rc.top * 4096 + title_rc.left + 1_000_000, !drag_on && over == Some(Act::PinGroupTitle), title_rc, card, mix(card, pal().text, 0.06), sc(8));

@@ -207,20 +207,53 @@ pub(crate) fn warmup() {
     STARTED.get_or_init(|| {
         let _ = std::thread::Builder::new()
             .name("shellbags-warmup".into())
-            .spawn(|| { let _ = BAGS.get_or_init(load_all); });
+            .spawn(load_on_worker);
     });
 }
 
-/// Returns Windows Explorer's saved view/sort/group for `dir`, read once lazily from HKCU ShellBags.
+/// Waits for the inherited folder settings before reading rows on a worker.
+pub(crate) fn load_on_worker() {
+    if !cfg!(test) { let _ = BAGS.get_or_init(load_all); }
+}
+
+/// Returns cached settings without waiting for the registry walk on the UI thread.
 pub(crate) fn for_dir(dir: &Path) -> Option<BagView> {
-    if cfg!(test) { return None; }
-    let map = BAGS.get_or_init(load_all);
-    map.get(&norm(&dir.to_string_lossy())).copied()
+    cached_view(&BAGS, dir)
+}
+
+fn cached_view(cache: &OnceLock<HashMap<String, BagView>>, dir: &Path) -> Option<BagView> {
+    cache.get()?.get(&norm(&dir.to_string_lossy())).copied()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_lookup_does_not_wait_for_shellbags_warmup() {
+        use std::{sync::mpsc::channel, time::Duration};
+
+        let dir = Path::new(r"C:\Example");
+        let view = BagView { sort: Some((1, false)), view: Some((true, 96)), group: Some(Some(Group::Date)) };
+        let cache = OnceLock::new();
+        let (started, loading) = channel();
+        let (resume, paused) = channel();
+        std::thread::scope(|scope| {
+            let cache = &cache;
+            scope.spawn(move || {
+                cache.get_or_init(|| {
+                    started.send(()).unwrap();
+                    let _ = paused.recv_timeout(Duration::from_secs(5));
+                    HashMap::from([(norm(&dir.to_string_lossy()), view)])
+                });
+            });
+            loading.recv().unwrap();
+            let during_warmup = cached_view(cache, dir);
+            let _ = resume.send(());
+            assert_eq!(during_warmup, None);
+        });
+        assert_eq!(cached_view(&cache, dir), Some(view));
+    }
 
     fn make_sort_blob(fmtid: [u8; 16], pid: u32, dir: i32) -> Vec<u8> {
         let mut b = vec![0u8; 44];

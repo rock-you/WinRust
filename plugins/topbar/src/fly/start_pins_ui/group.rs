@@ -132,42 +132,34 @@ pub(in crate::fly) fn char_byte_idx(s: &str, ci: usize) -> usize {
     s.char_indices().nth(ci).map_or(s.len(), |(b, _)| b)
 }
 
-pub(super) unsafe fn group_rename_hit_char(hw: HWND, title_rc: RECT, buf: &str, x: i32) -> usize {
+/// Horizontal origin of the inline group-rename text inside `inner`: centered while it fits,
+/// or scrolled horizontally to keep `caret_off` visible when the name exceeds `inner`.
+pub(in crate::fly) fn group_rename_text_x(inner: RECT, full_w: i32, caret_off: i32, pad: i32) -> i32 {
+    let inner_w = inner.right - inner.left;
+    if full_w <= inner_w {
+        inner.left + (inner_w - full_w) / 2
+    } else {
+        inner.left.min(inner.right - pad - caret_off)
+    }
+}
+
+pub(super) unsafe fn group_rename_hit_char(hw: HWND, title_rc: RECT, buf: &str, cursor: Option<usize>, x: i32) -> usize {
     let dc = GetDC(hw);
     if dc.is_null() {
         return buf.chars().count();
     }
     let face = wide(ui_face());
     let f = CreateFontW(-sc(15), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
-    let old = SelectObject(dc, f);
-    let inner_l = title_rc.left + sc(10);
-    let inner_r = title_rc.right - sc(10);
-    let mut full_rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    if !buf.is_empty() {
-        DrawTextW(dc, wide(buf).as_ptr(), -1, &mut full_rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+    let old = if !f.is_null() { SelectObject(dc, f) } else { null_mut() };
+    let inner = RECT { left: title_rc.left + sc(10), right: title_rc.right - sc(10), ..title_rc };
+    let full_w = winrust_common::dwrite::measure_text(dc, buf, 0, DT_SINGLELINE | DT_NOPREFIX).0;
+    let caret_off = cursor.map_or(0, |c| winrust_common::dwrite::caret_x(dc, buf, c, DT_SINGLELINE | DT_NOPREFIX));
+    let tx = group_rename_text_x(inner, full_w, caret_off, sc(2));
+    let best = winrust_common::dwrite::hit_test_x(dc, buf, x - tx, DT_SINGLELINE | DT_NOPREFIX);
+    if !f.is_null() {
+        SelectObject(dc, old);
+        DeleteObject(f);
     }
-    let tx = ((inner_l + inner_r - full_rc.right) / 2).max(inner_l);
-    let rel = x - tx;
-    let count = buf.chars().count();
-    let mut best = count;
-    let mut prev_w = 0;
-    for i in 0..=count {
-        let w = if i == 0 {
-            0
-        } else {
-            let b = char_byte_idx(buf, i);
-            let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-            DrawTextW(dc, wide(&buf[..b]).as_ptr(), -1, &mut rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-            rc.right
-        };
-        if i > 0 && rel < (prev_w + w) / 2 {
-            best = i - 1;
-            break;
-        }
-        prev_w = w;
-    }
-    SelectObject(dc, old);
-    DeleteObject(f);
     ReleaseDC(hw, dc);
     best
 }
@@ -201,3 +193,17 @@ pub(in crate::fly) unsafe fn end_group_rename_drag() {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn group_rename_text_x_centers_short_text_and_scrolls_long_text_to_caret() {
+        let inner = RECT { left: 20, top: 0, right: 220, bottom: 32 }; // width 200
+        assert_eq!(group_rename_text_x(inner, 80, 40, 2), 80); // centered: 20 + (200 - 80) / 2
+        assert_eq!(group_rename_text_x(inner, 200, 200, 2), 20); // exact fit
+        assert_eq!(group_rename_text_x(inner, 300, 50, 2), 20); // overflowing, caret near start
+        assert_eq!(group_rename_text_x(inner, 300, 260, 2), -42); // overflowing, caret stays at right - pad (218)
+    }
+}

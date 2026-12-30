@@ -54,13 +54,26 @@ unsafe fn light(bar: HWND, h: i32) {
 }
 
 /// The effect at `h` while the drag carries files: a file opens with the app under the button, empty bar space pins
-/// it, the Start button adds to Start, and tray slots refuse drops.
+/// it, the Start button adds to Start, the Recycle Bin button bins it, and tray slots refuse drops.
 fn effect_of(has: bool, h: i32) -> DROPEFFECT {
     if has && (h == NONE || h >= 0) {
         DROPEFFECT_COPY
+    } else if has && h == TRASH {
+        DROPEFFECT_MOVE // the Recycle Bin button takes them, as the bin on the desktop does
     } else {
         DROPEFFECT_NONE
     }
+}
+
+/// Moves `files` to the Recycle Bin off the bar's thread: a large folder takes a while. Windows asks first, or not, by the
+/// bin's own "Display delete confirmation dialog" setting, and warns when something is too big to be kept there.
+pub(crate) fn recycle(files: Vec<String>) {
+    std::thread::spawn(move || {
+        let mut from: Vec<u16> = files.iter().flat_map(|f| f.encode_utf16().chain(Some(0))).collect();
+        from.push(0); // the list ends with a second NUL
+        let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: windows::core::PCWSTR(from.as_ptr()), fFlags: (FOF_ALLOWUNDO.0 | FOF_WANTNUKEWARNING.0) as u16, ..Default::default() };
+        unsafe { SHFileOperationW(&mut op) };
+    });
 }
 
 #[implement(IDropTarget)]
@@ -112,6 +125,7 @@ impl BarDropT {
                 }
                 winrust_common::launch::open_files_with(&target, &args, &files); // never with the bar's rights
             }
+            TRASH => recycle(files),
             _ => {}
         }
         press(if h == NONE { 0 } else { h });
@@ -180,3 +194,16 @@ impl IDropTarget_Impl for BarDropT_Impl {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_move_to_the_recycle_bin_button_and_nothing_else_does() {
+        assert_eq!(effect_of(true, TRASH), DROPEFFECT_MOVE);
+        assert_eq!(effect_of(false, TRASH), DROPEFFECT_NONE); // a text drag has nothing to bin
+        assert_eq!(effect_of(true, NONE), DROPEFFECT_COPY);
+        assert_eq!(effect_of(true, 3), DROPEFFECT_COPY);
+        assert_eq!(effect_of(true, GEAR), DROPEFFECT_NONE);
+    }
+}

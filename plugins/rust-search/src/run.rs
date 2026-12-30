@@ -34,6 +34,13 @@ pub fn has_path(file: &str) -> bool {
     file.contains(['\\', '/', ':'])
 }
 
+/// Appends `\` to a bare drive ("C:") so Windows does not resolve it against that drive's current directory.
+pub fn drive_root(file: &mut String) {
+    if matches!(file.as_bytes(), [d, b':'] if d.is_ascii_alphabetic()) {
+        file.push('\\');
+    }
+}
+
 /// Run offers elevation for programs, shortcuts and bare command names. No URL handlers.
 pub fn can_admin(file: &str) -> bool {
     !file.is_empty() && !has_scheme(file) && (!file.contains([':', '/', '\\', '.']) || winrust_common::launch::is_program(file)

@@ -15,7 +15,7 @@ use windows_sys::Win32::{
 mod covering;
 mod host;
 mod player;
-use covering::{covering, covers};
+use covering::{covering, resting};
 use host::{Host, WM_ZORDER, ZOrderGuard};
 use player::{Fallback, Gpu, Key, Surface};
 use winrust_common::live_wallpaper::{self, Display, Live, displays};
@@ -139,10 +139,9 @@ fn main() -> windows_core::Result<()> {
                         apply_all(&surfaces, &live);
                         restack_all(&mut active_host, &surfaces);
                     }
-                    let front = covering();
-                    let game = winrust_common::eco::game_on();
+                    let rests = resting(live.pause, winrust_common::eco::game_on, covering);
                     for s in &surfaces {
-                        s.pause(live.pause && (game || front.iter().any(|&w| covers(w, s.display.rect))));
+                        s.pause(rests(s.display.rect));
                     }
                     for (s, sound) in surfaces.iter().zip(heard(&surfaces)) {
                         let _ = s.engine.SetMuted(!sound || live.volume == 0); // a covered display hands the sound on
@@ -172,12 +171,25 @@ fn main() -> windows_core::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::covering::{covers, resting};
+
+    #[test]
+    fn windows_and_the_game_profile_are_looked_at_only_when_they_count() {
+        let (left, right) = ((0, 0, 1920, 1080), (1920, 0, 3840, 1080));
+        let off = resting(false, || panic!("profile read"), || panic!("windows listed"));
+        assert!(!off(left) && !off(right));
+        let game = resting(true, || true, || panic!("windows listed"));
+        assert!(game(left) && game(right));
+        let covered = resting(true, || false, || vec![left]);
+        assert!(covered(left) && !covered(right));
+    }
+
     #[test]
     fn only_a_window_over_the_whole_display_pauses_it() {
         let screen = (0, 0, 1920, 1080);
-        assert!(super::covers((0, 0, 1920, 1080), screen));
-        assert!(super::covers((-8, -8, 1928, 1088), screen));
-        assert!(!super::covers((0, 0, 1920, 1032), screen)); // short of the screen: maximized windows count by their screen (see covering)
-        assert!(!super::covers((1920, 0, 3840, 1080), screen));
+        assert!(covers((0, 0, 1920, 1080), screen));
+        assert!(covers((-8, -8, 1928, 1088), screen));
+        assert!(!covers((0, 0, 1920, 1032), screen)); // short of the screen: maximized windows count by their screen (see covering)
+        assert!(!covers((1920, 0, 3840, 1080), screen));
     }
 }

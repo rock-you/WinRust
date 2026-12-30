@@ -93,19 +93,31 @@ fn depth_of(recs: &HashMap<u32, Rec>, mut id: u32, cap: usize) -> usize {
 fn scan_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Option<(Option<char>, usize, usize)> {
     let mut args = args.into_iter();
     let (mut drive, mut top, mut depth) = (None, None, None);
+    let (mut command, mut mode, mut scope) = (None, None, None);
     while let Some(arg) = args.next() {
-        match arg {
+        let group = match arg {
             "--top" | "--depth" => {
                 let value = args.next()?.parse().ok()?;
                 (if arg == "--top" { &mut top } else { &mut depth }).get_or_insert(value);
+                continue;
             }
-            "--logical" | "--json" | "--clean" | "--apply" | "--ask" | "--all" | "--safe" | "--restore" | "--purge" | "--purge-old" => {}
+            "--logical" | "--json" => continue,
+            "--clean" | "--restore" | "--purge" | "--purge-old" => &mut command,
+            "--apply" | "--ask" => &mut mode,
+            "--all" | "--safe" => &mut scope,
             _ => match arg.as_bytes() {
-                [c, b':'] | [c, b':', b'\\' | b'/'] if c.is_ascii_alphabetic() && drive.is_none() => drive = Some(c.to_ascii_uppercase() as char),
+                [c, b':'] | [c, b':', b'\\' | b'/'] if c.is_ascii_alphabetic() && drive.is_none() => {
+                    drive = Some(c.to_ascii_uppercase() as char);
+                    continue;
+                }
                 _ => return None,
             },
-        }
+        };
+        if *group.get_or_insert(arg) != arg { return None; }
     }
+    if (mode.is_some() || scope.is_some()) && command != Some("--clean") { return None; }
+    // Enter in the interactive prompt always means the green and yellow items.
+    if mode == Some("--ask") && scope.is_some() { return None; }
     Some((drive, top.unwrap_or(20), depth.unwrap_or(2)))
 }
 
@@ -116,7 +128,7 @@ fn main() {
     let a: Vec<String> = winrust_common::launch::args().skip(1).collect();
     let flag = |f: &str| a.iter().any(|x| x == f);
     let Some((drive, top, depth)) = scan_args(a.iter().map(String::as_str)) else {
-        eprintln!("rs-du [X:] [--top N] [--depth N] [--logical] [--json] [--clean [--apply | --ask] [--all | --safe] | --restore | --purge | --purge-old]");
+        eprintln!("rs-du [X:] [--top N] [--depth N] [--logical] [--json] [--clean [--ask | [--apply] [--all | --safe]] | --restore | --purge | --purge-old]");
         std::process::exit(2);
     };
     let (logical, json) = (flag("--logical"), flag("--json"));
@@ -175,6 +187,37 @@ mod tests {
         }
         assert_eq!(scan_args(["C:", "D:"]), None);
         assert_eq!(scan_args(["--depth", r"D:\"]), None);
+    }
+
+    #[test]
+    fn documented_cleanup_modes_accept_reordered_and_repeated_flags() {
+        for args in [
+            "--clean", "--clean --all", "--clean --safe", "--clean --ask", "--clean --apply", "--clean --apply --all",
+            "--safe --apply --clean", "--clean --ask --ask", "--clean --apply --all --all",
+            "--restore", "--purge", "--purge-old --purge-old",
+        ] {
+            assert_eq!(scan_args(args.split_whitespace()), Some((None, 20, 2)), "{args}");
+        }
+        assert_eq!(scan_args(["--logical", "--json", "d:", "--depth", "3"]), Some((Some('D'), 20, 3)));
+    }
+
+    #[test]
+    fn conflicting_cleanup_flags_are_rejected_before_dispatch() {
+        assert_eq!(scan_args(["--clean", "--apply", "--all", "--safe"]), None);
+        for args in [
+            ["--clean", "--ask", "--all"],
+            ["--clean", "--ask", "--safe"],
+            ["--clean", "--ask", "--apply"],
+            ["--clean", "--safe", "--all"],
+            ["--purge", "--ask", "D:"],
+            ["--apply", "--safe", "D:"],
+            ["--clean", "--purge", "D:"],
+            ["--purge-old", "--purge", "D:"],
+            ["--restore", "--purge", "D:"],
+        ] {
+            assert_eq!(scan_args(args), None, "{args:?}");
+            assert_eq!(scan_args(args.into_iter().rev()), None, "{args:?} reversed");
+        }
     }
 
     #[test]

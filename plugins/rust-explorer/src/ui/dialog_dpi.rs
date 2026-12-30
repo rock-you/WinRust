@@ -16,6 +16,11 @@ pub(crate) fn dpi_at(x: i32, y: i32) -> u32 {
 /// Primary monitor's effective DPI (the desktop's own DPI authority on a single-scale display).
 pub(crate) fn dpi_default() -> u32 { dpi_at(0, 0) }
 
+/// 桌面窗口横跨所有显示器，统一以主屏 DPI 为基准，避免面积更大的高缩放副屏带偏图标网格。
+pub(crate) fn window_dpi(is_desk: bool, win_dpi: u32, primary_dpi: u32) -> u32 {
+    if is_desk && primary_dpi != 0 { primary_dpi } else { win_dpi }
+}
+
 /// Runs `f` with `sc` and the fonts at `dpi`. For layout and painting only: a message the main window handled inside it
 /// would see the dialog's scale.
 pub(crate) fn at_dpi<T>(dpi: u32, f: impl FnOnce() -> T) -> T {
@@ -62,4 +67,13 @@ fn a_dialog_has_its_own_scale_and_the_main_window_keeps_its() {
     assert_eq!(sc(10), 15);
     assert_eq!((NEW_W.replace(new_w), dpi_gen()), (77, desktop), "what is cached for the main window stays");
     assert_eq!(at_dpi(0, || sc(10)), 15); // GetDpiForWindow of a window that is gone
+}
+
+#[test]
+fn desktop_window_uses_primary_dpi_instead_of_spanning_window_dpi() {
+    assert_eq!(window_dpi(true, 144, 96), 96);
+    assert_eq!(window_dpi(true, 96, 144), 144);
+    assert_eq!(window_dpi(true, 144, 0), 144);
+    assert_eq!(window_dpi(false, 144, 96), 144);
+    assert_eq!(window_dpi(false, 0, 96), 0);
 }

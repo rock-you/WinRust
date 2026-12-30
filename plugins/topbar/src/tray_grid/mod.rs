@@ -125,7 +125,7 @@ pub(crate) fn bat_glyph(pct: i32, ac: bool) -> &'static str {
     ];
     const CHARGE: [&str; 11] = [
         "\u{E85A}", "\u{E85B}", "\u{E85C}", "\u{E85D}", "\u{E85E}", "\u{E85F}",
-        "\u{E860}", "\u{E861}", "\u{E862}", "\u{E863}", "\u{EA93}",
+        "\u{E860}", "\u{E861}", "\u{E862}", "\u{E862}", "\u{EA93}",
     ];
     let step = ((pct.clamp(0, 100) + 5) / 10).min(10) as usize;
     if ac { CHARGE[step] } else { DISCHARGE[step] }
@@ -238,6 +238,11 @@ mod tests {
         assert_eq!(bat_glyph(50, false), "\u{E855}");
         assert_eq!(bat_glyph(100, false), "\u{E83F}");
         assert_eq!(bat_glyph(0, true), "\u{E85A}");
+        assert_eq!(bat_glyph(74, true), "\u{E861}");
+        assert_eq!(bat_glyph(84, true), "\u{E862}");
+        assert_eq!(bat_glyph(85, true), "\u{E862}");
+        assert_eq!(bat_glyph(94, true), "\u{E862}");
+        assert_eq!(bat_glyph(95, true), "\u{EA93}");
         assert_eq!(bat_glyph(100, true), "\u{EA93}");
 
         // Verify Windows icon font produces real ink masks and valid optical rects for every status glyph.

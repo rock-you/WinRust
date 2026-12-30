@@ -5,9 +5,9 @@ use super::group::{group_rename_hit_char};
 use super::group::{reset_caret_timer, stop_caret_timer};
 
 pub(in crate::fly) unsafe fn start_group_rename(hw: HWND, title_rc: RECT, x: i32) {
-    let existing = GROUP_RENAME.with_borrow(|slot| slot.as_ref().map(|r| r.buf.clone()));
-    if let Some(buf) = existing {
-        let hit = group_rename_hit_char(hw, title_rc, &buf, x);
+    let existing = GROUP_RENAME.with_borrow(|slot| slot.as_ref().map(|r| (r.buf.clone(), r.cursor)));
+    if let Some((buf, cur)) = existing {
+        let hit = group_rename_hit_char(hw, title_rc, &buf, Some(cur), x);
         GROUP_RENAME.with_borrow_mut(|slot| {
             if let Some(r) = slot.as_mut() {
                 r.cursor = hit;
@@ -20,7 +20,7 @@ pub(in crate::fly) unsafe fn start_group_rename(hw: HWND, title_rc: RECT, x: i32
         return;
     }
     if let Some((_, name, _)) = open_group_snapshot() {
-        let hit = group_rename_hit_char(hw, title_rc, &name, x);
+        let hit = group_rename_hit_char(hw, title_rc, &name, None, x);
         GROUP_RENAME.set(Some(GroupRename { buf: name, cursor: hit, anchor: hit, dragging: true }));
         reset_caret_timer(hw);
         SetCapture(hw);
@@ -53,8 +53,8 @@ pub(in crate::fly) unsafe fn handle_group_rename_move(hw: HWND, wp: WPARAM, x: i
     } else if let Some((_, _, members)) = open_group_snapshot() {
         let (sw, sh) = size(Kind::Start);
         let title_rc = group_title_rect(group_card_rect(sw, sh, members.len()));
-        let buf = GROUP_RENAME.with_borrow(|slot| slot.as_ref().map(|r| r.buf.clone()).unwrap_or_default());
-        let hit = group_rename_hit_char(hw, title_rc, &buf, x);
+        let (buf, cur) = GROUP_RENAME.with_borrow(|slot| slot.as_ref().map(|r| (r.buf.clone(), r.cursor)).unwrap_or_default());
+        let hit = group_rename_hit_char(hw, title_rc, &buf, Some(cur), x);
         GROUP_RENAME.with_borrow_mut(|slot| {
             if let Some(r) = slot.as_mut() {
                 r.cursor = hit;

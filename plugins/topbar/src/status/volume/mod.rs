@@ -150,8 +150,9 @@ pub(crate) unsafe fn add_volume(delta: i32) {
         // from the device itself, not the last poll: it may be up to a second old or from the previous device
         let now = e.GetMasterVolumeLevelScalar().map(|f| (f * 100.0).round() as i32).unwrap_or(VOL.get().0);
         let v = (now.max(0) + delta).clamp(0, 100);
+        let muted = e.GetMute().map(|m| m.as_bool()).unwrap_or(VOL.get().1);
         let _ = e.SetMasterVolumeLevelScalar(v as f32 / 100.0, &TOPBAR_EVENT_CTX);
-        let _ = e.SetMute(v == 0, &TOPBAR_EVENT_CTX);
+        let _ = e.SetMute(state::mute_after_step(v, delta, muted), &TOPBAR_EVENT_CTX);
         read_volume();
     }
 }

@@ -140,6 +140,11 @@ pub(super) fn stays_away(screen: Screen, key: bool) -> bool {
     }
 }
 
+/// An open island keeps its last player controls across a brief missing media session between tracks.
+pub(super) fn media_grace(open: bool, gone_since: u64, now: u64) -> bool {
+    open && now.saturating_sub(gone_since) < MEDIA_GRACE_MS
+}
+
 /// Does the open island stay open? `over`: the pointer is on it; `quiet`: ms since the pointer last moved there, or
 /// since it left; `pinned`: a click asked to keep it. Nothing keeps it open for good.
 pub(super) fn stays_open(over: bool, quiet: u64, pinned: bool) -> bool {

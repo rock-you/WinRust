@@ -17,7 +17,7 @@ thread_local! { static TYPED: std::cell::Cell<Option<std::time::Instant>> = cons
 thread_local! { static RETRY: std::cell::RefCell<Option<(usize, String, String)>> = const { std::cell::RefCell::new(None) }; } // a rename refused for bad characters: (row, name it was for, typed text) to reopen the editor on (#683)
 
 pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
-        ui::set_dpi(GetDpiForWindow(h));
+        ui::set_dpi(ui::window_dpi(desk(), GetDpiForWindow(h), ui::dpi_default()));
         let inst = GetModuleHandleW(ptr::null());
         labels::reload(); desk_arrow::allow_broadcast(h); // before the pane and the tabs are painted
         // desktop mode has no tab bar / address bar: the null handles are harmless to every SendMessage below

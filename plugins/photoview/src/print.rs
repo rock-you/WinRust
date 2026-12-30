@@ -1,6 +1,6 @@
 //! Printing via the Windows print spooler (`PrintDlgW` + `StartDocW` + GDI `StretchDIBits`).
 //! Honors the current viewer rotation and composites transparent pixels onto white (#FFFFFF) paper.
-use crate::{APP, decode, wide};
+use crate::{APP, ahead, decode, wide};
 use std::{path::PathBuf, ptr::null_mut, sync::Arc};
 use windows_sys::Win32::{
     Foundation::{GlobalFree, HWND},
@@ -115,6 +115,7 @@ pub(crate) unsafe fn draw_to_dc(dc: HDC, img: &decode::Img, rect: PrintRect) -> 
 
 struct Snapshot {
     path: Option<PathBuf>,
+    shown_stamp: Option<ahead::Stamp>,
     img: Arc<decode::Img>,
     anim_pbgra: Option<Arc<decode::Img>>,
     has_alpha: bool,
@@ -129,6 +130,7 @@ fn snapshot() -> Option<Snapshot> {
         let img = a.img.clone()?;
         Some(Snapshot {
             path: a.files.get(a.idx).cloned(),
+            shown_stamp: a.shown_stamp,
             img,
             anim_pbgra: a.anim_pbgra.clone(),
             has_alpha: a.has_alpha,
@@ -141,14 +143,17 @@ fn resolve_print_image(snap: &Snapshot) -> Option<decode::Img> {
     if let Some(raw) = &snap.anim_pbgra {
         return Some(prepare_print_bgra(raw, snap.turns));
     }
-    if snap.has_alpha {
-        if let Some(path) = &snap.path {
-            if let Ok(raw) = decode::decode_pbgra(&path.to_string_lossy()) {
-                return Some(prepare_print_bgra(&raw, snap.turns));
-            }
-        }
+    if !snap.has_alpha {
+        return None;
     }
-    None
+    // The path may have changed during the dialog or the decode. Fall back to the already rotated display pixels.
+    let path = snap.path.as_ref()?;
+    let seen = snap.shown_stamp?;
+    if ahead::stamp(path)? != seen {
+        return None;
+    }
+    let raw = decode::decode_pbgra(path.to_str()?).ok()?;
+    (ahead::stamp(path)? == seen).then(|| prepare_print_bgra(&raw, snap.turns))
 }
 
 unsafe fn free_dialog(pd: &mut PRINTDLGW) {
@@ -380,8 +385,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sta_thread_decodes_scales_and_prepares_print_image() {
+    fn transparent_png(red: u8) -> Vec<u8> {
         fn crc(d: &[u8]) -> u32 {
             let mut c = !0u32;
             for &b in d {
@@ -399,8 +403,8 @@ mod tests {
             out.extend(&body);
             out.extend(crc(&body).to_be_bytes());
         }
-        // 2x1 8-bit RGBA PNG: left pixel opaque red, right pixel fully transparent.
-        let raw_scanline = [0u8, 255, 0, 0, 255, 0, 0, 0, 0];
+        // 2x1 8-bit RGBA PNG: left pixel opaque with adjustable red, right pixel fully transparent.
+        let raw_scanline = [0u8, red, 0, 0, 255, 0, 0, 0, 0];
         let (mut a, mut b) = (1u32, 0u32);
         for &x in &raw_scanline {
             a = (a + x as u32) % 65521;
@@ -414,6 +418,43 @@ mod tests {
         chunk(&mut png, b"IDAT", &z);
         chunk(&mut png, b"IEND", &[]);
 
+        png
+    }
+
+    #[test]
+    fn print_uses_the_displayed_picture_when_a_transparent_file_is_replaced() {
+        decode::com_init();
+        let dir = std::env::temp_dir().join(format!("photoview-print-snapshot-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("original.png");
+        std::fs::write(&path, transparent_png(255)).unwrap();
+        let time = path.metadata().unwrap().modified().unwrap();
+        let (img, alpha) = decode::decode_with_alpha(path.to_str().unwrap(), crate::BG, decode::MAX_PIXELS).unwrap();
+        assert!(alpha);
+        APP.with_borrow_mut(|a| {
+            a.files = vec![path.clone()];
+            a.shown_stamp = ahead::stamp(&path);
+            a.img = Some(Arc::new(img));
+            a.has_alpha = alpha;
+        });
+        let snap = snapshot().unwrap();
+        let verified = resolve_print_image(&snap).expect("unchanged PNG should be composited onto white");
+        assert_eq!(verified.bgra, [0, 0, 255, 255, 255, 255, 255, 255]);
+        APP.with_borrow_mut(|a| a.shown_stamp = None);
+        assert!(resolve_print_image(&snapshot().unwrap()).is_none());
+        let other = dir.join("other.png");
+        std::fs::write(&other, transparent_png(0)).unwrap();
+        std::fs::File::options().write(true).open(&other).unwrap().set_modified(time).unwrap();
+        std::fs::rename(other, &path).unwrap();
+        let prepared = resolve_print_image(&snap);
+        let selected = prepared.as_ref().unwrap_or(&snap.img);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(selected.bgra[..4], [0, 0, 255, 255], "the displayed red pixel must not become black");
+    }
+
+    #[test]
+    fn sta_thread_decodes_scales_and_prepares_print_image() {
+        let png = transparent_png(255);
         let path = std::env::temp_dir().join(format!("photoview-sta-print-test-{}.png", std::process::id()));
         std::fs::write(&path, &png).unwrap();
 

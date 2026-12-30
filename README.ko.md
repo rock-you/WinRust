@@ -256,7 +256,7 @@ Windows 테마를 따라가려면 **Bar settings → Saved looks → Follow Wind
 </p>
 <p align="center">질문, 도움, 아이디어, 설정을 공유하고 사용자 및 개발자와 영어 또는 러시아어로 대화할 수 있습니다.</p>
 
-- **버그를 발견했거나 기능을 제안하고 싶으신가요?** [이슈를 등록하세요](https://github.com/HuhDept/WinRust/issues/new). Windows 버전과 설치된 플러그인을 적어 주세요. 설치 프로그램 문제라면 `%ProgramData%\plugin-launcher\install.log`의 마지막 부분도 첨부해 주세요. 영어와 러시아어로 작성할 수 있습니다.
+- **버그를 발견했거나 기능을 제안하고 싶으신가요?** [이슈를 등록하세요](https://github.com/HuhDept/WinRust/issues/new). Windows 버전과 설치된 플러그인을 적어 주세요. 설치 프로그램 문제라면 `%ProgramData%\plugin-launcher\install.log`의 마지막 부분을, `rs-shell` 문제라면 `%LOCALAPPDATA%\rs-shell\log.txt`의 마지막 부분을 첨부해 주세요. 영어와 러시아어로 작성할 수 있습니다.
 - **풀 리퀘스트를 환영합니다.** PR 하나에 수정 또는 기능 하나만 포함하고 빌드와 테스트(`cargo test --workspace`)를 통과시켜 주세요. 여러 변경이 섞인 큰 PR은 검토하기 어려워 닫힐 수 있습니다.
 - **번역**은 코드의 `common/`에 있는 `t!` / `tf!` 매크로로 관리합니다. 새 언어를 추가하려면 해당 매크로와 모든 문자열에 언어를 추가해야 합니다.
 

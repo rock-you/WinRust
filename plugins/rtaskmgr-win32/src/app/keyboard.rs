@@ -203,8 +203,7 @@ impl App {
         {
             let ui = self.ui.borrow();
             let mut d = self.data.borrow_mut();
-            d.want_gpu_temp = ui.page == Page::Performance && matches!(ui.perf_sel, PerfKind::Gpu(_));
-            d.want_disk_temps = ui.page == Page::Performance && !self.hidden();
+            (d.want_gpu_temp, d.want_disk_temps) = page_temps(ui.page, &ui.perf_sel, self.hidden());
         }
         self.on_gathered(); // a result whose message got lost must not stop the ticks
         if !self.gathering.replace(true) {
@@ -298,4 +297,24 @@ impl App {
     }
 
     // ================= кнопки, настройки =================
+}
+
+/// Whether the page on screen needs the temperatures of (the GPU, the disks). Reading a GPU can keep it awake, so a hidden
+/// window asks for neither (#4622); "Always read GPU temperature" is separate.
+fn page_temps(page: Page, sel: &PerfKind, hidden: bool) -> (bool, bool) {
+    let shown = page == Page::Performance && !hidden;
+    (shown && matches!(sel, PerfKind::Gpu(_)), shown)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hidden_window_asks_for_no_temperatures() {
+        assert_eq!(page_temps(Page::Performance, &PerfKind::Gpu(0), false), (true, true));
+        assert_eq!(page_temps(Page::Performance, &PerfKind::Gpu(0), true), (false, false));
+        assert_eq!(page_temps(Page::Performance, &PerfKind::Cpu, false), (false, true));
+        assert_eq!(page_temps(Page::Processes, &PerfKind::Gpu(0), false), (false, false));
+    }
 }

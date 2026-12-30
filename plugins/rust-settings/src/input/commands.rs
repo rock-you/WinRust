@@ -13,6 +13,32 @@ pub(crate) fn once_more(label: &str) -> bool {
     APP.with_borrow_mut(|a| arm(&mut a.armed, label))
 }
 
+/// Transfers a Unicode text block to the clipboard only after preparing it successfully.
+fn copy_text(hwnd: HWND, text: &str) -> bool {
+    use windows_sys::Win32::{Foundation::GlobalFree, System::{DataExchange::*, Memory::*}};
+    const CF_UNICODETEXT: u32 = 13;
+    let text = wide(text);
+    unsafe {
+        let block = GlobalAlloc(GMEM_MOVEABLE, text.len() * std::mem::size_of::<u16>());
+        if block.is_null() { return false; }
+        let dest = GlobalLock(block);
+        if dest.is_null() {
+            GlobalFree(block);
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(text.as_ptr(), dest.cast::<u16>(), text.len());
+        GlobalUnlock(block);
+        if OpenClipboard(hwnd) == 0 {
+            GlobalFree(block);
+            return false;
+        }
+        let copied = EmptyClipboard() != 0 && !SetClipboardData(CF_UNICODETEXT, block).is_null();
+        CloseClipboard();
+        if !copied { GlobalFree(block); } // otherwise the clipboard owns it
+        copied
+    }
+}
+
 /// What a click on an `Item` row does.
 pub(crate) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
     unsafe {
@@ -250,6 +276,13 @@ pub(crate) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         }
                     }
                     Cmd::NativeSettings(uri) => winrust_common::settings::open_native(uri),
+                    Cmd::CopyWindowsInfo(text) => {
+                        say(if copy_text(hwnd, &text) {
+                            t!("Сведения о Windows скопированы", "Windows details copied", ar: "تم نسخ تفاصيل Windows", ja: "Windows の詳細をコピーしました", pt: "Detalhes do Windows copiados", zh: "已复制 Windows 详细信息", cs: "Údaje o Windows byly zkopírovány", es: "Detalles de Windows copiados", de: "Windows-Details kopiert", fr: "Informations Windows copiées", tr: "Windows bilgileri kopyalandı", tw: "已複製 Windows 詳細資料", ko: "Windows 정보를 복사했습니다", uk: "Відомості про Windows скопійовано", pl: "Skopiowano informacje o Windows")
+                        } else {
+                            t!("Не удалось скопировать сведения о Windows", "Could not copy Windows details", ar: "تعذر نسخ تفاصيل Windows", ja: "Windows の詳細をコピーできませんでした", pt: "Não foi possível copiar os detalhes do Windows", zh: "无法复制 Windows 详细信息", cs: "Údaje o Windows se nepodařilo zkopírovat", es: "No se pudieron copiar los detalles de Windows", de: "Windows-Details konnten nicht kopiert werden", fr: "Impossible de copier les informations Windows", tr: "Windows bilgileri kopyalanamadı", tw: "無法複製 Windows 詳細資料", ko: "Windows 정보를 복사할 수 없습니다", uk: "Не вдалося скопіювати відомості про Windows", pl: "Nie udało się skopiować informacji o Windows")
+                        }.into());
+                    }
                     Cmd::AdapterStatus(guid, up) => {
                         if !net::status::open(hwnd, &guid, up) {
                             say(t!("Не удалось открыть состояние адаптера", "Could not open adapter status", ar: "تعذّر فتح حالة المحوّل", ja: "アダプターの状態を開けませんでした", pt: "Não foi possível abrir o status do adaptador", zh: "无法打开适配器状态", cs: "Nepodařilo se otevřít stav adaptéru", es: "No se pudo abrir el estado del adaptador", de: "Adapterstatus konnte nicht geöffnet werden", fr: "Impossible d’ouvrir l’état de la carte", tr: "Bağdaştırıcı durumu açılamadı", tw: "無法開啟介面卡狀態", ko: "어댑터 상태를 열 수 없습니다", uk: "Не вдалося відкрити стан адаптера", pl: "Nie udało się otworzyć stanu karty").into());

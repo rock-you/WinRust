@@ -374,7 +374,7 @@ Qué cambió: la barra sigue los eventos de las ventanas en lugar de enumerarlas
 </p>
 <p align="center">Preguntas, ayuda, ideas y configuraciones propias: conversa con otros usuarios y con el desarrollador, en inglés y en ruso.</p>
 
-- **¿Has encontrado un error o quieres una función?** [Abre una incidencia](https://github.com/HuhDept/WinRust/issues/new). Indica tu versión de Windows y qué plugins tienes instalados; si interviene el instalador, adjunta el final de `%ProgramData%\plugin-launcher\install.log`. Sirve tanto en inglés como en ruso.
+- **¿Has encontrado un error o quieres una función?** [Abre una incidencia](https://github.com/HuhDept/WinRust/issues/new). Indica tu versión de Windows y qué plugins tienes instalados; si interviene el instalador, adjunta el final de `%ProgramData%\plugin-launcher\install.log`, y si interviene `rs-shell`, el final de `%LOCALAPPDATA%\rs-shell\log.txt`. Sirve tanto en inglés como en ruso.
 - **Las solicitudes de incorporación de cambios (pull requests) son bienvenidas.** Una corrección o una función por PR, compilada y probada (`cargo test --workspace`). Los PR grandes que mezclan muchos cambios son difíciles de revisar y se cierran.
 - **Las traducciones** viven en el código: las macros `t!` / `tf!` en `common/`. Un idioma nuevo implica añadirlo allí y en todos los textos.
 

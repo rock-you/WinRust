@@ -264,7 +264,9 @@ pub(super) unsafe fn drop_files(hwnd: HWND, h: i32, files: Vec<String>) {
     if hwnd == BAR.load(Relaxed) as HWND {
         press(if h == NONE { 0 } else { h });
     }
-    if h == 0 {
+    if h == TRASH {
+        drop_target::recycle(files); // the path every drop from a normal-rights app takes to an elevated bar
+    } else if h == 0 {
         let added: Vec<&String> = files.iter().filter(|f| fly::start_pin(f)).collect();
         let name = |p: &str| std::path::Path::new(p).file_stem().unwrap_or_default().to_string_lossy().to_string();
         if !fly::is_open(fly::Kind::Start) {

@@ -11,7 +11,7 @@ mod render;
 
 pub use engine::{PremultipliedGuard, invalidate_formats, premultiplied_scope};
 pub use glyphs::missing_glyphs;
-pub use render::{Run, begin_text_frame, draw_runs, finish_text_frame, flush_text_frame, draw_text, draw_text_batch, draw_text_clipped, measure_text};
+pub use render::{Run, begin_text_frame, caret_x, draw_runs, draw_text, draw_text_batch, draw_text_clipped, finish_text_frame, flush_text_frame, hit_test_x, measure_text};
 
 // Win32 DT_* bit values used for flag parsing (kept as constants so pure tests stay platform-neutral).
 const FLAG_CENTER: u32 = 0x0001;

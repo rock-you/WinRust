@@ -220,6 +220,8 @@ pub(crate) enum Cmd {
     NativeSettings(&'static str),
     /// Opens the Windows Network Connection Status (when `up`) or Properties dialog for an adapter GUID.
     AdapterStatus(String, bool),
+    /// Copies only the visible Windows edition, version and build from About.
+    CopyWindowsInfo(String),
 }
 pub(crate) struct Page {
     pub(crate) title: String,

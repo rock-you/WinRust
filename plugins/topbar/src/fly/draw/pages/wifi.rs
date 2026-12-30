@@ -87,10 +87,7 @@ pub(in crate::fly::draw) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: H
             text(dc, &dots, r(30, 90, w - 30, 128), pal().text, DT_LEFT);
             // a blinking caret after the dots
             if (now_ms() / 530).is_multiple_of(2) {
-                let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                let wd = wide(&dots);
-                DrawTextW(dc, wd.as_ptr(), -1, &mut tr, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-                let cx = sc(30) + tr.right - tr.left + sc(2);
+                let cx = (sc(30) + winrust_common::dwrite::caret_x(dc, &dots, dots.chars().count(), DT_SINGLELINE | DT_NOPREFIX) + sc(2)).min(sc(w - 30));
                 fill(dc, RECT { left: cx, top: sc(100), right: cx + sc(2), bottom: sc(118) }, pal().accent, 0);
             }
             BUSY.set(true);

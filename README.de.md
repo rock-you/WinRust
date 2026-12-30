@@ -375,7 +375,7 @@ Was sich geändert hat: Die Leiste folgt Fensterereignissen, statt jede Sekunde 
 </p>
 <p align="center">Fragen, Hilfe, Ideen und Ihre Setups: chatten Sie mit anderen Benutzern und dem Entwickler, auf Englisch und Russisch.</p>
 
-- **Bug gefunden oder Feature gewünscht?** [Issue eröffnen](https://github.com/HuhDept/WinRust/issues/new). Nennen Sie Ihre Windows-Version und welche Plugins installiert sind; wenn das Installationsprogramm beteiligt ist, hängen Sie das Ende von `%ProgramData%\plugin-launcher\install.log` an. Englisch oder Russisch sind beide willkommen.
+- **Bug gefunden oder Feature gewünscht?** [Issue eröffnen](https://github.com/HuhDept/WinRust/issues/new). Nennen Sie Ihre Windows-Version und welche Plugins installiert sind; wenn das Installationsprogramm beteiligt ist, hängen Sie das Ende von `%ProgramData%\plugin-launcher\install.log` an, und wenn `rs-shell` beteiligt ist, das Ende von `%LOCALAPPDATA%\rs-shell\log.txt`. Englisch oder Russisch sind beide willkommen.
 - **Pull Requests sind willkommen.** Eine Korrektur oder ein Feature pro PR, gebaut und getestet (`cargo test --workspace`). Große PRs, die viele Änderungen mischen, sind schwer zu prüfen und werden geschlossen.
 - **Übersetzungen** liegen im Code: die Makros `t!` / `tf!` in `common/`. Eine neue Sprache heißt, sie dort und bei jedem Text hinzuzufügen.
 

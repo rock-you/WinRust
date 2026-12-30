@@ -69,6 +69,9 @@ pub(super) fn watch_media() {
             return; // the poll still works
         };
         fn refresh() {
+            if !on() && !hud_on() {
+                return; // switched off: the subscriptions stay, and update() reads the track when it is on again
+            }
             crate::quick::read_media();
             let h = HWND_ISL.load(Relaxed) as HWND;
             if !h.is_null() {

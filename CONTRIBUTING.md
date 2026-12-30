@@ -16,6 +16,7 @@ Include enough detail for someone else to reproduce the problem:
 - The steps that lead to the issue and what you expected to happen.
 - Any relevant error messages or screenshots.
 - If the installer is involved, the end of `%ProgramData%\plugin-launcher\install.log`.
+- If `rs-shell` is involved (replace Explorer, the overlay, topbar restore), the end of `%LOCALAPPDATA%\rs-shell\log.txt` from the signed-in user who reproduces the issue. `rs-shell` appends one line per start, handoff and restore there.
 
 Issues and discussion in English or Russian are welcome.
 

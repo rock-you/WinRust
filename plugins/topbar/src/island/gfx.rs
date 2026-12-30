@@ -8,7 +8,7 @@ pub(super) unsafe fn battery(dc: HDC, r: RECT, pct: i32, ac: bool, glyph_c: u32,
     let pr = RECT { left: r.right - isc(40, zoom), ..r };
     text(dc, &format!("{pct}%"), pr, text_c, DT_RIGHT);
     SelectObject(dc, fonts.glyph);
-    text(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, RECT { left: pr.left - isc(28, zoom), right: pr.left - isc(4, zoom), ..r }, glyph_c, DT_CENTER);
+    text(dc, crate::tray_grid::bat_glyph(pct, ac), RECT { left: pr.left - isc(28, zoom), right: pr.left - isc(4, zoom), ..r }, glyph_c, DT_CENTER);
 }
 
 /// "Sun, 13 Dec" in the user's language.

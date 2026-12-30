@@ -46,7 +46,7 @@ parts sit in the tree as references only — they are not declared anywhere and 
 `render`, `render_purge`; the twin `main.rs` is dropped), `mods_rt/dispatch.rs`, `store_win/{wnd,paint}.rs`. Do not add a `mod.rs` / `main.rs` next to the fork's
 flat file of the same name (Rust reports E0761 for two candidates).
 
-Not reached from the crate root (28 reached): the 13 files at the top of `src/` (`apps_win.rs`, `coverage.rs`, `index.rs`, `install.rs`, `io_prio.rs`, `issue_win.rs`, `launcher_edit.rs`, `links.rs`, `ntfs.rs`, `repair.rs`, `search.rs`, `store_input.rs`, `store_scroll.rs`); `apps_win/` (`actions`, `paint`); `bin/rs-launcher/` (`drives`, `format`, `hotkeys`, `ime`, `input`, `keys`, `launch`, `lifecycle`, `menu`, `menu_anim`, `mods`, `purge`, `render`, `render_purge`, `state`, `wndproc`); `bin/rs-launcher/drives/` (`elevate`, `labels`); `index/` (`snapshot`); `install/` (`cleanup`); `mods_rt/` (`dispatch`, `kb`); `refs/` (`mod`, `tracker`, `walk`, `watch`); `repair/` (`tests`); `search/` (`folders`); `store_win/` (`paint`, `wnd`).
+Not reached from the crate root (28 reached): the 14 files at the top of `src/` (`apps_win.rs`, `availability.rs`, `coverage.rs`, `index.rs`, `install.rs`, `io_prio.rs`, `issue_win.rs`, `launcher_edit.rs`, `links.rs`, `ntfs.rs`, `repair.rs`, `search.rs`, `store_input.rs`, `store_scroll.rs`); `apps_win/` (`actions`, `paint`); `bin/rs-launcher/` (`drives`, `format`, `hotkeys`, `ime`, `input`, `keys`, `launch`, `lifecycle`, `menu`, `menu_anim`, `mods`, `purge`, `render`, `render_purge`, `state`, `wndproc`); `bin/rs-launcher/drives/` (`elevate`, `labels`); `bin/rs-launcher/launch/tests/` (`drive_root`); `index/` (`snapshot`); `install/` (`cleanup`); `mods_rt/` (`dispatch`, `kb`); `refs/` (`mod`, `tracker`, `walk`, `watch`); `repair/` (`tests`); `search/` (`folders`); `store_win/` (`paint`, `wnd`).
 
 Upstream changes in those parts that the fork has not ported: the typed-folder rows of Run (`C:\Us` lists `C:\Users\`, read off the
 card's thread), `on search_opened` / `on search_closed` mod events (#2165), the hotkey that opens the card on its first press (#2161),
@@ -63,6 +63,8 @@ percent terms and precedence, the Ukrainian count forms, and the gone recent fil
 Upstream changes of the eighth merge (181 commits past b407cb12, 2026-12-29) not ported: configurable up/down and context-menu shortcuts in the store (#4292 - store_input.rs plus the pending_high chord state; the field merged unused into the fork's store_win.rs and was removed again), the folder source (search/folders.rs), the launcher's key handling split (bin/rs-launcher/keys.rs), and the installer's cleanup split (install/cleanup.rs). Upstream's updates to the unwired store_win/{paint,wnd}.rs, bin/rs-launcher/* and mods_rt/kb.rs merged in place.
 
 Upstream changes of the ninth merge (82 commits past 916b144b, 2026-12-30) not ported: the search card finding pins inside the groups of Start (#4455, upstream's `bin/rs-launcher/menu.rs`), rs-launcher keeping running when another program has the search key (#4529, upstream's `hotkeys.rs`).
+
+Upstream changes of the tenth merge (27 commits past 42b5caf5, 2026-12-30) not ported: waiting for late-mounted volumes at startup (#4619: `availability.rs`, and the fork's `main.rs` still calls `volume_fs` directly), bare drive letters opened at their root in Win+R (#4769: `drive_root` in `run.rs`, unwired).
 
 ## Mods
 

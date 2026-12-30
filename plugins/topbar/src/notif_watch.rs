@@ -68,7 +68,7 @@ pub(crate) fn next_wait_ms(now: Instant, deb_rem: Option<u32>, retry_at: Option<
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct TimingMeta {
     pub(crate) src: &'static str, pub(crate) delta_ms: u64, pub(crate) stats: ReadStats, pub(crate) fresh: usize,
-    pub(crate) access_ok: bool, pub(crate) tray_present: bool, pub(crate) tray_visible: bool, pub(crate) shell_explorer: bool, pub(crate) native_toast_host: bool,
+    pub(crate) access_ok: bool, pub(crate) tray_present: bool, pub(crate) tray_visible: bool, pub(crate) shell_explorer: bool, pub(crate) native_toast_host: i8,
     pub(crate) quns: i32, pub(crate) quiet: bool, pub(crate) fullscreen: bool, pub(crate) pop: bool, pub(crate) shown: bool,
     pub(crate) retry: bool, pub(crate) busy_skip: u32, pub(crate) gap_skip: u32,
 }
@@ -80,7 +80,7 @@ pub(crate) fn format_timing_line(ts_ms: u128, m: &TimingMeta) -> String {
         m.src, m.delta_ms, m.stats.raw, m.stats.listed, m.stats.cached, m.stats.drop_total(),
         m.stats.drop_visual, m.stats.drop_binding, m.stats.drop_empty, m.stats.drop_err,
         m.fresh, u8::from(m.access_ok), u8::from(m.tray_present), u8::from(m.tray_visible),
-        u8::from(m.shell_explorer), u8::from(m.native_toast_host), m.quns, u8::from(m.quiet), u8::from(m.fullscreen),
+        u8::from(m.shell_explorer), m.native_toast_host, m.quns, u8::from(m.quiet), u8::from(m.fullscreen),
         u8::from(m.pop), u8::from(m.shown), u8::from(m.retry), m.busy_skip, m.gap_skip,
     )
 }
@@ -242,7 +242,7 @@ mod tests {
     fn timing_log_format_contains_only_metadata_and_no_private_fields() {
         let meta = TimingMeta {
             src: "watcher", delta_ms: 84, stats: ReadStats { raw: 5, listed: 4, cached: 3, drop_empty: 1, ..ReadStats::default() },
-            fresh: 1, access_ok: true, native_toast_host: true, quns: 5, pop: true, shown: true, retry: true, busy_skip: 1, ..TimingMeta::default()
+            fresh: 1, access_ok: true, native_toast_host: 1, quns: 5, pop: true, shown: true, retry: true, busy_skip: 1, ..TimingMeta::default()
         };
         let line = format_timing_line(123456, &meta);
         assert!(line.contains("raw=5 listed=4 cached=3 drop=1 drop_vis=0 drop_bind=0 drop_empty=1 drop_err=0 hr=0 "));

@@ -15,10 +15,10 @@ use windows::{
         Graphics::Gdi::ScreenToClient,
         System::{
             Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED_HGLOBAL},
-            Ole::{CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, OleInitialize, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop},
+            Ole::{CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, OleInitialize, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop},
             SystemServices::MODIFIERKEYS_FLAGS,
         },
-        UI::Shell::{CLSID_DragDropHelper, DragQueryFileW, HDROP, IDropTargetHelper},
+        UI::Shell::{CLSID_DragDropHelper, DragQueryFileW, FO_DELETE, FOF_ALLOWUNDO, FOF_WANTNUKEWARNING, HDROP, IDropTargetHelper, SHFILEOPSTRUCTW, SHFileOperationW},
     },
     core::{Ref, implement},
 };
@@ -72,3 +72,4 @@ mod com;
 mod dwell;
 
 pub(crate) use dwell::{install, uninstall, bar_press, poll, drag_active, bring_rest, drag_tick};
+pub(crate) use com::recycle;

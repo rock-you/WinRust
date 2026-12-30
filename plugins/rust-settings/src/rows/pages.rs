@@ -80,6 +80,37 @@ pub(crate) fn about_storage_rows() -> Vec<Row> {
     rows
 }
 
+/// Windows details are safe to share on their own; leave device name and hardware outside the copy.
+fn windows_rows(edition: String, version: String, build: String) -> Vec<Row> {
+    let mut rows = vec![
+        Row::Info(t!("Выпуск", "Edition", ar: "الطبعة", ja: "エディション", pt: "Edição", zh: "发行版", es: "Edición", fr: "Édition", tr: "Sürüm", tw: "發行版本", uk: "Випуск", de: "Edition", pl: "Wydanie").into(), edition),
+        Row::Info(t!("Версия", "Version", ar: "الإصدار", ja: "バージョン", pt: "Versão", zh: "版本", cs: "Verze", es: "Versión", de: "Version", fr: "Version", tr: "Sürüm", tw: "版本", ko: "버전", uk: "Версія", pl: "Wersja").into(), version),
+        Row::Info(t!("Сборка", "Build", ar: "البنية", ja: "ビルド", pt: "Compilação", zh: "内部版本", es: "Compilación", fr: "Numéro de build", tr: "Derleme", tw: "組建", uk: "Збірка", de: "Build", pl: "Kompilacja").into(), build),
+    ];
+    let text = rows.iter().filter_map(|r| match r {
+        Row::Info(label, value) => Some(format!("{label}: {value}")),
+        _ => None,
+    }).collect::<Vec<_>>().join("\r\n");
+    rows.push(Row::Item(t!("Копировать сведения о Windows", "Copy Windows details", ar: "نسخ تفاصيل Windows", ja: "Windows の詳細をコピー", pt: "Copiar detalhes do Windows", zh: "复制 Windows 详细信息", cs: "Kopírovat údaje o Windows", es: "Copiar detalles de Windows", de: "Windows-Details kopieren", fr: "Copier les informations Windows", tr: "Windows bilgilerini kopyala", tw: "複製 Windows 詳細資料", ko: "Windows 정보 복사", uk: "Копіювати відомості про Windows", pl: "Kopiuj informacje o Windows").into(), String::new(), Cmd::CopyWindowsInfo(text)));
+    rows
+}
+
+#[cfg(test)]
+mod windows_rows_tests {
+    use super::*;
+
+    #[test]
+    fn copy_contains_exactly_the_three_displayed_windows_fields() {
+        let rows = windows_rows("Windows 11 Pro".into(), "24H2".into(), "26100".into());
+        let [Row::Info(edition_label, edition), Row::Info(version_label, version), Row::Info(build_label, build), Row::Item(_, _, Cmd::CopyWindowsInfo(text))] = rows.as_slice() else {
+            panic!("expected three details and one copy action");
+        };
+        assert_eq!((edition.as_str(), version.as_str(), build.as_str()), ("Windows 11 Pro", "24H2", "26100"));
+        assert_eq!(text, &format!("{edition_label}: {edition}\r\n{version_label}: {version}\r\n{build_label}: {build}"));
+        assert_eq!(text.lines().count(), 3);
+    }
+}
+
 pub(crate) fn pages() -> Vec<Page> {
     pages_for(|_| true)
 }
@@ -141,9 +172,9 @@ pub(crate) fn pages_for(build: impl Fn(usize) -> bool) -> Vec<Page> {
                 rows.extend(about_storage_rows());
                 rows.extend([
                     head("Windows"),
-                    Row::Info(t!("Выпуск", "Edition", ar: "الطبعة", ja: "エディション", pt: "Edição", zh: "发行版", es: "Edición", fr: "Édition", tr: "Sürüm", tw: "發行版本", uk: "Випуск", de: "Edition", pl: "Wydanie").into(), os_name(&reg("ProductName"), build)),
-                    Row::Info(t!("Версия", "Version", ar: "الإصدار", ja: "バージョン", pt: "Versão", zh: "版本", cs: "Verze", es: "Versión", de: "Version", fr: "Version", tr: "Sürüm", tw: "版本", ko: "버전", uk: "Версія", pl: "Wersja").into(), reg("DisplayVersion")),
-                    Row::Info(t!("Сборка", "Build", ar: "البنية", ja: "ビルド", pt: "Compilação", zh: "内部版本", es: "Compilación", fr: "Numéro de build", tr: "Derleme", tw: "組建", uk: "Збірка", de: "Build", pl: "Kompilacja").into(), reg("CurrentBuild")),
+                ]);
+                rows.extend(windows_rows(os_name(&reg("ProductName"), build), reg("DisplayVersion"), reg("CurrentBuild")));
+                rows.extend([
                     head("WinRust"),
                     Row::Info(t!("Версия", "Version", ar: "الإصدار", ja: "バージョン", pt: "Versão", zh: "版本", cs: "Verze", es: "Versión", de: "Version", fr: "Version", tr: "Sürüm", tw: "版本", ko: "버전", uk: "Версія", pl: "Wersja").into(), winrust_version()),
                     // About keeps installed version visible; update controls live on the WinRust Updates page.

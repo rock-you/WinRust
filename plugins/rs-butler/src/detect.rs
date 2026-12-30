@@ -138,9 +138,15 @@ const FALL: u64 = 120;
 /// The share of the machine (all cores) one program's processes together must hold to be a runaway.
 pub const RUNAWAY_PCT: f32 = 70.0;
 const RUNAWAY_AFTER: u64 = 600;
-/// A process that grew this much, over at least eight of the last ten minutes, leaks.
-const LEAK_MB: f32 = 250.0;
-const LEAK_AFTER: u64 = 480;
+/// A process whose lowest reading of every five minutes kept rising, never giving anything back and still growing,
+/// leaks. Three windows, from the shortest: the floor rose this much within it. One that swells and shrinks again (a
+/// model loaded and unloaded, a cache trimmed) has a flat floor and is left alone: the first hours of the trial had
+/// python.exe and kline.exe "leaking" for growing 340-570 MB in ten minutes and recovering soon after.
+const LEAK_TIERS: [(usize, f32); 3] = [(3, 2_000.0), (6, 1_000.0), (12, 500.0)];
+const LEAK_BUCKET: u64 = 300;
+/// The floor of every five minutes must rise at least this much: a process that stopped growing is no leak.
+const LEAK_JITTER: f32 = 32.0;
+const LEAK_KEEP: u64 = 12 * LEAK_BUCKET + 60;
 const BURST: usize = 5;
 const BURST_WINDOW: u64 = 900;
 
@@ -200,7 +206,7 @@ pub struct Detector {
     bursts: HashMap<String, Vec<u64>>,
     /// Per program name: since when its processes together held the CPU.
     hot: HashMap<String, u64>,
-    /// Per process: its private memory over the last ten minutes.
+    /// Per process: its private memory over the last hour, a reading a minute.
     grow: HashMap<(u32, u64), Vec<(u64, f32)>>,
     /// Raised and not recovered.
     active: BTreeMap<String, Finding>,
@@ -390,7 +396,7 @@ impl Detector {
         self.grow.retain(|k, h| {
             let live = alive.contains(k);
             if live {
-                h.retain(|(at, _)| at.saturating_add(RUNAWAY_AFTER) > t);
+                h.retain(|(at, _)| at.saturating_add(LEAK_KEEP) > t);
             }
             live
         });
@@ -398,8 +404,7 @@ impl Detector {
         for r in rates {
             let h = self.grow.entry((r.pid, r.born)).or_default();
             h.push((t, r.private_mb));
-            let Some(&(t0, first)) = h.first() else { continue };
-            if r.private_mb - first >= LEAK_MB && t.saturating_sub(t0) >= LEAK_AFTER {
+            if let Some((grew, minutes)) = leak(h, t) {
                 leaking_now.insert(r.name.clone());
                 out.extend(self.announce(
                     Finding {
@@ -407,8 +412,8 @@ impl Detector {
                         key: format!("leak:{}", r.name),
                         level: Level::Warn,
                         quiet: false,
-                        what: format!("{} (pid {}) keeps growing: {:.0} MB over the last ten minutes, {:.0} MB now", r.name, r.pid, r.private_mb - first, r.private_mb),
-                        detail: vec![("pid".into(), r.pid.to_string()), ("private_mb".into(), format!("{:.0}", r.private_mb)), ("grew_mb".into(), format!("{:.0}", r.private_mb - first))],
+                        what: format!("{} (pid {}) keeps growing: {grew:.0} MB over the last {minutes} minutes, nothing given back, {:.0} MB now", r.name, r.pid, r.private_mb),
+                        detail: vec![("pid".into(), r.pid.to_string()), ("private_mb".into(), format!("{:.0}", r.private_mb)), ("grew_mb".into(), format!("{grew:.0}")), ("minutes".into(), minutes.to_string())],
                     },
                     t,
                 ));
@@ -495,6 +500,23 @@ fn names_pct(v: &[(String, f32)]) -> String {
 
 fn names_mb(v: &[(String, u32)]) -> String {
     v.iter().map(|(n, m)| format!("{n} {m} MB")).collect::<Vec<_>>().join(", ")
+}
+
+/// `h` is one process's private memory, a reading a minute, oldest first. Some((grew, minutes)) when the lowest
+/// reading of every five minutes rose all through one of the windows and still rises (the process never gave anything
+/// back): `grew` is how much higher it is now than the window's first floor. Every bucket of the window needs a reading,
+/// so a process is judged by the windows it is old enough for.
+fn leak(h: &[(u64, f32)], t: u64) -> Option<(f32, u64)> {
+    LEAK_TIERS.iter().find_map(|&(buckets, need)| {
+        let since = t.saturating_sub(buckets as u64 * LEAK_BUCKET);
+        let low = |i: usize| {
+            let (a, b) = (since + i as u64 * LEAK_BUCKET, since + (i as u64 + 1) * LEAK_BUCKET);
+            h.iter().filter(|(at, _)| *at > a && *at <= b).map(|(_, mb)| *mb).reduce(f32::min)
+        };
+        let lows = (0..buckets).map(low).collect::<Option<Vec<_>>>()?;
+        let grew = h.last()?.1 - lows[0];
+        (grew >= need && lows.windows(2).all(|w| w[1] - w[0] >= LEAK_JITTER)).then_some((grew, buckets as u64 * LEAK_BUCKET / 60))
+    })
 }
 
 #[cfg(test)]
@@ -609,21 +631,76 @@ mod tests {
         assert!(matches!(&out[..], [Change::Recovered { key, kind: Kind::Runaway, .. }] if key == "runaway:chrome.exe"), "{out:?}");
     }
 
+    /// The clock starts far from zero: the windows reach back before the first reading, as they do in a resident.
+    const T0: u64 = 1_000_000;
+
     #[test]
     fn a_process_that_keeps_growing_leaks() {
         let mut d = Detector::new(th());
-        let grow = |m: u32| Rate { pid: 7, born: 1, name: "kline.exe".into(), cpu_pct: 1.0, private_mb: 300.0 + m as f32 * 40.0, grow_mb_per_min: 40.0 };
-        for m in 0..8 {
-            assert!(d.rates(m as u64 * 60, &[grow(m)]).is_empty(), "minute {m}");
+        // 60 MB a minute: the floor of five minutes rises 300 MB each time, a thousand in half an hour
+        let grow = |m: u32| Rate { pid: 7, born: 1, name: "kline.exe".into(), cpu_pct: 1.0, private_mb: 300.0 + m as f32 * 60.0, grow_mb_per_min: 60.0 };
+        let mut raised = None;
+        for m in 0..30 {
+            let out = d.rates(T0 + m as u64 * 60, &[grow(m)]);
+            if let [Change::Raised(f)] = &out[..] {
+                assert!(f.kind == Kind::Leak && f.key == "leak:kline.exe" && f.what.contains("MB over the last 30 minutes"), "{out:?}");
+                raised = Some(m);
+                break;
+            }
+            assert!(out.is_empty(), "minute {m}: {out:?}");
         }
-        let out = d.rates(480, &[grow(8)]);
-        assert!(matches!(&out[..], [Change::Raised(f)] if f.kind == Kind::Leak && f.key == "leak:kline.exe" && f.what.contains("320 MB over")), "{out:?}");
-        let steady = Rate { private_mb: 620.0, ..grow(8) };
-        assert!(d.rates(540, std::slice::from_ref(&steady)).is_empty(), "minute 9: the growth is still inside the ten minutes");
-        assert!(d.rates(600, std::slice::from_ref(&steady)).is_empty(), "minute 10: barely");
-        let out = d.rates(660, std::slice::from_ref(&steady));
-        assert!(matches!(&out[..], [Change::Recovered { key, kind: Kind::Leak, .. }] if key == "leak:kline.exe"), "the growth has aged out of the window: {out:?}");
-        assert!(d.rates(780, &[]).is_empty(), "a process that is gone leaves nothing");
+        let at = raised.expect("a process gaining 60 MB a minute without a dip is a leak");
+        assert!((23..=27).contains(&at), "named at minute {at}");
+        assert!(d.rates(T0 + (at + 1) as u64 * 60, &[grow(at + 1)]).is_empty(), "said once while it keeps growing");
+        // it stops growing: once the two lowest five-minute floors are level it is a load that finished, not a leak
+        let steady = Rate { private_mb: 300.0 + (at + 1) as f32 * 60.0, ..grow(at + 1) };
+        for m in at + 2..at + 6 {
+            assert!(d.rates(T0 + m as u64 * 60, std::slice::from_ref(&steady)).is_empty(), "minute {m}: the growth is still inside the window");
+        }
+        let mut recovered = None;
+        for m in at + 6..at + 16 {
+            let out = d.rates(T0 + m as u64 * 60, std::slice::from_ref(&steady));
+            if matches!(&out[..], [Change::Recovered { key, kind: Kind::Leak, .. }] if key == "leak:kline.exe") {
+                recovered = Some(m);
+                break;
+            }
+            assert!(out.is_empty(), "minute {m}: {out:?}");
+        }
+        recovered.expect("the floor stopped rising: a load that finished is no leak any more");
+        assert!(d.rates(T0 + 45 * 60, &[]).is_empty(), "a process that is gone leaves nothing");
+    }
+
+    #[test]
+    fn a_violent_leak_is_named_within_a_quarter_of_an_hour() {
+        let mut d = Detector::new(th());
+        // 250 MB a minute, from a process born now: only the shortest window fits it, and that one names it in ten minutes
+        let grow = |m: u32| Rate { pid: 8, born: 1, name: "chrome.exe".into(), cpu_pct: 1.0, private_mb: m as f32 * 250.0, grow_mb_per_min: 250.0 };
+        let mut raised = None;
+        for m in 0..13 {
+            let out = d.rates(T0 + m as u64 * 60, &[grow(m)]);
+            if let [Change::Raised(f)] = &out[..] {
+                assert!(f.key == "leak:chrome.exe" && f.what.contains("MB over the last 15 minutes"), "{out:?}");
+                raised = Some(m);
+                break;
+            }
+            assert!(out.is_empty(), "minute {m}: {out:?}");
+        }
+        let at = raised.expect("a process gaining 250 MB a minute is a leak");
+        assert!((8..=12).contains(&at), "named at minute {at}");
+    }
+
+    #[test]
+    fn a_program_that_swallows_and_shrinks_again_is_no_leak() {
+        let mut d = Detector::new(th());
+        // python.exe in the first hours of the trial: 600 MB up over ten minutes, the same back over the next twelve
+        let wave = |m: u32| {
+            let x = m % 30;
+            Rate { pid: 9, born: 1, name: "python.exe".into(), cpu_pct: 1.0, private_mb: 5_200.0 + 60.0 * x.min(10) as f32 - 50.0 * x.saturating_sub(10).min(12) as f32, grow_mb_per_min: 0.0 }
+        };
+        for m in 0..180 {
+            assert!(d.rates(T0 + m as u64 * 60, &[wave(m)]).is_empty(), "minute {m}");
+        }
+        assert!(leak(&(0..180).map(|m| (T0 + m as u64 * 60, wave(m).private_mb)).collect::<Vec<_>>(), T0 + 180 * 60).is_none());
     }
 
     fn ev(provider: &str, id: u32, level: u8, data: &[(&str, &str)]) -> Event {

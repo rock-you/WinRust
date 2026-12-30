@@ -18,13 +18,15 @@ into `ProgramFiles\rs-butler\`, started at logon by a limited task (`rs-butler`)
   every process in one `NtQuerySystemInformation` call, the System and Application channels' errors (`EvtQuery`, XPath).
 - `src/detect.rs` — what becomes a finding: gauges with hysteresis (`Gauge`, `Cooldown`), disk share and megabytes,
   the trend of a filling drive, memory, CPU, traffic above the hour-of-week baseline, known-bad events (`known.rs`),
-  WinRust crashes, error bursts, a runaway CPU, a leaking process. Pure.
+  WinRust crashes, error bursts, a runaway CPU, a leaking process (`leak()`: the lowest reading of every five minutes
+  rising all through a 15, 30 or 60 minute window; one that swells and shrinks again is left alone). Pure.
 - `src/boots.rs` — how long the last boot took, from the System log's marks (Kernel-General 12, Kernel-Boot 27,
   Winlogon 7001; the Diagnostics-Performance log needs an administrator): a boot slower than the usual of its kind is a finding.
 - `src/quant.rs`, `trend.rs`, `history.rs`, `report.rs` — the hour-of-week p95 baselines, a least-squares line, the
   append-only 16-byte-record series (one value a minute for a week, free space a fortnight), the day in numbers.
 - `src/brain/` — the model: `prompt.rs` builds the bracketed vitals and reads the JSON answer (`Diag`), `mod.rs` is the
-  one-request-at-a-time client of an OpenAI-compatible `chat/completions` endpoint with a timeout and a doubling cooldown.
+  one-request-at-a-time client of an OpenAI-compatible `chat/completions` endpoint with a timeout and a doubling cooldown (an absent server: a quarter of an hour at first, doubling from the
+  third failure).
 - `src/rules.rs`, `sched.rs` — the owner's `rules.txt` (`every 6h clean`, `at "09:00" review`, `on disk_low clean safe C:`)
   and the clocks that fire them.
 - `src/exec.rs`, `act/` — what is done: a ledger line first, then a toast, the cleaner, a question to the model.

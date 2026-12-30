@@ -17,8 +17,10 @@ const LIST_TIMEOUT_MS: u32 = 5_000;
 const MAX_TOKENS: u16 = 1500;
 const FIRST_PAUSE: u64 = 300;
 const LONGEST_PAUSE: u64 = 6 * 3600;
-/// A server that is not there at all (a model server is started and stopped by hand) is asked again this soon: a refused
-/// connection costs nothing, and a pause of hours would keep the butler silent long after the server came back.
+/// A server that is not there at all (a model server is started and stopped by hand) is asked again this soon at
+/// first: a refused connection costs nothing, and a pause of hours would keep the butler silent long after the server
+/// came back. A pause that stayed there would fill the ledger with the same line all day while the server is off, so
+/// from the third failure in a row it doubles like any other.
 const RETRY_OFFLINE: u64 = 15 * 60;
 
 pub struct Brain {
@@ -41,6 +43,12 @@ impl Drop for Busy<'_> {
 
 fn backoff(fails: u32) -> u64 {
     FIRST_PAUSE.saturating_mul(1u64 << fails.saturating_sub(1).min(10)).min(LONGEST_PAUSE)
+}
+
+/// The cooling-off after the `fails`-th failure in a row.
+fn pause_after(fails: u32, offline: bool) -> u64 {
+    let pause = backoff(fails);
+    if offline { pause.max(RETRY_OFFLINE) } else { pause }
 }
 
 impl Brain {
@@ -133,7 +141,7 @@ impl Brain {
             }
             Err(e) => {
                 let fails = self.fails.fetch_add(1, Relaxed) + 1;
-                let pause = if e.contains("cannot connect") { backoff(fails).min(RETRY_OFFLINE) } else { backoff(fails) };
+                let pause = pause_after(fails, e.contains("cannot connect"));
                 self.cooldown_until.store(now.saturating_add(pause), Relaxed);
                 if let Ok(mut last) = self.last_error.lock() {
                     *last = e.clone();
@@ -158,6 +166,13 @@ mod tests {
     }
 
     #[test]
+    fn an_absent_server_is_asked_again_soon_at_first_then_less_and_less() {
+        let offline = |fails| pause_after(fails, true);
+        assert_eq!((offline(1), offline(2), offline(3), offline(4), offline(6), offline(8), offline(30)), (15 * 60, 15 * 60, 20 * 60, 40 * 60, 160 * 60, 6 * 3600, 6 * 3600));
+        assert_eq!((pause_after(1, false), pause_after(3, false)), (300, 1200), "any other failure doubles from five minutes");
+    }
+
+    #[test]
     fn the_key_comes_from_the_config_or_the_file() {
         let mut cfg = ButlerConfig::default();
         assert_eq!(Brain::new(cfg.clone()).key(), "");
@@ -177,16 +192,15 @@ mod tests {
         assert!(b.ready(1000));
         let e = b.chat(1000, "s", "u").unwrap_err();
         assert!(e.contains("cannot connect") || e.contains("WinHTTP"), "{e}");
-        assert!(!b.ready(1001) && b.ready(1000 + 300), "cooling off for five minutes");
+        assert!(!b.ready(1001) && !b.ready(1000 + RETRY_OFFLINE - 1) && b.ready(1000 + RETRY_OFFLINE), "an absent server is asked again within a quarter of an hour");
         assert!(b.chat(1010, "s", "u").unwrap_err().contains("cooling down"));
-        // an hour apart, each failure is past the pause before it: the pause stops growing at fifteen minutes
-        let (mut t, mut last) = (1000 + 300, 0);
-        for _ in 0..3 {
+        // an hour apart, each failure is past the pause before it: 15, 15, 20, 40 minutes, then doubling
+        let mut t = 1000 + RETRY_OFFLINE;
+        for pause in [15 * 60, 20 * 60, 40 * 60] {
             let e = b.chat(t, "s", "u").unwrap_err();
             assert!(e.contains("cannot connect") || e.contains("WinHTTP"), "{e}");
-            last = t;
+            assert!(!b.ready(t + pause - 1) && b.ready(t + pause), "the pause after this failure is {pause} seconds");
             t += 3600;
         }
-        assert!(!b.ready(last + RETRY_OFFLINE - 60) && b.ready(last + RETRY_OFFLINE), "an absent server is retried within a quarter of an hour, not six hours later");
     }
 }

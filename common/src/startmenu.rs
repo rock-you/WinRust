@@ -1,4 +1,4 @@
-//! Per-user Start menu appearance preferences shared by topbar and rust-settings.
+//! Per-user Start menu preferences shared by topbar and rust-settings.
 //!
 //! The old grid switch lived only in `%APPDATA%\topbar-start-grid.txt` and was read once by topbar. The typed file here
 //! is the new source of truth; when it is absent its layout is migrated from that legacy value. `broadcast()` tells a
@@ -6,6 +6,29 @@
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
+
+/// Stored with the bar's other keyboard options, independently of the layout file.
+pub const IGNORE_DOUBLE_WIN_FILE: &str = "topbar-ignore-double-win.txt";
+
+pub fn ignore_double_win_label() -> &'static str {
+    crate::t!("Игнорировать двойное нажатие Win", "Ignore double taps of the Windows key",
+        ar: "تجاهل الضغط المزدوج على مفتاح Windows", ja: "Windows キーの 2 回押しを無視",
+        pt: "Ignorar dois toques na tecla Windows", zh: "忽略 Windows 键双击", cs: "Ignorovat dvojí stisk klávesy Windows",
+        es: "Ignorar la doble pulsación de la tecla Windows", de: "Doppeltes Drücken der Windows-Taste ignorieren",
+        fr: "Ignorer le double appui sur la touche Windows", tr: "Windows tuşuna çift basmayı yok say",
+        tw: "忽略連按兩次 Windows 鍵", ko: "Windows 키 두 번 누르기 무시",
+        uk: "Ігнорувати подвійне натискання Win", pl: "Ignoruj podwójne naciśnięcie klawisza Windows")
+}
+
+pub fn ignore_double_win_hint() -> &'static str {
+    crate::t!("Одиночное нажатие открывает Пуск через 300 мс.", "A single tap opens Start after 300 ms.",
+        ar: "ضغطة واحدة تفتح قائمة ابدأ بعد 300 مللي ثانية.", ja: "1 回押すと 300 ミリ秒後にスタートが開きます。",
+        pt: "Um toque abre o Iniciar após 300 ms.", zh: "单击将在 300 毫秒后打开“开始”菜单。", cs: "Jedno stisknutí otevře Start po 300 ms.",
+        es: "Una pulsación abre Inicio tras 300 ms.", de: "Einmaliges Drücken öffnet Start nach 300 ms.",
+        fr: "Un seul appui ouvre Démarrer après 300 ms.", tr: "Tek basış 300 ms sonra Başlat menüsünü açar.",
+        tw: "按一下會在 300 毫秒後開啟「開始」功能表。", ko: "한 번 누르면 300ms 후에 시작 메뉴가 열립니다.",
+        uk: "Одне натискання відкриває «Пуск» через 300 мс.", pl: "Jedno naciśnięcie otwiera menu Start po 300 ms.")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartLayout {
@@ -76,11 +99,11 @@ pub fn load() -> StartPrefs {
 pub fn save(prefs: StartPrefs) -> bool {
     let Some(p) = path() else { return false };
     let Some(dir) = p.parent() else { return false };
-    if std::fs::create_dir_all(dir).is_err() { return false; }
+    if crate::user_fs::create_dir_all(dir).is_err() { return false; }
     let tmp = dir.join(format!("start-menu.tmp-{}", std::process::id()));
-    if std::fs::write(&tmp, encode(prefs)).is_err() { return false; }
-    if std::fs::rename(&tmp, &p).is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    if crate::user_fs::write(&tmp, encode(prefs)).is_err() { return false; }
+    if crate::user_fs::rename(&tmp, &p).is_err() {
+        let _ = crate::user_fs::remove_file(&tmp);
         return false;
     }
     true

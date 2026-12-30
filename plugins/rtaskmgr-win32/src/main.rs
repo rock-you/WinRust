@@ -218,13 +218,13 @@ fn main() {
     let tray_flag = store::dir().join("tray.flag");
     if !sys::is_admin() {
         if args.iter().any(|a| a == "--tray") {
-            let _ = std::fs::create_dir_all(store::dir());
-            let _ = std::fs::write(&tray_flag, "");
+            let _ = winrust_common::user_fs::create_dir_all(store::dir());
+            let _ = winrust_common::user_fs::write(&tray_flag, "");
         }
         if sys::run_elevated_task() {
             return;
         }
-        let _ = std::fs::remove_file(&tray_flag);
+        let _ = winrust_common::user_fs::remove_file(&tray_flag);
     }
     // Только один экземпляр: второй запуск (Ctrl+Shift+Esc, ярлык, «Параметры» → автозагрузка) поднимает уже
     // открытое окно. Из автозагрузки — молча выходим, чтобы вход в систему не открывал окно сам.
@@ -233,7 +233,7 @@ fn main() {
     let restarting = sys::is_admin() && args.first().is_some_and(|a| a == "--restart-admin");
     if !single::claim(restarting) {
         // consumed here too: a flag left behind would keep every later launch hidden
-        let from_tray = sys::is_admin() && std::fs::remove_file(&tray_flag).is_ok();
+        let from_tray = sys::is_admin() && winrust_common::user_fs::remove_file(&tray_flag).is_ok();
         if !args.iter().any(|a| a == "--tray") && !from_tray && !tray_flag.exists() {
             single::activate_existing(title);
         }
@@ -249,7 +249,7 @@ fn main() {
         let _ = std::fs::write(dir.join("crash.log"), format!("{info}\n{}", std::backtrace::Backtrace::force_capture()));
         sys::start_real_taskmgr(&fallback_args, true);
     }));
-    let hidden = args.iter().any(|a| a == "--tray") || (sys::is_admin() && std::fs::remove_file(&tray_flag).is_ok()); // запуск из автозагрузки: сразу в трей
+    let hidden = args.iter().any(|a| a == "--tray") || (sys::is_admin() && winrust_common::user_fs::remove_file(&tray_flag).is_ok()); // запуск из автозагрузки: сразу в трей
     if bring_running_forward(hidden) {
         return; // одно окно, как у системного диспетчера: каждый Ctrl+Shift+Esc не плодит копии (#172)
     }

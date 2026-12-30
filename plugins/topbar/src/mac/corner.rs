@@ -132,9 +132,9 @@ pub(crate) unsafe fn covered(bar: HWND) -> bool {
     app_under(bar)
 }
 
-/// Desktop shell window classes (`rust-explorer --desktop` uses `"Progman"`, whereas `"RustExplorer"` is a folder window).
+/// Desktop shell window classes (`rust-explorer --desktop` uses `"Progman"`, fences use `"WinRustFence"`, whereas `"RustExplorer"` is a folder window).
 pub(crate) fn is_desktop_class(cls: &str) -> bool {
-    matches!(cls, "Progman" | "WorkerW")
+    crate::fullscreen::is_desktop_class(cls)
 }
 
 /// The topmost window that reaches under the dock is an app that fills the screen (maximized and set to, or snapped
@@ -177,9 +177,10 @@ mod tests {
     use super::is_desktop_class;
 
     #[test]
-    fn only_progman_and_workerw_count_as_desktop() {
+    fn desktop_shell_and_fence_classes_count_as_desktop() {
         assert!(is_desktop_class("Progman"));
         assert!(is_desktop_class("WorkerW"));
+        assert!(is_desktop_class("WinRustFence"));
         assert!(!is_desktop_class("RustExplorer"));
         assert!(!is_desktop_class("CabinetWClass"));
         assert!(!is_desktop_class("Chrome_WidgetWin_1"));

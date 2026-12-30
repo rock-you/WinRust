@@ -7,8 +7,28 @@ use std::collections::HashSet;
 use windows_sys::Win32::{Graphics::Gdi::*, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, Input::KeyboardAndMouse::SetFocus, Shell::*, WindowsAndMessaging::*}};
 use winrust_common::{t, tf};
 
+/// The bin has one window: a second click brings it to the front. Whether that was done; else this process opens it, and
+/// holds the name while it is open, so a click before the window is there waits for it.
+unsafe fn raise_open(cls: &[u16]) -> bool {
+    for _ in 0..40 {
+        let open = FindWindowW(cls.as_ptr(), ptr::null());
+        if !open.is_null() {
+            // a maximized one stays maximized
+            if IsIconic(open) != 0 { winrust_common::fg::force_restore(open) } else { winrust_common::fg::force(open) }
+            return true;
+        }
+        if let Some(name) = crate::claim_named_desktop_mutex(r"Local\WinRust-RustExplorer-Bin") {
+            std::mem::forget(name); // until this process ends
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}
+
 pub fn run() {
     unsafe {
+        if raise_open(&w("RxBin")) { return; }
         SORT_COL.store(2, Relaxed); // the header's arrow: newest deletion first
         SORT_ASC.store(false, Relaxed);
         let inst = GetModuleHandleW(ptr::null());

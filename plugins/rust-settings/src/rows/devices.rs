@@ -247,10 +247,17 @@ pub(super) fn display_rows_for(monitors: usize, sensor: Option<bool>) -> Vec<Row
     }
     rows.extend([
         head(t!("Цвет", "Colour", ar: "اللون", ja: "色", pt: "Cor", zh: "颜色", es: "Color", de: "Farbe", fr: "Couleur", tr: "Renk", tw: "色彩", ko: "색상", uk: "Колір", pl: "Kolor")),
-        hinted(Row::Cycle(t!("Ночной свет", "Night light", ar: "الإضاءة الليلية", ja: "夜間モード", pt: "Luz noturna", zh: "夜间模式", es: "Luz nocturna", de: "Nachtlicht", fr: "Éclairage nocturne", tr: "Gece ışığı", tw: "夜間光線", ko: "야간 모드", uk: "Нічне світло", pl: "Tryb nocny").into(), ext::night_text, Op::Night), t!("Делает цвета теплее, снижая синий свет вечером", "Uses warmer colors to reduce blue light at night", ar: "يستخدم ألواناً أدفأ لتقليل الضوء الأزرق ليلاً", ja: "暖色にして夜間のブルーライトを抑えます", pt: "Usa cores mais quentes para reduzir a luz azul à noite", zh: "使用更暖的色调以减少夜间蓝光", cs: "Používá teplejší barvy pro omezení modrého světla v noci", es: "Usa colores más cálidos para reducir la luz azul por la noche", de: "Nutzt wärmere Farben, um blaues Licht nachts zu reduzieren", fr: "Utilise des couleurs plus chaudes pour réduire la lumière bleue la nuit", tr: "Gece mavi ışığı azaltmak için daha sıcak renkler kullanır", tw: "使用較暖的色調以減少夜間藍光", ko: "밤에 블루라이트를 줄이기 위해 따뜻한 색상을 사용합니다", uk: "Робить кольори теплішими, зменшуючи синє світло вночі", pl: "Używa cieplejszych kolorów, aby ograniczyć niebieskie światło w nocy")),
-        Row::Cycle(t!("Расписание ночного света", "Night light schedule", ar: "جدولة الإضاءة الليلية", ja: "夜間モードのスケジュール", pt: "Horário da luz noturna", zh: "夜间模式定时", cs: "Plán nočního světla", es: "Programación de la luz nocturna", de: "Nachtlicht-Zeitplan", fr: "Programmation de l’éclairage nocturne", tr: "Gece ışığı zamanlaması", tw: "夜間光線排程", ko: "야간 모드 일정", uk: "Розклад нічного світла", pl: "Harmonogram trybu nocnego").into(), ext::schedule_text, Op::NightSchedule),
+        hinted(Row::Switch(t!("Ночной свет", "Night light", cs: "Noční osvětlení", ar: "الإضاءة الليلية", ja: "夜間モード", pt: "Luz noturna", zh: "夜间模式", es: "Luz nocturna", de: "Nachtlicht", fr: "Éclairage nocturne", tr: "Gece ışığı", tw: "夜間光線", ko: "야간 모드", uk: "Нічне світло", pl: "Tryb nocny").into(), ext::night_on, Op::Night), t!("Делает цвета теплее, снижая синий свет вечером", "Uses warmer colors to reduce blue light at night", ar: "يستخدم ألواناً أدفأ لتقليل الضوء الأزرق ليلاً", ja: "暖色にして夜間のブルーライトを抑えます", pt: "Usa cores mais quentes para reduzir a luz azul à noite", zh: "使用更暖的色调以减少夜间蓝光", cs: "Používá teplejší barvy pro omezení modrého světla v noci", es: "Usa colores más cálidos para reducir la luz azul por la noche", de: "Nutzt wärmere Farben, um blaues Licht nachts zu reduzieren", fr: "Utilise des couleurs plus chaudes pour réduire la lumière bleue la nuit", tr: "Gece mavi ışığı azaltmak için daha sıcak renkler kullanır", tw: "使用較暖的色調以減少夜間藍光", ko: "밤에 블루라이트를 줄이기 위해 따뜻한 색상을 사용합니다", uk: "Робить кольори теплішими, зменшуючи синє світло вночі", pl: "Używa cieplejszych kolorów, aby ograniczyć niebieskie światło w nocy")),
+        night_strength_row(),
     ]);
+    if winrust_common::night_light::winrust_schedule() {
+        rows.push(Row::Cycle(t!("Расписание ночного света", "Night light schedule", ar: "جدولة الإضاءة الليلية", ja: "夜間モードのスケジュール", pt: "Horário da luz noturna", zh: "夜间模式定时", cs: "Plán nočního světla", es: "Programación de la luz nocturna", de: "Nachtlicht-Zeitplan", fr: "Programmation de l’éclairage nocturne", tr: "Gece ışığı zamanlaması", tw: "夜間光線排程", ko: "야간 모드 일정", uk: "Розклад нічного світла", pl: "Harmonogram trybu nocnego").into(), ext::schedule_text, Op::NightSchedule));
+    }
     rows
+}
+
+fn night_strength_row() -> Row {
+    Row::Slider(t!("Интенсивность", "Strength", ar: "الشدة", ja: "強さ", pt: "Intensidade", zh: "强度", cs: "Intenzita", es: "Intensidad", de: "Stärke", fr: "Intensité", tr: "Yoğunluk", tw: "強度", ko: "강도", uk: "Інтенсивність", pl: "Intensywność").into(), Dial::Night, None)
 }
 
 pub(crate) fn sound_rows() -> Vec<Row> {
@@ -421,6 +428,11 @@ mod tests {
         push_wifi_rows(&mut without_portal, vec![wifi_net(true), wifi_net(false)], false);
         assert_eq!(without_portal.len(), 2);
         assert!(without_portal.iter().all(|r| !matches!(r, Row::Item(_, _, Cmd::Portal))));
+    }
+
+    #[test]
+    fn night_light_strength_uses_a_slider() {
+        assert!(matches!(night_strength_row(), Row::Slider(_, Dial::Night, ..)));
     }
 
     #[test]

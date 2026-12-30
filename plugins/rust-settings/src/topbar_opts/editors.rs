@@ -7,6 +7,9 @@ use winrust_common::style as st;
 const DIM_STRENGTHS: [u32; 6] = [40, 50, 60, 70, 80, 90];
 const DIM_DELAYS: [u32; 5] = [1, 300, 0, 1500, 3000];
 pub(super) const ISLAND_OPACITY_FILE: &str = "topbar-island-opacity.txt";
+pub(super) const ISLAND_SIZE_FILE: &str = "topbar-island-size.txt";
+pub(super) const ISLAND_SIZE_VALS: [u32; 5] = [1, 0, 2, 3, 4];
+pub(super) fn island_size_percent(v: u32) -> u32 { [100, 80, 125, 150, 180].get(v as usize).copied().unwrap_or(100) }
 
 pub(super) fn decode_island_opacity(raw: u32) -> Option<u8> {
     raw.checked_sub(1).map(|v| v.min(100) as u8)
@@ -139,6 +142,7 @@ pub(super) fn extra_choices(id: u8) -> Option<(Vec<String>, Option<usize>)> {
             let stored = appdata_dir().and_then(|d| std::fs::read_to_string(d.join(BAR_MONITOR_FILE)).ok()).unwrap_or_default();
             Some((labels, Some(bar_monitor_index(&stored, &display_devices()))))
         }
+        36 => Some((["80%", "100%", "125%", "150%", "180%"].into_iter().map(Into::into).collect(), ISLAND_SIZE_VALS.iter().position(|&v| v == read_opt(ISLAND_SIZE_FILE)))),
         _ => None,
     }
 }
@@ -155,6 +159,7 @@ pub(super) fn extra_choose(id: u8, i: usize) -> bool {
             }
             reload_topbar(0);
         }
+        36 => if let Some(&v) = ISLAND_SIZE_VALS.get(i) { write_opt(ISLAND_SIZE_FILE, v, 0); },
         _ => return false,
     }
     true
@@ -192,9 +197,9 @@ pub(crate) fn run_action(hwnd: HWND, id: u8) -> Option<String> {
                 for &(_, f, _) in FLAGS { let _ = std::fs::remove_file(d.join(f)); }
                 for f in [
                     "topbar-island.txt", "topbar-island-quiet.txt", "topbar-island-notch.txt", "topbar-island-rest.txt",
-                    "topbar-island-slim.txt", "topbar-island-keep-open.txt", "topbar-island-alert-size.txt", "topbar-island-speed.txt",
+                    "topbar-island-slim.txt", "topbar-island-keep-open.txt", ISLAND_SIZE_FILE, "topbar-island-alert-size.txt", "topbar-island-speed.txt",
                     "topbar-island-delay.txt", "topbar-island-opacity.txt", "topbar-hide-delay.txt", "topbar-hide-slide.txt", "topbar-navigation-icon-px.txt", "topbar-tray-icon-px.txt",
-                    "topbar-app-icon-px.txt", "topbar-spacing.txt", "topbar-attention.txt", "topbar-indicator-style.txt",
+                    "topbar-app-icon-px.txt", "topbar-spacing.txt", "topbar-attention.txt", "topbar-indicator-style.txt", "topbar-never-combine.txt",
                     "topbar-font-percent.txt", "topbar-widget-cpu.txt", "topbar-widget-network.txt", "topbar-start-recent.txt", "topbar-power-order.txt",
                     "topbar-preview-delay.txt", "topbar-group-click.txt", "topbar-mid-click.txt", "topbar-drag-cancel.txt",
                     "topbar-shot-color-rgb.txt", "topbar-shot-hint.txt", "topbar-shot-format.txt", "topbar-shot-quality.txt",
@@ -207,6 +212,7 @@ pub(crate) fn run_action(hwnd: HWND, id: u8) -> Option<String> {
                 ] {
                     let _ = std::fs::remove_file(d.join(f));
                 }
+                super::start_icon::clear_in(&d);
             }
             st::reset_all();
             if !super::enhancements::reset() {

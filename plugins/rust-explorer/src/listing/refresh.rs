@@ -182,6 +182,8 @@ unsafe fn take_in_place(h: HWND, fresh: &[Row]) { unsafe {
         let biggest = rows.iter().map(|&i| &st.rows[i]).filter(|r| !r.dir && r.size != SIZE_UNKNOWN).map(|r| r.size).max();
         (st.list, st.main_list, rows, biggest, avail_changed)
     });
+    // A sync state or file contents can change without the folder itself changing.
+    if !rows.is_empty() { crate::shell_badges::forget_answers(); }
     for &i in &rows { put(list, LVM_REDRAWITEMS, i, i as isize); }
     if let Some(biggest) = biggest { ui::folder_size_fits(main, biggest); } // the Size column may need more room
     if avail_changed && SORT_COL.load(Relaxed) == 4 && !desk() && !ui::searching() { SetTimer(h, RESORT_TIMER, 120, None); }

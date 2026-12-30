@@ -108,7 +108,7 @@ pub(super) unsafe fn paint_rows(
             fill(dc, RECT { left: lx + 1, top: cy - d + 1, right: lx + 2 * d - 1, bottom: cy + d - 1 }, c, 2 * d);
             lx += sc(30);
         }
-        let mut label_c = p.text;
+        let (mut label_c, mut label_rc) = (p.text, rc);
         match &r.kind {
             Kind::Radio(on) => {
                 let d = sc(9);
@@ -132,20 +132,19 @@ pub(super) unsafe fn paint_rows(
             Kind::Choice(opts, cur) => {
                 let (label_w, natural) = &widths[i];
                 SelectObject(dc, f_small);
-                let total: i32 = natural.iter().sum();
-                // a narrow window shrinks the chips (their text ends in "…") instead of pushing the row's label out;
-                // the reservation matches what the drawing below takes off `rx` (a gap after every chip, then 12 px)
-                let room = rx - lx - label_w - sc(4) * natural.len() as i32 - sc(12);
+                let (total, gaps) = (natural.iter().sum::<i32>(), sc(4) * (natural.len() as i32 - 1).max(0));
+                let stacked = super::draw::choice_wraps(rx - lx, *label_w, natural);
+                let room = if stacked { rx - lx - gaps } else { rx - lx - label_w - sc(4) * natural.len() as i32 - sc(12) };
                 let avail = room.max(sc(48) * natural.len() as i32);
                 let shrunk: Vec<i32>;
                 let ws = if total <= avail { natural } else {
                     shrunk = natural.iter().map(|&w| (w * avail / total.max(1)).max(sc(48))).collect();
                     &shrunk
                 };
-                let mut x = rx - ws.iter().sum::<i32>() - sc(4) * (ws.len() as i32 - 1).max(0);
-                let pill = sc(28);
+                let (pill, mut x) = (sc(28), if stacked { lx } else { rx - ws.iter().sum::<i32>() - gaps });
+                let top = if stacked { label_rc.bottom = rc.top + sc(36); rc.top + sc(38) } else { cy - pill / 2 };
                 for (k, o) in opts.iter().enumerate() {
-                    let pr = RECT { left: x, top: cy - pill / 2, right: x + ws[k], bottom: cy - pill / 2 + pill };
+                    let pr = RECT { left: x, top, right: x + ws[k], bottom: top + pill };
                     let on = *cur == Some(k);
                     let bg = if on { p.accent } else if over(&pr, hov) { mix(card, p.text, 0.12) } else { mix(card, p.text, 0.06) };
                     fill(dc, pr, bg, sc(14));
@@ -153,7 +152,7 @@ pub(super) unsafe fn paint_rows(
                     hits.push((pr, Hit::Chip(i, k)));
                     x += ws[k] + sc(4);
                 }
-                rx -= ws.iter().sum::<i32>() + sc(4) * opts.len() as i32 + sc(12);
+                if !stacked { rx -= ws.iter().sum::<i32>() + sc(4) * opts.len() as i32 + sc(12); }
             }
             Kind::Action => {
                 SelectObject(dc, f_glyph);
@@ -169,11 +168,11 @@ pub(super) unsafe fn paint_rows(
         if !hint.is_empty() {
             SelectObject(dc, f_small);
             hint_w = text_size(dc, f_small, hint).0.min((rx - lx) / 2);
-            text(dc, hint, RECT { left: rx - hint_w, right: rx, ..rc }, if hint == "BETA" { rgb(255, 59, 48) } else if r.confirm { i18n::style::BAD } else { p.dim }, DT_RIGHT);
+            text(dc, hint, RECT { left: rx - hint_w, right: rx, ..label_rc }, if hint == "BETA" { rgb(255, 59, 48) } else if r.confirm { i18n::style::BAD } else { p.dim }, DT_RIGHT);
             hint_w += sc(12);
         }
         SelectObject(dc, f_body);
-        text(dc, &r.label, RECT { left: lx, right: rx - hint_w, ..rc }, label_c, DT_LEFT);
+        text(dc, &r.label, RECT { left: lx, right: rx - hint_w, ..label_rc }, label_c, DT_LEFT);
     }
 }
 

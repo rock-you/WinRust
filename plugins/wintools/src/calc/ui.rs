@@ -40,6 +40,7 @@ pub(super) fn item(id: usize) -> HWND {
 }
 
 pub(super) fn put(s: &str) {
+    RESULT_SHOWN.take(); // 150 put over the result 15 is not a 0 typed after it
     let f = item(FIELD);
     set_text(f, s);
     let n = s.encode_utf16().count();
@@ -276,3 +277,23 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
     0
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_result_taken_from_the_history_replaces_the_one_on_display() {
+        let h = window("wr-calc-history-test", "", 560, 500, proc, MAIN, 0);
+        put("3*5");
+        equals(h);
+        assert_eq!(text(item(FIELD)), "15");
+        history::add("75*2 = 150", "150");
+        history::take();
+        assert_eq!(text(item(FIELD)), "150");
+        put("3*5");
+        equals(h);
+        set_text(item(FIELD), "157"); // a 7 typed after the result starts a new sum
+        assert_eq!(text(item(FIELD)), "7");
+        unsafe { DestroyWindow(h) };
+    }
+}

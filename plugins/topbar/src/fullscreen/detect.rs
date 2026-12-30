@@ -34,11 +34,16 @@ pub(crate) fn keeps_fullscreen(is_fg: bool, fg_is_desktop: bool, fg_on_its_monit
     is_fg || (!covered && (fg_is_desktop || !fg_on_its_monitor))
 }
 
-/// The desktop's window: Explorer's own or that of `rust-explorer --desktop`.
+/// Pure class-name check for desktop shell windows: Explorer's own, `rust-explorer --desktop`, or a desktop fence.
+pub(crate) fn is_desktop_class(cls: &str) -> bool {
+    matches!(cls, "Progman" | "WorkerW" | "WinRustFence")
+}
+
+/// The desktop's window: Explorer's own, `rust-explorer --desktop`, or a desktop fence.
 pub(crate) unsafe fn desktop_class(w: HWND) -> bool {
     let mut cls = [0u16; 16];
     let n = GetClassNameW(w, cls.as_mut_ptr(), 16).max(0) as usize;
-    matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW")
+    is_desktop_class(&String::from_utf16_lossy(&cls[..n]))
 }
 
 fn counts_as_cover(
@@ -167,7 +172,8 @@ pub(super) unsafe fn fg_covers(bar: HWND) -> Vec<RECT> {
     }
     let mut cls = [0u16; 64];
     let n = GetClassNameW(fg, cls.as_mut_ptr(), 64).max(0) as usize;
-    if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "WinRustClip" | "WinRustBarSettings") {
+    let cls_s = String::from_utf16_lossy(&cls[..n]);
+    if is_desktop_class(&cls_s) || matches!(cls_s.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "WinRustClip" | "WinRustBarSettings") {
         return Vec::new(); // the desktop itself is full size (rs-shell's desktop is a rust-explorer window; a file manager is never "fullscreen")
     }
     // a maximized window that fills the screen under the macOS dock is an app, not a game: the dock decides for itself.
@@ -491,5 +497,15 @@ mod cover_tests {
         assert_eq!(arr(with_own_monitor(vec![small], own)), vec![[0, 0, 1280, 720], [1280, 0, 3840, 1440]]);
         assert_eq!(arr(with_own_monitor(vec![own, small], own)), vec![[1280, 0, 3840, 1440], [0, 0, 1280, 720]]);
         assert_eq!(arr(with_own_monitor(vec![], own)), vec![[1280, 0, 3840, 1440]]);
+    }
+
+    #[test]
+    fn desktop_class_includes_winrust_fence() {
+        assert!(is_desktop_class("Progman"));
+        assert!(is_desktop_class("WorkerW"));
+        assert!(is_desktop_class("WinRustFence"));
+        assert!(!is_desktop_class("RustExplorer"));
+        assert!(!is_desktop_class("CabinetWClass"));
+        assert!(!is_desktop_class(""));
     }
 }

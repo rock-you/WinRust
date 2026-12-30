@@ -11,6 +11,9 @@ type Luid = (u32, i32);
 pub struct Slow {
     /// Видеоадаптеры (LUID, производитель), чью температуру читать; пусто — не читать.
     pub(super) temps_of: Vec<(Luid, u32)>,
+    /// Whether the disk temperatures are on the screen.
+    pub(super) want_disk_temps: bool,
+    disk_temps_read: bool,
     ticks: u32,
     secs: f64,
     prev: f64,
@@ -34,6 +37,8 @@ pub(super) struct SlowSample {
     pub storage: Option<hw::StorageTopology>,
     pub hung: Vec<(u32, String)>,
     pub temps: HashMap<Luid, f32>,
+    /// By disk number, only the disks that say one.
+    pub disk_temps: Option<HashMap<u32, f32>>,
     /// Процессы, файла которых нет.
     pub gone: HashSet<u32>,
     /// Only newly-resolved or PID-reused process owners.
@@ -67,6 +72,7 @@ impl Slow {
             storage,
             hung: sys::hung_windows(),
             temps: self.temps(),
+            disk_temps: self.disk_temps(&self.last_disks.clone(), disks_changed, winrust_common::storage::disk_temperature),
             gone: self.gone(sys.processes().values().map(|p| (p.pid().as_u32(), p.exe().map(|e| e.display().to_string()).unwrap_or_default()))),
             new_users: resolve_users_with(&mut self.users, sys.processes().values().map(|p| (p.pid().as_u32(), p.start_time())), sys::process_user),
             disk_meta,
@@ -99,6 +105,13 @@ impl Slow {
             out.extend(t.map(|t| (luid, t)));
         }
         out
+    }
+
+    /// While they are shown: at once, when the disks change, and every 5 s. A hard disk takes 30 ms to answer.
+    fn disk_temps(&mut self, disks: &[u32], changed: bool, read: impl Fn(u32) -> Option<f32>) -> Option<HashMap<u32, f32>> {
+        let due = self.want_disk_temps && (changed || !self.disk_temps_read || self.every(5.0));
+        self.disk_temps_read = self.want_disk_temps;
+        due.then(|| disks.iter().filter_map(|&n| Some((n, read(n)?))).collect())
     }
 
     /// «Файла нет» подтверждаем двумя проверками подряд (через 3 с), иначе проверяем раз в минуту.
@@ -212,6 +225,24 @@ mod tests {
         });
         assert_eq!(r5, HashMap::from([(10, Some("carol".into()))]));
         assert_eq!(calls, vec![10]);
+    }
+
+    #[test]
+    fn disk_temperatures_are_read_only_while_shown_and_every_five_seconds() {
+        let asked = std::cell::Cell::new(0);
+        let mut s = Slow::default();
+        let mut tick = |shown: bool, disks: &[u32], changed: bool| {
+            s.pass(1.0);
+            s.want_disk_temps = shown;
+            s.disk_temps(disks, changed, |n| { asked.set(asked.get() + 1); (n != 7).then_some(40.0 + n as f32) })
+        };
+        assert_eq!(tick(false, &[0, 7], true), None);
+        assert_eq!(asked.get(), 0, "a disk nobody looks at is left alone");
+        assert_eq!(tick(true, &[0, 7], false), Some(HashMap::from([(0, 40.0)])), "at once; disk 7 has no sensor");
+        assert_eq!((tick(true, &[0, 7], false), tick(true, &[0, 7], false)), (None, None));
+        assert!(tick(true, &[0, 7], false).is_some(), "the fifth second");
+        assert_eq!(tick(true, &[0, 1], true), Some(HashMap::from([(0, 40.0), (1, 41.0)])), "a new disk does not wait");
+        assert_eq!(asked.get(), 6);
     }
 
     #[test]

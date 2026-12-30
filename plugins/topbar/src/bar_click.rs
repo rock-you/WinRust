@@ -71,7 +71,8 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
         CLOCK => clock_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), CLOCK)), // right click: date and time and notifications (#126)
         SHOWDESK if left => winrust_common::desktop::toggle(),
         POW_R | POW_S | POW_H if left => power_click(h),
-        POW_R => restart_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), POW_R)),
+        POW_R if !mid => bar_restart_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), POW_R)),
+        POW_S | POW_H if !mid => power_hide_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), h)),
         KEYB if left => fly::touch_keyboard(),
         TRASH if left => { open(&wide("shell:RecycleBinFolder")); }
         TRASH => {
@@ -189,7 +190,7 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
                         BTNS.with_borrow(|buttons| can_infer_active_window(fg, crate::fullscreen::desktop_class(fg), own_stale, uncombine(), buttons))
                         && same_app_window(fg, w)
                     );
-                    toggle_window(w, fg, active && IsIconic(fg) == 0);
+                    toggle_window(w, fg, active && !crate::activate::needs_restore(fg));
                 }
                 _ => {}
             }
@@ -232,15 +233,7 @@ fn can_infer_active_window(fg: HWND, desktop: bool, own_stale: bool, uncombined:
 /// becomes the foreground on a click on the wallpaper and shares rust-explorer.exe with the file manager,
 /// so the exe check alone minimized the desktop instead of restoring the file manager.
 unsafe fn same_app_window(fg: HWND, w: HWND) -> bool {
-    !is_desktop_window(fg) && grouping::same_app(&exe_of(fg), &win_meta(fg).0, &exe_of(w), &win_meta(w).0)
-}
-
-/// Whether `h` is a shell desktop window (Explorer's Progman, the rs-desktop of `rust-explorer --desktop`, or a WorkerW).
-unsafe fn is_desktop_window(h: HWND) -> bool {
-    let mut buf = [0u16; 32];
-    let n = windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(h, buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
-    let cls = String::from_utf16_lossy(&buf[..n.min(buf.len())]).to_owned();
-    cls == "Progman" || cls == "WorkerW"
+    !crate::fullscreen::desktop_class(fg) && grouping::same_app(&exe_of(fg), &win_meta(fg).0, &exe_of(w), &win_meta(w).0)
 }
 
 /// Which flyout a click on a system-tray icon opens.

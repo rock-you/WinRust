@@ -126,6 +126,12 @@ pub(crate) fn uses_executable(command: &str, executable: &str) -> bool {
     path.eq_ignore_ascii_case(executable)
 }
 
+/// True when a per-user `Winlogon\Shell` value points to our `rs-shell.exe` (installed via `rs-shell --enable`).
+pub(crate) fn is_our_shell_value(value: &str, rs_shell_exe: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.eq_ignore_ascii_case(rs_shell_exe) || uses_executable(trimmed, rs_shell_exe)
+}
+
 pub(crate) fn restore_export<P>(
     data: &[u8],
     user: &str,
@@ -147,6 +153,18 @@ mod tests {
 
     const SID: &str = "S-1-5-21-123";
     const VERB: &str = r"Software\Classes\Directory\shell\open";
+
+    #[test]
+    fn recognizes_only_our_rs_shell_in_winlogon_shell_value() {
+        let exe = r"C:\Program Files\rust-explorer\rs-shell.exe";
+        assert!(is_our_shell_value(exe, exe));
+        assert!(is_our_shell_value(&format!("\"{exe}\""), exe));
+        assert!(is_our_shell_value(&format!("  \"{exe}\" --overlay "), exe));
+        assert!(is_our_shell_value(r"c:\program files\rust-explorer\RS-SHELL.EXE", exe));
+        assert!(!is_our_shell_value("explorer.exe", exe));
+        assert!(!is_our_shell_value(r"C:\Other\rs-shell.exe", exe));
+        assert!(!is_our_shell_value("", exe));
+    }
 
     fn export(sections: &str) -> Vec<u8> {
         [0xff, 0xfe].into_iter()

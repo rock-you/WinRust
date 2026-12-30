@@ -16,7 +16,7 @@ pub(super) struct Disp {
     pub(super) segs: Vec<usize>,
     pub(super) best: Option<(u32, u32)>,
     pub(super) scale: String,
-    pub(super) night: bool,
+    pub(super) night: Option<bool>,
 }
 
 #[derive(Default, Clone, PartialEq)]
@@ -83,6 +83,10 @@ impl Snap {
 
 /// Reads the cards' state again in a thread; `WM_SNAP` brings it to the window when something changed.
 pub(crate) fn refresh() {
+    let night = ext::night_on();
+    if DISP.with_borrow_mut(|d| std::mem::replace(&mut d.night, night)) != night {
+        unsafe { PostMessageW(MAIN.load(Relaxed) as HWND, WM_SNAP, 0, 0) };
+    }
     if BUSY.swap(true, Relaxed) {
         return;
     }
@@ -119,13 +123,13 @@ pub(crate) fn set_volume(v: f32) {
 /// Reads the selected display again: on opening the view and after a change of its mode.
 pub(crate) fn read_display() {
     if mini::reuse_display() {
-        DISP.with_borrow_mut(|d| d.night = ext::night_kelvin() > 0);
+        DISP.with_borrow_mut(|d| d.night = ext::night_on());
         return;
     }
     let cur = display::current();
     let rates = cur.map_or(vec![], |c| display::rates_at(&display::modes(), c));
     let segs = segments(&rates, cur.map_or(0, |c| c.hz));
-    let d = Disp { name: display::monitor_info().map_or(String::new(), |m| m.2), cur, rates, segs, best: display::preferred(), scale: scale_text(), night: ext::night_kelvin() > 0 };
+    let d = Disp { name: display::monitor_info().map_or(String::new(), |m| m.2), cur, rates, segs, best: display::preferred(), scale: scale_text(), night: ext::night_on() };
     DISP.set(d);
 }
 

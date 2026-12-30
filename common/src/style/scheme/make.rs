@@ -1,7 +1,7 @@
 //! Making the Caelestia colours from the wallpaper (feature `caelestia`, for the programs that generate them).
 
 use super::{COLORS, env_file, invalidate, is_light, read_colors};
-use crate::style::{Style, caelestia_ini, write_atomic_bytes};
+use crate::{style::{Style, caelestia_ini}, user_fs::write_atomic};
 use material_colors::{color::Rgb, quantize::{Quantizer, QuantizerCelebi}, score::Score, theme::ThemeBuilder};
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -64,8 +64,8 @@ pub fn refresh() -> Option<Scheme> {
     let (light, colors) = palette(&pixels, chosen);
     let names = ["bg", "line", "hover", "active", "accent", "text", "dim"];
     let text: String = names.iter().zip(colors).map(|(n, c)| format!("{n}={c:06X}\n")).collect();
-    write_atomic_bytes(&file, text.as_bytes()).ok()?;
-    let _ = write_atomic_bytes(&seen, stamp.as_bytes());
+    write_atomic(&file, text).ok()?;
+    let _ = write_atomic(&seen, &stamp);
     invalidate();
     Some(Scheme { stamp, light, changed: true })
 }

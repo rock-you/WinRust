@@ -57,6 +57,7 @@ pub mod motion;
 pub mod pinyin;
 pub mod pipesec;
 pub mod msg;
+pub mod night_light;
 pub mod place;
 pub mod window_memory;
 pub mod policy;
@@ -91,6 +92,7 @@ pub mod toast;
 pub mod touch;
 pub mod tweaks;
 pub mod usage;
+pub mod user_fs;
 pub mod utf16;
 pub mod svc;
 #[cfg(feature = "uia")]

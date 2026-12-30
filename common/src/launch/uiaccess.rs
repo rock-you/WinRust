@@ -29,10 +29,10 @@ pub(super) fn shell_start_exe(exe: &Path, args: &str) -> bool {
         // explorer.exe reads the shortcut on its own time; remove it later (best effort).
         let _ = std::thread::spawn(move || {
             std::thread::sleep(CLEANUP_AFTER);
-            let _ = std::fs::remove_file(lnk);
+            let _ = crate::user_fs::remove_file(lnk);
         });
     } else {
-        let _ = std::fs::remove_file(&lnk);
+        let _ = crate::user_fs::remove_file(&lnk);
     }
     started
 }
@@ -42,11 +42,7 @@ fn save_temp_shortcut(exe: &Path, args: &str) -> Option<PathBuf> {
     sweep_stale_shortcuts(&dir);
     let n = NEXT_SHORTCUT.fetch_add(1, Ordering::Relaxed);
     let path = dir.join(format!("winrust-uiaccess-{}-{n}.lnk", std::process::id()));
-    if !save_shortcut(exe, args, &path) {
-        let _ = std::fs::remove_file(&path);
-        return None;
-    }
-    Some(path)
+    crate::user_fs::write_by(&path, |p| save_shortcut(exe, args, p)).then_some(path)
 }
 
 fn is_our_shortcut(name: &str) -> bool {
@@ -67,7 +63,7 @@ fn sweep_stale_at(dir: &Path, now: SystemTime, min_age: Duration) {
         let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
         if !meta.file_type().is_file() { continue; }
         if meta.modified().ok().and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age >= min_age) {
-            let _ = std::fs::remove_file(entry.path());
+            let _ = crate::user_fs::remove_file(entry.path());
         }
     }
 }

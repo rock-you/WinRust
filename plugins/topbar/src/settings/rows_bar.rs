@@ -144,6 +144,7 @@ pub(super) unsafe fn position_rows() -> Vec<Row> {
             relook(true);
         }));
     }
+    rows.extend(rows_panels::rows());
     rows
 }
 
@@ -181,12 +182,7 @@ pub(super) unsafe fn buttons_rows() -> Vec<Row> {
             relook(true);
         }),
         toggle(t!("Пуск перед поиском и задачами", "Start before Search and Task View", ar: "ابدأ قبل البحث وعرض المهام", ja: "スタートを検索とタスク ビューの前に", pt: "Iniciar antes da Pesquisa e da Visão de Tarefas", zh: "开始按钮在搜索和任务视图之前", es: "Inicio antes de Buscar y Vista de tareas", de: "Start vor Suche und Aufgabenansicht", fr: "Démarrer avant Recherche et Affichage des tâches", tr: "Başlat, Arama ve Görev Görünümü'nden önce", tw: "「開始」按鈕位於「搜尋」和「工作檢視」之前", ko: "시작 버튼을 검색 및 작업 보기 앞에 배치", uk: "Пуск перед пошуком і завданнями", pl: "Start przed Szukaj i Widokiem zadań"), crate::opt(Opt::StartFirst) != 0, tb(|| flip(Opt::StartFirst))),
-        toggle(t!("Не группировать окна (показывать заголовки)", "Never combine taskbar buttons (show labels)", ar: "عدم تجميع أزرار شريط المهام أبدًا (إظهار التسميات)", ja: "タスクバーのボタンを結合しない（ラベルを表示）", pt: "Nunca combinar botões (mostrar títulos)", zh: "从不合并任务栏按钮（显示标题）", es: "No combinar nunca los botones de la barra (mostrar etiquetas)", fr: "Ne pas combiner les boutons de la barre des tâches (afficher les libellés)", ko: "작업 표시줄 단추를 합치지 않음 (레이블 표시)", tw: "永不合併工作列按鈕（顯示標籤）", uk: "Не групувати вікна (показувати заголовки)", de: "Schaltflächen nie gruppieren (Beschriftungen anzeigen)", pl: "Nigdy nie łącz przycisków paska zadań (pokazuj etykiety)"), crate::opt(Opt::NeverCombine) != 0, || {
-            flip(Opt::NeverCombine);
-            refresh_buttons();
-            second::invalidate();
-            relook(true);
-        }),
+        combine_row(),
         toggle(t!("Другие копии закреплённой программы — на её значке", "Other copies of a pinned program join its pin", ar: "النسخ الأخرى من البرنامج المثبّت تنضم إلى رمزه", ja: "ピン留めしたプログラムの別のコピーもそのピンにまとめる", pt: "Outras cópias de um programa fixado ficam no seu ícone", zh: "已固定程序的其他副本合并到其图标", es: "Otras copias de un programa anclado se unen a su icono", de: "Weitere Kopien angehefteter Programme am Symbol gruppieren", fr: "Les autres copies d’un programme épinglé rejoignent son icône", tr: "Sabitlenmiş programın diğer kopyaları simgesinde toplanır", tw: "已釘選程式的其他副本合併到其圖示", ko: "고정된 프로그램의 다른 복사본을 같은 아이콘에 표시", uk: "Інші копії закріпленої програми — на її значку", pl: "Inne kopie przypiętego programu dołączają do jego ikony"), opt(Opt::JoinCopies) != 0, || {
             flip(Opt::JoinCopies);
             refresh_buttons();

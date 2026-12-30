@@ -25,12 +25,14 @@ pub(super) unsafe fn reset_section(h: HWND, s: usize) {
             relook(true);
         }
         2 => {
+            crate::panels::clear();
             st::reset_side();
             st::set_bar_size(1);
             st::set_icon_size(60);
             st::set_autohide_mode(st::AutoHide::Off);
             st::set_floating(false);
             off!(Opt::HideDelay, Opt::HideSlide, Opt::FitContent, Opt::AppIconPx, Opt::NoIconContrast, Opt::IndicatorStyle, Opt::Attention, Opt::FontPct, Opt::FloatDock, Opt::DockSpace, Opt::Spacing, Opt::TrayIconPx, Opt::SystemIcons, Opt::NoChargeAnim, Opt::SideTitles, Opt::NavigationIconPx, Opt::StartLogo);
+            crate::paint::start_icon::clear();
             reload_icons();
             refresh_buttons();
             second::invalidate();
@@ -51,7 +53,7 @@ pub(super) unsafe fn reset_section(h: HWND, s: usize) {
             crate::set_stick(false);
             crate::tiler::stop();
             st::set_alttab_per_monitor(false);
-            off!(Opt::OwnMonitor, Opt::MenuClick, Opt::PreviewDelay, Opt::GroupClick, Opt::MidNew, Opt::WheelWindow, Opt::WheelVolIcon, Opt::WheelBright, Opt::NoDragSnap, Opt::WinSnap, Opt::NoKill, Opt::BigAltTab, Opt::NoAltHover, Opt::AltTabPointer, Opt::NoToasts, Opt::NotifySide, Opt::NoLowBattery, Opt::SecondNoStart, Opt::SecondNoSearch, Opt::SecondNoPins, Opt::SecondNoTray, Opt::SecondNoClock, Opt::SecondNoWidgets, Opt::DragCancel, Opt::NoEmoji, Opt::NoVolKeys, Opt::NoWinNum, Opt::OpenHere, Opt::NoAlwaysOnTopBorder);
+            off!(Opt::OwnMonitor, Opt::MenuClick, Opt::PreviewDelay, Opt::GroupClick, Opt::MidNew, Opt::WheelWindow, Opt::WheelVolIcon, Opt::WheelBright, Opt::NoDragSnap, Opt::WinSnap, Opt::NoKill, Opt::BigAltTab, Opt::NoAltHover, Opt::AltTabPointer, Opt::NoToasts, Opt::NotifySide, Opt::NoLowBattery, Opt::SecondNoStart, Opt::SecondNoSearch, Opt::SecondNoPins, Opt::SecondNoTray, Opt::SecondNoClock, Opt::SecondNoWidgets, Opt::DragCancel, Opt::NoEmoji, Opt::NoVolKeys, Opt::NoWinNum, Opt::IgnoreDoubleWin, Opt::OpenHere, Opt::NoAlwaysOnTopBorder);
             crate::barmon::set_chosen("");
             second::set_enabled(true);
             second::invalidate();
@@ -59,8 +61,7 @@ pub(super) unsafe fn reset_section(h: HWND, s: usize) {
             relook(false);
         }
         5 => {
-            off!(Opt::Island, Opt::IslandNotch, Opt::IslandStats, Opt::IslandSpeed, Opt::IslandDelay, Opt::IslandQuiet, Opt::IslandAlertSize, Opt::IslandFullscreen, Opt::IslandAllScreens, Opt::IslandRest, Opt::IslandOpacity);
-            off!(Opt::Island, Opt::IslandNotch, Opt::IslandStats, Opt::IslandSpeed, Opt::IslandDelay, Opt::IslandQuiet, Opt::IslandAlertSize, Opt::IslandFullscreen, Opt::IslandAllScreens, Opt::IslandNoOpen, Opt::IslandRest);
+            off!(Opt::Island, Opt::IslandNotch, Opt::IslandStats, Opt::IslandSpeed, Opt::IslandDelay, Opt::IslandQuiet, Opt::IslandSize, Opt::IslandAlertSize, Opt::IslandFullscreen, Opt::IslandAllScreens, Opt::IslandNoOpen, Opt::IslandRest, Opt::IslandOpacity);
             island::update();
         }
         6 => {
@@ -77,8 +78,8 @@ pub(super) unsafe fn reset_section(h: HWND, s: usize) {
         }
         // the Bar menu section: its order, lock and hints, nothing else
         9 => {
-            _ = std::fs::remove_file(crate::barmenu::file());
-            _ = std::fs::remove_file(crate::arrange::lock_file());
+            _ = winrust_common::user_fs::remove_file(crate::barmenu::file());
+            _ = winrust_common::user_fs::remove_file(crate::arrange::lock_file());
             crate::arrange::LOCK.store(0xFF, Relaxed);
             off!(Opt::NoMenuHints);
         }
@@ -101,13 +102,15 @@ pub(super) unsafe fn reset_everything() {
     preferences::reset();
     i18n::style::reset_all();
     crate::OPTS.iter().for_each(|o| crate::set_opt(o.0, 0));
+    crate::paint::start_icon::clear();
     crate::barmon::set_chosen("");
     crate::set_power_shown(true);
     crate::set_stick(false);
     crate::tiler::stop();
-    _ = std::fs::remove_file(crate::barmenu::file()); // the menu's order and the lock go back to their own defaults too
-    _ = std::fs::remove_file(crate::arrange::lock_file());
+    _ = winrust_common::user_fs::remove_file(crate::barmenu::file()); // the menu's order and the lock go back to their own defaults too
+    _ = winrust_common::user_fs::remove_file(crate::arrange::lock_file());
     crate::arrange::LOCK.store(0xFF, Relaxed);
+    crate::panels::clear();
     second::set_enabled(true);
     second::invalidate();
     reset_shown();

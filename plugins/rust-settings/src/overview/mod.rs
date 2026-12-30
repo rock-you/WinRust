@@ -12,6 +12,10 @@ pub(super) use paint::{connected_text, paint, subtitle, title};
 use state::{DISP, SNAP};
 pub(super) use state::{Badge, badge, read_display, refresh, set_volume, take};
 
+pub(super) fn refresh_night() {
+    DISP.with_borrow_mut(|d| d.night = ext::night_on());
+}
+
 pub(super) const WM_SNAP: u32 = 0x8000 + 5; // WM_APP + 5: a new `Snap` is in `NEW`
 const TOP: i32 = HEAD + 20;
 const GAP: i32 = 14;
@@ -88,9 +92,9 @@ pub(super) unsafe fn press(hwnd: HWND, i: usize, part: Part, r: RECT, x: i32) {
                 }
             }
             Part::Night => {
-                let last = sys::dword(HKEY_CURRENT_USER, ext::NIGHT, "LastKelvin").filter(|&k| k > 0).unwrap_or(4800);
-                ext::set_night(if ext::night_kelvin() > 0 { 0 } else { last });
-                DISP.with_borrow_mut(|d| d.night = ext::night_kelvin() > 0);
+                use winrust_common::night_light;
+                night_light::toggle(ext::set_night);
+                refresh_night();
             }
             Part::Res => open_pick(hwnd, Op::Res, i, r),
             Part::Scale => open_pick(hwnd, Op::Scale, i, r),

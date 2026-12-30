@@ -134,6 +134,12 @@ impl Widget for Slider<'_> {
             if ui.ctx.input.take_key(Key::Left) || ui.ctx.input.take_key(Key::Down) {
                 *self.value = (*self.value - s).clamp(lo, hi);
             }
+            if ui.ctx.input.take_key(Key::Home) {
+                *self.value = lo;
+            }
+            if ui.ctx.input.take_key(Key::End) {
+                *self.value = hi;
+            }
         }
         if let Some(v) = ui.ctx.take_access_number(r.id) {
             let v = v as f32;
@@ -406,5 +412,24 @@ mod tests {
         ctx.end_frame();
         assert!((0.0..=10.0).contains(&dv));
         assert!((0..=10).contains(&st));
+    }
+
+    #[test]
+    fn slider_home_and_end_jump_to_bounds() {
+        let mut ctx = Context::new();
+        let mut value = 0.5;
+        let draw = |ctx: &mut Context, v: &mut f32, t: f64, events: &[Event]| {
+            ctx.begin_frame(vec2(400.0, 200.0), 1.0, t, events);
+            region(ctx, "page", rect(0.0, 0.0, 400.0, 200.0), |ui| {
+                ui.add(Slider::new(v, 0.0..=10.0).width(200.0));
+            });
+            ctx.end_frame();
+        };
+        draw(&mut ctx, &mut value, 0.0, &[]);
+        draw(&mut ctx, &mut value, 0.02, &[Event::Key(Key::Tab)]);
+        draw(&mut ctx, &mut value, 0.04, &[Event::Key(Key::End)]);
+        assert_eq!(value, 10.0);
+        draw(&mut ctx, &mut value, 0.06, &[Event::Key(Key::Home)]);
+        assert_eq!(value, 0.0);
     }
 }

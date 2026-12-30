@@ -5,7 +5,7 @@ use super::*;
 /// Opens the menu of a power button of Start over the click at `at`: beside the bar of the monitor Start is on.
 unsafe fn power_menu_at(hw: HWND, mut at: POINT, open: impl FnOnce(i32)) {
     let monitor = MonitorFromWindow(hw, MONITOR_DEFAULTTONEAREST);
-    let bar = crate::second::bars().into_iter().map(|(b, _)| b).find(|&b| MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST) == monitor);
+    let bar = crate::second::bars().into_iter().map(|(b, _)| b).find(|&b| !crate::second::is_extra(b) && MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST) == monitor);
     match bar {
         Some(bar) => {
             crate::second::at_monitor(bar, || ClientToScreen(hw, &mut at));
@@ -58,8 +58,10 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
             if DRAG.get() != 0 {
                 let changed = if DRAG.get() == 3 {
                     mixer::drag_move(x)
+                } else if DRAG.get() == DRAG_DISPLAY {
+                    displays::drag_move(x)
                 } else {
-                    let want = if DRAG.get() == 1 { Act::VolSlide } else { Act::BrightSlide };
+                    let want = match DRAG.get() { 1 => Act::VolSlide, DRAG_NIGHT => Act::NightSlide, _ => Act::BrightSlide };
                     rects(k).into_iter().find(|(_, a)| *a == want).is_some_and(|(rc, a)| slide(k, a, x, rc))
                 };
                 if changed {
@@ -207,12 +209,16 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
             }
             let d = DRAG.replace(0);
             if d != 0 {
-                if d == 3 {
-                    mixer::drag_end(); // clear drag state before ReleaseCapture triggers WM_CAPTURECHANGED
+                // ReleaseCapture synchronously cancels any remaining drag in WM_CAPTURECHANGED.
+                match d {
+                    3 => mixer::drag_end(),
+                    DRAG_DISPLAY => displays::drag_end(),
+                    DRAG_NIGHT => winrust_common::night_light::end_drag(),
+                    _ => {}
                 }
                 ReleaseCapture();
                 if d == 2 {
-                    set_brightness(BRIGHT.get());
+                    displays::set_all(BRIGHT.get());
                 } else if d == 1 {
                     read_volume();
                 }
@@ -234,16 +240,22 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                 if steps != 0 { add_volume(2 * steps); InvalidateRect(hw, null(), 0); repaint_bar(); }
             } else if k == Kind::Mixer {
                 mixer::wheel(hw, delta);
+            } else if k == Kind::Brightness {
+                displays::wheel(hw, delta);
             } else if k == Kind::Start && start_bar::held_letter().is_none() {
                 wheel_start(hw, delta);
             }
         }
-        winrust_common::touch::WM_GESTURENOTIFY if matches!(k, Kind::Start | Kind::Mixer) => {
+        winrust_common::touch::WM_GESTURENOTIFY if matches!(k, Kind::Start | Kind::Mixer | Kind::Brightness) => {
             winrust_common::touch::allow_vertical_pan(hw);
             return DefWindowProcW(hw, msg, wp, lp);
         }
         winrust_common::touch::WM_GESTURE if k == Kind::Mixer => {
             if mixer::touch_pan(hw, lp) { return 0; }
+            return DefWindowProcW(hw, msg, wp, lp);
+        }
+        winrust_common::touch::WM_GESTURE if k == Kind::Brightness => {
+            if displays::touch_pan(hw, lp) { return 0; }
             return DefWindowProcW(hw, msg, wp, lp);
         }
         winrust_common::touch::WM_GESTURE if k == Kind::Start => {

@@ -29,6 +29,10 @@ fn disk_graphs<'a>(s_active: &'a VecDeque<f32>, s_rd: &'a VecDeque<f32>, s_wr: &
     ]
 }
 
+fn celsius(t: f32) -> String {
+    format!("{} °C", dec(t as f64, 0))
+}
+
 fn disk_stats(active: f32, ms: f32, rd: f64, wr: f64) -> Vec<(String, String)> {
     vec![
         (t!("Время активности", "Active time", ja: "アクティブな時間", pt: "Tempo ativo", zh: "活动时间", es: "Tiempo activo", de: "Aktive Zeit", fr: "Temps d’activité", tr: "Etkin süre", tw: "作用時間", uk: "Час активності", pl: "Czas aktywności").into(), format!("{:.0}%", active)),
@@ -67,6 +71,7 @@ pub(super) fn disk_item<'a>(d: &'a Data, i: usize, pool_idx: Option<usize>, colo
     };
     let title = disk_title(dk.number, dk.letters.trim());
     let system = dk.letters.to_uppercase().contains("C:");
+    let temp = d.disk_temps.get(&dk.number).copied().map(celsius);
     let mut facts = if !full {
         vec![]
     } else {
@@ -88,12 +93,19 @@ pub(super) fn disk_item<'a>(d: &'a Data, i: usize, pool_idx: Option<usize>, colo
         kind: pool_idx.map_or(PerfKind::Disk(i), |p| PerfKind::PoolMember(p, i)),
         title: title.clone(),
         line1: if info.kind.is_empty() { t!("Локальный диск", "Local disk", ja: "ローカル ディスク", pt: "Disco local", zh: "本地磁盘", es: "Disco local", de: "Lokaler Datenträger", fr: "Disque local", tr: "Yerel disk", tw: "本機磁碟", uk: "Локальний диск", pl: "Dysk lokalny").into() } else { kind_txt },
-        line2: format!("{:.0}%", dk.active),
+        line2: match &temp {
+            Some(t) => format!("{:.0}% ({t})", dk.active),
+            None => format!("{:.0}%", dk.active),
+        },
         graphs: disk_graphs(&dk.s_active, &dk.s_rd, &dk.s_wr, color),
         layout: GLayout::Stack,
         big_title: title,
         device: model,
-        stats: if !full { vec![] } else { disk_stats(dk.active, dk.ms, dk.rd, dk.wr) },
+        stats: if !full { vec![] } else {
+            let mut stats = disk_stats(dk.active, dk.ms, dk.rd, dk.wr);
+            stats.extend(temp.map(|t| (t!("Температура", "Temperature", ar: "درجة الحرارة", ja: "温度", pt: "Temperatura", zh: "温度", cs: "Teplota", ko: "온도", tw: "溫度", uk: "Температура", es: "Temperatura", fr: "Température", de: "Temperatur", tr: "Sıcaklık", pl: "Temperatura").into(), t)));
+            stats
+        },
         stat_cols: 2,
         facts,
         thumb: None,
@@ -203,6 +215,21 @@ mod tests {
         let items = perf_items_for(&d, None);
         assert_eq!(items[2].title, "Составной том (Z:)");
         assert_eq!(items[2].device, format!("{model} + Other Model"));
+    }
+
+    #[test]
+    fn only_a_disk_with_a_sensor_shows_a_temperature() {
+        let mut d = Data::new(crate::store::Settings::default());
+        d.disks = vec![mk_disk(3, "C:", "NVME", 1000, 12.0), mk_disk(5, "E:", "USB", 32, 0.0)];
+        d.disk_temps = std::collections::HashMap::from([(3, 47.0)]); // by disk number, not by place in the list
+        let items = perf_items_for(&d, None);
+        let (nvme, usb) = (&items[2], &items[3]);
+        assert_eq!((nvme.line2.as_str(), usb.line2.as_str()), ("12% (47 °C)", "0%"));
+        assert_eq!(nvme.stats.last().unwrap(), &("Температура".to_string(), "47 °C".to_string()));
+        assert_eq!((nvme.stats.len(), usb.stats.len()), (5, 4));
+        for i in [nvme, usb] {
+            assert_eq!(perf_metrics(&d, i.kind), i.metrics());
+        }
     }
 
     #[test]

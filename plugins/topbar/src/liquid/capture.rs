@@ -206,14 +206,17 @@ pub(super) fn look_again(e: &mut Cache, hwnd: HWND, at: Area) -> bool {
     started
 }
 
+/// The variable is the user's to set, so the file is opened with their rights.
+fn trace_file() -> Option<&'static std::fs::File> {
+    static F: OnceLock<Option<std::fs::File>> = OnceLock::new();
+    F.get_or_init(|| winrust_common::user_fs::append(std::env::var_os("WINRUST_GLASS_TRACE")?).ok()).as_ref()
+}
+
 /// Timings for tuning: set WINRUST_GLASS_TRACE to a file name and every capture and render is written there.
 pub(super) fn trace(what: &str, t0: std::time::Instant, w: i32, h: i32) {
-    static F: OnceLock<Option<String>> = OnceLock::new();
-    if let Some(f) = F.get_or_init(|| std::env::var("WINRUST_GLASS_TRACE").ok()) {
+    if let Some(mut o) = trace_file() {
         use std::io::Write;
-        if let Ok(mut o) = std::fs::OpenOptions::new().create(true).append(true).open(f) {
-            let _ = writeln!(o, "[{:>7.1}] {what} {w}x{h} {:.1} ms", since_start(), t0.elapsed().as_secs_f32() * 1000.0);
-        }
+        let _ = writeln!(o, "[{:>7.1}] {what} {w}x{h} {:.1} ms", since_start(), t0.elapsed().as_secs_f32() * 1000.0);
     }
 }
 
@@ -225,12 +228,9 @@ fn since_start() -> f32 {
 
 /// A line in the trace (see `trace`).
 pub(crate) fn note(what: &str) {
-    static F: OnceLock<Option<String>> = OnceLock::new();
-    if let Some(f) = F.get_or_init(|| std::env::var("WINRUST_GLASS_TRACE").ok()) {
+    if let Some(mut o) = trace_file() {
         use std::io::Write;
-        if let Ok(mut o) = std::fs::OpenOptions::new().create(true).append(true).open(f) {
-            let _ = writeln!(o, "[{:>7.1}] {what}", since_start());
-        }
+        let _ = writeln!(o, "[{:>7.1}] {what}", since_start());
     }
 }
 

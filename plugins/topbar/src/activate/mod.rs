@@ -8,9 +8,11 @@ use super::*;
 mod focus;
 pub(crate) mod here;
 mod launch;
+mod unpark;
 mod wheel;
 
 pub(crate) use focus::{force_fg, clear_toggle, new_switch, toggle_window, minimize, note_minimize, bring, bring_fast, restore_card, bring_group, click_group, key_input, tap_e8, masked_release};
+pub(crate) use unpark::{needs_restore, parked};
 pub(crate) use launch::{close_window, shift_click, launch_instance, open, open_settings_shortcut, open_game_bar, activate_request, activate_here, activate_app, packaged};
 pub(crate) use wheel::wheel_window;
 #[cfg(test)]
@@ -19,6 +21,9 @@ use launch::{GAME_BAR_AUMID, GAME_BAR_URI, instance_click, direct_app, run_game_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // the unpark fallbacks share the process-wide minimize epoch, so these tests must not run concurrently
+    static UNPARK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn rapid_clicks_alternate_minimize_and_restore_without_lockout() {
@@ -128,6 +133,138 @@ mod tests {
         let osk = r"C:\Windows\System32\osk.exe";
         if std::path::Path::new(osk).exists() {
             assert!(!direct_app(osk), "a UIAccess app only starts through the shell");
+        }
+    }
+
+    #[test]
+    fn a_parked_wpf_window_takes_the_maximize_path() {
+        use unpark::{RestorePlan, restore_plan};
+        // Visual Studio parks at (-32000,-32000) without WS_MINIMIZE, keeping flags=2, showCmd=3 (#4134)
+        assert_eq!(restore_plan(false, true, false, 0x0002, 3, true), RestorePlan::Maximize);
+        // placement flags can be lost while showCmd still asks for maximized
+        assert_eq!(restore_plan(false, true, false, 0, 3, true), RestorePlan::Maximize);
+    }
+
+    #[test]
+    fn a_parked_restored_window_takes_the_restore_path() {
+        use unpark::{RestorePlan, restore_plan};
+        // minimized while restored, then parked off-screen: SetWindowPlacement with SW_SHOWNORMAL must move it back
+        assert_eq!(restore_plan(false, true, false, 0, 1, true), RestorePlan::Restore);
+        assert_eq!(restore_plan(false, true, false, 0, 2, true), RestorePlan::Restore);
+        assert_eq!(restore_plan(true, true, false, 0, 1, true), RestorePlan::Restore);
+        assert_eq!(restore_plan(true, true, true, 0, 2, false), RestorePlan::Restore); // no placement to apply
+    }
+
+    #[test]
+    fn normal_restore_and_maximize_paths_are_unchanged() {
+        use unpark::{RestorePlan, restore_plan};
+        assert_eq!(restore_plan(false, false, false, 0, 1, true), RestorePlan::Foreground);
+        assert_eq!(restore_plan(false, false, false, 0x0002, 3, true), RestorePlan::Foreground); // visible maximized
+        assert_eq!(restore_plan(true, false, false, 0x0002, 2, true), RestorePlan::Maximize);
+        assert_eq!(restore_plan(true, false, true, 0, 2, true), RestorePlan::Maximize);
+        assert_eq!(restore_plan(true, false, false, 0, 1, true), RestorePlan::Restore);
+        assert_eq!(restore_plan(true, true, false, 0x0002, 2, true), RestorePlan::Maximize);
+    }
+
+    #[test]
+    fn placing_a_window_only_clamps_off_monitor_normal_rects() {
+        use unpark::placement_action;
+        assert_eq!(placement_action(false, true, false, false), (false, false)); // GetWindowPlacement failed
+        assert_eq!(placement_action(false, true, false, true), (false, false));
+        assert_eq!(placement_action(true, true, true, false), (false, false)); // ordinary minimized spanning monitors
+        assert_eq!(placement_action(true, true, true, true), (true, true)); // minimized on a gone monitor
+        assert_eq!(placement_action(false, true, true, false), (true, false)); // parked non-max on-monitor rect: no clamp
+        assert_eq!(placement_action(false, true, true, true), (true, true)); // parked with off-monitor normal rect
+    }
+
+    #[test]
+    fn a_parked_card_keeps_maximized_state_and_falls_back_with_the_same_command() {
+        use unpark::{card_fallback_cmd, parked_was_max};
+        assert!(parked_was_max(false, 0x0002, 3, true)); // VS: flags=2, showCmd=3
+        assert!(parked_was_max(false, 0, 3, true)); // flags lost, showCmd=3 heuristic
+        assert!(!parked_was_max(false, 0, 1, true)); // parked while restored
+        assert!(parked_was_max(true, 0, 1, true)); // remembered maximized
+        assert!(!parked_was_max(false, 0x0002, 3, false)); // no placement data
+        assert_eq!(card_fallback_cmd(true), 3); // SW_SHOWMAXIMIZED
+        assert_eq!(card_fallback_cmd(false), 9); // SW_RESTORE
+    }
+
+    #[test]
+    fn a_window_that_ignored_placement_is_unparked_by_the_fallback() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
+        let _guard = UNPARK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            let w = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wide("STATIC").as_ptr(), null(), WS_OVERLAPPEDWINDOW, 0, 0, 300, 200, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            assert!(!w.is_null());
+            // SetWindowPlacement succeeds with an on-monitor normal rect, but WPF leaves the frame parked
+            let mut wp: WINDOWPLACEMENT = zeroed();
+            wp.length = size_of::<WINDOWPLACEMENT>() as u32;
+            assert!(GetWindowPlacement(w, &mut wp) != 0);
+            wp.rcNormalPosition = RECT { left: 0, top: 0, right: 300, bottom: 200 };
+            wp.showCmd = 1;
+            assert!(SetWindowPlacement(w, &wp) != 0);
+            SetWindowPos(w, null_mut(), -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            assert!(parked(w));
+            unpark::unpark_later(w, false);
+            for _ in 0..100 {
+                let mut msg: MSG = zeroed();
+                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 { DispatchMessageW(&msg); }
+                if !parked(w) { break; }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let ok = !parked(w);
+            DestroyWindow(w);
+            assert!(ok);
+        }
+    }
+
+    #[test]
+    fn a_minimize_within_the_settle_window_cancels_the_fallback() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
+        let _guard = UNPARK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            let w = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wide("STATIC").as_ptr(), null(), WS_OVERLAPPEDWINDOW, 0, 0, 300, 200, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            assert!(!w.is_null());
+            let mut wp: WINDOWPLACEMENT = zeroed();
+            wp.length = size_of::<WINDOWPLACEMENT>() as u32;
+            assert!(GetWindowPlacement(w, &mut wp) != 0);
+            wp.rcNormalPosition = RECT { left: 0, top: 0, right: 300, bottom: 200 };
+            wp.showCmd = 1;
+            assert!(SetWindowPlacement(w, &wp) != 0);
+            SetWindowPos(w, null_mut(), -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            assert!(parked(w));
+            unpark::unpark_later(w, false);
+            // a second minimize within the settle window (WPF parks non-iconically, so IsIconic stays 0)
+            focus::minimize(null_mut());
+            std::thread::sleep(std::time::Duration::from_millis(160));
+            let mut msg: MSG = zeroed();
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 { DispatchMessageW(&msg); }
+            let ok = parked(w);
+            DestroyWindow(w);
+            assert!(ok);
+        }
+    }
+
+    #[test]
+    fn a_new_minimize_invalidates_a_pending_unpark_fallback() {
+        let _guard = UNPARK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let epoch = focus::minimize_epoch();
+        unsafe { focus::minimize(null_mut()); } // bumps the minimize generation without any window
+        assert!(unpark::minimize_since(epoch));
+    }
+
+    #[test]
+    fn a_window_parked_off_all_monitors_is_detected() {
+        unsafe {
+            let w = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wide("STATIC").as_ptr(), null(), WS_OVERLAPPEDWINDOW, 0, 0, 300, 200, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            assert!(!w.is_null());
+            SetWindowPos(w, null_mut(), -32000, -32000, 237, 39, SWP_NOZORDER | SWP_NOACTIVATE);
+            assert!(parked(w));
+            assert!(needs_restore(w));
+            SetWindowPos(w, null_mut(), 0, 0, 237, 39, SWP_NOZORDER | SWP_NOACTIVATE);
+            assert!(!parked(w));
+            assert!(!needs_restore(w));
+            DestroyWindow(w);
         }
     }
 }

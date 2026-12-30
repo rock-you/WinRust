@@ -1,4 +1,4 @@
-//! Night Light schedule (#1831): turns the rust-settings colour filter on and off at the user's times.
+//! Night Light schedule (#1831): switches Windows Night Light or the fallback filter at the user's times.
 //!
 //! rust-settings saves the window as `SchedFrom`/`SchedTo` (minutes since midnight) next to the filter's `Kelvin`;
 //! `SchedApplied` remembers the state the schedule last set. The overlay only acts when the window begins or ends
@@ -11,15 +11,14 @@ use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
 };
+use winrust_common::night_light::{self, KEY};
 use winrust_common::reg;
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 
-pub(crate) const KEY: &str = r"HKCU\Software\WinRust\NightLight";
 const FROM: &str = "SchedFrom";
 const TO: &str = "SchedTo";
 const APPLIED: &str = "SchedApplied";
-const LAST: &str = "LastKelvin";
 /// The strength a scheduled turn-on uses when the user has no remembered one yet.
 pub(crate) const DEFAULT_KELVIN: u32 = 4800;
 
@@ -78,15 +77,24 @@ pub(crate) fn apply() {
         }
         return;
     };
+    // Keep a scheduled helper from starting with a stale slider value.
+    let Some(_edit) = night_light::try_edit() else { return };
     let applied = reg::get_dword(KEY, APPLIED).map(|v| v == 1);
-    let last = reg::get_dword(KEY, LAST);
-    let Some(k) = next_kelvin(now_minutes(), from, to, applied, last) else { return };
-    match quiet(settings_exe()).arg("--nightset").arg(k.to_string()).creation_flags(NO_WINDOW).spawn() {
-        Ok(p) => {
-            log(&format!("night light schedule -> {k} K (pid {})", p.id()));
+    let Some(k) = next_kelvin(now_minutes(), from, to, applied, night_light::temperature()) else { return };
+    if !night_light::winrust_schedule() { return; }
+    if night_light::native() {
+        if night_light::set_native(k > 0) {
+            reg::set_dword(KEY, APPLIED, u32::from(k > 0));
+        }
+        return;
+    }
+    match quiet(settings_exe()).arg("--nightset").arg(k.to_string()).creation_flags(NO_WINDOW).status() {
+        Ok(status) if status.success() => {
+            log(&format!("night light schedule -> {k} K"));
             reg::set_dword(KEY, APPLIED, u32::from(k > 0));
             FAILED.store(false, Ordering::Relaxed);
         }
+        Ok(_) => {} // The helper declined the change. Retry on the next tick.
         // logged once: the tick runs every 3 s and a bare folder has no rust-settings.exe to run
         Err(e) => {
             if !FAILED.swap(true, Ordering::Relaxed) {

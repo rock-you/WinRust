@@ -16,6 +16,7 @@ pub(crate) mod app_icon;
 mod cache;
 mod card;
 pub(crate) mod draw;
+mod gate;
 pub(crate) mod icons;
 pub(crate) mod liquid;
 mod liquid_draw;

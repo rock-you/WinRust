@@ -3,10 +3,11 @@
 use super::*;
 use super::desktops::lock_pressed;
 use super::hook_match::{
-    InjectedAction, chord_needs_masked_release, held_after, is_win_mask_vk, match_touchpad_gesture,
+    InjectedAction, chord_needs_masked_release, held_after, is_lock_key, is_win_mask_vk, match_touchpad_gesture,
     should_open_start_on_win_up, should_swallow_win_down, step_injected_gesture, volume_key,
 };
 use super::hook_shortcuts::handle_shortcuts;
+use super::remote::{AltTabAction, alt_tab_action};
 use super::synth::{
     dispatch_touchpad_gesture, mask_injected_win_release, note_suppress, queue_alt_up, queue_enter_switch, queue_mask,
     queue_release, remote_win, should_probe_win, track_alt_key, track_win_key,
@@ -29,7 +30,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             }
         }
         // Auto-repeat must not flash a second state. Each lock is independent.
-        if matches!(k.vkCode as u16, VK_CAPITAL | VK_NUMLOCK | VK_SCROLL) {
+        if is_lock_key(k.vkCode) {
             static CAPS: AtomicBool = AtomicBool::new(false);
             static NUM: AtomicBool = AtomicBool::new(false);
             static SCROLL: AtomicBool = AtomicBool::new(false);
@@ -49,7 +50,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 }
                 return 1;
             }
-            if k.vkCode == VK_SNAPSHOT as u32 && k.flags & LLKHF_INJECTED != 0 && !crate::snip::external_capture_running() {
+            if k.flags & LLKHF_INJECTED != 0 && crate::snip::owns_injected(opt(Opt::NoSnip) != 0, crate::snip::external_capture_running(), k.vkCode) {
                 static PRINT: AtomicBool = AtomicBool::new(false);
                 if lock_pressed(&PRINT, down0) {
                     let alt = GetAsyncKeyState(VK_MENU as i32) < 0;
@@ -98,6 +99,15 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 }
             }
             let win_bit = match k.vkCode as u16 { VK_LWIN => 1, VK_RWIN => 2, _ => 0 };
+            // Ctrl may already be held on either tap of Ctrl+Win (e.g. Wispr Flow).
+            // Decide on the first down, before either modifier can be released.
+            let new_win = down0 && win_bit != 0 && prev_win != next_win;
+            let modified_win = new_win && !start_key::solo(prev_win, held_mods(k));
+            if new_win {
+                start_key::press();
+            } else if down0 && win_bit == 0 && sc::is_modifier_vk(k.vkCode) {
+                start_key::cancel_pending();
+            }
             // Let remote desktop / VM clients handle Win, Win+<key>, and Alt+Tab themselves (#771). A lone Win the client does
             // not take opens our Start instead of Windows' own.
             if REMOTE_FG.load(Relaxed) && !SWITCHING.load(Relaxed) {
@@ -107,10 +117,10 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 }
                 let r = CallNextHookEx(null_mut(), n, w, l);
                 let (alone, start) = remote_win(r != 0, win_bit != 0, down0, next_win == prev_win, WIN_ALONE.load(Relaxed));
-                WIN_ALONE.store(alone, Relaxed);
+                WIN_ALONE.store(alone && !modified_win, Relaxed);
                 if start && queue_release(k.vkCode as u16, true) {
                     note_suppress(true);
-                    PostMessageW(BAR.load(Relaxed) as HWND, WIN_START, 0, 0);
+                    start_key::release();
                     return 1;
                 }
                 return r;
@@ -154,13 +164,20 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             let down = w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize;
             let bar = BAR.load(Relaxed) as HWND;
             // Alt+Tab: our own switcher. Without explorer Windows only flips to the next window blindly, and a fullscreen
-            // game often takes the focus straight back.
+            // game often takes the focus straight back. When the switcher is not yet open, let downstream hooks (e.g.
+            // VNC/VDI keyboard grabbers) consume Alt+Tab first so our 30s hook reinstall cannot steal it back (#4480).
             if k.vkCode == VK_TAB as u32 && k.flags & LLKHF_ALTDOWN != 0 && GetAsyncKeyState(VK_CONTROL as i32) >= 0 {
-                if down {
-                    SWITCHING.store(true, Relaxed);
-                    PostMessageW(bar, ALT_TAB, (GetAsyncKeyState(VK_SHIFT as i32) < 0) as usize, 0);
-                }
-                return 1;
+                let switching = SWITCHING.load(Relaxed);
+                let downstream = (!switching).then(|| CallNextHookEx(null_mut(), n, w, l));
+                return match alt_tab_action(switching, down, downstream) {
+                    AltTabAction::PassDownstream(r) => r,
+                    AltTabAction::StepSwitcher => {
+                        SWITCHING.store(true, Relaxed);
+                        PostMessageW(bar, ALT_TAB, (GetAsyncKeyState(VK_SHIFT as i32) < 0) as usize, 0);
+                        1
+                    }
+                    AltTabAction::Swallow => 1,
+                };
             }
             if SWITCHING.load(Relaxed) {
                 let vk = k.vkCode as u16;
@@ -201,7 +218,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                     if !already_down {
                         // Clear any stale bit left behind by Win+L switching straight to the Secure Desktop.
                         SWALLOWED_WIN.fetch_and(!win_bit, Relaxed);
-                        WIN_ALONE.store(true, Relaxed);
+                        WIN_ALONE.store(!modified_win, Relaxed);
                         CHORD_NEEDS_E8.store(false, Relaxed);
                         WIN_SESSION.fetch_add(1, Relaxed);
                     }
@@ -224,7 +241,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 } else if SWALLOWED_WIN.fetch_and(!win_bit, Relaxed) & win_bit != 0 {
                     if WIN_ALONE.swap(false, Relaxed) {
                         note_suppress(false);
-                        PostMessageW(BAR.load(Relaxed) as HWND, WIN_START, 0, 0);
+                        start_key::release();
                     }
                     CHORD_NEEDS_E8.store(false, Relaxed);
                     return 1;
@@ -239,7 +256,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                     let queued = queue_release(k.vkCode as u16, true);
                     if should_open_start_on_win_up(queued, explorer_up) {
                         note_suppress(queued);
-                        PostMessageW(BAR.load(Relaxed) as HWND, WIN_START, 0, 0);
+                        start_key::release();
                         if queued {
                             return 1; // swallow real release only when kb-synth queued [0xE8, Win-up]
                         }
@@ -263,7 +280,8 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 if SWALLOWED_KEYS.with_borrow(|keys| keys.contains(&k.vkCode)) {
                     return 1;
                 }
-                if SWALLOWED_WIN.load(Relaxed) != 0 && !sc::is_modifier_vk(k.vkCode) {
+                // lock keys are exempt: eaten here, Scroll/Caps/Num Lock never toggles (#2936)
+                if SWALLOWED_WIN.load(Relaxed) != 0 && !sc::is_modifier_vk(k.vkCode) && !is_lock_key(k.vkCode) {
                     SWALLOWED_KEYS.with_borrow_mut(|keys| keys.push(k.vkCode));
                     return 1; // prevent unhandled Win+key (e.g. Win+Tab, Win+G) from leaking a bare key into the game
                 }

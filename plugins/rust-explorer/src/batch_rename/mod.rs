@@ -58,19 +58,24 @@ pub(super) fn run(h: HWND, pairs: &[(PathBuf, PathBuf)], stop: bool) -> (Vec<Pat
 
 /// The rows on screen take the new names of `moved` (old path -> new path); returns their (old, new) names.
 fn rename_rows(moved: &HashMap<&PathBuf, &PathBuf>) -> Vec<(String, String)> {
-    let (list, names) = ST.with_borrow_mut(|st| {
+    let (list, names, olds) = ST.with_borrow_mut(|st| {
         let mut names = Vec::new();
+        let mut olds = Vec::new();
         for (i, r) in st.rows.iter_mut().enumerate().filter(|(_, r)| !r.hdr) {
-            let Some(to) = moved.get(&exact::row_path(&st.dir, &r.name)) else { continue };
+            let old_path = exact::row_path(&st.dir, &r.name);
+            let Some(to) = moved.get(&old_path) else { continue };
             // a search result and an icon of the public desktop carry their whole path
             let new = Path::new(&r.name).with_file_name(name_of(to)).to_string_lossy().into_owned();
             names.push((std::mem::replace(&mut r.name, new.clone()), new));
             r.icon = -1;
-            if r.thumb == -1 { r.thumb = -2; } // a picture asked for under the old path has to be asked for again
+            if r.thumb == -1 { r.thumb = -2; olds.push(old_path); } // a picture asked for under the old path has to be asked for again
             if let Some(l) = st.labels.get_mut(i) { l.clear(); }
         }
-        (st.list, names)
+        (st.list, names, olds)
     });
+    // the queued asks for those old paths go with the reset (#4267): they must not count against the
+    // thumbnail queue cap or decode a file that is no longer there
+    listing::pictures::forget_paths(&olds);
     unsafe { InvalidateRect(list, ptr::null(), 0) };
     names
 }

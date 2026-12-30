@@ -88,7 +88,7 @@ fn save() {
             (o.w as isize, o.pid, o.before.showCmd, [r.left, r.top, r.right, r.bottom])
         }).collect(),
     });
-    let _ = std::fs::write(file(), store::format(&saved));
+    let _ = winrust_common::user_fs::write(file(), store::format(&saved));
 }
 
 /// At the bar's start: the choice from last time, and the places of windows a killed bar left tiled.

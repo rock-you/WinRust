@@ -11,8 +11,8 @@ pub(crate) fn colors() -> Colors {
     let p = style::pal();
     // luminance of the bar colour: below half is a dark bar
     let dark = luminance(p.bg) < 0.5;
-    let lift = if dark { style::mix(p.bg, 0xFFFFFF, 0.10) } else { style::mix(p.bg, 0x000000, 0.08) };
-    let lift_active = if dark { style::mix(p.bg, 0xFFFFFF, 0.20) } else { style::mix(p.bg, 0x000000, 0.16) };
+    let lift = if dark { style::mix(p.bg, 0xFFFFFF, 0.06) } else { style::mix(p.bg, 0x000000, 0.06) };
+    let lift_active = if dark { style::mix(p.bg, 0xFFFFFF, 0.24) } else { style::mix(p.bg, 0xFFFFFF, 0.65) };
     Colors {
         body: p.bg,
         tab: lift,
@@ -23,6 +23,38 @@ pub(crate) fn colors() -> Colors {
         line: if dark { style::mix(p.bg, 0xFFFFFF, 0.16) } else { style::mix(p.bg, 0x000000, 0.14) },
         dark,
     }
+}
+
+/// ARGB fill for a sheet tab pill. In multi-sheet fences the active tab gets a stronger alpha lift so it remains
+/// immediately readable even on translucent fences, while inactive tabs step back softly.
+pub(crate) fn tab_fill_argb(c: &Colors, body_a: u8, active: bool, multi: bool, picked: bool) -> u32 {
+    let tint = if active { c.tab_active } else { c.tab };
+    if picked { return desk_icons::argb((body_a / 4).max(1), tint); }
+    let a = if active && multi {
+        body_a.saturating_add(90).clamp(140, 235)
+    } else if !active && multi {
+        if body_a == 0 { 0 } else { ((body_a as u32 * 2) / 3).max(16) as u8 }
+    } else {
+        body_a
+    };
+    desk_icons::argb(a, tint)
+}
+
+/// Text colour for a sheet tab label: active tab uses full text contrast, while inactive tabs soften in multi-sheet
+/// fences so the active sheet stands out at a glance.
+pub(crate) fn tab_text_color(c: &Colors, active: bool, multi: bool, picked: bool) -> u32 {
+    if picked { c.dim } else if !active && multi { style::mix(c.text, c.dim, 0.55) } else { c.text }
+}
+
+/// Bottom accent indicator rect for the active sheet tab when a fence has multiple sheets.
+pub(crate) fn tab_indicator_rect(tab: RECT, multi: bool, active: bool, picked: bool) -> Option<RECT> {
+    if !multi || !active || picked { return None; }
+    let tw = tab.right - tab.left;
+    if tw <= 0 { return None; }
+    let ind_w = (tw / 2).clamp(sc(14), sc(28)).min((tw - sc(4)).max(sc(4)));
+    let ind_h = sc(2).max(2);
+    let cx = (tab.left + tab.right) / 2;
+    Some(RECT { left: cx - ind_w / 2, top: tab.bottom - ind_h, right: cx + ind_w / 2, bottom: tab.bottom })
 }
 
 /// Alpha mask for an icon shadow. Dark surfaces keep a near-black shadow for depth; light surfaces use a much lighter

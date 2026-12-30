@@ -3,13 +3,14 @@
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Devices::Display::{
-        DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO,
+        DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+        DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO,
         DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL,
         DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED, DISPLAYCONFIG_PATH_INFO,
-        DISPLAYCONFIG_SOURCE_DEVICE_NAME, DestroyPhysicalMonitors, DisplayConfigGetDeviceInfo,
-        GetDisplayConfigBufferSizes, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
-        GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
-        SetMonitorBrightness,
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, DestroyPhysicalMonitors,
+        DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, GetMonitorBrightness,
+        GetNumberOfPhysicalMonitorsFromHMONITOR, GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR,
+        QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig, SetMonitorBrightness,
     },
     Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, INVALID_HANDLE_VALUE},
     Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO, MONITORINFOEXW},
@@ -108,8 +109,8 @@ pub fn set_monitor(hmon: isize, percent: u8) -> bool {
     .is_some()
 }
 
-/// Whether `hmon` is an internal laptop panel according to active DisplayConfig paths (`None` if unknown).
-pub fn is_internal_monitor(hmon: isize) -> Option<bool> {
+/// The active DisplayConfig path whose GDI source is `hmon`.
+fn path_for_hmon(hmon: isize) -> Option<DISPLAYCONFIG_PATH_INFO> {
     if hmon == 0 {
         return None;
     }
@@ -134,7 +135,7 @@ pub fn is_internal_monitor(hmon: isize) -> Option<bool> {
                 return None;
             }
             paths.truncate(np as usize);
-            return paths.iter().find_map(|p| {
+            return paths.into_iter().find(|p| {
                 let mut src: DISPLAYCONFIG_SOURCE_DEVICE_NAME = std::mem::zeroed();
                 src.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
                     r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
@@ -142,16 +143,41 @@ pub fn is_internal_monitor(hmon: isize) -> Option<bool> {
                     adapterId: p.sourceInfo.adapterId,
                     id: p.sourceInfo.id,
                 };
-                (DisplayConfigGetDeviceInfo(&mut src.header) == 0 && src.viewGdiDeviceName == mi.szDevice).then_some(matches!(
-                    p.targetInfo.outputTechnology,
-                    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
-                        | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS
-                        | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
-                        | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED
-                ))
+                DisplayConfigGetDeviceInfo(&mut src.header) == 0 && src.viewGdiDeviceName == mi.szDevice
             });
         }
         None
+    }
+}
+
+/// Whether `hmon` is an internal laptop panel according to active DisplayConfig paths (`None` if unknown).
+pub fn is_internal_monitor(hmon: isize) -> Option<bool> {
+    path_for_hmon(hmon).map(|p| matches!(
+        p.targetInfo.outputTechnology,
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
+            | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS
+            | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
+            | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED
+    ))
+}
+
+/// The display's friendly name from DisplayConfig (e.g. `Q27G4`), if Windows exposes one.
+pub fn monitor_name(hmon: isize) -> Option<String> {
+    let p = path_for_hmon(hmon)?;
+    unsafe {
+        let mut target: DISPLAYCONFIG_TARGET_DEVICE_NAME = std::mem::zeroed();
+        target.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+            size: size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32,
+            adapterId: p.targetInfo.adapterId,
+            id: p.targetInfo.id,
+        };
+        if DisplayConfigGetDeviceInfo(&mut target.header) != 0 {
+            return None;
+        }
+        let end = target.monitorFriendlyDeviceName.iter().position(|&c| c == 0).unwrap_or(target.monitorFriendlyDeviceName.len());
+        let name = String::from_utf16_lossy(&target.monitorFriendlyDeviceName[..end]).trim().to_string();
+        (!name.is_empty()).then_some(name)
     }
 }
 

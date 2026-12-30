@@ -125,7 +125,7 @@ mod tests {
     #[test]
     fn picker_ranges_and_selected_indices_round_trip() {
         let cfg = Config { preset: 1, ..Config::default() };
-        for (setting, len) in [(Theme, 5), (Transparency, 36), (Grain, 37)] {
+        for (setting, len) in [(Theme, NAMES.len() + 1), (Transparency, 36), (Grain, 37)] {
             let (options, _) = setting.picker(cfg).unwrap();
             assert_eq!(options.len(), len);
             for i in 0..len {

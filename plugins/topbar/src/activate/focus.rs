@@ -1,9 +1,11 @@
 use super::*;
+use super::unpark::{card_fallback_cmd, clamp_placement, parked, parked_was_max, place_parked, placement_action, restore_plan, unpark_later, RestorePlan};
 
 static WAS_MAX: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 // generation of the newest switch request: an older request that finishes late must not steal the foreground back;
 // every minimize from a button toggle bumps it too, so an in-flight restore cannot undo the minimize
 static SWITCH_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static MINIMIZE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); // cancels pending unpark fallbacks on a new minimize
 
 /// SetForegroundWindow that also works when the request comes from a keyboard hook (we have not "received input" then).
 pub(crate) unsafe fn force_fg(hw: HWND) {
@@ -41,7 +43,7 @@ pub(super) fn choose_toggle(last: Option<LastToggle>, window: usize, active_now:
 
 /// Toggles a single-window button: rapid clicks alternate Minimize/Restore immediately instead of being swallowed.
 pub(crate) unsafe fn toggle_window(w: HWND, fg: HWND, active_now: bool) {
-    let iconic_now = IsIconic(w) != 0;
+    let iconic_now = super::needs_restore(w);
     let now = GetMessageTime() as u32;
     let action = match choose_toggle(LAST_TOGGLE.take(), w as usize, active_now, iconic_now, fg as usize, now) {
         ToggleAction::Minimize if here::away(w) => ToggleAction::Restore, // it comes to this bar's monitor first
@@ -69,6 +71,8 @@ pub(crate) fn new_switch() -> u64 { SWITCH_GEN.fetch_add(1, Relaxed) + 1 }
 
 pub(super) fn is_newest(epoch: u64) -> bool { SWITCH_GEN.load(Relaxed) == epoch }
 
+pub(super) fn minimize_epoch() -> u64 { MINIMIZE_GEN.load(Relaxed) }
+
 pub(crate) fn clear_toggle() { LAST_TOGGLE.take(); }
 
 /// Records that `w` is being minimized from a maximized state, so `bring` returns it maximized.
@@ -83,6 +87,7 @@ pub(crate) unsafe fn note_minimize(w: HWND) {
 /// Minimizes a window as the Windows taskbar does: the app gets the command and can act on it, for example go to the tray
 /// (#2319). A window that may not be sent it (an administrator's program) is minimized directly.
 pub(crate) unsafe fn minimize(w: HWND) {
+    MINIMIZE_GEN.fetch_add(1, Relaxed);
     note_minimize(w);
     if PostMessageW(w, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0) == 0 {
         ShowWindowAsync(w, SW_MINIMIZE);
@@ -133,65 +138,70 @@ pub(super) fn take_maximized(w: HWND) -> bool {
 
 pub(crate) unsafe fn restore_card(w: HWND) {
     const RESTORE_TO_MAX: u32 = 0x0002;
-    let mut wp: WINDOWPLACEMENT = zeroed();
-    wp.length = size_of::<WINDOWPLACEMENT>() as u32;
-    let was_max = take_maximized(w) || (GetWindowPlacement(w, &mut wp) != 0 && wp.flags & RESTORE_TO_MAX != 0);
-    ShowWindowAsync(w, if was_max { SW_SHOWMAXIMIZED } else { SW_RESTORE });
+    let mut wp: WINDOWPLACEMENT = zeroed(); wp.length = size_of::<WINDOWPLACEMENT>() as u32;
+    let placed = GetWindowPlacement(w, &mut wp) != 0;
+    let remembered = take_maximized(w);
+    // A WPF window parked off-screen without WS_MINIMIZE needs placement back on a monitor (#4134); ordinary
+    // minimized windows keep the old async ShowWindowAsync path so "Restore all" does not stall on them.
+    let parked_card = placed && IsIconic(w) == 0 && parked(w);
+    let was_max = if parked_card { parked_was_max(remembered, wp.flags, wp.showCmd, placed) } else { remembered || (placed && wp.flags & RESTORE_TO_MAX != 0) };
+    if parked_card {
+        if MonitorFromRect(&wp.rcNormalPosition, MONITOR_DEFAULTTONULL).is_null() { clamp_placement(&mut wp.rcNormalPosition); }
+        wp.showCmd = if was_max { 3 } else { 1 }; // SW_SHOWMAXIMIZED / SW_SHOWNORMAL
+        wp.flags |= 4; // WPF_ASYNCWINDOWPLACEMENT: a busy app must not stall the bar
+        // SetWindowPlacement can succeed while WPF stays parked (#4134).
+        if SetWindowPlacement(w, &wp) == 0 { ShowWindowAsync(w, card_fallback_cmd(was_max)); } else { unpark_later(w, was_max); }
+    } else {
+        ShowWindowAsync(w, card_fallback_cmd(was_max));
+    }
 }
 
 unsafe fn bring_ex(w: HWND, fast: bool, epoch: u64) {
     let latest = || epoch == 0 || SWITCH_GEN.load(Relaxed) == epoch;
     // queued on the switch thread, the window may have closed or been minimized again before its turn came
-    if IsWindow(w) == 0 || !latest() {
-        return;
-    }
+    if IsWindow(w) == 0 || !latest() { return; }
+    let off_screen = parked(w);
     if IsHungAppWindow(w) != 0 {
-        let _no_transitions = (IsIconic(w) != 0).then(|| winrust_common::fg::NoTransitions::new(w));
-        if IsIconic(w) != 0 {
-            ShowWindowAsync(w, SW_RESTORE);
-        }
-        if latest() {
-            SetForegroundWindow(w);
-        }
+        let _no_transitions = (IsIconic(w) != 0 || off_screen).then(|| winrust_common::fg::NoTransitions::new(w));
+        if IsIconic(w) != 0 || off_screen { ShowWindowAsync(w, SW_RESTORE); }
+        if latest() { SetForegroundWindow(w); }
         return;
     }
-    // WPF_RESTORETOMAXIMIZED: the window was maximized before it was minimized, so it must come back maximized.
-    const RESTORE_TO_MAX: u32 = 0x0002;
-    let mut wp: WINDOWPLACEMENT = zeroed();
-    wp.length = size_of::<WINDOWPLACEMENT>() as u32;
+    let mut wp: WINDOWPLACEMENT = zeroed(); wp.length = size_of::<WINDOWPLACEMENT>() as u32;
     let placed = GetWindowPlacement(w, &mut wp) != 0;
-    let was_iconic = IsIconic(w) != 0;
-    let remembered = take_maximized(w);
-    let was_max = was_iconic && (remembered || (placed && wp.flags & RESTORE_TO_MAX != 0));
-    if !latest() {
-        return;
-    }
-    if was_max && placed {
-        let _no_transitions = winrust_common::fg::NoTransitions::new(w);
-        if wp.rcNormalPosition.right > wp.rcNormalPosition.left && wp.rcNormalPosition.bottom > wp.rcNormalPosition.top {
-            let mut mi: MONITORINFO = zeroed();
-            mi.cbSize = size_of::<MONITORINFO>() as u32;
-            if GetMonitorInfoW(MonitorFromRect(&wp.rcNormalPosition, MONITOR_DEFAULTTONEAREST), &mut mi) != 0 {
-                clamp_rect(&mut wp.rcNormalPosition, workspace(mi.rcWork, mi.rcMonitor));
+    let iconic = IsIconic(w) != 0;
+    let plan = restore_plan(iconic, off_screen, take_maximized(w), wp.flags, wp.showCmd, placed);
+    if !latest() { return; }
+    match plan {
+        RestorePlan::Maximize => {
+            let _no_transitions = winrust_common::fg::NoTransitions::new(w);
+            clamp_placement(&mut wp.rcNormalPosition);
+            wp.showCmd = 3; // SW_SHOWMAXIMIZED
+            if SetWindowPlacement(w, &wp) == 0 { SwitchToThisWindow(w, 1); }
+            if latest() && parked(w) { ShowWindow(w, SW_RESTORE); ShowWindow(w, SW_SHOWMAXIMIZED); } // SetWindowPlacement can succeed while WPF stays parked
+            nudge_repaint(w);
+            if GetForegroundWindow() != w && latest() { ensure_foreground(w, latest); }
+        }
+        RestorePlan::Restore => {
+            let normal_off = MonitorFromRect(&wp.rcNormalPosition, MONITOR_DEFAULTTONULL).is_null();
+            let (place, clamp) = placement_action(iconic, off_screen, placed, normal_off);
+            if place {
+                if clamp { clamp_placement(&mut wp.rcNormalPosition); }
+                wp.showCmd = 1; // SW_SHOWNORMAL: a parked off-monitor window keeps that rect otherwise (#4134)
+                if SetWindowPlacement(w, &wp) == 0 { SwitchToThisWindow(w, 1); }
+                if !latest() { return; }
             }
+            if fast { force_fg_restore_async(w); } else { force_fg_restore(w); }
+            if latest() && parked(w) {
+                let _no_transitions = winrust_common::fg::NoTransitions::new(w);
+                ShowWindow(w, SW_RESTORE);
+                // A non-iconic parked window ignores SW_RESTORE: place it on the nearest monitor (#4134).
+                if parked(w) { place_parked(w, 1); } // SW_SHOWNORMAL
+                ShowWindow(w, SW_SHOW);
+            }
+            nudge_repaint(w);
         }
-        wp.showCmd = 3; // SW_SHOWMAXIMIZED
-        if SetWindowPlacement(w, &wp) == 0 {
-            SwitchToThisWindow(w, 1);
-        }
-        nudge_repaint(w);
-        if GetForegroundWindow() != w && latest() {
-            ensure_foreground(w, latest);
-        }
-    } else if was_iconic {
-        if fast {
-            force_fg_restore_async(w);
-        } else {
-            force_fg_restore(w);
-        }
-        nudge_repaint(w);
-    } else if GetForegroundWindow() != w && latest() {
-        ensure_foreground(w, latest);
+        RestorePlan::Foreground => { if GetForegroundWindow() != w && latest() { ensure_foreground(w, latest); } }
     }
 }
 
@@ -246,7 +256,7 @@ pub(crate) unsafe fn click_group(wins: &[HWND]) -> bool {
     };
     let fg = GetForegroundWindow();
     let fg_opt = (!fg.is_null()).then_some(fg);
-    let active_fg = fg_opt.filter(|&w| IsIconic(w) == 0);
+    let active_fg = fg_opt.filter(|&w| !needs_restore(w));
     let last = last_active_in(wins, fg_opt);
     // Pinned app buttons populate `wins` in EnumWindows Z-order, which shifts after every foreground change;
     // sort a local copy by HWND so Cycle visits every window instead of alternating between the top two.
@@ -288,4 +298,3 @@ pub(crate) unsafe fn masked_release(vk: u16, extended: bool) -> bool {
     let v = [key_input(0xE8, 0, 0), key_input(0xE8, KEYEVENTF_KEYUP, 0), key_input(vk, up, 0)];
     SendInput(v.len() as u32, v.as_ptr(), size_of::<INPUT>() as i32) == v.len() as u32
 }
-

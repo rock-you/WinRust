@@ -17,11 +17,13 @@ fn root(name: &str) -> Option<&'static str> {
 }
 
 /// The path as the tree writes it. Takes what other programs give: short root names, `Registry::`, quotes,
-/// forward or doubled slashes, the brackets of a .reg file and the "Computer" in front of the root.
+/// forward or doubled slashes, the brackets of a .reg file and the "Computer" in front of the root. A `/` in a path with
+/// backslashes belongs to a key's name (`Content Type\text/plain`).
 fn full(typed: &str) -> Option<String> {
     let s = typed.trim().trim_matches('"').trim();
     let s = s.strip_prefix('[').and_then(|s| s.strip_suffix(']')).map(str::trim).unwrap_or(s);
-    let mut parts = s.rsplit("::").next()?.split(['\\', '/']).filter(|p| !p.is_empty());
+    let path = s.rsplit("::").next()?;
+    let mut parts = path.split(if path.contains('\\') { '\\' } else { '/' }).filter(|p| !p.is_empty());
     let root = root(parts.next()?).or_else(|| root(parts.next()?))?;
     Some(std::iter::once(root).chain(parts).collect::<Vec<_>>().join("\\"))
 }
@@ -150,6 +152,8 @@ mod tests {
         assert_eq!(full("HKU").as_deref(), Some("HKEY_USERS"));
         assert_eq!(full("HKCC").as_deref(), Some("HKEY_CURRENT_CONFIG"));
         assert_eq!(full(r"HKCR\[x]").as_deref(), Some(r"HKEY_CLASSES_ROOT\[x]"));
+        let mime = r"HKEY_CLASSES_ROOT\MIME\Database\Content Type\text/plain";
+        assert_eq!(full(mime).as_deref(), Some(mime), "a slash in a key's name");
         assert_eq!(full(r"C:\Windows"), None);
         assert_eq!(full(r"Computer\Unknown\Key"), None);
         assert_eq!(full("Software"), None);

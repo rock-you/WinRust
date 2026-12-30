@@ -39,7 +39,7 @@ pub(super) unsafe fn place(hwnd: HWND) {
     // (or, with "full screen" chosen in Oxid's settings, floats over them: mac::fit_app then sizes the exceptions)
     let over = if mac_dock() { mac::floats() } else { dock() && opt(Opt::DockSpace) == 0 };
     let strip = workarea::strip(bar_h(), dock_gap(), i18n::style::autohide() || over);
-    let (own, skip_spi) = if explorer_appbar::enabled() && strip > 0 {
+    let (own_main, skip_spi) = if explorer_appbar::enabled() && strip > 0 {
         explorer_appbar::sync_bar(hwnd, CALLBACK, mon, edge, strip)
             .map(|rc| (explorer_appbar::work_excluding_bar(mon, edge, rc), true))
             .unwrap_or_else(|| (legacy_appbar(hwnd, mon, edge, strip), false))
@@ -48,6 +48,10 @@ pub(super) unsafe fn place(hwnd: HWND) {
     } else {
         (legacy_appbar(hwnd, mon, edge, strip), false)
     };
+    let extra_strips: Vec<(workarea::Edge, i32)> = if i18n::style::autohide() { Vec::new() } else {
+        panels::active(edge).into_iter().map(|p| (p.edge, bar_h_for_vert(p.edge.is_vert()))).collect()
+    };
+    let own = workarea::work_edges(own_main, &extra_strips);
     let eff = tray::appbar::work_for(mon, own);
     let work = RECT { left: eff[0], top: eff[1], right: eff[2], bottom: eff[3] };
     BAR_SCREEN.set(mon);

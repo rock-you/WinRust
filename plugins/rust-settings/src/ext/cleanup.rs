@@ -134,11 +134,6 @@ pub fn empty_bin(hwnd: HWND) -> bool {
     })
 }
 
-// ---- night light ----
-// Windows' own night light is an undocumented per-build registry blob, so this is a colour-temperature filter of its own:
-// a gamma ramp on every display, kept by a small background process of this exe (`--nightlight`) that follows the setting.
-
-
 #[cfg(test)]
 mod temp_tests {
     use super::*;

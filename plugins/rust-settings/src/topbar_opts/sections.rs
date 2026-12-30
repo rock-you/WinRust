@@ -36,7 +36,7 @@ pub(super) const NO_TOASTS_FILE: &str = "topbar-no-toasts.txt";
 pub(super) fn toast_mode_index(v: u32) -> usize { match v { 0 => 0, 2 => 1, _ => 2 } }
 pub(super) fn toast_mode_value(index: usize) -> u32 { match index { 0 => 0, 1 => 2, _ => 1 } }
 pub(super) fn start_logo_index(raw: u32) -> usize {
-    match raw { 1 => 1, 2 => 2, _ => 0 }
+    match raw { 1 => 1, 2 => 2, 3 => 3, _ => 0 }
 }
 
 pub(super) fn choices(id: u8) -> (Vec<String>, Option<usize>) {
@@ -153,11 +153,17 @@ pub(super) fn choices(id: u8) -> (Vec<String>, Option<usize>) {
             t!("Как в теме", "Follow theme", ja: "テーマに従う", pt: "Seguir tema", zh: "跟随主题", cs: "Podle motivu", es: "Seguir tema", de: "Design folgen", fr: "Selon le thème", tr: "Temaya göre", tw: "跟隨佈景主題", ko: "테마에 따름", uk: "Як у темі", pl: "Zgodnie z motywem").into(),
             t!("Windows 10", "Windows 10", ja: "Windows 10", pt: "Windows 10", zh: "Windows 10", cs: "Windows 10", es: "Windows 10", de: "Windows 10", fr: "Windows 10", tr: "Windows 10", tw: "Windows 10", ko: "Windows 10", uk: "Windows 10", pl: "Windows 10").into(),
             t!("Windows 11", "Windows 11", ja: "Windows 11", pt: "Windows 11", zh: "Windows 11", cs: "Windows 11", es: "Windows 11", de: "Windows 11", fr: "Windows 11", tr: "Windows 11", tw: "Windows 11", ko: "Windows 11", uk: "Windows 11", pl: "Windows 11").into(),
+            t!("Свой…", "Custom…", ar: "مخصص…", ja: "カスタム…", pt: "Personalizado…", zh: "自定义…", cs: "Vlastní…", es: "Personalizado…", de: "Benutzerdefiniert…", fr: "Personnalisé…", tr: "Özel…", tw: "自訂…", ko: "사용자 지정…", uk: "Власний…", pl: "Własne…").into(),
         ], Some(start_logo_index(read_opt("topbar-start-icon.txt")))),
         32 => (vec![
             t!("Справа", "Right", ar: "يمين", ja: "右", pt: "Direita", zh: "右侧", es: "Derecha", de: "Rechts", fr: "Droite", tr: "Sağ", tw: "右側", ko: "오른쪽", uk: "Справа", pl: "Po prawej").into(),
             t!("Слева", "Left", ar: "يسار", ja: "左", pt: "Esquerda", zh: "左侧", es: "Izquierda", de: "Links", fr: "Gauche", tr: "Sol", tw: "左側", ko: "왼쪽", uk: "Зліва", pl: "Po lewej").into(),
         ], Some(read_opt("topbar-notify-side.txt").min(1) as usize)),
+        35 => (vec![
+            t!("Выкл. (объединять)", "Off (combine)", ar: "إيقاف (دمج)", ja: "オフ（結合）", pt: "Desativado (combinar)", zh: "关（合并）", es: "Desactivado (combinar)", tw: "關（合併）", uk: "Вимк. (об'єднувати)", fr: "Désactivé (combiner)", de: "Aus (gruppieren)", tr: "Kapalı (birleştir)", ko: "끔 (결합)", cs: "Vypnuto (sloučit)", pl: "Wył. (łącz)").into(),
+            t!("Заголовки", "Titles", ar: "التسميات", ja: "タイトル", pt: "Títulos", zh: "标题", es: "Títulos", tw: "標題", uk: "Заголовки", fr: "Titres", de: "Beschriftungen", tr: "Başlıklar", ko: "제목", cs: "Popisky", pl: "Etykiety").into(),
+            t!("Значки", "Icons", ar: "الأيقونات", ja: "アイコン", pt: "Ícones", zh: "图标", es: "Iconos", tw: "圖示", uk: "Значки", fr: "Icônes", de: "Symbole", tr: "Simgeler", ko: "아이콘", cs: "Ikony", pl: "Ikony").into(),
+        ], Some(read_opt("topbar-never-combine.txt").min(2) as usize)),
         34 => (vec![
             t!("Авто", "Auto", ar: "تلقائي", ja: "自動", pt: "Auto", zh: "自动", cs: "Automaticky", es: "Automático", de: "Auto", fr: "Auto", tr: "Otomatik", tw: "自動", ko: "자동", uk: "Авто", pl: "Auto").into(),
             t!("Всегда", "Always", ar: "دائمًا", ja: "常に", pt: "Sempre", zh: "始终", cs: "Vždy", es: "Siempre", de: "Immer", fr: "Toujours", tr: "Her zaman", tw: "始終", ko: "항상", uk: "Завжди", pl: "Zawsze").into(),
@@ -167,7 +173,7 @@ pub(super) fn choices(id: u8) -> (Vec<String>, Option<usize>) {
     }
 }
 
-pub(super) fn choose(id: u8, i: usize) {
+pub(super) fn choose(owner: HWND, id: u8, i: usize) {
     match id {
         0 => write_opt("topbar-island-notch.txt", i.min(1) as u32, 0),
         1 => {
@@ -203,9 +209,10 @@ pub(super) fn choose(id: u8, i: usize) {
         24 => { let f = clock_format(); set_clock_format(ClockFormat { hour: [0, 12, 24].get(i).copied().unwrap_or(0), ..f }); }
         25 => { let f = clock_format(); set_clock_format(ClockFormat { date: i.min(3) as u8, ..f }); }
         29 => write_opt(super::HIDE_SLIDE_FILE, if i <= 2 { i as u32 } else { 0 }, 0),
-        30 => write_opt("topbar-start-icon.txt", match i { 1 => 1, 2 => 2, _ => 0 }, 0),
+        30 => if i == 3 { super::start_icon::pick_and_apply(owner); } else { write_opt("topbar-start-icon.txt", match i { 1 => 1, 2 => 2, _ => 0 }, 0); },
         32 => write_opt("topbar-notify-side.txt", i.min(1) as u32, 0),
         34 => write_opt(NO_TOASTS_FILE, toast_mode_value(i), 0),
+        35 => write_opt("topbar-never-combine.txt", i.min(2) as u32, 0),
         _ => { super::editors::extra_choose(id, i); }
     }
 }
@@ -226,6 +233,8 @@ pub(super) fn rows_for(view: super::cards::TopbarView) -> Vec<Row> {
                 ch::<0>(t!("Форма", "Shape", ar: "الشكل", ja: "形", pt: "Forma", zh: "形状", es: "Forma", tw: "形狀", uk: "Форма", fr: "Forme", de: "Form", tr: "Şekil", pl: "Kształt")),
                 ch_h::<1>(t!("В покое", "When idle", ar: "عند الخمول", tw: "閒置時", zh: "空闲时", es: "En reposo", uk: "У спокої", fr: "Au repos", de: "Im Leerlauf", tr: "Boştayken", pl: "W spoczynku"),
                     t!("Что показывает свёрнутая капсула", "What the collapsed pill shows", ar: "ما تُظهره الكبسولة المطوية", zh: "收起时胶囊显示的内容", tw: "收合時膠囊顯示的內容", es: "Qué muestra la cápsula contraída", ja: "折りたたみ時に表示する内容", pt: "O que a cápsula recolhida mostra", uk: "Що показує згорнута капсула", fr: "Ce que montre la pastille repliée", de: "Was die eingeklappte Pille zeigt", tr: "Kapalı hapın gösterdiği", pl: "Co pokazuje zwinięta pigułka")),
+                ch_h::<36>(t!("Размер острова", "Island size", ar: "حجم الجزيرة", ja: "アイランドのサイズ", pt: "Tamanho da ilha", zh: "灵动岛大小", cs: "Velikost ostrova", es: "Tamaño de la isla", de: "Inselgröße", fr: "Taille de l’île", tr: "Ada boyutu", tw: "動態島大小", ko: "아일랜드 크기", uk: "Розмір острова", pl: "Rozmiar wyspy"),
+                    t!("Масштаб капсулы и раскрытой панели", "Scale of the pill and expanded panel", ar: "حجم الكبسولة واللوحة الموسّعة", ja: "ピルと展開パネルのサイズ", pt: "Escala da cápsula e do painel expandido", zh: "胶囊和展开面板的缩放比例", cs: "Měřítko kapsle a rozbaleného panelu", es: "Escala de la cápsula y el panel expandido", de: "Größe der Pille und des aufgeklappten Panels", fr: "Échelle de la pastille et du panneau ouvert", tr: "Hapın ve açılan panelin ölçeği", tw: "膠囊與展開面板的縮放比例", ko: "알약 및 확장 패널의 크기", uk: "Масштаб капсули та розгорнутої панелі", pl: "Skala pigułki i rozwiniętego panelu")),
                 ch_h::<31>(t!("Непрозрачность острова", "Island opacity", ar: "عتامة الجزيرة", ja: "アイランドの不透明度", pt: "Opacidade da ilha", zh: "灵动岛不透明度", cs: "Krytí ostrova", es: "Opacidad de la isla", de: "Deckkraft der Insel", fr: "Opacité de l’île", tr: "Ada opaklığı", tw: "動態島不透明度", ko: "아일랜드 불투명도", uk: "Непрозорість острова", pl: "Krycie wyspy"),
                     t!("Независимо от прозрачности панели задач", "Independent of taskbar opacity", ar: "بشكل مستقل عن عتامة شريط المهام", ja: "タスクバーの不透明度とは独立して設定", pt: "Independente da opacidade da barra de tarefas", zh: "独立于任务栏不透明度", cs: "Nezávisle na krytí hlavního panelu", es: "Independiente de la opacidad de la barra de tareas", de: "Unabhängig von der Deckkraft der Taskleiste", fr: "Indépendant de l’opacité de la barre des tâches", tr: "Görev çubuğu opaklığından bağımsız", tw: "獨立於工作列不透明度", ko: "작업 표시줄 불투명도와 별도로 설정", uk: "Незалежно від прозорості панелі завдань", pl: "Niezależnie od krycia paska zadań")),
                 Row::Header(t!("Уведомления и показатели", "Alerts & stats", ar: "التنبيهات والإحصاءات", zh: "提醒与状态", tw: "提醒與狀態", es: "Avisos y estadísticas", ja: "通知と統計", pt: "Alertas e estatísticas", uk: "Сповіщення й показники", fr: "Alertes et statistiques", de: "Hinweise und Statistiken", tr: "Uyarılar ve istatistikler", pl: "Alerty i statystyki").into()),

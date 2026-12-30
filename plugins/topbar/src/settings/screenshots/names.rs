@@ -28,7 +28,7 @@ fn save(prefix: &str, suffix: &str) -> Result<(), String> {
     let name = template(prefix, suffix);
     let error = || t!("Не удалось сохранить настройки снимков", "Could not save screenshot settings", ar: "تعذّر حفظ إعدادات لقطة الشاشة", zh: "无法保存截图设置", tw: "無法儲存螢幕擷取設定", ja: "スクリーンショット設定を保存できません", pt: "Não foi possível salvar as configurações de captura", cs: "Nastavení snímků se nepodařilo uložit", es: "No se pudo guardar la configuración de capturas", de: "Screenshot-Einstellungen konnten nicht gespeichert werden", fr: "Impossible d’enregistrer les paramètres de capture", tr: "Ekran görüntüsü ayarları kaydedilemedi", ko: "스크린샷 설정을 저장할 수 없습니다", uk: "Не вдалося зберегти налаштування знімків", pl: "Nie udało się zapisać ustawień zrzutów ekranu").to_string();
     let text = shot_text().ok_or_else(error)?;
-    std::fs::write(shot::cfg_file(), shotcfg::with_line(&text, "name", &name)).map_err(|_| error())
+    winrust_common::user_fs::write(shot::cfg_file(), shotcfg::with_line(&text, "name", &name)).map_err(|_| error())
 }
 
 pub(in crate::settings) fn save_prefix(prefix: &str) -> Result<(), String> {

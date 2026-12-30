@@ -11,7 +11,7 @@ mod preview_buttons;
 pub(crate) mod enhancements;
 pub(crate) mod tiler;
 pub(crate) mod sections;
-mod sections_more;
+mod sections_more; mod start_icon;
 
 pub(crate) use cards::{card_at, card_count, card_rect, click_card, close_view, go_cards, home_max_scroll, is_home, open_view, page_title, paint_home, refresh_index, subtitle, with_index};
 
@@ -27,7 +27,7 @@ const FLAGS: &[(usize, &str, bool)] = &[
     (8, "topbar-float-dock.txt", false),
     (9, "topbar-dock-space.txt", false),
     (10, "topbar-start-first.txt", false),
-    (11, "topbar-never-combine.txt", false),
+    // 11 was the never-combine toggle, now the three-way choice 35 below: topbar-never-combine.txt keeps 0/1/2.
     (12, "topbar-no-start-search.txt", false),
     (13, "topbar-no-start-pins.txt", true),
     (14, "topbar-no-search.txt", true),
@@ -85,6 +85,7 @@ const FLAGS: &[(usize, &str, bool)] = &[
     (109, "topbar-opaque-maximized.txt", false), // 1: bar turns 100% opaque while a window is maximized on its monitor (#4153)
     (110, "topbar-no-tray-line.txt", false), // 1: no hairline between the app buttons and the tray side
     (111, "topbar-record-autocopy.txt", false),
+    (112, winrust_common::startmenu::IGNORE_DOUBLE_WIN_FILE, false),
 ];
 fn appdata_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(PathBuf::from)
@@ -289,9 +290,9 @@ pub(crate) fn choices(id: u8) -> (Vec<String>, Option<usize>) {
     sections::choices(id)
 }
 
-pub(crate) fn choose(id: u8, i: usize) {
+pub(crate) fn choose(owner: HWND, id: u8, i: usize) {
     if matches!(id, 80..=84) { return enhancements::choose(id, i); }
-    sections::choose(id, i);
+    sections::choose(owner, id, i);
 }
 
 pub(crate) fn rows() -> Vec<Row> {
@@ -456,6 +457,19 @@ mod tests {
     }
 
     #[test]
+    fn combine_choice_offers_the_three_modes_and_the_old_toggle_is_gone() {
+        let (labels, sel) = choices(35);
+        assert_eq!(labels, ["Выкл. (объединять)", "Заголовки", "Значки"]);
+        assert!(sel.is_some_and(|i| i < 3));
+        // The old switch is retired: flag 11 stays free, the file belongs to choice 35 and the reset list.
+        assert!(!FLAGS.iter().any(|&(_, f, _)| f == "topbar-never-combine.txt"));
+        let buttons = sections::rows_for(cards::TopbarView::Buttons);
+        assert!(buttons.iter().any(|r| matches!(r, Row::Hint(inner, _) if matches!(inner.as_ref(), Row::Cycle(_, _, Op::BarOpt(35))))));
+        assert!(!buttons.iter().any(|r| matches!(r, Row::Hint(inner, _) if matches!(inner.as_ref(), Row::Switch(_, _, Op::BarFlag(11))))));
+        assert!(include_str!("editors.rs").contains("\"topbar-never-combine.txt\""));
+    }
+
+    #[test]
     fn power_confirm_flag_is_unique_and_inverted() {
         let mut seen = std::collections::HashSet::new();
         for &(id, _, _) in FLAGS {
@@ -478,11 +492,12 @@ mod tests {
     #[test]
     fn start_logo_choices_match_persisted_values() {
         let (labels, _) = choices(30);
-        assert_eq!(labels, vec!["Как в теме", "Windows 10", "Windows 11"]);
+        assert_eq!(labels, vec!["Как в теме", "Windows 10", "Windows 11", "Свой…"]);
         assert_eq!(sections::start_logo_index(0), 0);
         assert_eq!(sections::start_logo_index(1), 1);
         assert_eq!(sections::start_logo_index(2), 2);
-        assert_eq!(sections::start_logo_index(3), 0);
+        assert_eq!(sections::start_logo_index(3), 3);
+        assert_eq!(sections::start_logo_index(4), 0);
         assert_eq!(sections::start_logo_index(u32::MAX), 0);
         let dir = std::env::temp_dir().join(format!("wr_start_logo_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -577,6 +592,29 @@ mod tests {
     }
 
     #[test]
+    fn island_size_choice_id_is_unique_round_trips_and_resets() {
+        let (labels, _) = choices(36);
+        assert_eq!(labels, ["80%", "100%", "125%", "150%", "180%"]);
+        let island_rows = sections::rows_for(cards::TopbarView::Island);
+        assert!(island_rows.iter().any(|r| matches!(r, Row::Hint(inner, _) if matches!(inner.as_ref(), Row::Cycle(_, _, Op::BarOpt(36))))));
+        assert!(include_str!("editors.rs").contains("ISLAND_SIZE_FILE"));
+        assert_eq!(editors::island_size_percent(0), 100);
+        assert_eq!(editors::island_size_percent(1), 80);
+        assert_eq!(editors::island_size_percent(4), 180);
+
+        let dir = std::env::temp_dir().join(format!("wr_island_size_opt_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(read_opt_in(&dir, editors::ISLAND_SIZE_FILE), None);
+        write_opt_in(&dir, editors::ISLAND_SIZE_FILE, 3);
+        assert_eq!(read_opt_in(&dir, editors::ISLAND_SIZE_FILE), Some(3));
+        write_opt_in(&dir, editors::ISLAND_SIZE_FILE, 0);
+        assert_eq!(read_opt_in(&dir, editors::ISLAND_SIZE_FILE), None);
+        assert!(!dir.join(editors::ISLAND_SIZE_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn bar_monitor_follows_the_main_one_until_a_display_is_picked() {
         let devices = [r"\\.\DISPLAY1".to_string(), r"\\.\DISPLAY2".to_string()];
         let index = |stored| editors::bar_monitor_index(stored, &devices);
@@ -611,6 +649,16 @@ mod tests {
         assert!(windows.iter().any(|r| matches!(r, Row::Hint(inner, _) if matches!(inner.as_ref(), Row::Switch(_, _, Op::BarFlag(104))))));
         // Reset action 6 iterates FLAGS to remove every flag file.
         assert!(include_str!("editors.rs").contains("for &(_, f, _) in FLAGS"));
+    }
+
+    #[test]
+    fn double_win_guard_defaults_off_and_appears_in_windows() {
+        use winrust_common::startmenu;
+        assert!(FLAGS.contains(&(112, startmenu::IGNORE_DOUBLE_WIN_FILE, false)));
+        let windows = sections::rows_for(cards::TopbarView::Windows);
+        assert!(windows.iter().any(|r| matches!(r, Row::Hint(inner, hint)
+            if hint == startmenu::ignore_double_win_hint() && matches!(inner.as_ref(),
+                Row::Switch(label, _, Op::BarFlag(112)) if label == startmenu::ignore_double_win_label()))));
     }
 
     #[test]

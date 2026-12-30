@@ -38,7 +38,7 @@ fn saved_backup() -> Option<Backup> {
 fn save_backup(user: Raw, settled: bool) -> bool {
     let file = backup_file();
     let tmp = file.with_extension("tmp");
-    std::fs::write(&tmp, swipes::encode(Backup { user, settled })).is_ok() && std::fs::rename(&tmp, &file).is_ok()
+    winrust_common::user_fs::write(&tmp, swipes::encode(Backup { user, settled })).is_ok() && winrust_common::user_fs::rename(&tmp, &file).is_ok()
 }
 
 fn read_windows() -> Raw {
@@ -116,7 +116,7 @@ unsafe fn put_back(user: Raw) {
             return;
         }
     }
-    let _ = std::fs::remove_file(backup_file());
+    let _ = winrust_common::user_fs::remove_file(backup_file());
 }
 
 /// Takes the swipes the user's setting gives the bar, and listens to the pad only while it has something to do.
@@ -189,8 +189,8 @@ mod live {
         fn drop(&mut self) {
             write_windows(self.0);
             match &self.1 {
-                Some(text) => { let _ = std::fs::write(backup_file(), text); }
-                None => { let _ = std::fs::remove_file(backup_file()); }
+                Some(text) => { let _ = winrust_common::user_fs::write(backup_file(), text); }
+                None => { let _ = winrust_common::user_fs::remove_file(backup_file()); }
             }
             unsafe { tell_explorer(); }
         }
@@ -215,7 +215,7 @@ mod live {
             // Windows' default set, written out: Explorer's cache must then hold exactly these values
             let user = Raw([Some(1), Some(1), Some(2), Some(1), Some(3)]);
             assert!(write_windows(user));
-            let _ = std::fs::remove_file(backup_file());
+            let _ = winrust_common::user_fs::remove_file(backup_file());
             let w = swipes::plan(user).windows.unwrap();
             let half = |from: Raw, to: Raw| Raw([to.0[0], to.0[1], from.0[2], from.0[3], from.0[4]]); // killed after two writes
 
@@ -291,7 +291,7 @@ mod live {
 
             // a leftover temporary file from a kill during the backup's write changes nothing
             assert!(write_windows(user));
-            std::fs::write(backup_file().with_extension("tmp"), "Three").unwrap();
+            winrust_common::user_fs::write(backup_file().with_extension("tmp"), "Three").unwrap();
             assert!(take_over(user, w));
             assert_eq!(saved_backup(), Some(Backup { user, settled: true }));
             give_back();
@@ -363,7 +363,7 @@ mod live {
             // the user's values: none written (Windows' defaults), and the default set written out
             for user in [Raw::default(), Raw([Some(1), Some(1), Some(2), Some(1), Some(3)])] {
                 assert!(write_windows(user));
-                let _ = std::fs::remove_file(backup_file());
+                let _ = winrust_common::user_fs::remove_file(backup_file());
                 let w = swipes::plan(user).windows.unwrap();
                 let bar = open();
                 if WRITTEN.get().is_none() {

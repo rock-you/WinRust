@@ -31,6 +31,25 @@ pub(super) unsafe fn real_bar(m: [i32; 4]) -> [i32; 4] {
     }
 }
 
+/// Real-pixel rectangle for an extra panel on the main bar's monitor, avoiding perpendicular corner overlap.
+unsafe fn real_bar_extra(m: [i32; 4], panel: crate::panels::Panel, main_edge: workarea::Edge, all_extra: &[crate::panels::Panel]) -> [i32; 4] {
+    let mon = MonitorFromPoint(POINT { x: m[0] + (m[2] - m[0]) / 2, y: m[1] + (m[3] - m[1]) / 2 }, MONITOR_DEFAULTTONEAREST);
+    let ctx = SetThreadDpiAwarenessContext(PER_MONITOR_V2 as _);
+    let (mut dx, mut dy) = (96u32, 96u32);
+    GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+    let scale = SCALE.replace(dx as f32 / 96.0);
+    let size = bar_h_for_vert(panel.edge.is_vert());
+    let mut occupied = vec![(main_edge, bar_h_for_vert(main_edge.is_vert()))];
+    if panel.edge.is_vert() {
+        for p in all_extra {
+            if !p.edge.is_vert() { occupied.push((p.edge, bar_h_for_vert(false))); }
+        }
+    }
+    SCALE.set(scale);
+    if !ctx.is_null() { SetThreadDpiAwarenessContext(ctx); }
+    workarea::extra_bar_rect(m, size, panel.edge, &occupied)
+}
+
 /// Runs `f` in the per-monitor aware (v2) context: monitor, bar, window and cursor rectangles are real pixels there,
 /// whichever context the caller happened to be in. Every rectangle this module compares or hands to `set_work_area`
 /// has to come from one such run, or a mixed-DPI setup mixes physical and virtualized pixels.
@@ -129,7 +148,7 @@ pub(crate) unsafe fn repair_work_areas() {
         let edge = current_edge();
         let list = if enabled() { with_bar() } else { Vec::new() };
         let barred: Vec<_> = list.iter().map(|b| b.0).collect();
-        if bars().iter().map(|b| b.1).ne(barred.iter().copied()) { sync(); return; }
+        if bars().into_iter().filter(|(w, _)| !is_extra(*w)).map(|b| b.1).ne(barred.iter().copied()) { sync(); return; }
         for (m, current) in list {
             let s = strip(m, real_bar(m), edge);
             let own = work_edge(m, s, edge);
@@ -158,25 +177,64 @@ pub(crate) unsafe fn sync() {
     per_monitor(|| {
         APPLIED.set(Some(hidden()));
         own::forget_keys();
+        let edge = current_edge();
+        let main_mon = crate::barmon::rect();
         let want: Vec<[i32; 4]> = if enabled() { with_bar().into_iter().map(|(m, _)| m).collect() } else { Vec::new() };
-        if bars().iter().map(|b| b.1).ne(want.iter().copied()) {
+        let want_extra = crate::panels::active(edge);
+        let cur_second: Vec<[i32; 4]> = bars().into_iter().filter(|(w, _)| !is_extra(*w)).map(|b| b.1).collect();
+        let cur_extra: Vec<([i32; 4], workarea::Edge)> = bars().into_iter().filter_map(|(w, m)| extra_of(w).map(|p| (m, p.edge))).collect();
+        let want_extra_keys: Vec<([i32; 4], workarea::Edge)> = want_extra.iter().map(|p| (main_mon, p.edge)).collect();
+        if cur_second != want || cur_extra != want_extra_keys {
             release();
             let hi = GetModuleHandleW(null());
             let class = wide("topbar_second");
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..zeroed() });
             // made in this per-monitor aware context: at the monitor's real top left, placed in real pixels below
-            let made = want.iter().map(|&m| {
+            let mut made: Vec<(HWND, [i32; 4])> = want.iter().filter_map(|&m| {
                 let at = real_bar(m);
-                (CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, at[0], at[1], 1, 1, null_mut(), null_mut(), hi, null()), m)
+                let w = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, at[0], at[1], 1, 1, null_mut(), null_mut(), hi, null());
+                (!w.is_null()).then_some((w, m))
             }).collect();
+            let mut extra_map = HashMap::new();
+            for &p in &want_extra {
+                let at = real_bar_extra(main_mon, p, edge, &want_extra);
+                let w = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, at[0], at[1], 1, 1, null_mut(), null_mut(), hi, null());
+                if !w.is_null() {
+                    made.push((w, main_mon));
+                    extra_map.insert(w, p);
+                }
+            }
             BARS.set(made);
+            EXTRA_META.set(extra_map);
             for (w, _) in bars() {
                 ChangeWindowMessageFilterEx(w, CALLBACK, MSGFLT_ALLOW, null_mut());
                 crate::drop_target::install(w);
             }
+        } else {
+            // refresh module flags in place by matching each existing extra HWND on its edge
+            EXTRA_META.with_borrow_mut(|map| {
+                for cur in map.values_mut() {
+                    if let Some(&updated) = want_extra.iter().find(|p| p.edge == cur.edge) {
+                        *cur = updated;
+                    }
+                }
+            });
         }
-        let edge = current_edge();
         for (w, m) in bars() {
+            if let Some(panel) = extra_of(w) {
+                dock_anim::forget(w);
+                crate::liquid::release(w);
+                apply_opacity(w);
+                let b = real_bar_extra(m, panel, edge, &want_extra);
+                SetWindowPos(w, HWND_TOPMOST, b[0], b[1], b[2] - b[0], b[3] - b[1], SWP_NOACTIVATE | SWP_NOZORDER);
+                if crate::placement::explorer_appbar::enabled() {
+                    let s = if i18n::style::autohide() { 0 } else { workarea::strip_on_edge(m, b, panel.edge) };
+                    let ok = if s > 0 { crate::placement::explorer_appbar::sync_bar(w, CALLBACK, m, panel.edge, s).is_some() } else { crate::placement::explorer_appbar::remove(w) };
+                    if !ok { set_work_area(rect(tray::appbar::work_for(m, crate::placement::own_work_for(m)))); }
+                }
+                InvalidateRect(w, null(), 0);
+                continue;
+            }
             if crate::mac_dock() {
                 crate::mac_glass(w);
                 crate::liquid::aside(w, true);
@@ -207,7 +265,7 @@ pub(crate) unsafe fn sync() {
 /// The work area reserved by a secondary bar alone (before third-party AppBars), if `m` has one.
 pub(crate) unsafe fn own_work_area(m: [i32; 4]) -> Option<[i32; 4]> {
     per_monitor(|| {
-        if own::lend(own::id_of(m), |_, _| i18n::style::autohide()) || !bars().iter().any(|b| b.1 == m) { return None; }
+        if own::lend(own::id_of(m), |_, _| i18n::style::autohide()) || !bars().iter().any(|b| !is_extra(b.0) && b.1 == m) { return None; }
         let edge = current_edge();
         Some(work_edge(m, strip(m, real_bar(m), edge), edge))
     })
@@ -238,25 +296,29 @@ pub(crate) unsafe fn update(main: HWND) {
         let covered = fullscreen_monitors(main);
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
-        let edge = current_edge();
+        let main_edge = current_edge();
+        let active_extra = crate::panels::active(main_edge);
         let delay = crate::fullscreen::hide_delay();
         let now = crate::now_ms();
         for (w, m) in list {
             let shown = IsWindowVisible(w) != 0;
-            let dock = crate::mac_dock();
-            let b = if dock { dock::stands(w) } else { real_bar(m) };
+            let extra = extra_of(w);
+            let edge = extra.map_or(main_edge, |p| p.edge);
+            let dock = use_dock(w);
+            let b = if dock { dock::stands(w) } else if let Some(p) = extra { real_bar_extra(m, p, main_edge, &active_extra) } else { real_bar(m) };
             let hmon = MonitorFromPoint(POINT { x: (m[0] + m[2]) / 2, y: (m[1] + m[3]) / 2 }, MONITOR_DEFAULTTONEAREST);
             let edge_px = { let (mut dx, mut dy) = (96u32, 96u32); GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy); let s = SCALE.replace(dx as f32 / 96.0); let px = crate::edge::edge_px(); SCALE.set(s); px };
             let over = if dock { dock::over(m, b, (pt.x, pt.y), shown) || crate::shelf::under_at(w as isize, m, pt) } else { workarea::over_edge(m, b, (pt.x, pt.y), shown, edge, edge_px) };
             let id = crate::mon_id(hmon);
-            let hides = match own::lend(id, |_, _| i18n::style::autohide_mode()) {
+            let hide_mode = if extra.is_some() { i18n::style::autohide_mode() } else { own::lend(id, |_, _| i18n::style::autohide_mode()) };
+            let hides = match hide_mode {
                 i18n::style::AutoHide::Always => true,
                 i18n::style::AutoHide::Smart => front_covers(w, b),
                 i18n::style::AutoHide::Off => false,
             };
             dock::watch(w, dock && hides);
             let keep = crate::fullscreen::KeepOpen {
-                attention: attention_on_bar(if opt(Opt::OwnMonitor) != 0 { id } else { 0 }),
+                attention: attention_on_bar(if extra.is_none() && opt(Opt::OwnMonitor) != 0 { id } else { 0 }),
                 pointer_over_bar: over,
                 pointer_over_popup: crate::fullscreen::pointer_over_secondary_popup(w, hmon, pt),
                 flyout_open: fly::open_on(hmon),
@@ -287,12 +349,13 @@ pub(crate) unsafe fn invalidate() {
 
 /// A widget's text changed: the bars and docks that show them are painted again.
 pub(crate) unsafe fn invalidate_widgets() {
-    if own::any(|hides| !hides.widgets) { invalidate(); }
+    if EXTRA_META.with_borrow(|m| m.values().any(|p| p.modules.widgets)) || own::any(|hides| !hides.widgets) { invalidate(); }
 }
 
 /// Removes the bars and gives their strips back.
 pub(crate) unsafe fn release() {
     let list = BARS.take();
+    EXTRA_META.with_borrow_mut(HashMap::clear);
     let mut all_managed = !list.is_empty();
     for (w, _) in list {
         all_managed &= crate::placement::explorer_appbar::remove(w);

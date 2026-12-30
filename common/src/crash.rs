@@ -378,9 +378,9 @@ pub fn log_panics(name: &'static str) {
 pub fn record(file: &Path, what: &dyn std::fmt::Display) {
     use std::io::Write as _;
     const MAX: u64 = 256 * 1024; // past this size the file starts anew
-    if let Some(dir) = file.parent() { let _ = std::fs::create_dir_all(dir); }
+    if let Some(dir) = file.parent() { let _ = crate::user_fs::create_dir_all(dir); }
     let anew = file.metadata().is_ok_and(|m| m.len() > MAX);
-    let Ok(mut f) = std::fs::OpenOptions::new().create(true).write(true).append(!anew).truncate(anew).open(file) else { return };
+    let Ok(mut f) = crate::user_fs::run(|| std::fs::OpenOptions::new().create(true).write(true).append(!anew).truncate(anew).open(file)) else { return };
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     // the text first: when memory has run out, the stack may not come
     let _ = writeln!(f, "[{secs}] {} {what}", env!("CARGO_PKG_VERSION"));

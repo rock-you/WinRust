@@ -1,5 +1,6 @@
 //! topbar flyouts: built-in Volume Mixer window (master output + per-app sliders).
 
+mod ahead;
 mod audio;
 pub(in crate::fly) mod context;
 mod rename;
@@ -15,6 +16,7 @@ pub(in crate::fly) use layout::{
     app_row_y, app_slide_rect, clamp_scroll, current_metrics, mixer_rects, mixer_size,
     scrollbar_thumb,
 };
+pub(crate) use ahead::prefetch;
 pub(in crate::fly) use meta::{sound_settings_label, title};
 
 use super::*;
@@ -57,31 +59,29 @@ pub(in crate::fly) unsafe fn open(back: bool, bar: Option<HWND>) {
 pub(in crate::fly) unsafe fn on_open() {
     devices::reset();
     MIXER_BACK.set(MIXER_BACK_NEXT.replace(false));
-    MIXER_APPS.set(Vec::new());
-    MIXER_READY.set(false);
+    ahead::take(); // and the list of last time stays: made for an empty one, the panel would grow as it is looked at
+    MIXER_READY.set(MIXER_APPS.with_borrow(|a| !a.is_empty()));
     MIXER_SCROLL.set(0);
     MIXER_WHEEL_REM.set(0);
     MIXER_DRAG_ID.set(None);
-    clear_icons();
     read_volume();
 }
 
-/// Releases cached app icons and clears drag/navigation state when the flyout closes.
+/// Clears drag/navigation state when the flyout closes.
 pub(in crate::fly) unsafe fn on_close() {
     MIXER_DRAG_ID.set(None);
     MIXER_BACK_NEXT.set(false);
     writer::release_cache();
-    clear_icons();
 }
 
-unsafe fn clear_icons() {
-    MIXER_ICONS.with_borrow_mut(|m| {
-        for (_, ic) in m.drain() {
-            if !ic.is_null() {
-                DestroyIcon(ic);
-            }
-        }
-    });
+/// The icons of apps that are gone go too.
+fn drop_old_icons() {
+    let used: HashSet<String> = MIXER_APPS.with_borrow(|apps| apps.iter().map(|a| a.exe.to_lowercase()).collect());
+    MIXER_ICONS.with_borrow_mut(|m| m.retain(|exe, ic| {
+        let keep = used.contains(exe);
+        if !keep && !ic.is_null() { unsafe { DestroyIcon(*ic); } }
+        keep
+    }));
 }
 
 /// Cached icon loaded off-thread for an app's executable path (or null when unavailable).
@@ -115,12 +115,17 @@ pub(in crate::fly) fn cancel_drag() {
 /// Delivers any completed background snapshot and absorbs newly loaded icons.
 pub(in crate::fly) fn deliver(generation: u64) -> bool {
     let changed = devices::finish_write();
-    let Some(mut snap) = MIXER_READ.with_borrow_mut(|slot| slot.take(generation)) else { return changed };
+    let Some(snap) = MIXER_READ.with_borrow_mut(|slot| slot.take(generation)) else { return changed };
+    absorb(snap);
+    true
+}
+
+fn absorb(mut snap: MixerSnapshot) {
     if let Some(list) = snap.devices.take() {
         devices::install(list);
         MIXER_READY.set(true);
         MIXER_SCROLL.set(clamp_scroll(MIXER_SCROLL.get(), current_metrics().max_scroll));
-        return true;
+        return;
     }
     MIXER_ICONS.with_borrow_mut(|m| {
         for (exe, raw) in snap.new_icons.drain(..) {
@@ -145,10 +150,10 @@ pub(in crate::fly) fn deliver(generation: u64) -> bool {
         }
         *cur = next;
     });
+    drop_old_icons();
     MIXER_READY.set(true);
     let m = current_metrics();
     MIXER_SCROLL.set(clamp_scroll(MIXER_SCROLL.get(), m.max_scroll));
-    true
 }
 
 pub(in crate::fly) fn start_read(generation: u64, wake: impl FnOnce() + Send + 'static) {

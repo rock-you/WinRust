@@ -42,7 +42,7 @@ fn intel_crashes(file: &str, version: &str) -> bool {
 fn crashed() -> bool {
     let Some(base) = std::env::var_os("LOCALAPPDATA") else { return false };
     let dir = PathBuf::from(base).join("WinRust");
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = crate::user_fs::create_dir_all(&dir);
     let note = dir.join("vulkan-crash.txt");
     if NOTE.set(note.as_os_str().encode_wide().chain([0]).collect()).is_ok() {
         unsafe { SetUnhandledExceptionFilter(Some(on_crash)) };

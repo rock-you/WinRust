@@ -27,6 +27,17 @@ pub(super) fn is_definitive_no_thumb(hr: HRESULT) -> bool {
     matches!(hr, FAILED_EXTRACTION | E_NOTIMPL | E_NOINTERFACE | REGDB_E_CLASSNOTREG)
 }
 
+/// The item's picture, at most `size` on a side, as an HBITMAP the caller deletes. Blocks: for worker threads.
+pub fn image(path: &PathBuf, size: i32) -> Option<isize> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let bmp = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide(path).as_ptr()), None)
+            .and_then(|f| f.GetImage(SIZE { cx: size, cy: size }, SIIGBF_RESIZETOFIT));
+        CoUninitialize();
+        bmp.ok().map(|b| b.0 as isize)
+    }
+}
+
 /// The folders listened to for the listing `era`, with the shell's number for each.
 struct Heard { era: u32, dirs: Vec<(PathBuf, u32)> }
 static HEARD: Mutex<Heard> = Mutex::new(Heard { era: 0, dirs: Vec::new() });

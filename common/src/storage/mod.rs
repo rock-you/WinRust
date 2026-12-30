@@ -1,10 +1,12 @@
 //! Physical storage topology and media classification (NVMe / SSD / HDD / Unknown).
 //! All Win32 device queries open handles with `desired_access = 0` (no administrator rights required).
 mod parse;
+mod temperature;
 pub use parse::{
     MediaKind, PhysicalDiskProfile, bus_name, classify_media, parse_adapter_descriptor, parse_alignment_descriptor,
     parse_bool_descriptor, parse_device_descriptor, parse_disk_extents,
 };
+pub use temperature::disk_temperature;
 
 use parse::{MAX_EXTENTS, u32_at};
 use std::{mem::size_of, path::{Component, Path, Prefix}, ptr, sync::Mutex};

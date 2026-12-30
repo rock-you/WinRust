@@ -155,8 +155,7 @@ unsafe fn dispatch_action(hwnd: HWND, uid: u64, action: CardAction) {
             if !path.exists() {
                 fail_feedback(hwnd, uid, super::api::err_missing_file());
             } else {
-                let res = ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("explorer.exe").as_ptr(), wide(&format!("/select,\"{}\"", path.to_string_lossy())).as_ptr(), null(), SW_SHOWNORMAL);
-                if (res as isize) <= 32 { fail_feedback(hwnd, uid, super::api::err_open_folder()); }
+                if !winrust_common::launch::explorer_select(&path.to_string_lossy()) { fail_feedback(hwnd, uid, super::api::err_open_folder()); }
                 else { HOST.with_borrow_mut(|h| { h.queue.begin_dismiss(uid); }); tick_and_render(hwnd); }
             }
         }

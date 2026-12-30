@@ -15,6 +15,7 @@ thread_local! {
 pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_ENDSESSION if wp != 0 => winrust_common::night_light::shutdown(),
             WM_DISPLAYCHANGE | WM_DEVICECHANGE | WM_SETTINGCHANGE => frame::forget_rate(),
             WM_SIZE if !mini::active() && wp as u32 == SIZE_MINIMIZED => {
                 // There may be no final paint to stop the animation thread.
@@ -79,6 +80,15 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             winrust_common::fg::WM_FORCE => {
                 winrust_common::fg::take_foreground(hwnd);
                 0
+            }
+            winrust_common::night_light::SETTINGS_CHANGED => {
+                overview::refresh_night();
+                InvalidateRect(hwnd, null(), 0);
+                0
+            }
+            WM_KILLFOCUS | WM_CANCELMODE => {
+                cancel_night_drag(hwnd);
+                DefWindowProcW(hwnd, msg, wp, lp)
             }
             overview::WM_SNAP => {
                 overview::take(APP.with_borrow(|a| a.drag.is_some()));

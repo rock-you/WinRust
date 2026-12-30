@@ -9,6 +9,7 @@ pub(super) enum Value {
     Text(Rc<str>),
     Switch(Option<bool>),
     Level(Option<f32>),
+    Kelvin(Option<u32>),
 }
 
 thread_local! {

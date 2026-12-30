@@ -185,15 +185,53 @@ pub(crate) fn detached_position(want_x: i32, want_y: i32, w: i32, h: i32, left: 
     (want_x.clamp(left, (right - w).max(left)), want_y.clamp(top, (bottom - h).max(top)))
 }
 
+/// Estimates the rendered pixel width of a single-line item label for hit-testing without needing a DC.
+fn approx_label_width(label: &str) -> i32 {
+    let units: i32 = label.chars().map(|c| if c.is_ascii() { 7 } else { 13 }).sum();
+    sc((units + 12).max(24))
+}
+
 /// The item under a client point, icons or list view, or None on the background. `n` items are laid out.
+/// Hit-testing is tightened to the actual icon + label bounds so clicking or right-clicking blank space inside a cell
+/// or past the end of a list label targets the fence background rather than an adjacent file.
 pub(crate) fn item_at(pt: POINT, sh: &Sheet, w: i32, n: usize) -> Option<usize> {
     if pt.y < PAD + title_h() { return None; }
-    for i in 0..n {
-        let (x, y, cw, ch) = match sh.view {
-            View::Icons => icon_slot(i, w, sh.scale),
-            View::List => (PAD, list_slot(i).0, w - PAD * 2, list_slot(i).1),
-        };
-        if pt.x >= x && pt.x < x + cw && pt.y >= y && pt.y < y + ch { return Some(i); }
+    let count = n.min(sh.items.len());
+    for i in 0..count {
+        let label = crate::shown_name(&sh.items[i], true);
+        match sh.view {
+            View::Icons => {
+                let (x, y, cw, ch) = icon_slot(i, w, sh.scale);
+                if pt.x < x || pt.x >= x + cw || pt.y < y || pt.y >= y + ch { continue; }
+                let ipx = sc(sh.px());
+                let pad = sc(4);
+                let ix = x + (cw - ipx) / 2;
+                let iy = y + sc(4);
+                if pt.x >= ix - pad && pt.x < ix + ipx + pad && pt.y >= iy - pad && pt.y < iy + ipx + pad {
+                    return Some(i);
+                }
+                let max_lw = desk_alpha::label_max_width(ipx, cw).max(ipx);
+                let est_w = approx_label_width(&label);
+                let lines = if est_w > max_lw { 2 } else { 1 };
+                let lw = est_w.min(max_lw);
+                let lx = x + (cw - lw) / 2;
+                let ly_area = iy + ipx;
+                let avail_h = (y + ch - ly_area).max(sc(16));
+                let block_h = (lines * sc(17)).min(avail_h);
+                let ly = if block_h < avail_h { ly_area + (avail_h - block_h) / 2 } else { ly_area };
+                let vpad = sc(2);
+                if pt.x >= lx && pt.x < lx + lw && pt.y >= ly - vpad && pt.y < ly + block_h + vpad {
+                    return Some(i);
+                }
+            }
+            View::List => {
+                let (ly, ch) = list_slot(i);
+                let (x, cw) = (PAD, w - PAD * 2);
+                if pt.y < ly || pt.y >= ly + ch { continue; }
+                let hit_w = (sc(24) + approx_label_width(&label)).min(cw);
+                if pt.x >= x && pt.x < x + hit_w { return Some(i); }
+            }
+        }
     }
     None
 }

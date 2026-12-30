@@ -197,8 +197,9 @@ pub(super) fn profile_off_with(
     trusted: impl Fn(&Path) -> bool,
     mut start_svc: impl FnMut(&str) -> Result<(), u32>,
     mut start_app: impl FnMut(&str) -> bool,
+    gone: impl Fn(&str) -> bool,
 ) -> Result<String, String> {
-    use windows_sys::Win32::Foundation::ERROR_SERVICE_ALREADY_RUNNING;
+    use windows_sys::Win32::Foundation::{ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DISABLED, ERROR_SERVICE_DOES_NOT_EXIST};
     let Some((id, svcs, runs)) = read_profile_at(path, &trusted) else {
         return Ok(t!("профиль не был включён", "no profile was on", ar: "لم يكن أي ملف تعريف قيد التشغيل", ja: "オンのプロファイルはありませんでした", pt: "nenhum perfil estava ligado", zh: "当时没有启用任何配置", es: "no había ningún perfil activo", de: "kein Profil war aktiv", fr: "aucun profil n’était activé", tr: "açık profil yoktu", tw: "目前未啟用任何設定檔", uk: "жоден профіль не був увімкнений", pl: "żaden profil nie był włączony").into());
     };
@@ -207,7 +208,8 @@ pub(super) fn profile_off_with(
     for s in &svcs {
         match start_svc(s) {
             Ok(()) => started += 1,
-            Err(code) if code == ERROR_SERVICE_ALREADY_RUNNING => {}
+            // disabled (by debloat or rust-search, for one) or removed meanwhile: no retry starts it, and the profile would stay on
+            Err(ERROR_SERVICE_ALREADY_RUNNING | ERROR_SERVICE_DISABLED | ERROR_SERVICE_DOES_NOT_EXIST) => {}
             Err(_) => failed_svcs.push(s.as_str()),
         }
     }
@@ -216,7 +218,7 @@ pub(super) fn profile_off_with(
     for r in &runs {
         if start_app(r) {
             launched += 1;
-        } else {
+        } else if !gone(r) {
             failed_runs.push(r.clone());
         }
     }
@@ -231,7 +233,12 @@ pub(super) fn profile_off_with(
 }
 
 fn profile_off_inner(donors: &[u32]) -> Result<String, String> {
-    profile_off_with(&profile_file(), admin_owned, |s| sys::service_ctl(s, true), |r| launch_app(donors, r))
+    profile_off_with(&profile_file(), admin_owned, |s| sys::service_ctl(s, true), |r| launch_app(donors, r), program_gone)
+}
+
+/// The program of a saved command line was removed, or its update moved it to another folder.
+fn program_gone(cmd: &str) -> bool {
+    cmd.strip_prefix('"').and_then(|x| x.split('"').next()).is_some_and(|exe| matches!(Path::new(exe).try_exists(), Ok(false)))
 }
 
 pub(super) fn profile_off(donors: &[u32]) -> Result<String, String> {
@@ -265,6 +272,7 @@ mod tests {
             |_| true,
             |s| { svcs_seen.push(s.to_string()); Ok(()) },
             |r| { apps_seen.push(r.to_string()); true },
+            |_| false,
         );
         assert!(res.is_ok(), "unexpected err: {res:?}");
         assert_eq!(svcs_seen, ["wuauserv", "BITS"]);
@@ -288,6 +296,7 @@ mod tests {
             |_| true,
             |s| if s == "XblAuthManager" { Err(1061) } else { Ok(()) },
             |r| !r.contains("EpicGamesLauncher"),
+            |_| false,
         )
         .unwrap_err();
         assert!(err.contains("1"), "error should describe remaining items: {err}");
@@ -305,6 +314,7 @@ mod tests {
             |_| true,
             |s| { retry_svcs.push(s.to_string()); Ok(()) },
             |r| { retry_apps.push(r.to_string()); true },
+            |_| false,
         );
         assert!(ok.is_ok(), "retry should succeed: {ok:?}");
         assert_eq!(retry_svcs, ["XblAuthManager"]);
@@ -324,9 +334,26 @@ mod tests {
             |_| true,
             |s| if s == "wuauserv" { Err(ERROR_SERVICE_ALREADY_RUNNING) } else { Ok(()) },
             |_| true,
+            |_| false,
         );
         assert!(res.is_ok(), "already running service should not block profile removal: {res:?}");
         assert!(!f.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_off_with_does_not_wait_for_what_cannot_come_back() {
+        use windows_sys::Win32::Foundation::{ERROR_SERVICE_DISABLED, ERROR_SERVICE_DOES_NOT_EXIST};
+        let dir = temp_dir("gone");
+        let (f, here) = (dir.join("profile.txt"), dir.join("here.exe"));
+        fs::write(&here, "").unwrap();
+        let runs = [format!(r#""{}" -silent"#, dir.join(r"1.0\old.exe").display()), format!(r#""{}""#, here.display())];
+        fs::write(&f, profile_text(Id::Game, &["WSearch", "DiagTrack", "BITS"], &runs)).unwrap();
+        let start = |s: &str| match s { "WSearch" => Err(ERROR_SERVICE_DISABLED), "DiagTrack" => Err(ERROR_SERVICE_DOES_NOT_EXIST), _ => Ok(()) };
+        assert!(profile_off_with(&f, |_| true, start, |_| false, program_gone).is_err());
+        assert_eq!(read_profile_at(&f, &|_: &Path| true), Some((Id::Game, vec![], vec![runs[1].clone()])), "only the program that is still there is tried again");
+        assert!(profile_off_with(&f, |_| true, start, |_| true, program_gone).is_ok());
+        assert!(!f.exists(), "the profile is off");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -341,6 +368,7 @@ mod tests {
             |_| false,
             |_| { svc_called = true; Ok(()) },
             |_| { app_called = true; true },
+            |_| false,
         );
         assert!(res.is_ok());
         assert!(!svc_called && !app_called);

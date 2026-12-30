@@ -3,12 +3,12 @@
 use super::*;
 
 /// The battery glyph and its percent, right-aligned in `r`.
-pub(super) unsafe fn battery(dc: HDC, r: RECT, pct: i32, ac: bool, glyph_c: u32, text_c: u32, fonts: &Fonts) {
+pub(super) unsafe fn battery(dc: HDC, r: RECT, pct: i32, ac: bool, glyph_c: u32, text_c: u32, fonts: &Fonts, zoom: f32) {
     SelectObject(dc, fonts.small);
-    let pr = RECT { left: r.right - sc(40), ..r };
+    let pr = RECT { left: r.right - isc(40, zoom), ..r };
     text(dc, &format!("{pct}%"), pr, text_c, DT_RIGHT);
     SelectObject(dc, fonts.glyph);
-    text(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, RECT { left: pr.left - sc(28), right: pr.left - sc(4), ..r }, glyph_c, DT_CENTER);
+    text(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, RECT { left: pr.left - isc(28, zoom), right: pr.left - isc(4, zoom), ..r }, glyph_c, DT_CENTER);
 }
 
 /// "Sun, 13 Dec" in the user's language.
@@ -20,8 +20,8 @@ pub(super) unsafe fn long_date() -> String {
 }
 
 /// Four bars that bounce out of step, centred on `mid`, starting at `x`.
-pub(super) unsafe fn equalizer(dc: HDC, x: i32, mid: i32, phase: f32, c: u32) {
-    let (bw, gap, maxh) = (sc(3).max(2), sc(2).max(1), sc(14) as f32);
+pub(super) unsafe fn equalizer(dc: HDC, x: i32, mid: i32, phase: f32, c: u32, zoom: f32) {
+    let (bw, gap, maxh) = (isc(3, zoom).max(2), isc(2, zoom).max(1), isc(14, zoom) as f32);
     for i in 0..4 {
         let k = (phase * (5.0 + i as f32 * 1.7) + i as f32 * 1.3).sin() * 0.5 + 0.5;
         let bh = (maxh * (0.3 + 0.7 * k)).round() as i32;

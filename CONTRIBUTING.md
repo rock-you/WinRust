@@ -23,6 +23,12 @@ Issues and discussion in English or Russian are welcome.
 
 WinRust is developed for Windows x64, also builds natively on Windows ARM64 (with the ARM64 MSVC tools; releases and automatic updates are x64 only), and requires stable Rust 1.85 or later with the MSVC toolchain. The root `Cargo.toml` defines the main workspace. `plugins/rust-search` and `plugins/chrome-rs` are separate Cargo projects because they use a different panic strategy.
 
+Resource files (`.rc`) are compiled with the Windows SDK's `rc.exe`, which `plugins\rust-explorer\build.rs` looks up. From a plain PowerShell rather than a Developer PowerShell, `scripts\check.ps1` can stop there with `Are you sure you have RC.EXE in your $PATH or ${RC_$TARGET} or $RC is set?`. For that session, add the SDK's `bin\<version>\x64` folder to `PATH`, or point `RC` at `rc.exe`:
+
+```powershell
+$env:RC = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\rc.exe'  # any installed SDK version
+```
+
 From the repository root, build the plugins and installer with:
 
 ```powershell

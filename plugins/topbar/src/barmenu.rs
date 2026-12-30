@@ -22,7 +22,7 @@ pub(crate) fn order() -> Vec<Entry> {
 }
 
 pub(crate) fn save(entries: &[Entry]) {
-    let _ = std::fs::write(file(), serialize(entries));
+    let _ = winrust_common::user_fs::write(file(), serialize(entries));
 }
 
 #[cfg(test)]

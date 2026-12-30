@@ -7,6 +7,7 @@ use crate::animation::{POINTS, Spring, Tuning};
 use crate::color::Color;
 use crate::context::{Id, Sense};
 use crate::geometry::{Rect, Vec2, vec2};
+use crate::input::Key;
 use crate::material::Corner;
 use crate::paint::Feather;
 use crate::ui::Ui;
@@ -240,6 +241,7 @@ impl ScrollArea {
         let min = vec2(view.min.x - shown[0] + indent, view.min.y - shown[1] + self.inset_top);
         let visible = Rect::from_min_size(vec2(off[0], off[1]), view.size());
         let revealing = ui.ctx.reveal.is_some() && ui.ctx.reveal_rect.is_none();
+        let focus_before = ui.ctx.focus_seen;
         let (out, used) = if self.x && !self.y {
             let body = Rect { min, max: vec2(min.x + 1.0e5, view.max.y - self.inset_bottom) };
             ui.row_sized(id, body, |ui| f(ui, visible))
@@ -248,6 +250,7 @@ impl ScrollArea {
             let body = Rect { min, max: vec2(min.x + width, min.y + 1.0e5) };
             ui.in_rect_sized(id, body, |ui| f(ui, visible))
         };
+        let focused_inside = !focus_before && ui.ctx.focus_seen;
         ui.clip = old_clip;
         ui.mask = old_mask;
         // A widget inside got focus from the keyboard or a screen reader:
@@ -279,6 +282,32 @@ impl ScrollArea {
         for a in 0..2 {
             if on[a] && (content[a] - s.axes[a].content).abs() > 0.5 {
                 s.axes[a].content = content[a];
+                ui.ctx.request_repaint();
+            }
+        }
+        // Keyboard scrolling after children had first chance to consume keys.
+        let max_y = (s.axes[1].content - size[1]).max(0.0);
+        let wheel_y = ui.ctx.scroll_target[1];
+        let can_key_scroll = focused_inside || wheel_y == Some(id) || (ui.ctx.focus.is_none() && wheel_y.is_none());
+        if self.y && max_y > 0.0 && can_key_scroll {
+            let page = (h * 0.85).max(40.0);
+            let mut next = None;
+            if ui.ctx.input.take_key(Key::PageDown) {
+                next = Some((s.axes[1].target + page).clamp(0.0, max_y));
+            } else if ui.ctx.input.take_key(Key::PageUp) {
+                next = Some((s.axes[1].target - page).clamp(0.0, max_y));
+            } else if ui.ctx.input.take_key(Key::Down) {
+                next = Some((s.axes[1].target + 48.0).clamp(0.0, max_y));
+            } else if ui.ctx.input.take_key(Key::Up) {
+                next = Some((s.axes[1].target - 48.0).clamp(0.0, max_y));
+            } else if ui.ctx.input.take_key(Key::Home) {
+                next = Some(0.0);
+            } else if ui.ctx.input.take_key(Key::End) {
+                next = Some(max_y);
+            }
+            if let Some(target) = next {
+                s.axes[1].target = target;
+                s.last_move = ui.ctx.time;
                 ui.ctx.request_repaint();
             }
         }
@@ -452,5 +481,55 @@ mod tests {
             });
         });
         ctx.end_frame();
+    }
+
+    #[test]
+    fn keyboard_scrolling_moves_vertical_scroll_area_without_stealing_slider_keys() {
+        use crate::input::Event;
+        use crate::widgets::slider::Slider;
+
+        let mut ctx = Context::new();
+        let mut slider_val = 5.0;
+        let frame = |ctx: &mut Context, val: &mut f32, t: f64, events: &[Event]| -> Vec2 {
+            let mut off = Vec2::ZERO;
+            ctx.begin_frame(vec2(400.0, 120.0), 1.0, t, events);
+            region(ctx, "page", rect(0.0, 0.0, 400.0, 120.0), |ui| {
+                ScrollArea::new().height(120.0).show(ui, |ui| {
+                    ui.add(Slider::new(val, 0.0..=10.0).width(200.0));
+                    for _ in 0..25 {
+                        ui.label("Row");
+                    }
+                });
+                off = scroll_offset(ui, "scroll");
+            });
+            ctx.end_frame();
+            off
+        };
+
+        // Measure content first.
+        frame(&mut ctx, &mut slider_val, 0.0, &[]);
+        frame(&mut ctx, &mut slider_val, 0.02, &[]);
+
+        // Without a focused child, PageDown/End/Home/Down/Up scroll the area.
+        let mut offset = frame(&mut ctx, &mut slider_val, 0.04, &[Event::Key(Key::PageDown)]);
+        assert!(offset.y > 0.0);
+        let after_page = offset.y;
+        offset = frame(&mut ctx, &mut slider_val, 0.06, &[Event::Key(Key::Down)]);
+        assert!(offset.y > after_page);
+        offset = frame(&mut ctx, &mut slider_val, 0.08, &[Event::Key(Key::Up)]);
+        assert!(offset.y < after_page + 48.0);
+        offset = frame(&mut ctx, &mut slider_val, 0.10, &[Event::Key(Key::End)]);
+        assert!(offset.y > after_page);
+        let at_end = offset.y;
+        offset = frame(&mut ctx, &mut slider_val, 0.12, &[Event::Key(Key::PageUp)]);
+        assert!(offset.y < at_end);
+        offset = frame(&mut ctx, &mut slider_val, 0.14, &[Event::Key(Key::Home)]);
+        assert_eq!(offset.y, 0.0);
+
+        // When the Slider has focus, Home/End go to the slider, not the scroll area.
+        frame(&mut ctx, &mut slider_val, 0.16, &[Event::Key(Key::Tab)]);
+        offset = frame(&mut ctx, &mut slider_val, 0.18, &[Event::Key(Key::End)]);
+        assert_eq!(slider_val, 10.0);
+        assert_eq!(offset.y, 0.0);
     }
 }

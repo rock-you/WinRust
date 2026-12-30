@@ -159,13 +159,65 @@ pub(super) unsafe extern "system" fn menu_host_proc(h: windows_sys::Win32::Found
     }
 }
 
+/// Finds the menu position of a plain shell command matching `verb` (e.g. `"open"`, `"delete"`, `"properties"`).
+unsafe fn find_verb_pos(cm: &IContextMenu, menu: HMENU, target_verb: &str) -> Option<u32> {
+    unsafe {
+        let count = GetMenuItemCount(Some(menu)).max(0) as u32;
+        for pos in 0..count {
+            let mut mi = MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_FTYPE | MIIM_ID | MIIM_SUBMENU, ..Default::default() };
+            if GetMenuItemInfoW(menu, pos, true, &mut mi).is_err() { continue; }
+            if !is_plain_command(mi.fType.0, !mi.hSubMenu.is_invalid(), mi.wID) { continue; }
+            if command_verb(cm, mi.wID as i32).is_some_and(|v| v == target_verb) { return Some(pos); }
+        }
+        None
+    }
+}
+
+/// Inserts Explorer-equivalent items into their native Windows Explorer positions:
+/// `MENU_OPEN_TAB`/`MENU_LOCATION*`/`MENU_PIN`/`MENU_WALLPAPER` right after `Open`,
+/// `MENU_RENAME` after `Delete` (or before `Properties`), and remaining WinRust-exclusive tools
+/// in a separated group before `Properties` (or at the bottom) so `Open` stays at the top.
+pub(super) unsafe fn insert_selection_extras<T: AsRef<str>>(cm: &IContextMenu, menu: HMENU, extra: &[(u32, T)]) {
+    if extra.is_empty() { return; }
+    let (mut after_open, mut rename, mut other) = (Vec::new(), None, Vec::new());
+    for (id, text) in extra {
+        match *id {
+            crate::MENU_OPEN_TAB | crate::MENU_LOCATION | crate::MENU_LOCATION_WIN
+            | crate::MENU_PIN | crate::MENU_WALLPAPER => after_open.push((*id, text.as_ref())),
+            crate::MENU_RENAME => rename = Some((*id, text.as_ref())),
+            _ => other.push((*id, text.as_ref())),
+        }
+    }
+    let ins = |pos: u32, id: u32, text: &str| unsafe {
+        let t: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        let _ = InsertMenuW(menu, pos, MF_BYPOSITION | MF_STRING, id as usize, PCWSTR(t.as_ptr()));
+    };
+    unsafe {
+        if let Some((id, text)) = rename {
+            let pos = find_verb_pos(cm, menu, "delete").map(|p| p + 1).or_else(|| find_verb_pos(cm, menu, "properties"));
+            if let Some(p) = pos { ins(p, id, text); } else { let t: Vec<u16> = text.encode_utf16().chain([0]).collect(); let _ = AppendMenuW(menu, MF_STRING, id as usize, PCWSTR(t.as_ptr())); }
+        }
+        if !other.is_empty() {
+            if let Some(p) = find_verb_pos(cm, menu, "properties") {
+                let _ = InsertMenuW(menu, p, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
+                for (id, text) in other.into_iter().rev() { ins(p, id, text); }
+                let _ = InsertMenuW(menu, p, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
+            } else { insert_extra_items(menu, &other, true); }
+        }
+        if !after_open.is_empty() {
+            let p = find_verb_pos(cm, menu, "open").map_or(0, |p| p + 1);
+            for (id, text) in after_open.into_iter().rev() { ins(p, id, text); }
+        }
+    }
+}
+
 /// Strips duplicate Shell verbs replaced by WinRust entries and inserts custom items into `menu`.
 pub(super) unsafe fn prepare_shell_menu<T: AsRef<str>>(cm: &IContextMenu, menu: HMENU, extra: &[(u32, T)], at_bottom: bool) {
     unsafe {
         if extra.iter().any(|(id, _)| *id == crate::MENU_LOCATION) { hide_shell_open_location(cm, menu); }
         if extra.iter().any(|(id, _)| *id == crate::MENU_PIN) { hide_shell_pins(cm, menu); }
         hide_shell_start_pins(cm, menu);
-        insert_extra_items(menu, extra, at_bottom);
+        if at_bottom { insert_extra_items(menu, extra, true); } else { insert_selection_extras(cm, menu, extra); }
     }
 }
 

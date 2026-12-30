@@ -122,11 +122,12 @@ impl Widget for Segmented<'_> {
         if r.released {
             let p = r.pointer.map_or(d.pos.value + ox, |p| p.x);
             let moved = (p - ui.ctx.input.press_origin.x).abs() > 4.0;
-            *self.selected = if moved {
-                nearest(d.pos.value)
-            } else {
-                cells.iter().position(|c| p >= c.min.x && p < c.max.x).unwrap_or(nearest(p - ox))
-            };
+            if moved {
+                *self.selected = nearest(d.pos.value);
+            } else if r.hovered {
+                *self.selected =
+                    cells.iter().position(|c| p >= c.min.x && p < c.max.x).unwrap_or(nearest(p - ox));
+            }
         }
         if r.focused {
             if ui.ctx.input.take_key(Key::Right) {
@@ -247,5 +248,43 @@ mod tests {
             assert_eq!(r2.rect.width(), 120.0);
         });
         ctx.end_frame();
+    }
+
+    #[test]
+    fn segmented_cancels_on_focus_loss_and_outside_release() {
+        use crate::input::Event;
+
+        let mut ctx = Context::new();
+        let mut selected = 0;
+        let labels = ["Light", "Dark", "Auto"];
+        let draw = |ctx: &mut Context, sel: &mut usize, t: f64, events: &[Event]| -> Rect {
+            let mut r = Rect::default();
+            ctx.begin_frame(vec2(400.0, 200.0), 1.0, t, events);
+            region(ctx, "page", rect(0.0, 0.0, 400.0, 200.0), |ui| {
+                r = ui.add(Segmented::new(sel, &labels).width(240.0)).rect;
+            });
+            ctx.end_frame();
+            r
+        };
+
+        let bounds = draw(&mut ctx, &mut selected, 0.0, &[]);
+        let second = vec2(bounds.min.x + bounds.width() * 0.5, bounds.center().y);
+
+        // Focus loss while pressed on the second segment must not select it.
+        draw(&mut ctx, &mut selected, 0.02, &[Event::PointerMoved(second), Event::PointerDown]);
+        draw(&mut ctx, &mut selected, 0.04, &[Event::Focus(false)]);
+        assert_eq!(selected, 0);
+
+        // Releasing vertically outside without horizontal drag must not select it.
+        draw(&mut ctx, &mut selected, 0.06, &[Event::Focus(true), Event::PointerMoved(second), Event::PointerDown]);
+        let outside = vec2(second.x, bounds.max.y + 50.0);
+        draw(&mut ctx, &mut selected, 0.08, &[Event::PointerMoved(outside)]);
+        draw(&mut ctx, &mut selected, 0.10, &[Event::PointerUp]);
+        assert_eq!(selected, 0);
+
+        // Normal click inside selects the second segment.
+        draw(&mut ctx, &mut selected, 0.12, &[Event::PointerMoved(second), Event::PointerDown]);
+        draw(&mut ctx, &mut selected, 0.14, &[Event::PointerUp]);
+        assert_eq!(selected, 1);
     }
 }

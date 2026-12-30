@@ -30,7 +30,7 @@ pub(crate) fn wifi_changed() { wake_reads(WIFI_CHANGED); }
 /// A Bluetooth connect/disconnect finished. Ask the current panel for a fresh list.
 pub(crate) fn bt_changed() { wake_reads(BT_CHANGED); }
 
-/// Brightness changed outside Quick Settings: refresh its slider if open.
+/// Brightness changed outside the sliders: refresh the open brightness panel or Quick Settings.
 pub(crate) fn brightness_changed() { wake_reads(BRIGHTNESS_CHANGED); }
 
 /// Radio presence or state finished refreshing in `quick`: resize and repaint Quick Settings if open.
@@ -65,18 +65,16 @@ pub(super) unsafe fn deliver_reads(hw: HWND, k: Kind) {
     let generation = READ_GENERATION.get();
     let quick = QUICK_READ.with_borrow_mut(|slot| slot.take(generation));
     let network = NET_READ.with_borrow_mut(|slot| slot.take(generation));
-    let bright = BRIGHT_READ.with_borrow_mut(|slot| slot.take(generation));
     let bt_snap = BT_READ.with_borrow_mut(|slot| slot.take(generation));
     let mut redraw = false;
-    if k == Kind::Quick {
+    if matches!(k, Kind::Quick | Kind::Night) {
         if let Some(s) = quick {
             QUICK_CACHE.set(s);
             redraw = true;
         }
-        if let Some(v) = bright.filter(|_| DRAG.get() != 2) {
-            BRIGHT.set(v);
-            redraw = true;
-        }
+    }
+    if matches!(k, Kind::Quick | Kind::Brightness) && displays::deliver(generation) {
+        redraw = true;
     }
     if matches!(k, Kind::Quick | Kind::Wifi) {
         crate::show_wifi();
@@ -170,11 +168,11 @@ pub(super) unsafe fn deliver_reads(hw: HWND, k: Kind) {
     }
 
     let wake = || wake_reads(READS_READY);
-    if k == Kind::Quick {
+    if matches!(k, Kind::Quick | Kind::Night) {
         QUICK_READ.with_borrow_mut(|slot| slot.start(generation, QuickState::read, wake));
-        if DRAG.get() != 2 {
-            BRIGHT_READ.with_borrow_mut(|slot| slot.start(generation, read_brightness, wake));
-        }
+    }
+    if matches!(k, Kind::Quick | Kind::Brightness) {
+        displays::start_read(generation, wake);
     }
     if matches!(k, Kind::Quick | Kind::Wifi) && PASS.with_borrow(|p| p.is_none()) {
         let scan = SCAN_NETWORKS.get();

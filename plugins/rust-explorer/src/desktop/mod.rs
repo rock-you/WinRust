@@ -295,7 +295,7 @@ pub(super) fn claim_desktop_instance() -> Option<DesktopGuard> {
     })
 }
 
-fn claim_named_desktop_mutex(name: &str) -> Option<DesktopGuard> {
+pub(super) fn claim_named_desktop_mutex(name: &str) -> Option<DesktopGuard> {
     use windows_sys::Win32::System::Threading::CreateMutexW;
     unsafe {
         let h = CreateMutexW(ptr::null(), 0, w(name).as_ptr());

@@ -2,13 +2,14 @@ use super::*;
 
 pub(crate) unsafe fn close_window(w: HWND) {
     use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, GetLastError};
-    if PostMessageW(w, WM_CLOSE, 0, 0) == 0 && GetLastError() == ERROR_ACCESS_DENIED {
+    // Use the title-bar Close command so apps can run their own confirmation before closing (#4435).
+    if PostMessageW(w, WM_SYSCOMMAND, SC_CLOSE as usize, 0) == 0 && GetLastError() == ERROR_ACCESS_DENIED {
         let mut pid = 0u32;
         GetWindowThreadProcessId(w, &mut pid);
         if pid == 0 { return; }
         // ShellExecuteW waits for the UAC prompt.
         crate::shared::spawn(move || {
-            ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide("taskkill.exe").as_ptr(), wide(&format!("/PID {pid}")).as_ptr(), null(), SW_HIDE);
+            ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&winrust_common::launch::system_program("taskkill.exe")).as_ptr(), wide(&format!("/PID {pid}")).as_ptr(), null(), SW_HIDE);
         });
     }
 }
@@ -27,13 +28,14 @@ pub(crate) unsafe fn shift_click(msg: u32, wp: WPARAM) -> bool {
 /// Only a real executable can be relaunched directly. A shortcut of the shell or a packaged app has its own handler;
 /// an exe whose manifest asks for UIAccess (osk.exe) only starts through the shell (#4011).
 pub(super) fn direct_app(path: &str) -> bool {
-    let path = path.replace('/', "\\");
-    let key = path.to_lowercase();
+    desktop_exe(path) && !winrust_common::launch::ui_access_exe(std::path::Path::new(&path.replace('/', "\\")))
+}
+
+/// The part of `direct_app` the path alone tells: nothing here reads the file, which can lie on a network drive that is gone.
+fn desktop_exe(path: &str) -> bool {
+    let key = path.replace('/', "\\").to_lowercase();
     let file = key.rsplit('\\').next().unwrap_or_default();
-    file.ends_with(".exe")
-        && !matches!(file, "applicationframehost.exe" | "explorer.exe")
-        && !key.contains(r"\windowsapps\")
-        && !winrust_common::launch::ui_access_exe(std::path::Path::new(&path))
+    file.ends_with(".exe") && !matches!(file, "applicationframehost.exe" | "explorer.exe") && !key.contains(r"\windowsapps\")
 }
 
 /// The same action for an idle pin, one window or a group, on both bars. Single-instance apps may reuse a window.
@@ -173,6 +175,15 @@ pub(crate) unsafe fn open(path: &[u16]) {
         target.launch(&exe, false);
         return;
     }
+    // A shortcut to a desktop program: the program itself. An Explorer started for the shortcut costs a noticeable wait on
+    // every click; it still opens whatever cannot be started this way.
+    if p.to_lowercase().ends_with(".lnk") && let Some(exe) = file_manager::link_path(&wide(&p)).filter(|exe| desktop_exe(exe)) {
+        let lnk = p.clone();
+        let started = crate::shared::spawn(move || {
+            if !winrust_common::launch::shortcut_target(std::path::Path::new(&lnk), std::path::Path::new(&exe)) { unsafe { through_explorer(&lnk) } }
+        });
+        if started { return; }
+    }
     // Store (MSIX) apps: by app id through the activation manager. A path into the protected package folder ("no app
     // associated") and shell:AppsFolder via explorer ("class not registered" when Explorer is not the shell) both fail.
     let aumid = if p.to_lowercase().starts_with(r"shell:appsfolder\") { Some(p[r"shell:appsfolder\".len()..].to_string()) } else { msix_app_id(&p) };
@@ -194,13 +205,17 @@ pub(crate) unsafe fn open(path: &[u16]) {
         winrust_common::launch::program(&p);
         return;
     }
-    // Everything else through explorer.exe: it hands paths, shortcuts, shell addresses and URIs to the shell with the
-    // desktop user's normal token. ShellExecuteW from here would inherit this bar's admin rights, and an elevated app
-    // cannot receive files dragged in from normal windows (UIPI), and PrtSc / Win+Shift+S (ms-screenclip:) do not work
-    // when started elevated. With an argument and no explorer shell running, explorer.exe hands the target to its COM
-    // host and does not become a shell or raise a taskbar.
-    if Command::new("explorer.exe").arg(&p).spawn().is_err() {
-        ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&p).as_ptr(), null(), null(), SW_SHOWNORMAL);
+    through_explorer(&p);
+}
+
+/// Everything else through explorer.exe: it hands paths, shortcuts, shell addresses and URIs to the shell with the
+/// desktop user's normal token. ShellExecuteW from here would inherit this bar's admin rights, and an elevated app
+/// cannot receive files dragged in from normal windows (UIPI), and PrtSc / Win+Shift+S (ms-screenclip:) do not work
+/// when started elevated. With an argument and no explorer shell running, explorer.exe hands the target to its COM
+/// host and does not become a shell or raise a taskbar.
+unsafe fn through_explorer(p: &str) {
+    if Command::new("explorer.exe").arg(p).spawn().is_err() {
+        ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(p).as_ptr(), null(), null(), SW_SHOWNORMAL);
     }
 }
 
@@ -212,3 +227,51 @@ pub(crate) unsafe fn open_settings_shortcut(uri: &str) {
     winrust_common::settings::open_shortcut(uri);
 }
 
+// Hidden, owned test windows only: no taskbar or real application is closed.
+#[cfg(test)]
+mod close_window_tests {
+    use super::*;
+
+    unsafe extern "system" fn test_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if m == WM_SYSCOMMAND && wp & 0xfff0 == SC_CLOSE as usize && GetWindowLongPtrW(w, GWLP_USERDATA) == 1 {
+            // An app that intercepts its title-bar close to confirm unsaved work.
+            SetWindowLongPtrW(w, GWLP_USERDATA, 2);
+            return 0;
+        }
+        DefWindowProcW(w, m, wp, lp)
+    }
+
+    #[test]
+    fn close_window_respects_system_close_confirmation() {
+        unsafe {
+            let class = wide("WinRustCloseConfirmation4435Test");
+            let instance = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(null());
+            assert_ne!(RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(test_proc), hInstance: instance, lpszClassName: class.as_ptr(), ..zeroed()
+            }), 0);
+            let create = || CreateWindowExW(WS_EX_NOACTIVATE, class.as_ptr(), null(), WS_OVERLAPPED,
+                0, 0, 100, 100, null_mut(), null_mut(), instance, null());
+            let confirm = create();
+            let ordinary = create();
+            assert!(!confirm.is_null() && !ordinary.is_null());
+            SetWindowLongPtrW(confirm, GWLP_USERDATA, 1);
+            close_window(confirm);
+            close_window(ordinary);
+            let mut message: MSG = zeroed();
+            for w in [confirm, ordinary] {
+                while IsWindow(w) != 0 && PeekMessageW(&mut message, w, 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&message);
+                }
+            }
+            let stayed_open = IsWindow(confirm) != 0;
+            let confirmation_seen = stayed_open && GetWindowLongPtrW(confirm, GWLP_USERDATA) == 2;
+            let ordinary_closed = IsWindow(ordinary) == 0;
+            for w in [confirm, ordinary] {
+                if IsWindow(w) != 0 { DestroyWindow(w); }
+            }
+            UnregisterClassW(class.as_ptr(), instance);
+            assert!(stayed_open && confirmation_seen, "the application's system-close confirmation was bypassed");
+            assert!(ordinary_closed, "the default window still closes");
+        }
+    }
+}

@@ -46,13 +46,7 @@ pub(in crate::fly::draw) unsafe fn paint_bt(dc: HDC, k: Kind, w: i32, f_txt: HFO
         }
     }
     let sw = r(hdr.switch[0], hdr.switch[1], hdr.switch[2], hdr.switch[3]);
-    let ts = ease(hv(1_500_001, on));
-    let swh = sw.bottom - sw.top;
-    fill(dc, sw, mix(mix(card, pal().text, 0.18), pal().accent, ts), swh);
-    let kr = swh / 2 - sc(2);
-    let kx = sw.left + swh / 2 + ((sw.right - sw.left - swh) as f32 * ts) as i32;
-    let ky = (sw.top + sw.bottom) / 2;
-    fill(dc, RECT { left: kx - kr, top: ky - kr, right: kx + kr, bottom: ky + kr }, rgb(255, 255, 255), 2 * kr);
+    detail_switch(dc, sw, card, on, 1_500_001);
 
     let rs = rects(k);
     let (rows, label, _) = bt_rows();

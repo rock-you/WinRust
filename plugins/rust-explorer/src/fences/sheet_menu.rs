@@ -140,11 +140,10 @@ pub(crate) unsafe fn bg_menu(h: HWND, i: usize, at: POINT) {
         }
     }
     if want_map {
-        if let Some(dir) = pick_folder(GetParent(h)) {
-            let folder = PathBuf::from(&dir);
+        if let Some(folder) = winrust_picker::choose_folder(GetParent(h), None, None) {
             let names = folder_names(&folder).unwrap_or_default();
             let title = folder_sheet_title(&folder);
-            trace(&format!("fence{i} map folder {dir:?}: {} entries, title={title:?}", names.len()));
+            trace(&format!("fence{i} map folder {folder:?}: {} entries, title={title:?}", names.len()));
             if let Ok(mut f) = FENCES.lock() {
                 if let Some(f) = f.get_mut(i) {
                     if let Some(s) = f.sheets.get_mut(f.active) {

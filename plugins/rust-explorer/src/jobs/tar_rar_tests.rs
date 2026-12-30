@@ -161,6 +161,26 @@ fn names_times_and_hard_links() {
 }
 
 #[test]
+fn files_from_a_downloaded_archive_are_marked_too() {
+    let d = dir("mark");
+    fs::write(d.join("a.tar"), tar(&[(b"setup.exe", b'0', b"", b"x"), (b"twin.exe", b'1', b"setup.exe", b"")])).unwrap();
+    fs::write(d.join("a.rar"), rar5(&[("setup.exe", b"x")])).unwrap();
+    let mark = |f: &str| fs::read_to_string(d.join(format!("{f}:Zone.Identifier"))).ok();
+    for (a, names) in [("a.tar", &["setup.exe", "twin.exe"][..]), ("a.rar", &["setup.exe"][..])] {
+        run(&d.join(a), &d.join(format!("{a}-local"))).unwrap();
+        fs::write(d.join(format!("{a}:Zone.Identifier")), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        run(&d.join(a), &d.join(format!("{a}-web"))).unwrap();
+        for n in names {
+            assert_eq!(mark(&format!("{a}-local/{n}")), None);
+            assert!(mark(&format!("{a}-web/{n}")).unwrap().contains("ZoneId=3"), "{a}: {n}");
+        }
+    }
+    let time = fs::metadata(d.join("a.tar-web/setup.exe")).unwrap().modified().unwrap();
+    assert_eq!(time.duration_since(UNIX_EPOCH).unwrap().as_secs(), 1_000_000_000);
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
 fn nothing_lands_outside_the_folder() {
     let d = dir("hostile");
     let out = d.join("in/out");

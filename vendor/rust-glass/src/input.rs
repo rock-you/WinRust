@@ -98,6 +98,9 @@ pub struct Input {
     pub pressed: bool,
     /// The primary button went up this frame.
     pub released: bool,
+    /// The current pointer press or drag was cancelled this frame (for example
+    /// when the window lost focus or the pointer left without capture).
+    pub cancelled: bool,
     /// The secondary button went down this frame.
     pub secondary_clicked: bool,
     /// This frame's press is the second of a double click.
@@ -133,6 +136,7 @@ impl Input {
         self.delta = Vec2::ZERO;
         self.pressed = false;
         self.released = false;
+        self.cancelled = false;
         self.secondary_clicked = false;
         self.double_clicked = false;
         self.scroll = Vec2::ZERO;
@@ -151,7 +155,11 @@ impl Input {
                     self.pointer = Some(*p);
                 }
                 Event::PointerLeft => {
-                    if !self.down {
+                    if self.down && !self.deferred_up {
+                        self.down = false;
+                        self.cancelled = true;
+                    }
+                    if !self.deferred_up {
                         self.pointer = None;
                     }
                 }
@@ -184,9 +192,10 @@ impl Input {
                 Event::Modifiers(m) => self.modifiers = *m,
                 Event::Focus(f) => {
                     self.focused = *f;
-                    if !*f && self.down {
+                    if !*f && (self.down || self.deferred_up) {
                         self.down = false;
-                        self.released = true;
+                        self.deferred_up = false;
+                        self.cancelled = true;
                     }
                 }
             }
@@ -237,5 +246,32 @@ mod tests {
             assert_eq!(i.double_clicked, want);
             i.begin(&[Event::PointerUp], t + 0.05);
         }
+    }
+
+    #[test]
+    fn focus_loss_cancels_instead_of_releasing() {
+        let mut i = Input::new();
+        i.begin(&[Event::PointerMoved(vec2(10.0, 10.0)), Event::PointerDown], 0.0);
+        assert!(i.down && !i.cancelled);
+        i.begin(&[Event::Focus(false)], 0.016);
+        assert!(!i.down && !i.released && i.cancelled);
+    }
+
+    #[test]
+    fn pointer_left_cancels_stuck_drag_but_keeps_same_frame_tap() {
+        let mut i = Input::new();
+        i.begin(&[Event::PointerMoved(vec2(10.0, 10.0)), Event::PointerDown], 0.0);
+        i.begin(&[Event::PointerLeft], 0.016);
+        assert!(!i.down && !i.released && i.cancelled && i.pointer.is_none());
+
+        // Same-frame touch tap (PointerDown + PointerUp + PointerLeft) must still deliver its release.
+        let mut tap = Input::new();
+        tap.begin(
+            &[Event::PointerMoved(vec2(5.0, 5.0)), Event::PointerDown, Event::PointerUp, Event::PointerLeft],
+            0.0,
+        );
+        assert!(tap.down && !tap.cancelled && tap.pending());
+        tap.begin(&[], 0.016);
+        assert!(!tap.down && tap.released && !tap.cancelled);
     }
 }

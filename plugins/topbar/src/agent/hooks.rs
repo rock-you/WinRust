@@ -82,15 +82,15 @@ pub(crate) fn write(path: &Path, exe: Option<&str>) -> Result<(), String> {
         return Ok(()); // nothing to change: the file stays byte for byte
     }
     if let Some(dir) = target.parent() {
-        std::fs::create_dir_all(dir).map_err(io)?;
+        winrust_common::user_fs::create_dir_all(dir).map_err(io)?;
     }
     if old.is_some() {
         let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        std::fs::copy(&target, target.with_extension(format!("json.topbar-backup-{at}"))).map_err(io)?;
+        winrust_common::user_fs::copy(&target, target.with_extension(format!("json.topbar-backup-{at}"))).map_err(io)?;
     }
     let tmp = target.with_extension("json.topbar-tmp");
-    std::fs::write(&tmp, new).map_err(io)?;
-    std::fs::rename(&tmp, &target).map_err(io)
+    winrust_common::user_fs::write(&tmp, new).map_err(io)?;
+    winrust_common::user_fs::rename(&tmp, &target).map_err(io)
 }
 
 #[cfg(test)]

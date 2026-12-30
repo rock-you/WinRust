@@ -41,7 +41,7 @@ fn perform_undo(h: HWND, action: &UndoAction) -> UndoOutcome {
                 match recycle::restore(it) {
                     Err(e) => {
                         failed_text.push(format!("{}: {e}", it.orig.display()));
-                        remaining.push(it.clone());
+                        if !recycle::gone(it) { remaining.push(it.clone()); } // else no later try can work: the menu row goes (#4469)
                     }
                     // the old name may be taken: redo must recycle what came back, not the newer file there
                     Ok(to) => {
@@ -186,3 +186,29 @@ pub(crate) fn redo_last(h: HWND) {
     drain_pending();
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_forgets_what_the_bin_no_longer_holds() {
+        let d = std::env::temp_dir().join(format!("rx-undo-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let bin = d.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let item = |bin: &Path, n: &str| recycle::Item { info: bin.join(format!("$I{n}")), data: bin.join(format!("$R{n}")), orig: d.join("old").join(n), size: 1, deleted: 0, dir: false, icon: 0 };
+        let (kept, emptied, unplugged) = (item(&bin, "kept"), item(&bin, "emptied"), item(&d.join("no-drive"), "unplugged"));
+        let undo = |items: &[&recycle::Item]| perform_undo(std::ptr::null_mut(), &UndoAction::Recycle(items.iter().map(|&i| i.clone()).collect()));
+
+        let r = undo(&[&emptied]);
+        assert!(r.error.is_some() && r.remaining.is_none() && r.completed.is_none());
+        assert!(!d.join("old").exists(), "nothing came back, so its folder is not made");
+
+        std::fs::write(&kept.data, "x").unwrap();
+        let r = undo(&[&emptied, &kept, &unplugged]);
+        assert!(matches!(r.completed, Some(UndoAction::Recycle(v)) if v.len() == 1 && v[0].orig == kept.orig));
+        assert!(matches!(r.remaining, Some(UndoAction::Recycle(v)) if v.len() == 1 && v[0].orig == unplugged.orig), "an unplugged drive can come back");
+        assert!(kept.orig.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

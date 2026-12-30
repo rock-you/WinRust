@@ -1,6 +1,6 @@
 use crate::autostart::{autostart, claim_autostart, launch};
 use crate::overlay::{start_app_runtime, start_shell_explorer};
-use crate::restarts::Restarts;
+use crate::restarts::{Restarts, still_starting};
 use crate::{NO_WINDOW, quiet};
 use std::{os::windows::process::CommandExt, path::{Path, PathBuf}, ptr, thread, time::{Duration, Instant}};
 use windows_sys::{
@@ -42,6 +42,19 @@ pub(crate) fn find_explorer_exe() -> Option<PathBuf> {
 }
 
 pub(crate) fn bar_up() -> bool { unsafe { !FindWindowW(wide("topbar").as_ptr(), std::ptr::null()).is_null() } }
+
+/// The bar's program runs in this session, with its window or before it: it holds this mutex from its start to its end.
+pub(crate) fn bar_running() -> bool { mutex_held(r"Local\topbar-single") }
+
+fn mutex_held(name: &str) -> bool {
+    use windows_sys::Win32::{Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError}, System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE}};
+    unsafe {
+        let h = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(name).as_ptr());
+        if h.is_null() { return GetLastError() == ERROR_ACCESS_DENIED; } // an elevated bar may refuse us, but it is there
+        CloseHandle(h);
+        true
+    }
+}
 
 /// Explorer is not the shell, so the dialogs it normally places (Windows' "How do you want to open this file?" chooser,
 /// Properties, ...) can be created at (0,0) or off the monitor and get clipped (#191). Pull a shown top-level window back
@@ -224,11 +237,11 @@ pub(crate) fn hotkey_loop() {
 
 /// Keeps topbar alive; if it will not stay up, hands the session to explorer.exe and ends the shell.
 pub(crate) fn supervise() {
-    let (mut bar, mut misses) = (Restarts::new(Instant::now()), 0);
+    let (mut bar, mut misses, mut missing) = (Restarts::new(Instant::now()), 0, None);
     loop {
         unsafe { EnumWindows(Some(park), 0) };
-        if bar_up() { misses = 0; } else { misses += 1; }
-        if misses >= 6 { // ~6 s: the loop ticks every second now
+        if bar_up() { (misses, missing) = (0, None); } else { misses += 1; }
+        if misses >= 6 && !still_starting(*missing.get_or_insert_with(Instant::now), Instant::now(), bar_running) { // ~6 s: the loop ticks every second now
             if !bar.allow(Instant::now()) {
                 log("shell: topbar keeps dying, system shell restored");
                 // topbar will not stay up: hand the session to explorer so the user is never left with nothing

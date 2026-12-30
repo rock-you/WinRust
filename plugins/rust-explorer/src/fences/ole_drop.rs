@@ -10,7 +10,7 @@ use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 
 #[implement(IDropTarget)]
-pub(crate) struct FenceDrop { fence: usize, sheet_items: std::cell::RefCell<Vec<String>> }
+pub(crate) struct FenceDrop { hwnd: isize, sheet_items: std::cell::RefCell<Vec<String>> }
 
 /// The paths of an HDROP data object, exactly like sh.rs's own extractor.
 pub(crate) fn dropped_paths(o: &IDataObject) -> windows::core::Result<Vec<PathBuf>> {
@@ -47,6 +47,9 @@ pub(crate) fn fence_drop_effect(allowed: u32, accepted: bool) -> DROPEFFECT {
 }
 
 impl FenceDrop {
+    /// The place in `FENCES` now: when a fence goes, those behind it move up, and only their windows are told.
+    fn fence(&self) -> usize { unsafe { GetWindowLongPtrW(self.hwnd as HWND, GWLP_USERDATA) as usize } }
+
     /// The names of the dropped paths that live on the desktop: the user's own desktop folder and the public
     /// desktop (the listing merges both), so a public icon like Steam's drops in as well as a private one.
     fn desktop_names(&self, o: &IDataObject) -> Vec<String> {
@@ -58,7 +61,7 @@ impl FenceDrop {
     }
 
     fn hwnd(&self) -> Option<HWND> {
-        let h = FENCES.lock().ok()?.get(self.fence)?.hwnd.get();
+        let h = FENCES.lock().ok()?.get(self.fence())?.hwnd.get();
         (h != 0).then_some(h as HWND)
     }
 
@@ -77,7 +80,7 @@ impl FenceDrop {
         let (p, rc) = self.client_spot(pt)?;
         crate::ui::at_dpi_of(self.hwnd()?, || {
             let fences = FENCES.lock().ok()?;
-            let f = fences.get(self.fence)?;
+            let f = fences.get(self.fence())?;
             let sh = f.sheets.get(f.active)?;
             let (folder, anchor) = folder_for_drop(sh, rc.right - rc.left, rc.bottom - rc.top, p, |p| p.is_dir())?;
             Some((folder, anchor, p))
@@ -89,7 +92,7 @@ impl FenceDrop {
     fn pending_names(&self) -> Vec<String> {
         let incoming = self.sheet_items.borrow();
         let existing = FENCES.lock().ok().and_then(|f| {
-            let s = f.get(self.fence)?.sheets.get(f.get(self.fence)?.active)?;
+            let s = f.get(self.fence())?.sheets.get(f.get(self.fence())?.active)?;
             s.dir().is_none().then(|| s.items.clone())
         });
         existing.map_or_else(Vec::new, |items| new_names(&items, &incoming))
@@ -104,28 +107,28 @@ impl IDropTarget_Impl for FenceDrop_Impl {
         let names = self.desktop_names(o.ok()?);
         *self.sheet_items.borrow_mut() = names;
         if let Some((folder, anchor, p)) = self.target_at(pt) {
-            if drop_choice::begin(self.fence, folder, anchor, p, allowed) { drop_choice::show_window(self.fence); return Ok(()); }
+            if drop_choice::begin(self.fence(), folder, anchor, p, allowed) { drop_choice::show_window(self.fence()); return Ok(()); }
         }
         let accepted = !self.pending_names().is_empty();
         unsafe { *e = fence_drop_effect(allowed, accepted) };
         Ok(())
     }
     fn DragOver(&self, _k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> windows::core::Result<()> {
-        if let Some(menu) = drop_choice::state(self.fence) {
+        if let Some(menu) = drop_choice::state(self.fence()) {
             // Still over the fence (a menu row would be its own drop target): a sweep onto another folder
             // re-targets the floating menu at once. No effect until the pointer is on a menu row.
             if let Some((folder, anchor, p)) = self.target_at(pt) {
-                if folder != menu.folder && drop_choice::begin(self.fence, folder, anchor, p, menu.allowed) { drop_choice::show_window(self.fence); }
+                if folder != menu.folder && drop_choice::begin(self.fence(), folder, anchor, p, menu.allowed) { drop_choice::show_window(self.fence()); }
             }
-            if let Some(menu) = drop_choice::state(self.fence) {
-                if menu.hot.is_some() && drop_choice::set_hot(self.fence, None) { drop_choice::invalidate_window(); }
+            if let Some(menu) = drop_choice::state(self.fence()) {
+                if menu.hot.is_some() && drop_choice::set_hot(self.fence(), None) { drop_choice::invalidate_window(); }
             }
             unsafe { *e = DROPEFFECT_NONE };
             return Ok(());
         }
         let allowed = unsafe { (*e).0 };
         if let Some((folder, anchor, p)) = self.target_at(pt) {
-            if drop_choice::begin(self.fence, folder, anchor, p, allowed) { drop_choice::show_window(self.fence); unsafe { *e = DROPEFFECT_NONE }; return Ok(()); }
+            if drop_choice::begin(self.fence(), folder, anchor, p, allowed) { drop_choice::show_window(self.fence()); unsafe { *e = DROPEFFECT_NONE }; return Ok(()); }
         }
         let accepted = !self.pending_names().is_empty();
         unsafe { *e = fence_drop_effect(allowed, accepted) };
@@ -137,14 +140,14 @@ impl IDropTarget_Impl for FenceDrop_Impl {
         if drop_choice::cursor_over_window() { return Ok(()); }
         // OLE can deliver the fence's DragLeave just before the floating window's DragEnter. Defer the real
         // close by one message-loop turn so a moving pointer does not hide the menu halfway across the boundary.
-        if !drop_choice::defer_after_leave() { drop_choice::close(self.fence); }
+        if !drop_choice::defer_after_leave() { drop_choice::close(self.fence()); }
         *self.sheet_items.borrow_mut() = vec![];
         Ok(())
     }
     fn Drop(&self, o: windows::core::Ref<'_, IDataObject>, _k: MODIFIERKEYS_FLAGS, _pt: &POINTL, e: *mut DROPEFFECT) -> windows::core::Result<()> {
-        if drop_choice::state(self.fence).is_some() {
+        if drop_choice::state(self.fence()).is_some() {
             // Releasing on the fence itself (not on a menu row) is a no-op.
-            drop_choice::close(self.fence);
+            drop_choice::close(self.fence());
             self.sheet_items.borrow_mut().clear();
             return Ok(());
         }
@@ -155,9 +158,9 @@ impl IDropTarget_Impl for FenceDrop_Impl {
         // copied or deleted, and an allowed MOVE-only drag is refused rather than accepted under a false effect.
         if names.is_empty() || allowed & DROPEFFECT_COPY.0 == 0 { self.sheet_items.borrow_mut().clear(); return Ok(()); }
         let mut took = false;
-        let hwnd = FENCES.lock().ok().and_then(|f| f.get(self.fence).map(|f| f.hwnd.get()));
+        let hwnd = FENCES.lock().ok().and_then(|f| f.get(self.fence()).map(|f| f.hwnd.get()));
         if let Ok(mut f) = FENCES.lock() {
-            if let Some(s) = f.get_mut(self.fence).and_then(|f| f.sheets.get_mut(f.active)).filter(|s| s.dir().is_none()) {
+            if let Some(s) = f.get_mut(self.fence()).and_then(|f| f.sheets.get_mut(f.active)).filter(|s| s.dir().is_none()) {
                 for n in names { if !s.items.contains(&n) { s.items.push(n); took = true; } }
                 if took { unsafe { *e = fence_drop_effect(allowed, true) }; }
             }
@@ -174,8 +177,8 @@ impl IDropTarget_Impl for FenceDrop_Impl {
     }
 }
 
-pub(crate) fn register_drop(hwnd: isize, i: usize) {
-    let t: IDropTarget = FenceDrop { fence: i, sheet_items: Default::default() }.into();
+pub(crate) fn register_drop(hwnd: isize) {
+    let t: IDropTarget = FenceDrop { hwnd, sheet_items: Default::default() }.into();
     unsafe { let _ = RegisterDragDrop(windows::Win32::Foundation::HWND(hwnd as *mut _), &t); }
 }
 
@@ -246,18 +249,26 @@ pub(super) fn register_choice_drop(hwnd: HWND) {
     unsafe { let _ = RegisterDragDrop(windows::Win32::Foundation::HWND(hwnd as *mut _), &t); }
 }
 
-/// Modern Windows folder picker (IFileOpenDialog with FOS_PICKFOLDERS). Unlike SHBrowseForFolder it supports the
-/// OneDrive / cloud sync-root namespace and returns the real filesystem path via SIGDN_FILESYSPATH. None = cancelled.
-pub(crate) fn pick_folder(owner: HWND) -> Option<String> {
-    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-    use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
-    unsafe {
-        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let options = dialog.GetOptions().ok()?;
-        dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST).ok()?;
-        dialog.Show(Some(windows::Win32::Foundation::HWND(owner as *mut _))).ok()?;
-        let item = dialog.GetResult().ok()?;
-        let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        Some(crate::openwith::take(raw))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drop_reaches_its_own_fence_after_an_earlier_one_is_gone() {
+        let window = || unsafe { CreateWindowExW(0, w("STATIC").as_ptr(), ptr::null(), WS_POPUP, 0, 0, 9, 9, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null()) };
+        let hwnds = [window(), window(), window()];
+        *FENCES.lock().unwrap() = hwnds.iter().enumerate().map(|(i, &h)| {
+            unsafe { SetWindowLongPtrW(h, GWLP_USERDATA, i as isize) };
+            let mut sheet = Sheet::new("");
+            sheet.items = vec![format!("{i}.lnk")];
+            Fence { sheets: vec![sheet], active: 0, x: 0, y: 0, w: 9, h: 9, hwnd: std::cell::Cell::new(h as isize), sel: Default::default() }
+        }).collect();
+        let second = FenceDrop { hwnd: hwnds[1] as isize, sheet_items: vec!["1.lnk".to_string(), "2.lnk".to_string()].into() };
+        assert_eq!(second.pending_names(), ["2.lnk"]);
+        delete(ptr::null_mut(), 0);
+        let left = (second.pending_names(), second.hwnd());
+        FENCES.lock().unwrap().clear();
+        for h in &hwnds[1..] { unsafe { DestroyWindow(*h) }; }
+        assert_eq!(left, (vec!["2.lnk".to_string()], Some(hwnds[1])));
     }
 }

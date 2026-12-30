@@ -62,9 +62,11 @@ unsafe fn refresh_layout(list: HWND, cw: i32, ch: i32) {
         let max_lbl_w = m.label_w();
         let (ref raw, ref name, is_dir, hdr, sys_idx) = rows_snap[i];
         let link = crate::desk_arrow::is_shortcut_name(raw); let clip = if hdr || !crate::clipcue::any() { crate::clipcue::NONE } else { crate::clipcue::state(&crate::exact::row_path(&dir, raw.as_str())) };
+        let badge = (!hdr && !raw.is_empty() && !crate::is_special_row(raw))
+            .then(|| crate::shell_badges::BadgeRef::for_row(&dir, i, raw));
         let (tile, _, lbl_top) = m.tile(cx, iy, label_height(name, max_lbl_w, &m, sel), cw, ch);
         let thumb_path = crate::desk_thumbs::thumb_path(&dir, raw, is_dir, hdr);
-        items.push(ItemLayout { idx: i, name: name.clone(), sys_idx, link, thumb_path, cx, iy, lbl_top, max_lbl_w, tile, sel, drop_lit, clip, m });
+        items.push(ItemLayout { idx: i, name: name.clone(), sys_idx, link, badge, thumb_path, cx, iy, lbl_top, max_lbl_w, tile, sel, drop_lit, clip, m });
     }
     let sizes: Vec<i32> = items.iter().map(|it| it.m.icon_px).chain([icon_px]).collect();
     desk_icons::keep_sizes(&sizes);
@@ -178,22 +180,35 @@ pub(super) unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: 
     });
     let full = RECT { left: 0, top: 0, right: cw, bottom: ch };
     let dirty = if need_full || SURFACE_DIRTY.get() { full } else { rect_clamp(dirty_opt.unwrap_or(full), cw, ch) };
+    let mut item_badges = Vec::new();
+    let mut ghost_badges = Vec::new();
     if !rect_empty(dirty) {
     // Pre-warm shell icons before borrowing SURFACE: SHGetImageList / GetIcon can pump COM messages (#722).
     // Files with a thumbnail are asked for it here; the system icon stays as fallback until it arrives (#1109).
+    // Badge targets and their leases are fixed before the surface borrow. The leases also stay valid if later
+    // pre-warming evicts an earlier glyph from the cache, so rendering never calls SHGetImageList inside SURFACE.
+    item_badges.reserve(items.len());
     for it in items.iter() {
+        let mut badge = None;
         if rects_intersect(rect_inflate(it.tile, 6), dirty) {
             let icon_px = it.m.icon_px;
             let thumb = it.thumb_path.as_ref().map_or(ptr::null_mut(), |p| crate::desk_thumbs::get(p, icon_px));
             if thumb.is_null() { let _ = desk_icons::ensure_cached(it.sys_idx, icon_px); }
             if it.link { let _ = crate::desk_arrow::ensure(icon_px); }
             if let Some(p) = &it.thumb_path { crate::desk_thumbs::ensure(list, p, icon_px); }
+            if let Some(b) = &it.badge {
+                badge = crate::shell_badges::lease(list, &b.target(), icon_px);
+            }
         }
+        item_badges.push(badge);
     }
     if let Some(ghost) = &drag_ghost {
+        ghost_badges.reserve(ghost.icons.len());
         for icon in &ghost.icons {
             let _ = desk_icons::ensure_cached(icon.sys_idx, icon.px);
-            if icon.link { let _ = crate::desk_arrow::ensure(icon.px); }
+            let badge = icon.badge.as_ref().and_then(|b| crate::shell_badges::lease(list, &b.target(), icon.px));
+            if icon.link && badge.is_none() { let _ = crate::desk_arrow::ensure(icon.px); }
+            ghost_badges.push(badge);
         }
     }
 
@@ -217,7 +232,9 @@ pub(super) unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: 
                 let (accent, rad) = (ui::pal().accent, ui::sc(4) as f32);
 
                 // Draw expanded labels over the neighbouring rows, without disturbing index order.
-                for it in items.iter().filter(|it| !it.sel).chain(items.iter().filter(|it| it.sel)) {
+                for (pos, it) in items.iter().enumerate().filter(|(_, it)| !it.sel)
+                    .chain(items.iter().enumerate().filter(|(_, it)| it.sel))
+                {
                     if !rects_intersect(rect_inflate(it.tile, 6), eff) { continue; }
                     let is_hot = hot == it.idx as isize;
                     if it.drop_lit { draw_rounded_rect(g, it.tile, rad, argb(96, accent), Some((argb(215, accent), 1.5))); }
@@ -229,13 +246,18 @@ pub(super) unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: 
                     let (ix, iy) = (it.cx - icon_px / 2, it.iy);
                     let gp_thumb = it.thumb_path.as_ref().map_or(ptr::null_mut(), |p| crate::desk_thumbs::get(p, icon_px));
                     let gp_icon = if gp_thumb.is_null() { desk_icons::get_cached(it.sys_idx, icon_px) } else { gp_thumb };
-                    if !gp_icon.is_null() && it.clip == crate::clipcue::CUT {
-                        draw_faded(g, gp_icon, ix, iy, icon_px, icon_px); // cut: faded icon and label, like Explorer
-                        if it.link { draw_link_arrow(g, ix, iy, icon_px, true); }
+                    let gp_badge = if gp_thumb.is_null() {
+                        item_badges.get(pos).and_then(|b| b.as_ref()).map_or(ptr::null_mut(), |b| b.raw())
+                    } else { ptr::null_mut() };
+                    let gp_draw = if gp_badge.is_null() { gp_icon } else { gp_badge };
+                    let own_arrow = it.link && gp_badge.is_null();
+                    if !gp_draw.is_null() && it.clip == crate::clipcue::CUT {
+                        draw_faded(g, gp_draw, ix, iy, icon_px, icon_px); // cut: faded icon and label, like Explorer
+                        if own_arrow { draw_link_arrow(g, ix, iy, icon_px, true); }
                     }
-                    else if !gp_icon.is_null() {
-                        GdipDrawImageRectI(g, gp_icon as *mut GpImage, ix, iy, icon_px, icon_px);
-                        if it.link { draw_link_arrow(g, ix, iy, icon_px, false); }
+                    else if !gp_draw.is_null() {
+                        GdipDrawImageRectI(g, gp_draw as *mut GpImage, ix, iy, icon_px, icon_px);
+                        if own_arrow { draw_link_arrow(g, ix, iy, icon_px, false); }
                     }
                     if it.clip == crate::clipcue::COPY { draw_rounded_rect(g, it.tile, rad, 0, Some((argb(150, accent), 1.0))); } // copied: a thin accent outline
                     if !(edit_snap.is_some() && it.sel) {
@@ -254,9 +276,11 @@ pub(super) unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: 
                     if GdipCreateImageAttributes(&mut ia) == 0 && !ia.is_null() {
                         let cm = ColorMatrix { m: [1.0,0.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0,0.0, 0.0,0.0,1.0,0.0,0.0, 0.0,0.0,0.0,0.72,0.0, 0.0,0.0,0.0,0.0,1.0] };
                         GdipSetImageAttributesColorMatrix(ia, ColorAdjustTypeBitmap, 1, &cm, ptr::null(), ColorMatrixFlagsDefault);
-                        for icon in ghost.icons.iter().rev() {
-                            let arrow = if icon.link { crate::desk_arrow::get(icon.px) } else { ptr::null_mut() };
-                            for gp in [desk_icons::get_cached(icon.sys_idx, icon.px), arrow].into_iter().filter(|gp| !gp.is_null()) {
+                        for (gi, icon) in ghost.icons.iter().enumerate().rev() {
+                            let badge = ghost_badges.get(gi).and_then(|b| b.as_ref()).map_or(ptr::null_mut(), |b| b.raw());
+                            let arrow = if icon.link && badge.is_null() { crate::desk_arrow::get(icon.px) } else { ptr::null_mut() };
+                            let base = if badge.is_null() { desk_icons::get_cached(icon.sys_idx, icon.px) } else { badge };
+                            for gp in [base, arrow].into_iter().filter(|gp| !gp.is_null()) {
                                 GdipDrawImageRectRectI(g, gp as *mut GpImage, icon.x, icon.y, icon.px, icon.px, 0, 0, icon.px, icon.px, UnitPixel, ia, 0, ptr::null_mut());
                             }
                         }

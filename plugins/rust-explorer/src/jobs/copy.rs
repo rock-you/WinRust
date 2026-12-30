@@ -45,11 +45,15 @@ fn rollback(tops: &[(PathBuf, PathBuf)], entries: &[Entry]) {
         for (src, _, size) in under.of(root).into_iter().map(|i| &entries[i]) {
             let Ok(relative) = src.strip_prefix(root) else { continue };
             let copy = if relative.as_os_str().is_empty() { dst.to_owned() } else { dst.join(relative) };
-            // the source is looked for last: `changed_since_copy` calls a missing one unchanged
-            if (size.is_some() && changed_since_copy(src, &copy)) || fs::metadata(src).is_err() { continue; }
-            let _ = remove_entry(&copy, size.is_none());
+            undo_copy(src, &copy, size.is_none());
         }
     }
+}
+
+fn undo_copy(src: &Path, copy: &Path, dir: bool) {
+    // Check the source last: changed_since_copy calls a missing one unchanged.
+    if (!dir && changed_since_copy(src, copy)) || fs::metadata(src).is_err() { return; }
+    let _ = remove_entry(copy, dir);
 }
 
 /// Removes the sources of a cross-volume move whose copy phase finished, one top-level item at a time.
@@ -187,20 +191,27 @@ pub(super) fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progr
     p.total_files.store(entries.iter().filter(|e| e.2.is_some()).count() as u64, Relaxed);
     p.total_bytes.store(entries.iter().filter_map(|e| e.2).sum(), Relaxed);
     let tracker = crate::undo::copies::Tracker::default();
-    for (_, rel, size) in &entries {
-        if !p.wait() {
-            rollback(&tops, &entries);
-            return Ok(Copied::Cancelled);
+    // A planned destination can be taken by another program, even with identical bytes.
+    // Only undo successful creates, in reverse walk order so children go first.
+    let created: Vec<_> = entries.iter().map(|_| AtomicBool::new(false)).collect();
+    let cancel_copy = || {
+        for ((src, rel, size), made) in entries.iter().zip(&created).rev() {
+            if made.load(Relaxed) { undo_copy(src, &to.join(rel), size.is_none()); }
         }
+        Ok(Copied::Cancelled)
+    };
+    for (i, (_, rel, size)) in entries.iter().enumerate() {
+        if !p.wait() { return cancel_copy(); }
         if size.is_none() {
             let dst = to.join(rel);
             fs::create_dir(&dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+            created[i].store(true, Relaxed);
             if !then_delete { tracker.copied(rel, &dst); }
             mutated.store(true, Relaxed);
         }
     }
-    let mut files: Vec<&Entry> = entries.iter().filter(|e| e.2.is_some()).collect();
-    files.sort_by_key(|e| std::cmp::Reverse(e.2)); // big ones first: the small ones fill the gaps at the end
+    let mut files: Vec<_> = (0..entries.len()).filter(|&i| entries[i].2.is_some()).collect();
+    files.sort_by_key(|&i| std::cmp::Reverse(entries[i].2)); // big ones first: the small ones fill the gaps at the end
     let threads = io_threads(from, Some(to));
     let separate_ssds = threads == 8; // io_threads gives 8 only when both ends are different SSDs
     let next = AtomicU64::new(0);
@@ -211,14 +222,16 @@ pub(super) fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progr
             s.spawn(|| {
                 background_io(); // the copy threads themselves, not only the job thread, must yield the disks
                 while p.wait() {
-                    let Some(e) = files.get(next.fetch_add(1, Relaxed) as usize) else { break; };
+                    let Some(&i) = files.get(next.fetch_add(1, Relaxed) as usize) else { break; };
                     if !p.wait() { break; }
+                    let e = &entries[i];
                     p.set_current(&e.1);
                     let dst = to.join(&e.1);
                     // a move stays with the cache: it reads the whole copy back before the source goes
                     let unbuffered = separate_ssds || (!then_delete && e.2.unwrap() >= BIG && separate_disks(&e.0, to));
                     match p.run_item(&e.0, || copy_file(&e.0, &dst, e.2.unwrap(), unbuffered, p)) {
                         Ok(true) => {
+                            created[i].store(true, Relaxed);
                             mutated.store(true, Relaxed);
                             if !then_delete { tracker.copied(&e.1, &dst); }
                             _ = p.files.fetch_add(1, Relaxed);
@@ -242,10 +255,7 @@ pub(super) fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progr
             });
         }
     });
-    if p.cancelled() {
-        rollback(&tops, &entries);
-        return Ok(Copied::Cancelled);
-    }
+    if p.cancelled() { return cancel_copy(); }
     let errors = errors.into_inner().unwrap();
     if !errors.is_empty() {
         let more = if errors.len() > 5 { tf!("\n… и ещё {}", "\n… and {} more", ar: "\n… و{} أخرى", ja: "\n… ほか {} 件", pt: "\n… e mais {}", zh: "\n… 还有 {} 个", es: "\n… y {} más", de: "\n… und {} weitere", fr: "\n… et {} de plus", tr: "\n… ve {} tane daha", tw: "\n… 還有 {} 個", uk: "\n… і ще {}", pl: "\n… i jeszcze {}", errors.len() - 5) } else { String::new() };
@@ -255,10 +265,7 @@ pub(super) fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progr
     let skipped = skipped.into_inner().unwrap();
     tops.retain(|(src, _)| !skipped.contains(src));
     if then_delete {
-        if !p.wait() {
-            rollback(&tops, &entries);
-            return Ok(Copied::Cancelled);
-        }
+        if !p.wait() { return cancel_copy(); }
         if let Some(l) = skipped_link.or_else(|| from.iter().find(|s| is_folder_link(s)).cloned()) {
             return Err((tf!("Скопировано, но ссылки на папки не переносятся: {}", "Copied, but folder links are not moved: {}", ar: "نُسخ، لكن روابط المجلدات لا تُنقل: {}", ja: "コピーしましたが、フォルダー リンクは移動されません: {}", pt: "Copiado, mas links de pasta não são movidos: {}", zh: "已复制，但文件夹链接不会移动：{}", es: "Copiado, pero los vínculos a carpetas no se mueven: {}", de: "Kopiert, aber Ordnerverknüpfungen werden nicht verschoben: {}", fr: "Copié, mais les liens de dossier ne sont pas déplacés : {}", tr: "Kopyalandı, ancak klasör bağlantıları taşınmaz: {}", tw: "已複製，但資料夾連結不會移動：{}", uk: "Скопійовано, але посилання на теки не переносяться: {}", pl: "Skopiowano, ale łącza do folderów nie są przenoszone: {}", l.display()) + t!("\nИз источника ничего не удалено.", "\nNothing was deleted from the source.", ar: "\nلم يُحذف شيء من المصدر.", ja: "\nコピー元からは何も削除されていません。", pt: "\nNada foi excluído da origem.", zh: "\n源位置未删除任何内容。", es: "\nNo se eliminó nada del origen.", de: "\nAus der Quelle wurde nichts gelöscht.", fr: "\nRien n’a été supprimé de la source.", tr: "\nKaynaktan hiçbir şey silinmedi.", tw: "\n來源未刪除任何項目。", uk: "\nІз джерела нічого не видалено.", pl: "\nNic nie usunięto ze źródła.")).into());
         }

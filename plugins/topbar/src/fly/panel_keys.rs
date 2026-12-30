@@ -9,7 +9,7 @@ thread_local! { static KEYED: Cell<Option<Act>> = const { Cell::new(None) }; } /
 const STEP: i32 = 5; // per cent of a slider, for one key
 
 pub(super) fn has(k: Kind) -> bool {
-    matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Mixer) && PASS.with_borrow(|p| p.is_none())
+    matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Night | Kind::Mixer | Kind::Brightness) && PASS.with_borrow(|p| p.is_none())
 }
 
 fn inside(a: &RECT, b: &RECT) -> bool {
@@ -56,16 +56,28 @@ pub(super) unsafe fn key(k: Kind, vk: VIRTUAL_KEY) -> bool {
         OVER.set(None);
         return true;
     }
+    if k == Kind::Brightness && displays::page_key(vk) {
+        return true;
+    }
     let turn = match vk { VK_LEFT => -STEP, VK_RIGHT => STEP, _ => 0 };
     match OVER.get() {
         Some(Act::VolSlide) if turn != 0 => {
             set_volume((VOL.get().0 + turn).clamp(0, 100));
             return true;
         }
+        Some(Act::NightSlide) if turn != 0 => {
+            if let Some(k) = winrust_common::night_light::temperature() {
+                let v = (winrust_common::night_light::fraction(k) * 100.0).round() as i32;
+                set_strength((v + turn).clamp(0, 100), false);
+            }
+            return true;
+        }
         Some(Act::BrightSlide) if turn != 0 => {
-            let v = (BRIGHT.get() + turn).clamp(1, 100); // never 0: a black screen
-            BRIGHT.set(v);
-            set_brightness(v);
+            displays::set_all((BRIGHT.get() + turn).clamp(1, 100)); // never 0: a black screen
+            return true;
+        }
+        Some(Act::DisplaySlide(id)) if turn != 0 => {
+            displays::step(id, turn);
             return true;
         }
         Some(Act::AppSlide(id)) if turn != 0 => {
@@ -87,7 +99,7 @@ pub(super) unsafe fn key(k: Kind, vk: VIRTUAL_KEY) -> bool {
 
 /// Enter or Space, as WM_CHAR: a network that asks for its password would get the character of a WM_KEYDOWN.
 pub(super) unsafe fn click(k: Kind) {
-    let over = OVER.get().filter(|a| !matches!(a, Act::VolSlide | Act::BrightSlide | Act::AppSlide(_)));
+    let over = OVER.get().filter(|a| !matches!(a, Act::VolSlide | Act::BrightSlide | Act::DisplaySlide(_) | Act::NightSlide | Act::AppSlide(_)));
     if let Some((rc, a)) = targets(k).into_iter().find(|t| Some(t.1) == over) {
         run_act(a, rc, (rc.left + rc.right) / 2);
     }

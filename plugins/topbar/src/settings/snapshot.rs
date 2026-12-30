@@ -1,5 +1,5 @@
 use super::*;
-use i18n::style as st;
+use i18n::{style as st, user_fs};
 use std::{fs, io::{self, Read, Write}, path::Path};
 
 // Version 1: bar size, icon percentage, opacity, edge and auto-hide.
@@ -50,10 +50,11 @@ fn read(path: &Path) -> io::Result<Snapshot> {
 }
 
 fn write(path: &Path, snapshot: Snapshot) -> io::Result<()> {
-    let mut file = fs::File::create_new(path)?;
-    file.write_all(snapshot.encode().as_bytes())?;
-    file.sync_all()?;
-    drop(file);
+    user_fs::run(|| {
+        let mut file = fs::File::create_new(path)?;
+        file.write_all(snapshot.encode().as_bytes())?;
+        file.sync_all()
+    })?;
     if read(path)? != snapshot { return Err(io::ErrorKind::InvalidData.into()); }
     Ok(())
 }
@@ -85,7 +86,7 @@ fn restore(path: &Path, scope: usize) -> io::Result<PathBuf> {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let dir = folder()?;
-    fs::create_dir_all(&dir)?;
+    user_fs::create_dir_all(&dir)?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
     let backup = dir.join(format!("before-{stamp}.wrbar"));
     write(&backup, old)?;

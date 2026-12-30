@@ -13,6 +13,7 @@ mod stage;
 mod stage_dir;
 mod sweep;
 mod taskmgr;
+mod tm_debugger;
 mod tools;
 mod topbar;
 mod trial;
@@ -268,9 +269,11 @@ fn starts_at_logon(name: &str, exe: &Path, args: &str) -> bool {
 pub(crate) fn leftovers(name: &str) -> bool {
     match name {
         "rust-search" => program_files().join(r"WinRust\journal\rust-search.txt").is_file(),
-        "topbar" | "wiztree" | "photoview" | "rust-settings" | "rust-shortcuts" | "rust-explorer-app" | "wintools" | "purge" | "rs-butler" => {
+        "rust-explorer" => rx_leftovers(),
+        "rtaskmgr-win32" => tm_leftovers(),
+        "topbar" | "wiztree" | "photoview" | "rust-settings" | "rust-shortcuts" | "rust-explorer-app" | "wintools" | "debloat" | "purge" | "rs-butler" => {
             tool_files(name).is_ok_and(|files| !files.is_empty()) || tool_link(name).is_some() || match name {
-                "topbar" => ["topbar", "reshell"].iter().any(|n| {
+                "topbar" => program_files().join(r"WinRust\journal\topbar.txt").is_file() || ["topbar", "reshell"].iter().any(|n| {
                     let exe = bar_dir().join(format!("{n}.exe"));
                     starts_at_logon(n, &exe, "") || crate::task::launches(n, &exe)
                 }),
@@ -310,7 +313,7 @@ fn sweep(what: Settings) {
     }
     fail(winrust_common::launch::as_user(|| sweep::delete(&d, &sweep::settings(&d))));
     for key in [r"HKCU\Software\WinRust", r"HKCU\Software\rs-shell"] {
-        let _ = reg_del_tree(key);
+        soft(key, reg_del_tree(key));
     }
     let shared = program_data().join("WinRust");
     soft(&shared.display().to_string(), sweep::remove(&shared).map_err(|e| e.to_string()));
@@ -324,20 +327,30 @@ pub(crate) fn rollback_with(settings: Settings, mut on_result: impl FnMut(usize,
     init_soft();
     // reverse install order: rust-explorer (which switched Explorer off) goes before topbar, else the session is left with no panel and no shell
     let mut errs = Vec::new();
+    let mut failed_removals: Vec<&'static str> = Vec::new();
     for (i, p) in PLUGINS.iter().enumerate().rev() {
         if !((p.installed)() || leftovers(p.name)) { continue; }
         let Some((_, uninst)) = p.actions else { continue };
+        if let Some(dep) = blocked_by_failed_removal(p.name, &failed_removals) {
+            let e = format!("skipped because {dep} failed to uninstall");
+            log(&format!("{}: {e}", p.name));
+            on_result(i, Err(&e));
+            errs.push(format!("{}: {e}", p.name));
+            failed_removals.push(p.name);
+            continue;
+        }
         match uninst() {
             Ok(()) => on_result(i, Ok(())),
             Err(e) => {
                 log(&format!("{}: {e}", p.name));
                 on_result(i, Err(&e));
                 errs.push(format!("{}: {e}", p.name));
+                failed_removals.push(p.name);
             }
         }
     }
     updater_sync(); // nothing left: the update task and the installer copy go too
-    if errs.is_empty() && !PLUGINS.iter().any(|p| (p.installed)()) {
+    if errs.is_empty() && !PLUGINS.iter().any(|p| (p.installed)() || leftovers(p.name)) {
         sweep(settings);
     }
     let warnings = WARN.lock().unwrap().join(" | ");

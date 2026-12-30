@@ -1,12 +1,16 @@
 //! Whether a game owns a screen exclusively, and Windows `SHQueryUserNotificationState` classification.
 
 use super::*;
+use super::rules::{FgSample, fg_needs_exclusive_sample};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 #[link(name = "gdi32")]
 unsafe extern "system" {
     /// d3dkmthk.h: TRUE while any device owns a video present source exclusively. No arguments; any process may ask.
     fn D3DKMTCheckExclusiveOwnership() -> u8;
 }
+
+static EXCLUSIVE_OWNED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn quns_is_fullscreen(state: i32) -> bool {
     matches!(state, 2..=4) // QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE
@@ -79,7 +83,7 @@ pub(crate) unsafe fn effective_quns() -> Option<i32> {
 /// under WinRust, with no Explorer tray, and never answers `QUNS_RUNNING_D3D_FULL_SCREEN` there), and never when QUNS
 /// already confirms exclusive ownership. No adapter power state may suppress the question: an exclusive game can run
 /// on a different adapter than a sleeping one, and skipping the kernel then would show popups over it (#723).
-pub(super) fn should_query_kernel_ownership(quns: Option<i32>, fullscreen_window: bool) -> bool {
+pub(crate) fn should_query_kernel_ownership(quns: Option<i32>, fullscreen_window: bool) -> bool {
     match quns {
         Some(3) => false, // QUNS_RUNNING_D3D_FULL_SCREEN
         Some(q) if quns_is_fullscreen(q) => true,
@@ -99,6 +103,52 @@ pub(super) fn owns_the_screen(quns: Option<i32>, kernel: bool) -> bool {
     kernel || quns == Some(3) // QUNS_RUNNING_D3D_FULL_SCREEN
 }
 
+/// Last kernel exclusive-ownership answer, for `notify_state` (which must not call D3DKMT itself, #4025).
+pub(crate) fn cached_exclusive_ownership() -> bool {
+    EXCLUSIVE_OWNED.load(Relaxed)
+}
+
+/// Whether the graphics kernel says a device owns a video present source exclusively.
+pub(crate) unsafe fn exclusive_ownership() -> bool {
+    let v = D3DKMTCheckExclusiveOwnership() != 0;
+    EXCLUSIVE_OWNED.store(v, Relaxed);
+    v
+}
+
+unsafe fn fg_sample(fg: HWND) -> FgSample {
+    let mut rect: RECT = zeroed();
+    if fg.is_null() || GetWindowRect(fg, &mut rect) == 0 {
+        rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    }
+    let style = if fg.is_null() { 0 } else { GetWindowLongW(fg, GWL_STYLE) as u32 };
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    let monitor = if !fg.is_null() && GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &mut mi) != 0 {
+        [mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom]
+    } else {
+        [0, 0, 0, 0]
+    };
+    FgSample { fg: fg as isize, style, rect: [rect.left, rect.top, rect.right, rect.bottom], monitor }
+}
+
+/// Samples `exclusive_ownership()` when the foreground window, its style, rect or monitor changed (Alt+Enter can
+/// enter exclusive fullscreen in the same window), when the shared policy says the kernel can still change the answer
+/// (QUNS ambiguous or a fullscreen window is in front, so in-place exclusive toggles are noticed), or while the cached
+/// answer is true so leaving exclusive ownership is seen too. Never polls the kernel on an unchanged idle desktop.
+/// Returns the current kernel exclusive-ownership answer after this observation.
+pub(crate) unsafe fn sample_exclusive_on_fg(fg: HWND) -> bool {
+    thread_local! { static LAST: std::cell::Cell<Option<FgSample>> = const { std::cell::Cell::new(None) }; }
+    let cur = fg_sample(fg);
+    let changed = LAST.with(|last| { let changed = fg_needs_exclusive_sample(last.get(), cur); last.set(Some(cur)); changed });
+    let mut q = 0;
+    let quns = (windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut q) >= 0).then_some(q);
+    let fullscreen_window = crate::FULLSCREEN.load(Relaxed);
+    if !changed && !should_query_kernel_ownership(quns, fullscreen_window) && !cached_exclusive_ownership() {
+        return false;
+    }
+    exclusive_ownership()
+}
+
 /// A game owns a screen exclusively: not a borderless window, and not a game under "fullscreen optimizations", which
 /// Windows composes like one. A window raised over such a game makes it lose full screen and minimize (#723), so what
 /// is only shown, not needed, stays away. Two answers that do not depend on each other, and either is enough: Windows'
@@ -110,7 +160,8 @@ pub(crate) unsafe fn exclusive_fullscreen() -> bool {
     // front, so the steady state (e.g. QUNS=1 with no fullscreen window under WinRust) never reaches the kernel.
     // Gate on the raw QUNS state: a framed foreground app's BUSY report is still ambiguous for kernel ownership.
     let fullscreen_window = crate::FULLSCREEN.load(std::sync::atomic::Ordering::Relaxed);
-    let kernel = should_query_kernel_ownership(raw_quns, fullscreen_window) && D3DKMTCheckExclusiveOwnership() != 0;
+    // Route through `exclusive_ownership()` so a sampled kernel answer also refreshes the cache `notify_state` reads (#4004).
+    let kernel = should_query_kernel_ownership(raw_quns, fullscreen_window) && exclusive_ownership();
     // The QUNS half goes through the shared decision (#4136); a rejected report is None and claims no ownership.
     let quns = quns_for_exclusive(raw_quns, foreground_style());
     owns_the_screen(quns, kernel)

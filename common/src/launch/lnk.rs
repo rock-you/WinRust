@@ -1,4 +1,4 @@
-//! The "Start in" folder and arguments of a Windows shortcut (MS-SHLLINK), without COM.
+//! The "Start in" folder and arguments of a Windows shortcut (MS-SHLLINK), without COM, and starting its program with them.
 
 use std::path::{Path, PathBuf};
 
@@ -11,6 +11,31 @@ pub(super) fn working_dir(lnk: &Path) -> Option<PathBuf> {
 
 fn parse_working_dir(bytes: &[u8]) -> Option<String> {
     string_data(bytes, 0x10)
+}
+
+/// Starts the program `exe` the shortcut `lnk` points to, with the shortcut's arguments and "Start in" folder and the
+/// desktop user's normal token. Handing the shortcut to explorer.exe starts a whole Explorer first, which is most of the
+/// wait after a click on a pin. False when nothing was started: the shell has to open the shortcut then. That is also the
+/// way for whatever `direct_start` leaves to it, and there is no `runas /trustlevel` here, as Explorer gets a better token.
+pub fn shortcut_target(lnk: &Path, exe: &Path) -> bool {
+    let Some((line, dir)) = std::fs::read(lnk).ok().and_then(|bytes| direct_start(&bytes, exe)) else { return false };
+    if super::elevated() { super::as_session_user(&line, dir.as_deref()) } else { super::create_process(&line, dir.as_deref()) }
+}
+
+/// The command line and folder that start a shortcut's program as the shell would. None when only the shell can: it asks
+/// for administrator rights, installs an advertised (MSI) program, applies a compatibility layer, a window state or
+/// `%VAR%` arguments, keeps the look of a console window in the shortcut, grants UIAccess and warns about a download.
+fn direct_start(bytes: &[u8], exe: &Path) -> Option<(String, Option<PathBuf>)> {
+    const SHELL_ONLY: u32 = 0x1000 | 0x2000 | 0x2_0000; // HasDarwinID, RunAsUser, RunWithShimLayer
+    const SW_SHOWNORMAL: u32 = 1;
+    let u32_le = |o: usize| bytes.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    if u32_le(0)? != 0x4C || u32_le(0x14)? & SHELL_ONLY != 0 || u32_le(0x3C)? > SW_SHOWNORMAL { return None; }
+    let args = shortcut_arguments(bytes);
+    let mut mark = exe.as_os_str().to_owned();
+    mark.push(":Zone.Identifier");
+    if args.contains('%') || super::manifest::ui_access_exe(exe) || super::console_exe(exe) || std::fs::File::open(mark).is_ok() { return None; }
+    let start_in = parse_working_dir(bytes).map(|d| PathBuf::from(expand_env(&d))).filter(|d| d.is_dir());
+    Some((super::paths::shortcut_line(&exe.to_string_lossy(), &args), start_in.or_else(|| super::exe_dir(exe))))
 }
 
 /// Raw COMMAND_LINE_ARGUMENTS of a shortcut, empty when not specified.
@@ -125,6 +150,43 @@ mod tests {
         // no HasWorkingDir: nothing to apply
         assert_eq!(parse_working_dir(&make(&[(0x04, "Name")], true)), None);
         assert_eq!(parse_working_dir(b"not a shortcut"), None);
+    }
+
+    #[test]
+    fn a_plain_shortcut_starts_its_program_with_its_arguments_and_folder() {
+        let windows = PathBuf::from(std::env::var("SystemRoot").unwrap());
+        let exe = windows.join("regedit.exe"); // a windowed program
+        let (start_in, line) = (std::env::temp_dir(), format!("\"{}\"", exe.display()));
+        let bytes = make(&[(0x10, &start_in.to_string_lossy()), (0x20, "--profile \"A B\"")], true);
+        assert_eq!(direct_start(&bytes, &exe), Some((format!("{line} --profile \"A B\""), Some(start_in))));
+        // no "Start in", or one that is gone: the program's own folder
+        assert_eq!(direct_start(&make(&[], true), &exe), Some((line.clone(), Some(windows.clone()))));
+        assert_eq!(direct_start(&make(&[(0x10, r"C:\no such folder\x")], true), &exe), Some((line, Some(windows))));
+    }
+
+    #[test]
+    fn what_only_the_shell_can_apply_is_left_to_it() {
+        let windows = PathBuf::from(std::env::var("SystemRoot").unwrap());
+        let exe = windows.join("regedit.exe");
+        for flag in [0x1000u32, 0x2000, 0x2_0000] { // an advertised program, Run as administrator, a compatibility layer
+            assert_eq!(direct_start(&make(&[(flag, "")], true)[..76], &exe), None, "flag {flag:#x}");
+        }
+        for show in [3u32, 7] { // Run: maximized, minimized
+            let mut bytes = make(&[], true);
+            bytes[0x3C..0x40].copy_from_slice(&show.to_le_bytes());
+            assert_eq!(direct_start(&bytes, &exe), None, "window state {show}");
+        }
+        assert_eq!(direct_start(&make(&[(0x20, r"%TEMP%\x")], true), &exe), None);
+        assert_eq!(direct_start(&make(&[], true), &windows.join(r"System32\cmd.exe")), None, "a console program");
+        assert_eq!(direct_start(b"not a shortcut", &exe), None);
+        assert!(!shortcut_target(Path::new(r"C:\no such.lnk"), &exe));
+        // a downloaded program: the shell shows its warning
+        let marked = std::env::temp_dir().join(format!("winrust-marked-{}.exe", std::process::id()));
+        std::fs::copy(&exe, &marked).unwrap();
+        assert!(direct_start(&make(&[], true), &marked).is_some());
+        std::fs::write(format!("{}:Zone.Identifier", marked.display()), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        assert_eq!(direct_start(&make(&[], true), &marked), None);
+        std::fs::remove_file(marked).unwrap();
     }
 
     #[test]

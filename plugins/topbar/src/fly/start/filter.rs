@@ -345,6 +345,7 @@ mod pinned_search_tests {
                 .args(["--exact", "fly::start::filter::pinned_search_tests::search_finds_pinned_paths_outside_the_catalog",
                        "--test-threads=1", "--nocapture"])
                 .env(CHILD, "1")
+                .env("WINRUST_STYLE", "windows") // not the style chosen on this PC: %ProgramData% is not read from the environment
                 .env("APPDATA", profile.join("Roaming"))
                 .env("LOCALAPPDATA", profile.join("Local"))
                 .env("PROGRAMDATA", profile.join("Program"))

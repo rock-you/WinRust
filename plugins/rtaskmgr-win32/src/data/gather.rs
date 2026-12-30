@@ -96,7 +96,10 @@ impl Data {
         self.take_warm();
         let temps = self.want_gpu_temp || self.cfg.gpu_temp_always;
         let of = self.gpus.iter().filter(|g| temps && !crate::gpu::filter::is_hidden(g, &self.cfg)).map(|g| (g.adapter.luid, g.adapter.vendor)).collect();
-        self.src().slow.temps_of = of;
+        let mut src = self.src();
+        src.slow.temps_of = of;
+        src.slow.want_disk_temps = self.want_disk_temps;
+        drop(src);
         self.src.clone()
     }
 

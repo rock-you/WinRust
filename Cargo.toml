@@ -85,6 +85,9 @@ path = "src/update/dev_install_logic.rs"
 name = "install-put"
 path = "src/install/put.rs"
 [[test]]
+name = "install-tm-debugger"
+path = "src/install/tm_debugger.rs"
+[[test]]
 name = "install-stage-dir"
 path = "src/install/stage_dir.rs"
 

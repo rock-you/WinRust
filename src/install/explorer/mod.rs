@@ -46,7 +46,7 @@ mod folder_bindings;
 mod service_trim;
 
 pub(crate) use folder_bindings::rx_folders_bak;
-use folder_bindings::{clear_remaining_our_bindings, clear_user_switches, ensure_user_hive_loaded, export_folder_binding, export_sids, folder_verb_exists, our_folder_binding, restore_folder_bindings};
+use folder_bindings::{any_our_winlogon_shell, clear_all_our_winlogon_shells, clear_remaining_our_bindings, clear_user_switches, ensure_user_hive_loaded, export_folder_binding, export_sids, folder_verb_exists, our_folder_binding, restore_folder_bindings};
 use service_trim::{
     apply_service_trim, give_back_services, restore_service_trim, trim_read, trim_registry_error, trim_subkey,
     trim_write,
@@ -81,6 +81,16 @@ pub(crate) fn rx_installed() -> bool {
     // An interrupted or damaged installation can still have registry changes to undo.
     rx_dir().join("rust-explorer.exe").is_file()
         || !matches!(AUTO_RESTART_SHELL.load(trim_read), Ok(None))
+}
+
+pub(crate) fn rx_leftovers() -> bool {
+    tool_files("rust-explorer").is_ok_and(|f| !f.is_empty())
+        || rx_lnk().is_file()
+        || start_lnk("Rust Explorer").is_file()
+        || crate::task::launches("rs-overlay", &rx_dir().join("rs-shell.exe"))
+        || i18n::reg::exists(RX_STATE, None)
+        || any_our_winlogon_shell()
+        || (0..RX_FOLDERS.len()).any(|i| rx_folders_bak(i).is_file())
 }
 
 /// Installed programs that stop working once Explorer is replaced, as a note for the question before the install.
@@ -221,58 +231,71 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
         super::owned::remove(&rx_dir(), &tool_files("rust-explorer")?)?;
         return remove_dword(RX_SETUP_PENDING);
     }
-    if !has_snapshot && !rx_dir().join("rust-explorer.exe").is_file() {
+    if !has_snapshot && !rx_dir().join("rust-explorer.exe").is_file() && !rx_leftovers() {
         return Ok(());
     }
     let service_restore = restore_service_trim();
-    // Windows may restart its shell again; our hooks off; then the shell back, unelevated, only if none is running
-    if !AUTO_RESTART_SHELL.restore(trim_read, trim_write, remove_dword)? && rx_dir().join("rust-explorer.exe").is_file() {
+    // Windows may restart its shell again; our hooks off; then the shell back, unelevated, only if none is running.
+    // Defer errors until after stopping rs-shell and calling ensure_explorer_shell() so a failure never leaves the user without Explorer.
+    let auto_restart_restore = AUTO_RESTART_SHELL.restore(trim_read, trim_write, remove_dword);
+    if matches!(auto_restart_restore, Ok(false)) && rx_dir().join("rust-explorer.exe").is_file() {
         WARN.lock().unwrap().push(MISSING_AUTO_RESTART_BACKUP.get().into());
     }
     let saved_sid = winrust_common::reg::get_text(RX_STATE, RX_USER_SID);
     let exports = export_sids();
-    let mut has_backup = false;
-    for i in 0..RX_FOLDERS.len() {
+    let backup_probe: Result<bool, String> = (0..RX_FOLDERS.len()).try_fold(false, |acc, i| {
         let bak = rx_folders_bak(i);
-        has_backup |= bak.try_exists().map_err(|e| format!("{}: {e}", bak.display()))?;
-    }
+        bak.try_exists().map(|e| acc | e).map_err(|e| format!("{}: {e}", bak.display()))
+    });
     let session_sid = init().ok().map(|s| s.sid.as_str());
     let target_sid = folder_backup::resolve_target_sid(saved_sid.as_deref(), &exports, session_sid);
     if let Some(ref sid) = target_sid {
         clear_user_switches(sid);
     }
+    let _ = crate::task::stop("rs-overlay");
     let _ = crate::task::delete("rs-overlay");
+    let shell_restore = clear_all_our_winlogon_shells();
     let mut skip_sids = exports;
-    let folder_restore = if target_sid.is_none() && skip_sids.is_empty() && has_backup {
-        // Unparseable or legacy HKCU backups exist without a known user SID; keep bindings and backups intact.
-        Err(init().err().unwrap_or_else(mismatched_exports_msg))
-    } else {
-        let mut errs = Vec::new();
-        if let Some(sid) = target_sid.as_deref() {
-            skip_sids.push(sid.to_string());
-            if let Err(e) = restore_folder_bindings(sid) {
+    let folder_restore = match backup_probe {
+        Err(e) => Err(e),
+        Ok(has_backup) if target_sid.is_none() && skip_sids.is_empty() && has_backup => {
+            // Unparseable or legacy HKCU backups exist without a known user SID; keep bindings and backups intact.
+            Err(init().err().unwrap_or_else(mismatched_exports_msg))
+        }
+        Ok(_) => {
+            let mut errs = Vec::new();
+            if let Some(sid) = target_sid.as_deref() {
+                skip_sids.push(sid.to_string());
+                if let Err(e) = restore_folder_bindings(sid) {
+                    errs.push(e);
+                }
+            } else if !skip_sids.is_empty() {
+                errs.push(mismatched_exports_msg());
+            }
+            if let Err(e) = clear_remaining_our_bindings(&skip_sids) {
                 errs.push(e);
             }
-        } else if !skip_sids.is_empty() {
-            errs.push(mismatched_exports_msg());
+            if errs.is_empty() { Ok(()) } else { Err(errs.join("; ")) }
         }
-        if let Err(e) = clear_remaining_our_bindings(&skip_sids) {
-            errs.push(e);
-        }
-        if errs.is_empty() { Ok(()) } else { Err(errs.join("; ")) }
     };
     for n in ["rs-shell.exe", "rust-explorer.exe"] {
         let _ = run("taskkill", &["/f", "/im", n]);
     }
     winrust_common::settings::ensure_explorer_shell();
-    // Hand back the shell even on a failed import. Keep the executable and every export for retry.
-    folder_restore?;
+    // Hand back the shell even on failure. Keep the executables and snapshots for retry if any restore step failed.
+    let mut restore_errs = Vec::new();
+    for r in [auto_restart_restore.map(|_| ()), shell_restore, folder_restore, service_restore] {
+        if let Err(e) = r {
+            restore_errs.push(e);
+        }
+    }
+    if !restore_errs.is_empty() {
+        return Err(restore_errs.join("; "));
+    }
     if let Some(sid) = session_sid.filter(|s| target_sid.as_deref() != Some(*s)) {
         clear_user_switches(sid);
     }
     let _ = fs::remove_file(rx_lnk());
-    // Complete the shell hand-off even if a service failed to return to its saved state.
-    service_restore?;
     let _ = fs::remove_file(start_lnk("Rust Explorer"));
     // The directory can predate setup. Keep the snapshot for retry if an owned file is busy.
     super::owned::remove(&rx_dir(), &tool_files("rust-explorer")?)?;

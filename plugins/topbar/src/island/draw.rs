@@ -49,9 +49,10 @@ pub(crate) fn composite_island_pixel(bg: u32, fg: u32, bg_alpha: u8, mask: u8, a
 
 /// Draws the island into a 32-bit top-down DIB and hands it to the layered window.
 pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: bool) {
-    let zoom = if alert { alert_scale() } else { 1.0 };
-    let scaled = |px: i32| (px as f32 * SCALE.get() * zoom).round() as i32;
     let (lw, lh, alpha, phase, hot, hot_f, timer_end) = ST.with_borrow(|s| (s.w, s.h, s.alpha, s.phase, s.hot, s.hot_f, s.timer_end));
+    let dash = winrust_common::style::caelestia() && lh > (COMPACT.1 + EXPANDED_IDLE.1) / 2.0;
+    let zoom = if alert { alert_scale() } else if dash { 1.0 } else { island_scale() };
+    let scaled = |px: i32| isc(px, zoom);
     let hud = ST.with_borrow(|s| s.hud.as_ref().map(|h| (h.glyph, h.text.clone(), h.level)));
     let (w, h) = (sc(lw.round() as i32).max(2), sc(lh.round() as i32).max(2));
     let gap = top_y() - crate::barmon::top();
@@ -66,7 +67,6 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
 
     // 1. the mask: the pill (or the notch, its top corners square under the screen edge) in white, anti-aliased
     px.fill(0);
-    let dash = winrust_common::style::caelestia() && lh > (COMPACT.1 + EXPANDED_IDLE.1) / 2.0;
     let notched = notch() || dash; // the dashboard hangs from the frame: square top corners
     let radius = (h as f32).min(scaled(if notch() { 40 } else { 52 }) as f32); // corner diameter: a capsule while small, soft corners when open
     pill_mask(dc, w, h, radius, notched);
@@ -80,7 +80,7 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
     let p = pal();
     let (bg, line, white, dim, accent) = if crate::mac() { (rgb(6, 6, 8), rgb(46, 46, 50), rgb(255, 255, 255), rgb(152, 152, 160), p.accent) } else { (p.bg, p.line, p.text, p.dim, p.accent) };
     // the line at rest is a neutral grey, seen on a light and on a dark screen alike; it turns into the pill as it grows
-    let grown = ((lh - NUB.1) / (COMPACT.1 - NUB.1)).clamp(0.0, 1.0);
+    let grown = ((lh - NUB.1) / (COMPACT.1 * zoom - NUB.1).max(1.0)).clamp(0.0, 1.0);
     let (bg, line) = (mix(mix(bg, white, 0.5), bg, grown), mix(mix(bg, white, 0.5), line, grown));
     let wash = |k: f32| mix(bg, white, k);
     let dib = |c: u32| (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255); // COLORREF -> DIB pixel
@@ -110,14 +110,15 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
     let left_ms = timer_end.saturating_sub(now()) as i64 + 999;
     let asking = agent::lock().card.is_some();
     let status = agent::status(now());
-    if asking && lh > COMPACT.1 + 8.0 {
-        card::draw(dc, w, h, top_pad, hot, fonts.semi, fonts.small, card::Colors { bg, white, dim, accent });
-    } else if !alert && !asking && lh > (COMPACT.1 + EXPANDED_IDLE.1) / 2.0 {
+    if asking && lh > (COMPACT.1 + 8.0) * zoom {
+        card::draw(dc, w, h, top_pad, hot, fonts.semi, fonts.small, card::Colors { bg, white, dim, accent }, zoom);
+    } else if !alert && !asking && (dash || lh > (COMPACT.1 + EXPANDED_IDLE.1) * zoom / 2.0) {
         if winrust_common::style::caelestia() {
             super::dashboard::draw(dc, w, m, hot, &fonts);
         } else {
-        let y = |v: i32| top_pad + sc(v);
-        let btns = buttons(w, h, m.is_some(), timer, DATE_W.get());
+        let y = |v: i32| top_pad + scaled(v);
+        let mod_lines = crate::widgets::mod_lines();
+        let btns = buttons(w, h, m.is_some(), timer, DATE_W.get(), m.is_none() && !mod_lines.is_empty(), zoom);
         let muted = VOL.get().1;
         // what the button under the pointer does, in the place of the second line
         let label: Option<String> = match hot {
@@ -133,55 +134,66 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
         match m {
             Some(m) => {
                 // top row: a tile in the accent's tint, title over artist, the equalizer while it plays
-                if let Some((r, _)) = btns.iter().find(|(_, b)| *b == Btn::Source).filter(|_| hot == Some(Btn::Source) && has_controls(h)) {
-                    round_fill(dc, *r, wash(0.1), sc(24) as f32);
+                if let Some((r, _)) = btns.iter().find(|(_, b)| *b == Btn::Source).filter(|_| hot == Some(Btn::Source) && has_controls(h, zoom)) {
+                    round_fill(dc, *r, wash(0.1), scaled(24) as f32);
                 }
-                let art = RECT { left: sc(14), top: y(12), right: sc(50), bottom: y(48) };
-                round_fill(dc, art, mix(bg, accent, 0.28), sc(18) as f32);
+                let art = RECT { left: scaled(14), top: y(12), right: scaled(50), bottom: y(48) };
+                round_fill(dc, art, mix(bg, accent, 0.28), scaled(18) as f32);
                 SelectObject(dc, fonts.art);
                 text(dc, G_NOTE, art, accent, DT_CENTER);
-                let right = w - sc(if m.playing { 44 } else { 16 });
+                let right = w - scaled(if m.playing { 44 } else { 16 });
                 SelectObject(dc, fonts.title);
                 let title = if m.title.is_empty() { t!("Без названия", "Untitled", ar: "بلا عنوان", ja: "タイトルなし", pt: "Sem título", zh: "无标题", es: "Sin título", de: "Ohne Titel", fr: "Sans titre", tr: "Başlıksız", tw: "未命名", uk: "Без назви", pl: "Bez tytułu") } else { &m.title };
-                text(dc, title, RECT { left: sc(60), top: y(12), right, bottom: y(31) }, white, DT_LEFT);
+                text(dc, title, RECT { left: scaled(60), top: y(12), right, bottom: y(31) }, white, DT_LEFT);
                 SelectObject(dc, fonts.small);
-                text(dc, label.as_deref().unwrap_or(&m.artist), RECT { left: sc(60), top: y(31), right, bottom: y(47) }, dim, DT_LEFT);
+                text(dc, label.as_deref().unwrap_or(&m.artist), RECT { left: scaled(60), top: y(31), right, bottom: y(47) }, dim, DT_LEFT);
                 if m.playing {
-                    equalizer(dc, w - sc(36), y(30), phase, accent);
+                    equalizer(dc, w - scaled(36), y(30), phase, accent, zoom);
                 }
             }
             None => {
-                let end = btns.iter().filter(|(_, b)| *b != Btn::Date).map(|(r, _)| r.left).min().unwrap_or(w) - sc(6);
+                let end = btns.iter().filter(|(_, b)| *b != Btn::Date).map(|(r, _)| r.left).min().unwrap_or(w) - scaled(6);
                 SelectObject(dc, fonts.big);
-                text(dc, &time, RECT { left: sc(16), top: y(8), right: end, bottom: y(42) }, white, DT_LEFT);
+                text(dc, &time, RECT { left: scaled(16), top: y(8), right: end, bottom: y(42) }, white, DT_LEFT);
                 // under them: the date and today's next reminder, the battery at the right
-                let cy = h - sc(19);
+                let cy = h - scaled(19);
                 SelectObject(dc, fonts.small);
                 match label {
-                    Some(l) => text(dc, &l, RECT { left: sc(17), top: cy - sc(10), right: w - sc(16), bottom: cy + sc(10) }, dim, DT_LEFT),
+                    Some(l) => text(dc, &l, RECT { left: scaled(17), top: cy - scaled(10), right: w - scaled(16), bottom: cy + scaled(10) }, dim, DT_LEFT),
                     None => {
                         let (pct, ac) = BAT.get();
                         let line2 = match next_reminder() {
                             Some(r) => format!("{}   {r}", long_date()),
                             None => long_date(),
                         };
-                        let right = w - sc(if pct >= 0 { 92 } else { 16 });
-                        DATE_W.set(text_size(dc, fonts.small, &line2).0.min(right - sc(17)));
+                        let right = w - scaled(if pct >= 0 { 92 } else { 16 });
+                        DATE_W.set(text_size(dc, fonts.small, &line2).0.min(right - scaled(17)));
                         // the date opens the month: under the pointer it lights up like a button
                         let date_hot = hot == Some(Btn::Date);
-                        if let Some((r, _)) = btns.iter().find(|(_, b)| *b == Btn::Date).filter(|_| date_hot && has_controls(h)) {
+                        if let Some((r, _)) = btns.iter().find(|(_, b)| *b == Btn::Date).filter(|_| date_hot && has_controls(h, zoom)) {
                             round_fill(dc, *r, wash(0.16), (r.bottom - r.top) as f32);
                         }
-                        text(dc, &line2, RECT { left: sc(17), top: cy - sc(10), right, bottom: cy + sc(10) }, if date_hot { white } else { dim }, DT_LEFT);
+                        text(dc, &line2, RECT { left: scaled(17), top: cy - scaled(10), right, bottom: cy + scaled(10) }, if date_hot { white } else { dim }, DT_LEFT);
                         if pct >= 0 {
                             let bat_c = if ac { rgb(48, 209, 88) } else if pct <= 15 { rgb(255, 69, 58) } else { dim };
-                            battery(dc, RECT { left: w - sc(100), top: cy - sc(10), right: w - sc(16), bottom: cy + sc(10) }, pct, ac, bat_c, dim, &fonts);
+                            battery(dc, RECT { left: w - scaled(100), top: cy - scaled(10), right: w - scaled(16), bottom: cy + scaled(10) }, pct, ac, bat_c, dim, &fonts, zoom);
                         }
+                    }
+                }
+                if !mod_lines.is_empty() && has_controls(h, zoom) {
+                    let (row, badge) = (mod_row(w, h, zoom), wash(0.1));
+                    let mut x = row.left;
+                    for line in &mod_lines {
+                        let r = RECT { left: x, right: (x + crate::widgets::island_line_width(dc, fonts.small, line) + scaled(16)).min(row.right), ..row };
+                        if r.right - r.left < scaled(30) { break; }
+                        round_fill(dc, r, badge, scaled(9) as f32);
+                        crate::widgets::island_paint(dc, fonts.small, line, RECT { left: r.left + scaled(8), right: r.right - scaled(8), ..row }, badge, white);
+                        x = r.right + scaled(5);
                     }
                 }
             }
         }
-        if has_controls(h) {
+        if has_controls(h, zoom) {
             for (r, b) in &btns {
                 let d = (r.bottom - r.top) as f32;
                 // the button under the pointer lights up smoothly instead of snapping on and off
@@ -191,7 +203,7 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
                     Btn::Date | Btn::Source => {} // drawn with their lines above
                     Btn::Seek => {
                         let Some(m) = m.filter(|m| m.len > 0) else { continue };
-                        let (cy, th) = ((r.top + r.bottom) / 2, sc((3.0 + 2.0 * hk).round() as i32).max(2));
+                        let (cy, th) = ((r.top + r.bottom) / 2, scaled((3.0 + 2.0 * hk).round() as i32).max(2));
                         let bar = RECT { left: r.left, top: cy - th / 2, right: r.right, bottom: cy - th / 2 + th };
                         round_fill(dc, bar, wash(0.18), th as f32);
                         let x = r.left + ((r.right - r.left) as i64 * pos_now(m) / m.len) as i32;
@@ -247,24 +259,24 @@ pub(super) unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, alert: 
             }
         } else if timer {
             SelectObject(dc, fonts.glyph);
-            text(dc, G_TIMER, RECT { left: sc(8), top: top_pad, right: sc(32), bottom: h }, accent, DT_CENTER);
+            text(dc, G_TIMER, RECT { left: scaled(8), top: top_pad, right: scaled(32), bottom: h }, accent, DT_CENTER);
             SelectObject(dc, fonts.semi);
-            text(dc, &mmss(left_ms), RECT { left: sc(30), top: top_pad, right: w - sc(10), bottom: h }, white, DT_CENTER);
-        } else if let Some(line) = status.filter(|_| lw > (COMPACT.0 + COMPACT_STATS.0) / 2.0) {
-            round_fill(dc, RECT { left: sc(12), top: mid - sc(4), right: sc(20), bottom: mid + sc(4) }, accent, sc(8) as f32);
+            text(dc, &mmss(left_ms), RECT { left: scaled(30), top: top_pad, right: w - scaled(10), bottom: h }, white, DT_CENTER);
+        } else if let Some(line) = status.filter(|_| lw > (COMPACT.0 + COMPACT_STATS.0) * zoom / 2.0) {
+            round_fill(dc, RECT { left: scaled(12), top: mid - scaled(4), right: scaled(20), bottom: mid + scaled(4) }, accent, scaled(8) as f32);
             SelectObject(dc, fonts.small);
-            text(dc, &line, RECT { left: sc(28), top: top_pad, right: w - sc(12), bottom: h }, white, DT_LEFT);
+            text(dc, &line, RECT { left: scaled(28), top: top_pad, right: w - scaled(12), bottom: h }, white, DT_LEFT);
         } else if let Some(m) = m.filter(|m| m.playing) {
             // the clock pill with music: the equalizer on the left, the title on the right
-            equalizer(dc, sc(12), mid, phase, accent);
+            equalizer(dc, scaled(12), mid, phase, accent, zoom);
             SelectObject(dc, fonts.small);
-            text(dc, &m.title, RECT { left: sc(38), top: top_pad, right: w - sc(12), bottom: h }, white, DT_LEFT);
-        } else if stats() && lw > (COMPACT.0 + COMPACT_STATS.0) / 2.0 {
+            text(dc, &m.title, RECT { left: scaled(38), top: top_pad, right: w - scaled(12), bottom: h }, white, DT_LEFT);
+        } else if stats() && lw > (COMPACT.0 + COMPACT_STATS.0) * zoom / 2.0 {
             // the clock, then the processor, the memory and the network
             SelectObject(dc, fonts.semi);
-            text(dc, &time, RECT { left: sc(14), top: top_pad, right: sc(70), bottom: h }, white, DT_LEFT);
+            text(dc, &time, RECT { left: scaled(14), top: top_pad, right: scaled(70), bottom: h }, white, DT_LEFT);
             SelectObject(dc, fonts.small);
-            text(dc, &crate::widgets::island_stats(), RECT { left: sc(70), top: top_pad, right: w - sc(14), bottom: h }, dim, DT_RIGHT);
+            text(dc, &crate::widgets::island_stats(), RECT { left: scaled(70), top: top_pad, right: w - scaled(14), bottom: h }, dim, DT_RIGHT);
         } else {
             SelectObject(dc, fonts.semi);
             text(dc, &time, RECT { left: 0, top: top_pad, right: w, bottom: h }, white, DT_CENTER);

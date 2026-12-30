@@ -5,6 +5,7 @@ use super::*;
 
 mod launch;
 mod nav;
+pub(crate) mod terminals;
 pub(super) use launch::*;
 pub(super) use nav::*;
 
@@ -49,8 +50,8 @@ pub(super) fn zip_menu(h: HWND, paths: &[PathBuf], at: Option<POINT>) {
 
 
 /// The short menu for the selection: WinRust's own, so it shows at once. `extra` = the items the long menu has on top,
-/// their labels are reused here. Returns `(picked_id, share_entries)` (id 0: none).
-pub(super) fn quick_menu(h: HWND, paths: &[PathBuf], extra: &[(u32, &str)], shortcut: bool, at: Option<POINT>) -> (u32, Vec<share::ShareEntry>) {
+/// their labels are reused here. Returns `(picked_id, share_entries, goto_entries)` (id 0: none).
+pub(super) fn quick_menu(h: HWND, paths: &[PathBuf], extra: &[(u32, &str)], shortcut: bool, at: Option<POINT>) -> (u32, Vec<share::ShareEntry>, Vec<goto::GotoEntry>) {
     let single = paths.len() == 1;
     unsafe {
         let m = CreatePopupMenu();
@@ -87,6 +88,7 @@ pub(super) fn quick_menu(h: HWND, paths: &[PathBuf], extra: &[(u32, &str)], shor
         add(MENU_COPY, "\u{E8C8}", t!("Копировать", "Copy", ar: "نسخ", ja: "コピー", pt: "Copiar", zh: "复制", es: "Copiar", de: "Kopieren", fr: "Copier", tr: "Kopyala", tw: "複製", uk: "Копіювати", pl: "Kopiuj"));
         add(MENU_COPY_PATH, "\u{E71B}", copy_path_label());
         let share_entries = share::append_submenu(m, paths);
+        let goto_entries = goto::append_submenu(m, paths, None);
         if shortcut {
             add(MENU_SHORTCUT, "\u{E71B}", create_shortcut_label()); // Windows' own is in the long menu only (#1888)
             add(MENU_SHORTCUT_DESKTOP, "\u{E71B}", send_to_desktop_label());
@@ -97,6 +99,7 @@ pub(super) fn quick_menu(h: HWND, paths: &[PathBuf], extra: &[(u32, &str)], shor
         reuse(MENU_EXTRACT, "\u{E896}");
         reuse(MENU_ZIP, "\u{E8B7}");
         reuse(if extra.iter().any(|e| e.0 == MENU_TERM) { MENU_TERM } else { MENU_CMD }, "\u{E756}");
+        for &(id, label) in extra { if terminals::is_custom_term_id(id) { add(id, "\u{E756}", label); } }
         reuse(MENU_CODE, "\u{E943}");
         reuse(MENU_PIN, "\u{E718}");
         reuse(MENU_START_PIN, "\u{E718}");
@@ -106,7 +109,7 @@ pub(super) fn quick_menu(h: HWND, paths: &[PathBuf], extra: &[(u32, &str)], shor
         reuse(MENU_CHECKSUM, "\u{E928}");
         add(MENU_PROPERTIES, "\u{E946}", properties_label());
         add(MENU_MORE, "\u{E712}", more_label());
-        (menu::track_at(h, m, at) as u32, share_entries)
+        (menu::track_at(h, m, at) as u32, share_entries, goto_entries)
     }
 }
 
@@ -171,6 +174,10 @@ fn a_search_hit_is_worked_on_in_its_own_folder() {
 /// The menu for the selection: the short one first, the shell's own behind "Show more options".
 pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT>) {
     if zipx::split_zip(dir).is_some() { return zip_menu(h, paths, at); }
+    let searching = ui::searching();
+    let own = paths.first().map_or(dir, |p| item_folder(dir, p, searching));
+    let here = match paths { [p] if p.is_dir() => p.as_path(), _ => own };
+    let custom_terms = if console_dir(here) { terminals::load_entries() } else { Vec::new() };
     let screens = match paths { [p] if is_wallpaper_image(p) => screen_wallpaper_items(), _ => Vec::new() };
     let mut extra = vec![
         (MENU_CMD, cmd_label()),
@@ -181,7 +188,6 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
     if !paths.is_empty() && code().is_some() && (paths.len() == 1 || paths.iter().all(|p| p.is_file())) {
         extra.insert(1, (MENU_CODE, code_label()));
     }
-    let searching = ui::searching();
     let loc_target = location_target(dir, paths, searching, ui::recent());
     if loc_target.is_some() {
         let mut loc = vec![(MENU_LOCATION, open_location_label())];
@@ -189,9 +195,8 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
         let idx = extra.iter().position(|(id, _)| *id == MENU_OPEN_TAB).map_or(0, |i| i + 1);
         extra.splice(idx..idx, loc);
     }
-    let own = paths.first().map_or(dir, |p| item_folder(dir, p, searching));
-    let here = match paths { [p] if p.is_dir() => p.as_path(), _ => own };
     if console_dir(here) {
+        for e in custom_terms.iter().rev() { extra.insert(1, (e.id, e.terminal.label.as_str())); }
         if wt().is_some() { extra.insert(1, (MENU_TERM, term_label())); }
         extra.splice(1..1, [(MENU_CMD_ADMIN, cmd_admin_label()), (MENU_PS_ADMIN, ps_admin_label())]);
     } else {
@@ -213,6 +218,9 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
         extra.push((MENU_CALC_SIZE, calc_size_label()));
     }
     if matches!(paths, [p] if p.is_file()) { extra.push((MENU_CHECKSUM, checksum::label())); }
+    let shell_extra: Vec<(u32, &str)> = if jobs::busy() || paths.iter().any(sh::is_portable) { Vec::new() } else {
+        extra.iter().copied().filter(|&(id, _)| !matches!(id, MENU_SHORTCUT_DESKTOP | MENU_ZIP | MENU_TERM)).collect()
+    };
     let extra = if jobs::busy() || paths.iter().any(sh::is_portable) { &[][..] } else { &extra[..] };
     // where the click was: the long menu opens at the same spot as the short one
     let at = at.or_else(|| unsafe {
@@ -220,19 +228,19 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
         GetCursorPos(&mut pt);
         Some(pt)
     });
-    // Windows' menu waits for every extension before it shows. It comes first only when there is nothing of ours to offer
-    // (a phone, a running job), with Shift, which asks for its extended verbs, or when the user prefers it (#1425).
+    // Native Windows menu: keep Shell's layout clean and only inject Explorer-equivalent items unavailable outside IShellView.
     let picked = if extra.is_empty() || unsafe { GetKeyState(0x10) } < 0 || full_menu_marker().exists() {
-        sh::show(h, paths, extra, at, true)
+        sh::show(h, paths, &shell_extra, at, true)
     } else {
-        let (id, share_entries) = quick_menu(h, paths, extra, can_make_shortcuts(paths, dir), at);
+        let (id, share_entries, goto_entries) = quick_menu(h, paths, extra, can_make_shortcuts(paths, dir), at);
         match id {
             0 => return,
-            MENU_MORE => sh::show(h, paths, extra, at, true),
+            MENU_MORE => sh::show(h, paths, &shell_extra, at, true),
             id if share::is_share_id(id) => {
                 share::execute(h, id, &share_entries, paths);
                 return;
             }
+            id if goto::is_goto_id(id) => { goto::execute(h, id, &goto_entries, paths); return; }
             id => Ok(sh::MenuChoice::Custom(id)),
         }
     };
@@ -275,6 +283,7 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
         Ok(sh::MenuChoice::Custom(id)) if screens.iter().any(|s| s.0 == id) => set_screen_wallpaper(h, (id - MENU_WALLPAPER_SCREEN) as usize, &paths[0]),
         Ok(sh::MenuChoice::Custom(MENU_CMD)) => open_cmd(here),
         Ok(sh::MenuChoice::Custom(MENU_TERM)) => open_term(h, here),
+        Ok(sh::MenuChoice::Custom(id)) if terminals::handle_id(h, id, &custom_terms, here) => {},
         Ok(sh::MenuChoice::Custom(MENU_CMD_ADMIN)) => open_admin(h, here, false),
         Ok(sh::MenuChoice::Custom(MENU_PS_ADMIN)) => open_admin(h, here, true),
         Ok(sh::MenuChoice::Custom(MENU_CODE)) => open_code(h, paths),

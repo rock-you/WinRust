@@ -18,7 +18,7 @@ pub fn load() -> Config {
         .map(|file| std::fs::read_to_string(&file).unwrap_or_else(|e| {
             // only a missing file is made: one that cannot be read holds the user's choices
             if e.kind() == std::io::ErrorKind::NotFound {
-                let _ = winrust_common::style::write_atomic_bytes(&file, DEFAULTS.as_bytes());
+                let _ = winrust_common::user_fs::write_atomic(&file, DEFAULTS);
             }
             DEFAULTS.to_string()
         }))

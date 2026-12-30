@@ -98,6 +98,10 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         return 0;
     }
     if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_NCDESTROY {
+        if hw == FH.get() && FLY.get() == Some(Kind::Night) {
+            DRAG.set(0);
+            winrust_common::night_light::end_drag();
+        }
         if hw == FH.get() {
             FH.set(null_mut()); RECLAIM_TRIES.set(0);
             START_HW.store(0, Release); READ_TARGET.store(0, Relaxed);
@@ -107,6 +111,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     flyout_changed();
                 }
                 Some(Kind::Mixer) => mixer::on_close(),
+                Some(Kind::Brightness) => displays::on_close(),
                 _ => {}
             }
             unfocused_unwatch();
@@ -155,14 +160,15 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             winrust_common::fg::take_foreground(hw);
             return 0;
         }
+        NIGHT_CHANGED if matches!(k, Kind::Quick | Kind::Night) => quick_changed(),
         READS_READY => deliver_reads(hw, k),
         WIFI_CHANGED if matches!(k, Kind::Quick | Kind::Wifi) => {
             crate::read_wifi();
             networks_changed();
         }
         BT_CHANGED if k == Kind::Bt => bt_devices_changed(),
-        BRIGHTNESS_CHANGED if k == Kind::Quick => {
-            BRIGHT_READ.with_borrow_mut(ReadSlot::refresh);
+        BRIGHTNESS_CHANGED if matches!(k, Kind::Quick | Kind::Brightness) => {
+            displays::refresh_read();
             deliver_reads(hw, k);
         }
         RADIOS_CHANGED if matches!(k, Kind::Quick | Kind::Bt | Kind::Wifi) => {
@@ -269,21 +275,30 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 if changed { hover_calendar(hw); }
                 if !changed && !cal_clock_on() { return 0; }
             }
-            if k == Kind::Quick { QUICK_READ.with_borrow_mut(ReadSlot::request); }
+            if matches!(k, Kind::Quick | Kind::Night) { QUICK_READ.with_borrow_mut(ReadSlot::request); }
             if k == Kind::Wifi && PASS.with_borrow(|p| p.is_none()) { NET_READ.with_borrow_mut(ReadSlot::request); }
             if k == Kind::Bt { BT_READ.with_borrow_mut(ReadSlot::request); }
             if k == Kind::Mixer { mixer::request_read(); }
-            if matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Mixer) { deliver_reads(hw, k); }
+            if k == Kind::Brightness { displays::request_read(); }
+            if matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Night | Kind::Mixer | Kind::Brightness) { deliver_reads(hw, k); }
             InvalidateRect(hw, null(), 0);
         }
         WM_MOUSELEAVE if k == Kind::Start => start_bar::left(hw),
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_KILLFOCUS |
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_CANCELMODE if k == Kind::Night => {
+            DRAG.set(0);
+            winrust_common::night_light::end_drag();
+            if GetCapture() == hw { ReleaseCapture(); }
+            return DefWindowProcW(hw, msg, wp, lp);
+        }
         WM_CAPTURECHANGED => {
+            if DRAG.replace(0) == DRAG_NIGHT { winrust_common::night_light::end_drag(); }
             end_group_rename_drag();
             cancel_pin_drag(false);
             start_bar::forget();
             TILE_GRAB.set(None); // the button came up elsewhere: the tile must not stay stuck to the pointer
-            DRAG.set(0);
             mixer::cancel_drag();
+            displays::cancel_drag();
             InvalidateRect(hw, null(), 0);
         }
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONUP | WM_LBUTTONUP | WM_MOUSEWHEEL

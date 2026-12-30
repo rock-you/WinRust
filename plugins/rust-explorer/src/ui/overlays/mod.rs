@@ -149,7 +149,7 @@ pub(super) unsafe fn picture(list: HWND, i: usize, cr: RECT) -> Option<RECT> {
 /// Where a details row's icon starts, from the row's left edge: after its check box, if there are any.
 pub(crate) fn icon_x() -> i32 { sc(if checks::on() { 38 } else { 16 }) }
 
-/// Draws the shortcut arrow over the painted .lnk/.url rows `items` that intersect `clip`.
+/// Draws the shortcut arrow over painted .lnk/.url rows and registered shell icon overlays over other rows.
 pub(crate) unsafe fn draw_link_arrows_for(list: HWND, dc: HDC, cr: RECT, clip: RECT, details: bool, items: &[usize]) {
     if items.is_empty() || !non_empty_rect(clip) { return; }
     let (mut iw, mut ih) = (0, 0);
@@ -160,23 +160,44 @@ pub(crate) unsafe fn draw_link_arrows_for(list: HWND, dc: HDC, cr: RECT, clip: R
     }
     let spacing = compact::cur();
     for &i in items {
-        let link = ST.with(|c| c.try_borrow().ok().and_then(|st| {
+        let Some((dir, name, link, path, has_picture)) = ST.with(|c| c.try_borrow().ok().and_then(|st| {
             let r = st.rows.get(i)?;
-            (!r.hdr && !(this_pc(&st.dir) && !searching()) && crate::desk_arrow::is_shortcut_name(&r.name)).then_some(())
-        }).is_some());
-        if !link { continue; }
-        if details {
+            if r.hdr || (this_pc(&st.dir) && !searching()) { return None; }
+            let thumbs = st.thumbs && !viewmode::compact_icon() && !icons_only::on();
+            Some((st.dir.clone(), r.name.clone(), crate::desk_arrow::is_shortcut_name(&r.name), crate::exact::row_path(&st.dir, &r.name), thumbs && r.thumb >= 0))
+        })) else { continue; };
+        let at = if details {
             let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
             if SendMessageW(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize) != 0 && rects_intersect(r, clip) {
                 let (pt, pb) = (r.top + sc(spacing.card_top), r.bottom - sc(spacing.card_bottom));
                 let px = iw.min(ih);
-                crate::desk_arrow::draw_overlay(dc, r.left + icon_x(), (pt + pb - ih) / 2 + (ih - px), px);
+                Some((r.left + icon_x(), (pt + pb - ih) / 2 + (ih - px), px))
+            } else {
+                None
             }
         } else if let Some(r) = picture(list, i, cr) && rects_intersect(r, clip) {
             let px = (r.right - r.left).min(r.bottom - r.top);
-            if px > 0 { crate::desk_arrow::draw_overlay(dc, r.left, r.top, px); }
+            (px > 0).then_some((r.left, r.top, px))
+        } else {
+            None
+        };
+        let Some((x, y, px)) = at else { continue; };
+        let shell_drawn = if !has_picture && crate::clipcue::state(&path) != crate::clipcue::CUT {
+            let target = crate::shell_badges::Target { dir: &dir, i, name: &name, path: &path };
+            crate::shell_badges::draw_for(GetParent(list), dc, &target, x, y, px)
+        } else {
+            false
+        };
+        if needs_arrow_fallback(link, shell_drawn) {
+            crate::desk_arrow::draw_overlay(dc, x, y, px);
         }
     }
+}
+
+/// A shortcut without a successfully drawn shell-composited icon keeps its own arrow. Shell thumbnails do not
+/// include shortcut arrows, so pictures need this fallback just like plain icons; a successful composite includes it.
+fn needs_arrow_fallback(link: bool, shell_drawn: bool) -> bool {
+    link && !shell_drawn
 }
 
 /// In Explorer-themed icon views, ComCtl32 paints an expanded selected item on top of lower rows using a
@@ -349,5 +370,12 @@ mod tests {
         assert!(take_painted_items(b, dc1).is_empty());
         assert_eq!(take_painted_items(a, dc1), [2, 5]);
         assert!(take_painted_items(a, dc1).is_empty());
+    }
+
+    #[test]
+    fn shortcut_arrow_fills_in_when_no_shell_composite_was_drawn() {
+        assert!(needs_arrow_fallback(true, false), "shortcut without a successful shell composite keeps its arrow");
+        assert!(!needs_arrow_fallback(true, true), "composited shell badge already includes the arrow");
+        assert!(!needs_arrow_fallback(false, false), "regular files never receive a shortcut arrow");
     }
 }

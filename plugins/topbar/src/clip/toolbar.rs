@@ -81,13 +81,13 @@ pub(crate) fn change(index: usize, op: usize) {
         }
         order.swap(index, target);
     }
-    if std::fs::write(path(), encode(&order)).is_ok() {
+    if winrust_common::user_fs::write(path(), encode(&order)).is_ok() {
         *ORDER.lock().unwrap() = order;
     }
 }
 
 pub(crate) fn reset() {
-    let _ = std::fs::remove_file(path());
+    let _ = winrust_common::user_fs::remove_file(path());
     *ORDER.lock().unwrap() = parse("");
 }
 

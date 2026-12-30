@@ -21,7 +21,7 @@ pub(super) fn load() -> Vec<&'static str> {
 }
 
 pub(super) fn save(list: &[&str]) {
-    let _ = winrust_common::style::write_atomic_bytes(&file(), list.join("\n").as_bytes()); // never half a list
+    let _ = winrust_common::user_fs::write_atomic(file(), list.join("\n").as_bytes()); // never half a list
 }
 
 #[test]

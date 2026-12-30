@@ -57,6 +57,11 @@ impl SaveDebouncer {
         Some(accent)
     }
 
+    /// Whether a debounced save is currently waiting to be flushed.
+    pub(crate) fn is_pending(&self) -> bool {
+        self.dirty
+    }
+
     /// Time remaining until the pending save is due, if any.
     pub(crate) fn remaining(&self, now: Instant) -> Option<Duration> {
         if !self.dirty {

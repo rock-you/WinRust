@@ -44,7 +44,7 @@ fn a_sections_reset_covers_the_options_its_rows_set() {
     let reset = include_str!("reset.rs");
     // one section's arm of `reset_section`: from its number to the next one's
     let arm = |n: usize| reset.split(&format!("\n        {n} => ")).nth(1).unwrap().split(&format!("\n        {} => ", n + 1)).next().unwrap();
-    let missed: Vec<&str> = [(0, "FlatBar"), (0, "NoTrayLine"), (2, "NavigationIconPx"), (3, "NoStartSearch"), (3, "StartWin7"), (3, "StartRecent"), (3, "HideStartPower"), (3, "NoBarHibernate"), (3, "NoBatteryPct"), (3, "VramWidget"), (3, "NoDeviceBattery"), (4, "DragCancel"), (4, "NoEmoji"), (4, "NoVolKeys"), (4, "NoWinNum"), (4, "WheelVolIcon"), (4, "WheelBright"), (4, "NoAlwaysOnTopBorder"), (5, "IslandRest"), (6, "RecNoSound"), (2, "HideSlide"), (2, "StartLogo"), (3, "ClassicFlyouts"), (10, "CalClock"), (10, "CalNoReminders"), (10, "CalNoNotifs"), (5, "IslandOpacity"), (6, "RecAutoCopy")]
+    let missed: Vec<&str> = [(0, "FlatBar"), (0, "NoTrayLine"), (2, "NavigationIconPx"), (3, "NoStartSearch"), (3, "StartWin7"), (3, "StartRecent"), (3, "HideStartPower"), (3, "NoBarHibernate"), (3, "NoBatteryPct"), (3, "VramWidget"), (3, "NoDeviceBattery"), (4, "DragCancel"), (4, "NoEmoji"), (4, "NoVolKeys"), (4, "NoWinNum"), (4, "IgnoreDoubleWin"), (4, "WheelVolIcon"), (4, "WheelBright"), (4, "NoAlwaysOnTopBorder"), (5, "IslandRest"), (6, "RecNoSound"), (2, "HideSlide"), (2, "StartLogo"), (3, "ClassicFlyouts"), (10, "CalClock"), (10, "CalNoReminders"), (10, "CalNoNotifs"), (5, "IslandSize"), (5, "IslandOpacity"), (6, "RecAutoCopy")]
         .into_iter()
         .filter(|&(s, o)| !arm(s).contains(&format!("Opt::{o}")))
         .map(|(_, o)| o)
@@ -246,8 +246,18 @@ fn start_logo_option_and_choices_stay_consistent() {
     let page = unsafe { rows(2) };
     let row = page.iter().find(|r| r.label == "Логотип кнопки «Пуск»").expect("start logo picker");
     let Kind::Choice(values, selected) = &row.kind else { panic!("expected start logo choices") };
-    assert_eq!(values, &["Как в теме", "Windows 10", "Windows 11"]);
+    assert_eq!(values, &["Как в теме", "Windows 10", "Windows 11", "Свой…"]);
     assert!(selected.is_some());
+}
+
+#[test]
+fn combine_option_is_a_three_way_choice() {
+    assert_eq!(crate::OPTS[Opt::NeverCombine as usize].1, "topbar-never-combine.txt");
+    let page = unsafe { rows(3) };
+    let row = page.iter().find(|r| r.label == "Не группировать окна").expect("combine picker");
+    let Kind::Choice(values, selected) = &row.kind else { panic!("expected combine choices") };
+    assert_eq!(values, &["Выкл. (объединять)", "Заголовки", "Значки"]);
+    assert!(selected.is_some_and(|i| i < values.len()));
 }
 
 #[test]
@@ -283,6 +293,16 @@ fn island_opacity_option_and_choices_stay_consistent() {
     let row = page.iter().find(|r| r.label == "Непрозрачность острова").expect("island opacity picker");
     let Kind::Choice(values, _) = &row.kind else { panic!("expected island opacity choices") };
     assert_eq!(values, &["Как у панели", "100 %", "85 %", "70 %", "55 %", "40 %", "0 %"]);
+}
+
+#[test]
+fn double_win_guard_uses_the_shared_option_and_hint() {
+    use i18n::startmenu;
+    assert_eq!(crate::OPTS[Opt::IgnoreDoubleWin as usize].1, startmenu::IGNORE_DOUBLE_WIN_FILE);
+    let page = unsafe { rows(4) };
+    let row = page.iter().find(|r| r.label == startmenu::ignore_double_win_label()).expect("double Win toggle");
+    assert!(matches!(row.kind, Kind::Toggle(_)));
+    assert_eq!(row.hint, startmenu::ignore_double_win_hint());
 }
 
 #[test]

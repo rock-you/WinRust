@@ -186,13 +186,23 @@ pub(crate) fn wt_install() -> Result<(), String> {
     wt_install_selected(wt_effective_selection())
 }
 
-fn remove_open_with_entry(prog: &str, app: &str, tool: &str, exts: &[&str]) {
+fn remove_open_with_entry(prog: &str, app: &str, tool: &str, exts: &[&str]) -> Result<(), String> {
+    let mut errs = Vec::new();
     for e in exts {
-        let _ = reg_del_val(&format!(r"HKLM\SOFTWARE\Classes\.{e}\OpenWithProgids"), prog);
+        if let Err(err) = reg_del_val(&format!(r"HKLM\SOFTWARE\Classes\.{e}\OpenWithProgids"), prog) {
+            errs.push(err);
+        }
     }
-    let _ = reg_del_val(r"HKLM\SOFTWARE\RegisteredApplications", app);
-    let _ = reg_del_tree(&format!(r"HKLM\SOFTWARE\Classes\{prog}"));
-    let _ = reg_del_tree(&format!(r"HKLM\SOFTWARE\WinRust\wintools\{tool}"));
+    for res in [
+        reg_del_val(r"HKLM\SOFTWARE\RegisteredApplications", app),
+        reg_del_tree(&format!(r"HKLM\SOFTWARE\Classes\{prog}")),
+        reg_del_tree(&format!(r"HKLM\SOFTWARE\WinRust\wintools\{tool}")),
+    ] {
+        if let Err(err) = res {
+            errs.push(err);
+        }
+    }
+    if errs.is_empty() { Ok(()) } else { Err(errs.join("; ")) }
 }
 
 /// "Open with" and Default apps entries for selected tools; removes entries for deselected tools.
@@ -201,7 +211,7 @@ fn wt_sync_open_with(selected: WtSelection) -> Result<(), String> {
     let add = |key: &str, name: Option<&str>, data: &str| reg_add_str(key, name.unwrap_or(""), data);
     for (prog, app, tool, what, exts) in WT_TYPES {
         if !selected.has_id(tool) {
-            remove_open_with_entry(prog, app, tool, exts);
+            soft(tool, remove_open_with_entry(prog, app, tool, exts));
             continue;
         }
         let what = i18n::tables::extra(what, what);
@@ -229,17 +239,23 @@ fn wt_sync_open_with(selected: WtSelection) -> Result<(), String> {
     Ok(())
 }
 
-fn wt_open_without() {
+fn wt_open_without() -> Result<(), String> {
+    let mut errs = Vec::new();
     for (prog, app, tool, _, exts) in WT_TYPES {
-        remove_open_with_entry(prog, app, tool, exts);
+        if let Err(err) = remove_open_with_entry(prog, app, tool, exts) {
+            errs.push(err);
+        }
     }
-    let _ = reg_del_tree(r"HKLM\SOFTWARE\WinRust\wintools");
+    if let Err(err) = reg_del_tree(r"HKLM\SOFTWARE\WinRust\wintools") {
+        errs.push(err);
+    }
     super::assoc::notify_assoc_changed();
+    if errs.is_empty() { Ok(()) } else { Err(errs.join("; ")) }
 }
 
 pub(crate) fn wt_uninstall() -> Result<(), String> {
     wt_restore()?; // first: with the exe gone, Notepad and the rest would not start at all
     wt_sync_links(WtSelection::EMPTY);
-    wt_open_without();
+    wt_open_without()?;
     tool_remove("wintools")
 }

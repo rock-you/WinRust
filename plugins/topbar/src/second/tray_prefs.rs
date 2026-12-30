@@ -26,10 +26,11 @@ pub(super) fn monitor_of(hwnd: HWND) -> [i32; 4] {
 
 /// Indices into TAPPS of the running icons this bar shows.
 pub(super) fn icons(hwnd: HWND) -> Vec<usize> {
+    let mirror_default = bar_side_titles(hwnd) || is_extra(hwnd);
     let file = kept_file();
-    if file.is_empty() && side_titles() { return tray::bar_idx(); }
+    if file.is_empty() && mirror_default { return tray::bar_idx(); }
     let keys = kept(&file, monitor_of(hwnd));
-    if keys.is_empty() && side_titles() { return tray::bar_idx(); }
+    if keys.is_empty() && mirror_default { return tray::bar_idx(); }
     TAPPS.with_borrow(|t| (0..t.len()).filter(|&i| !t[i].hidden && keys.contains(&t[i].key)).collect())
 }
 
@@ -53,7 +54,7 @@ pub(super) fn customize(file: &str, monitor: [i32; 4], initial: &[String], key: 
 pub(super) unsafe fn choose(hwnd: HWND) {
     let monitor = monitor_of(hwnd);
     let mut keys = kept(&kept_file(), monitor);
-    if keys.is_empty() && side_titles() {
+    if keys.is_empty() && (bar_side_titles(hwnd) || is_extra(hwnd)) {
         let shown = tray::bar_idx();
         keys = TAPPS.with_borrow(|t| shown.iter().map(|&i| t[i].key.clone()).collect());
     }
@@ -65,7 +66,7 @@ pub(super) unsafe fn choose(hwnd: HWND) {
     fly::menu(if vert() { (b.top + b.bottom) / 2 } else { (b.left + b.right) / 2 }, Some(head), items, move |i| {
         if let Some((key, _)) = all.get(i) {
             let new = customize(&kept_file(), monitor, &keys, key);
-            let _ = std::fs::write(tray_file(), &new);
+            let _ = winrust_common::user_fs::write(tray_file(), &new);
             KEPT.set(Some(new));
             invalidate();
         }

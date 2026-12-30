@@ -107,7 +107,7 @@ pub(super) fn entries_with(pages: &[Page], query: &str, visible: impl Fn(usize) 
                 out.push(Entry::Group(g));
                 last = Some(g);
             }
-            out.push(Entry::Item(find::Hit { page, section: String::new(), name: String::new() }));
+            out.push(Entry::Item(find::Hit { page, card: String::new(), section: String::new(), name: String::new() }));
         }
         return out;
     }

@@ -126,7 +126,7 @@ pub(crate) fn over_open_desktop(point: POINT) -> bool {
     }
 }
 
-/// Ends a dragged selection. Releasing outside every fence and over the open desktop removes those names from the
+/// Ends a dragged selection. Releasing on another fence or tab moves it there; outside every fence and over the open desktop removes those names from the
 /// items sheet; their files were never moved, so the desktop icons simply reappear. Anything else cancels the drag.
 pub(crate) fn finish_item_drag(h: HWND, i: usize, drop: POINT) -> bool {
     let items_sheet = FENCES.lock().ok().and_then(|f| f.get(i).and_then(|f| f.sheets.get(f.active)).map(|s| s.dir().is_none())).unwrap_or(false);
@@ -135,6 +135,7 @@ pub(crate) fn finish_item_drag(h: HWND, i: usize, drop: POINT) -> bool {
         trace(&format!("items fence{i} drag outside ignored for a folder mirror (files stay in their folder)"));
         return false;
     }
+    if move_to_fence(i, drop) { return true; }
     if over_any_fence(drop) || !over_open_desktop(drop) {
         invalidate_fence(i);
         trace(&format!("items fence{i} drag cancelled (not released on bare desktop)"));

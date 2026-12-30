@@ -3,6 +3,10 @@
 use super::*;
 use windows_sys::core::GUID;
 
+pub(super) const DRAG_DISPLAY: u8 = 4;
+pub(super) const DRAG_NIGHT: u8 = 5;
+const _: () = assert!(DRAG_DISPLAY > 3 && DRAG_NIGHT > 3 && DRAG_DISPLAY != DRAG_NIGHT);
+
 thread_local! {
     pub(super) static READING: Cell<Option<u32>> = const { Cell::new(None) };
     pub(super) static NOTE_SCROLL: Cell<i32> = const { Cell::new(0) };
@@ -38,7 +42,7 @@ thread_local! {
     pub(super) static SEL: Cell<usize> = const { Cell::new(0) }; // Start: the row Enter opens (arrow keys move it)
     pub(super) static CHOSEN: Cell<bool> = const { Cell::new(false) }; // Start: an arrow explicitly chose SEL; otherwise favourites lead
     pub(super) static OVER: Cell<Option<Act>> = const { Cell::new(None) };
-    pub(super) static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider, 3 app volume slider
+    pub(super) static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider, 3 app volume slider, see DRAG_* above
     pub(super) static MENU_X: Cell<i32> = const { Cell::new(0) };
     pub(super) static CAL_MINI: Cell<bool> = const { Cell::new(false) }; // the calendar shows the month alone (opened from the island's date)
     pub(super) static CONFIRM: Cell<i32> = const { Cell::new(-1) }; // 0..5 (the power index) while Start asks "really?", else -1
@@ -55,8 +59,7 @@ thread_local! {
     pub(super) static SCAN_SPIN: Cell<u64> = const { Cell::new(0) }; // when the refresh button was pressed
     pub(super) static NET_READ: RefCell<ReadSlot<NetworkSnapshot>> = const { RefCell::new(ReadSlot::new()) };
     pub(super) static QUICK_READ: RefCell<ReadSlot<QuickState>> = const { RefCell::new(ReadSlot::new()) };
-    pub(super) static BRIGHT_READ: RefCell<ReadSlot<i32>> = const { RefCell::new(ReadSlot::new()) };
-    pub(super) static QUICK_CACHE: Cell<QuickState> = const { Cell::new(QuickState { access: false, saver: false, night_light: None, night_k: 0, light: [true; 2] }) };
+    pub(super) static QUICK_CACHE: Cell<QuickState> = const { Cell::new(QuickState { access: false, saver: false, night_light: None, night_k: None, light: [true; 2] }) };
     pub(super) static BT_DEVS: RefCell<Vec<BtDev>> = const { RefCell::new(Vec::new()) };
     pub(super) static BT_ON: Cell<Option<bool>> = const { Cell::new(None) };
     pub(super) static BT_READY: Cell<bool> = const { Cell::new(false) };
@@ -209,18 +212,24 @@ pub(super) struct QuickState {
     pub(super) access: bool,
     pub(super) saver: bool,
     pub(super) night_light: Option<bool>,
-    pub(super) night_k: u32, // the own filter's strength, 0 when off
+    pub(super) night_k: Option<u32>,
     pub(super) light: [bool; 2],
 }
 
 impl QuickState {
     pub(super) fn read() -> Self {
         use crate::quick;
+        use winrust_common::night_light;
+        let (night, night_k) = if night_light::native() || crate::winrust_settings().is_some() {
+            (night_light::on(), night_light::temperature())
+        } else {
+            (None, None)
+        };
         Self {
             access: quick::accessibility_on(),
             saver: quick::energy_saver(),
-            night_light: quick::night_light(),
-            night_k: quick::night_kelvin(),
+            night_light: night,
+            night_k,
             light: quick::windows_light(),
         }
     }
@@ -240,17 +249,6 @@ pub(super) unsafe fn query_changed(hw: HWND) {
     reset_start_wheel();
     SEL.set(0);
     find_loose_exes(hw);
-}
-
-/// A row of the night light tile's menu, named as on WinRust Settings' Display page.
-pub(super) fn night_step_label(k: u32) -> String {
-    match k {
-        5500 => tf!("Слабый · {} K", "Low · {} K", ar: "منخفض · {} K", ja: "弱 · {} K", pt: "Fraco · {} K", zh: "弱 · {} K", es: "Baja · {} K", de: "Schwach · {} K", fr: "Faible · {} K", tr: "Düşük · {} K", tw: "低 · {} K", uk: "Слабкий · {} K", pl: "Słabe · {} K", k),
-        4800 => tf!("Средний · {} K", "Medium · {} K", ar: "متوسط · {} K", ja: "中 · {} K", pt: "Médio · {} K", zh: "中 · {} K", es: "Media · {} K", de: "Mittel · {} K", fr: "Moyen · {} K", tr: "Orta · {} K", tw: "中 · {} K", uk: "Середній · {} K", pl: "Średnie · {} K", k),
-        4200 => tf!("Сильный · {} K", "Strong · {} K", ar: "قوي · {} K", ja: "強 · {} K", pt: "Forte · {} K", zh: "强 · {} K", es: "Fuerte · {} K", de: "Stark · {} K", fr: "Fort · {} K", tr: "Güçlü · {} K", tw: "強 · {} K", uk: "Сильний · {} K", pl: "Mocne · {} K", k),
-        3600 => tf!("Очень сильный · {} K", "Very strong · {} K", ar: "قوي جدًا · {} K", ja: "とても強 · {} K", pt: "Muito forte · {} K", zh: "很强 · {} K", es: "Muy fuerte · {} K", de: "Sehr stark · {} K", fr: "Très fort · {} K", tr: "Çok güçlü · {} K", tw: "很強 · {} K", uk: "Дуже сильний · {} K", pl: "Bardzo mocne · {} K", k),
-        _ => tf!("Максимальный · {} K", "Maximum · {} K", ar: "الحد الأقصى · {} K", ja: "最大 · {} K", pt: "Máximo · {} K", zh: "最高 · {} K", es: "Máxima · {} K", de: "Maximal · {} K", fr: "Maximal · {} K", tr: "En yüksek · {} K", tw: "最高 · {} K", uk: "Максимальний · {} K", pl: "Maksymalne · {} K", k),
-    }
 }
 
 /// Mullvad's window hides itself when it loses the focus, and it has no taskbar button. Started from the tile it came up

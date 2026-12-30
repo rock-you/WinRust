@@ -91,7 +91,8 @@ pub(crate) fn write_timing_log(m: &TimingMeta) {
     let ts_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
     let line = format_timing_line(ts_ms, m);
     let Ok(_g) = LOG_LOCK.lock() else { return };
-    append_rotating(&path, line.as_bytes());
+    // the user can turn this folder into a junction: with the bar's rights the rename would move their file into a system folder
+    let _ = winrust_common::launch::with_user_rights(|| append_rotating(&path, line.as_bytes()));
 }
 
 fn append_rotating(path: &Path, bytes: &[u8]) {

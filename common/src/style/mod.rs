@@ -27,7 +27,7 @@ mod classic;
 pub use classic::finish;
 
 pub use aurora::{argb, argb_u8, aurora_pixels, colorref_to_rgb};
-pub use backdrop::{backdrop, set_glass};
+pub use backdrop::{backdrop, set_blur, set_glass};
 pub use bar::{
     AUTOHIDES, AutoHide, BAR_SIZES, ICON_SIZES, OPACITIES, SIDES, Side, align_left,
     alttab_per_monitor, autohide, autohide_mode, bar_opacity, bar_size, floating, icon_size,
@@ -47,7 +47,7 @@ pub use glass::{
     DOCK_HEIGHTS, DOCK_ICONS, GLASS_DEFAULT, GlassCfg, START_LINKS, START_LINKS_DEFAULT,
     dock_apps, dock_seen, dock_side, dock_sizes, glass_cfg, glass_file, glass_text, mac_light,
     nearest_size, parse_glass, save_glass, set_dock_apps, set_dock_seen, start_links, welcome_due,
-    welcome_due_of, welcome_file, welcome_seen,
+    welcome_due_of, welcome_file, welcome_seen, windows_apps_light,
 };
 pub use menus::{
     MENU_CORNER_D, MENU_GLYPH_PX, MENU_HOVER_R, MENU_ICON_PX, MENU_ICON_SLOT, MENU_INNER_PAD,

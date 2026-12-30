@@ -29,6 +29,18 @@ thread_local! {
     static SAVED_SCROLL: Cell<i32> = const { Cell::new(0) };
     static WRITE: RefCell<Option<Receiver<bool>>> = const { RefCell::new(None) };
     static FAILED: Cell<bool> = const { Cell::new(false) };
+    static LAST: RefCell<[Vec<Endpoint>; 2]> = const { RefCell::new([Vec::new(), Vec::new()]) }; // the outputs and inputs as read last
+    static HOLD: Cell<usize> = const { Cell::new(0) }; // rows a page keeps room for until its own are there
+}
+
+fn slot(page: Page) -> Option<usize> {
+    match page { Page::Output => Some(0), Page::Input => Some(1), _ => None }
+}
+
+/// The rows the panel has room for now: a page that is still being read keeps the size of the one before it.
+pub(super) fn room() -> usize {
+    let n = if PAGE.get() == Page::Apps { MIXER_APPS.with_borrow(Vec::len) } else { LIST.with_borrow(|s| s.rows.len()) };
+    if MIXER_READY.get() || n > 0 { n } else { HOLD.get() }
 }
 
 pub(super) fn reset() {
@@ -54,6 +66,8 @@ fn live_pids(app: &MixerApp) -> Vec<u32> {
 
 /// The empty ID is the explicit "follow system default" choice, only on the app page.
 fn rows(mut list: Vec<Endpoint>, route: bool, selected: Option<&str>) -> Vec<Endpoint> {
+    // what is not there now is not listed; a device that is switched off is, to be switched on again
+    list.retain(|d| matches!(d.state, EndpointState::Active | EndpointState::Disabled));
     // Two identical friendly names must remain distinguishable even after a state change.
     list.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
     for group in list.chunk_by_mut(|a, b| a.name == b.name) {
@@ -62,9 +76,7 @@ fn rows(mut list: Vec<Endpoint>, route: bool, selected: Option<&str>) -> Vec<End
         }
     }
     if route { list.retain(|d| d.state == EndpointState::Active); }
-    list.sort_by_cached_key(|d| (match d.state {
-        EndpointState::Active => 0, EndpointState::Disabled => 1, EndpointState::Unplugged => 2, EndpointState::Missing => 3,
-    }, d.name.to_lowercase(), d.id.clone()));
+    list.sort_by_cached_key(|d| (d.state != EndpointState::Active, d.name.to_lowercase(), d.id.clone()));
     if route {
         for d in &mut list { d.default = selected.is_some_and(|s| d.id.eq_ignore_ascii_case(s)); }
         list.insert(0, Endpoint { id: String::new(), name: labels::follow().into(), default: selected.is_none(), state: EndpointState::Active });
@@ -94,17 +106,21 @@ pub(super) fn install(list: Snapshot) {
             CONFIRM.set(None);
         }
     }
+    if let Some(i) = slot(PAGE.get()).filter(|_| !list.failed) { LAST.with_borrow_mut(|l| l[i].clone_from(&list.rows)); }
     LIST.set(list);
 }
 
 pub(super) unsafe fn switch(page: Page) {
     if page == PAGE.get() || (page.route() && page.app().is_none()) { return; }
     if PAGE.get() == Page::Apps { SAVED_SCROLL.set(MIXER_SCROLL.get()); }
+    HOLD.set(room());
     PAGE.set(page);
     MIXER_SCROLL.set(if page == Page::Apps { SAVED_SCROLL.get() } else { 0 });
     MIXER_WHEEL_REM.set(0);
-    MIXER_READY.set(page == Page::Apps && MIXER_APPS.with_borrow(|a| !a.is_empty()));
-    LIST.set(Snapshot::default());
+    // the devices as they were last: the new list takes their place, and the panel seldom changes its size
+    let known = slot(page).map_or_else(Vec::new, |i| LAST.with_borrow(|l| l[i].clone()));
+    MIXER_READY.set(!known.is_empty() || page == Page::Apps && MIXER_APPS.with_borrow(|a| !a.is_empty()));
+    LIST.set(Snapshot { rows: known, failed: false });
     CONFIRM.set(None);
     FAILED.set(false);
     OVER.set(None);
@@ -197,9 +213,10 @@ mod tests {
 
     #[test]
     fn device_controls_follow_state_and_never_toggle_in_app_picker() {
-        let list = rows(vec![dev("c", Missing, false), dev("b", Disabled, false),
+        let mut list = rows(vec![dev("c", Missing, false), dev("b", Disabled, false),
             dev("d", Unplugged, false), dev("a", Active, true)], false, None);
-        assert_eq!(list.iter().map(|d| d.state).collect::<Vec<_>>(), [Active, Disabled, Unplugged, Missing]);
+        assert_eq!(list.iter().map(|d| d.state).collect::<Vec<_>>(), [Active, Disabled]); // the others are not there
+        list.push(dev("c", Missing, false)); // pulled out after it was listed
         for page in [Page::Output, Page::Input] {
             for (i, d) in list.iter().enumerate() {
                 assert_eq!(allowed(page, d, Change::Choose), i == 0);
@@ -220,7 +237,10 @@ mod tests {
         let list = rows(vec![a.clone(), b.clone()], false, None);
         assert_eq!(list[0].name, "2. USB");
         assert_eq!(list[1].name, "1. USB");
-        assert_eq!(rows(vec![b, a], true, None)[1].name, "2. USB");
+        assert_eq!(rows(vec![b.clone(), a], true, None)[1].name, "2. USB");
+        let mut gone = dev("usb-0", Unplugged, false);
+        gone.name = "USB".into();
+        assert_eq!(rows(vec![gone, b], false, None)[0].name, "USB"); // no number for one that is alone
     }
 
     #[test]

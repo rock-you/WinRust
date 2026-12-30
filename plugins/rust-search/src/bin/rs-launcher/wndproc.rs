@@ -1,6 +1,7 @@
 use crate::*;
 
 pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    winrust_common::launch::refresh_env(m, lp);
     if m == winrust_common::style::msg() {
         winrust_common::style::reload();
         SetWindowTextW(h, wide(launcher_title()).as_ptr());

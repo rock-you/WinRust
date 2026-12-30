@@ -2706,6 +2706,7 @@ fn main() {
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
+        winrust_common::night_light::shutdown();
     }
 }
 

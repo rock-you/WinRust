@@ -162,10 +162,8 @@ pub(super) unsafe fn on_timer(h: HWND, wp: WPARAM) -> Option<LRESULT> {
                 jobs::clear_seek_cache();
                 ui::nav_refresh();
                 let dir = cur_dir();
-                if showing_drives() {
+                if showing_drives() || (sh::is_portable(&dir) && ui::has_device(&dir)) {
                     reload_kept(h);
-                } else if sh::is_portable(&dir) {
-                    if ui::has_device(&dir) { reload_kept(h); } else { load(h, THIS_PC.into()); }
                 }
                 return Some(0);
             }
@@ -209,7 +207,7 @@ pub(super) unsafe fn on_timer(h: HWND, wp: WPARAM) -> Option<LRESULT> {
                 if set_desktop_spacing(list) { reload(h); }
                 desk::check_work_area(list);
                 desk::check_live(h, list);
-                follow_bin(list); fences::refresh_look();
+                follow_bin(list); fences::refresh_look(h);
                 follow_sysicons(h); // the desktop icon checkboxes of Personalization -> Themes drive our rows
                 return Some(0);
             }

@@ -74,7 +74,7 @@ pub(super) unsafe fn export_looks() {
         return;
     }
     let Some(path) = ask_look_file(true) else { return };
-    if std::fs::write(&path, i18n::style::themes_text(&list)).is_err() {
+    if winrust_common::user_fs::write(&path, i18n::style::themes_text(&list)).is_err() {
         look_msg(t!("Не удалось записать файл", "Could not write the file", ar: "تعذّرت كتابة الملف", ja: "ファイルを書き込めませんでした", pt: "Não foi possível gravar o arquivo", zh: "无法写入文件", es: "No se pudo escribir el archivo", de: "Die Datei konnte nicht geschrieben werden", fr: "Impossible d'écrire le fichier", tr: "Dosya yazılamadı", tw: "無法寫入檔案", ko: "파일을 쓸 수 없습니다", uk: "Не вдалося записати файл", pl: "Nie udało się zapisać pliku"), windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING);
     }
 }

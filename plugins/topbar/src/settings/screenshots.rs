@@ -121,7 +121,7 @@ fn shot_text() -> Option<String> {
 pub(super) unsafe fn edit_hide_file() {
     let file = appdata_file("topbar-hide-tray-icons.txt");
     if !file.is_file() {
-        let _ = std::fs::write(&file, "# Tray icons to hide, one per line: an exe name (steam.exe) or a GUID as 32 hex digits.\n# Restart the bar to apply.\n");
+        let _ = winrust_common::user_fs::write(&file, "# Tray icons to hide, one per line: an exe name (steam.exe) or a GUID as 32 hex digits.\n# Restart the bar to apply.\n");
     }
     let notepad = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join(r"System32\notepad.exe");
     i18n::launch::executable_args(&notepad, &[&file.to_string_lossy()]);
@@ -131,22 +131,10 @@ pub(super) unsafe fn edit_hide_file() {
 unsafe fn edit_shot_file() {
     let file = shot::cfg_file();
     if !file.is_file() {
-        if let Some(text) = shot_text() { let _ = std::fs::write(&file, text); }
+        if let Some(text) = shot_text() { let _ = winrust_common::user_fs::write(&file, text); }
     }
     let notepad = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join(r"System32\notepad.exe");
     i18n::launch::executable_args(&notepad, &[&file.to_string_lossy()]);
-}
-
-unsafe fn pick_folder(owner: HWND) -> Option<String> {
-    use windows::Win32::{System::Com::*, UI::Shell::*};
-    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-    d.SetOptions(d.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
-    d.Show(Some(windows::Win32::Foundation::HWND(owner as _))).ok()?;
-    let path = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-    let out = path.to_string().ok();
-    CoTaskMemFree(Some(path.0 as _));
-    out
 }
 
 /// The "Screenshots" section.
@@ -183,8 +171,8 @@ pub(super) unsafe fn shot_rows() -> Vec<Row> {
             }
         }),
         Row::new(t!("Папка", "Folder", ar: "المجلد", ja: "フォルダー", pt: "Pasta", zh: "文件夹", es: "Carpeta", tw: "資料夾", uk: "Тека", fr: "Dossier", de: "Ordner", tr: "Klasör", pl: "Folder"), Kind::Action, |_| {
-            if let Some(path) = pick_folder(WIN.get()) {
-                if let Some(text) = shot_text() { let _ = std::fs::write(shot::cfg_file(), shotcfg::with_line(&text, "folder", &path)); }
+            if let Some(path) = winrust_picker::choose_folder(WIN.get(), None, None) {
+                if let Some(text) = shot_text() { let _ = winrust_common::user_fs::write(shot::cfg_file(), shotcfg::with_line(&text, "folder", &path.to_string_lossy())); }
             }
         }).hint(shot::folder(&c).to_string_lossy()),
     ];

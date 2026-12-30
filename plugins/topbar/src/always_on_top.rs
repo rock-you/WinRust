@@ -29,7 +29,7 @@ fn border_on() -> bool {
 }
 
 fn is_shell_class(class: &str) -> bool {
-    matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+    crate::fullscreen::is_desktop_class(class) || matches!(class, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
 }
 
 fn track_upsert(list: &mut Vec<Pinned>, hwnd: isize, pid: u32) {

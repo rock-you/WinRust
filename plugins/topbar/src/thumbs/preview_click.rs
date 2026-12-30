@@ -9,10 +9,13 @@ pub(super) unsafe fn release(hwnd: HWND, msg: u32, x: i32, y: i32) {
     if msg == WM_LBUTTONUP && let Some((source, sx, sy)) = DRAG_CARD.take() {
         if GetCapture() == hwnd { ReleaseCapture(); }
         if (sx - x).abs() >= sc(4) || (sy - y).abs() >= sc(4) {
-            let (mut cards, cx, to) = PV.with_borrow(|p| (p.cards.clone(), p.cx, card_at(&p.rects, x, y)));
-            if to.is_some_and(|k| move_card(&mut cards, source, k)) {
+            let (mut cards, mut btns, cx, to) = PV.with_borrow(|p| (p.cards.clone(), p.btns.clone(), p.cx, card_at(&p.rects, x, y)));
+            let from = cards.iter().position(|c| c.window_hwnd() == Some(source));
+            if to.is_some_and(|k| move_card(&mut cards, source, k)) && let Some(f) = from {
+                let b = btns.remove(f);
+                btns.insert(to.unwrap().min(btns.len()), b);
                 crate::buttons::order_previews(&cards.iter().filter_map(PreviewCard::window_hwnd).collect::<Vec<_>>());
-                layout_cards(hwnd, cards, cx);
+                layout_cards(hwnd, cards, cx, btns);
             }
             return;
         }
@@ -58,18 +61,21 @@ pub(super) unsafe fn release(hwnd: HWND, msg: u32, x: i32, y: i32) {
                 for &w in &member_hwnds {
                     close_window(w);
                 }
-                let (mut rest, anchor) = PV.with_borrow(|p| (p.cards.clone(), p.cx));
+                let (mut rest, mut rest_btns, anchor) = PV.with_borrow(|p| (p.cards.clone(), p.btns.clone(), p.cx));
                 if k < rest.len() && rest[k].is_group() {
                     rest.remove(k);
+                    if k < rest_btns.len() { rest_btns.remove(k); }
                 }
-                rest.retain(|card| match card {
-                    PreviewCard::Window(w) => !member_hwnds.contains(w),
-                    PreviewCard::Group { .. } => true,
-                });
-                if rest.is_empty() {
+                let mut pruned = Vec::new();
+                let mut pruned_btns = Vec::new();
+                for (card, b) in rest.drain(..).zip(rest_btns.drain(..)) {
+                    let keep = match &card { PreviewCard::Window(w) => !member_hwnds.contains(w), PreviewCard::Group { .. } => true };
+                    if keep { pruned.push(card); pruned_btns.push(b); }
+                }
+                if pruned.is_empty() {
                     hide_preview();
                 } else {
-                    layout_cards(hwnd, rest, anchor);
+                    layout_cards(hwnd, pruned, anchor, pruned_btns);
                 }
             } else {
                 hide_preview();
@@ -79,32 +85,33 @@ pub(super) unsafe fn release(hwnd: HWND, msg: u32, x: i32, y: i32) {
         PreviewCard::Window(w) => {
             if is_close {
                 close_window(w);
-                let (mut rest, anchor) = PV.with_borrow(|p| (p.cards.clone(), p.cx));
+                let (mut rest, mut rest_btns, anchor) = PV.with_borrow(|p| (p.cards.clone(), p.btns.clone(), p.cx));
                 if rest.is_empty() {
                     return;
                 }
                 if k < rest.len() && rest[k].window_hwnd() == Some(w) {
                     rest.remove(k);
-                } else {
-                    rest.retain(|card| card.window_hwnd() != Some(w));
+                    if k < rest_btns.len() { rest_btns.remove(k); }
                 }
-                let mut pruned = Vec::with_capacity(rest.len());
-                for card in rest {
+                let mut pruned = Vec::new();
+                let mut pruned_btns = Vec::new();
+                for (card, b) in rest.drain(..).zip(rest_btns.drain(..)) {
                     match card {
                         PreviewCard::Group { mut members, work, focus } => {
                             members.retain(|&(mw, _)| mw != w);
                             if members.len() >= 2 {
                                 let next_focus = if members.iter().any(|&(mw, _)| mw == focus) { focus } else { members[0].0 };
                                 pruned.push(PreviewCard::Group { members, work, focus: next_focus });
+                                pruned_btns.push(b);
                             }
                         }
-                        other => pruned.push(other),
+                        other => if other.window_hwnd() != Some(w) { pruned.push(other); pruned_btns.push(b); },
                     }
                 }
                 if pruned.is_empty() {
                     hide_preview();
                 } else {
-                    layout_cards(hwnd, pruned, anchor);
+                    layout_cards(hwnd, pruned, anchor, pruned_btns);
                 }
             } else {
                 let bar = PV_BAR.get();

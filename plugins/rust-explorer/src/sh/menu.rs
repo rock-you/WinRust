@@ -1,7 +1,7 @@
 use super::ole_pump::pump_ole_messages;
 use std::{ffi::c_void, path::{Path, PathBuf}};
 use windows::{core::*, Win32::{Foundation::*, System::Ole::*, UI::{Shell::*, WindowsAndMessaging::*}}};
-use super::{is_portable, bg_menu::folder_bg_context_menu, clip::selection_ui, menu_util::{CMIC_MASK_ASYNCOK, CMIC_MASK_NOASYNC, QUERY_TIMEOUT_MS, MenuMessages, SHELL_MENU_BUSY, MENU_HOST_REG, MenuMessagesGuard, prepare_shell_menu, MenuChoice, command_verb, shell_verb_is_read_only, invoke_shell_verb, menu_host_proc, query_shell_menu}};
+use super::{is_portable, bg_menu::{BgSiteGuard, folder_bg_context_menu}, clip::selection_ui, menu_util::{CMIC_MASK_ASYNCOK, CMIC_MASK_NOASYNC, QUERY_TIMEOUT_MS, MenuMessages, SHELL_MENU_BUSY, MENU_HOST_REG, MenuMessagesGuard, prepare_shell_menu, MenuChoice, command_verb, shell_verb_is_read_only, invoke_shell_verb, menu_host_proc, query_shell_menu}};
 #[cfg(test)]
 use super::{clip::ui, menu_util::{is_plain_command, query_populated}};
 
@@ -14,9 +14,9 @@ impl MenuTarget {
     fn is_portable(&self) -> bool {
         matches!(self, Self::Selection(paths) if paths.iter().any(is_portable))
     }
-    unsafe fn context_menu(&self, hwnd: HWND, desktop: bool) -> Result<IContextMenu> {
+    unsafe fn context_menu(&self, hwnd: HWND, desktop: bool) -> Result<(IContextMenu, BgSiteGuard)> {
         match self {
-            Self::Selection(paths) => selection_ui(hwnd, paths, desktop),
+            Self::Selection(paths) => selection_ui(hwnd, paths, desktop).map(|cm| (cm, BgSiteGuard::none())),
             Self::FolderBg(dir) => unsafe { folder_bg_context_menu(hwnd, dir) },
         }
     }
@@ -60,7 +60,7 @@ impl MenuTarget {
 /// Runs the shell menu synchronously on the current thread (used for MTP portable items whose IShellItem lives in main TLS, or fallback).
 unsafe fn show_inline(hwnd: HWND, target: &MenuTarget, extra: &[(u32, &str)], pt: POINT, shift: bool, desktop: bool, themed: bool, undoable: bool) -> Result<MenuChoice> {
     unsafe {
-        let cm: IContextMenu = target.context_menu(hwnd, desktop)?;
+        let (cm, _site) = target.context_menu(hwnd, desktop)?;
         let menu = CreatePopupMenu()?;
         let mut popup = crate::menu::Popup::new(menu.0);
         query_shell_menu(&cm, menu, target.query_flags(shift))?;
@@ -210,15 +210,15 @@ pub(super) fn show_target(h: *mut c_void, target: MenuTarget, extra: &[(u32, &st
                 ev_w.set();
             };
 
-            let built = (|| -> Result<(IContextMenu, crate::menu::Popup, HMENU)> {
-                let cm: IContextMenu = target.context_menu(host, desktop)?;
+            let built = (|| -> Result<(IContextMenu, BgSiteGuard, crate::menu::Popup, HMENU)> {
+                let (cm, site) = target.context_menu(host, desktop)?;
                 let menu = CreatePopupMenu()?;
                 let popup = crate::menu::Popup::new(menu.0);
                 query_shell_menu(&cm, menu, target.query_flags(shift))?;
-                Ok((cm, popup, menu))
+                Ok((cm, site, popup, menu))
             })();
 
-            let (cm, mut popup, menu) = match built {
+            let (cm, _site, mut popup, menu) = match built {
                 Ok(v) => v,
                 Err(e) => { signal(Err(e)); return; }
             };
@@ -398,7 +398,7 @@ mod menu_hang_tests {
         std::fs::write(&bat, "@cd > \"%~dp0out.txt\"\r\n").unwrap();
         let target = MenuTarget::Selection(vec![bat]);
         unsafe {
-            let cm = target.context_menu(HWND::default(), false).unwrap();
+            let (cm, _site) = target.context_menu(HWND::default(), false).unwrap();
             let menu = CreatePopupMenu().unwrap();
             query_shell_menu(&cm, menu, CMF_NORMAL).unwrap();
             let id = (0..GetMenuItemCount(Some(menu))).map(|i| GetMenuItemID(menu, i) as i32)

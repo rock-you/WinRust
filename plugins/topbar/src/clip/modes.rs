@@ -40,7 +40,7 @@ pub(super) fn load() -> Mode {
 }
 
 pub(super) fn save(mode: Mode) {
-    let _ = winrust_common::style::write_atomic_bytes(&crate::appdata_file(FILE), encode(mode).as_bytes());
+    let _ = winrust_common::user_fs::write_atomic(crate::appdata_file(FILE), encode(mode).as_bytes());
 }
 
 fn next(mode: Mode, selected: bool, editing: bool) -> Option<Mode> {

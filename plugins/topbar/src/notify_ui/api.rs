@@ -187,9 +187,17 @@ pub(crate) unsafe fn clear_all() {
 
 pub(crate) unsafe fn on_fullscreen(fs: bool) {
     if !fs { return; }
-    let (hwnd, removed, deferred) = HOST.with_borrow_mut(|h| { h.pressed = None; (h.hwnd, h.queue.clear_non_screenshots(), h.deferred.clear()) });
+    let (hwnd, removed, deferred, changed) = HOST.with_borrow_mut(|h| {
+        let cleared_press = h.pressed.take().is_some();
+        let removed = h.queue.clear_non_screenshots();
+        let deferred = h.deferred.clear();
+        let changed = cleared_press || !removed.is_empty() || !deferred.is_empty();
+        (h.hwnd, removed, deferred, changed)
+    });
     for c in removed.into_iter().chain(deferred) { free_card(c); }
-    if !hwnd.is_null() { tick_and_render(hwnd); }
+    // Safe to call for every fresh true observation, not just a rising edge: an exclusive transition during an
+    // already-fullscreen state still removes visible app cards.
+    if !hwnd.is_null() && changed { tick_and_render(hwnd); }
 }
 
 pub(crate) unsafe fn on_quiet_changed() {

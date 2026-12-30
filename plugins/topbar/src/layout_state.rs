@@ -232,7 +232,7 @@ pub(crate) unsafe fn appbar_new(hwnd: HWND) {
         SHAppBarMessage(ABM_NEW, &mut ab);
     }
     LAST_APPBAR.set((u32::MAX, 0, 0, 0, 0));
-    EXP_TRAY.set(tray()[0]);
+    taskbar::note_explorer(tray()[0]);
     watch_explorer(hwnd, EXP_TRAY.get());
 }
 

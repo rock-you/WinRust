@@ -63,12 +63,12 @@ fn set_saved(key: &str, backup: &str, want: u32) -> bool {
     }
     let file = appdata_file(backup);
     let created_backup = !file.exists();
-    if created_backup && winrust_common::style::write_atomic_bytes(&file, encode_backup(current).as_bytes()).is_err() {
+    if created_backup && winrust_common::user_fs::write_atomic(&file, encode_backup(current)).is_err() {
         return false; // do not modify Windows settings without a saved rollback value
     }
     let ok = i18n::reg::set_dword(PERSONALIZE, key, want);
     if !ok && created_backup {
-        let _ = std::fs::remove_file(file);
+        let _ = winrust_common::user_fs::remove_file(file);
     }
     ok
 }
@@ -80,7 +80,7 @@ fn give_back(key: &str, backup: &str) {
         return;
     };
     let Some(orig) = decode_backup(&text) else {
-        let _ = std::fs::remove_file(&path);
+        let _ = winrust_common::user_fs::remove_file(&path);
         return;
     };
     if i18n::reg::get_dword(PERSONALIZE, key) != orig {
@@ -93,7 +93,7 @@ fn give_back(key: &str, backup: &str) {
         }
         broadcast_theme_change();
     }
-    let _ = std::fs::remove_file(&path);
+    let _ = winrust_common::user_fs::remove_file(&path);
 }
 
 /// Updates `SystemUsesLightTheme` when `topbar`'s light/dark background changes. Under Caelestia `follow`
@@ -170,6 +170,8 @@ mod tests {
             if *s == Style::Mac {
                 assert!(!is_light_bg(p.bg));
                 assert!(is_light_bg(i18n::style::MAC_LIGHT.bg));
+            } else if *s == Style::Caelestia {
+                assert!(!is_light_bg(p.bg)); // `light` follows the wallpaper's colours, these are the ones before them
             } else {
                 assert_eq!(is_light_bg(p.bg), s.light(), "mismatch for {:?}", s);
             }

@@ -1,5 +1,6 @@
 //! Enumeration runs off the dialog thread. The list asks only for rows it paints.
 use std::{fs, io, os::windows::fs::MetadataExt, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicUsize, Ordering::Relaxed}, mpsc}};
+use winrust_common::THIS_PC;
 use windows_sys::Win32::{Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM}, UI::WindowsAndMessaging::PostMessageW};
 
 pub struct Row {
@@ -32,6 +33,9 @@ fn sort_rows(rows: &mut [Row]) {
 }
 
 fn scan(path: &Path, stale: impl Fn() -> bool) -> io::Result<Vec<Row>> {
+    if path == Path::new(THIS_PC) {
+        return Ok(winrust_common::search::drive_letters().into_iter().map(|d| Row { name: format!("{d}:\\"), dir: true, size: 0 }).collect());
+    }
     let mut rows = Vec::new();
     for entry in fs::read_dir(path)? {
         if stale() { return Err(io::ErrorKind::Interrupted.into()); }
@@ -45,30 +49,43 @@ fn scan(path: &Path, stale: impl Fn() -> bool) -> io::Result<Vec<Row>> {
     Ok(rows)
 }
 
+/// What is asked of a path: its list, the path itself as the dialog's answer (else its list), or a new folder there.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Want { List, File, Folder, New }
+
 pub enum Result {
     Folder(PathBuf, Vec<Row>),
-    File(PathBuf),
+    Picked(PathBuf),
     Failed,
 }
 
 pub struct Reader {
     generation: Arc<AtomicUsize>,
-    send: mpsc::Sender<(usize, PathBuf, bool)>,
+    send: mpsc::Sender<(usize, PathBuf, Want)>,
     receive: mpsc::Receiver<(usize, Result)>,
 }
 
 impl Reader {
     pub fn new(window: isize) -> io::Result<Self> {
-        let (send, rx) = mpsc::channel::<(usize, PathBuf, bool)>();
+        let (send, rx) = mpsc::channel::<(usize, PathBuf, Want)>();
         let (tx, receive) = mpsc::channel();
         let generation = Arc::new(AtomicUsize::new(0));
         let current = generation.clone();
         std::thread::Builder::new().spawn(move || {
-            while let Ok((id, path, accept)) = rx.recv() {
+            while let Ok((id, path, want)) = rx.recv() {
                 let stale = || current.load(Relaxed) != id;
                 if stale() { continue; }
-                let result = if accept && path.is_file() {
-                    Result::File(path)
+                // ".." or "/" as typed: the caller gets a plain path
+                let path = if path == Path::new(THIS_PC) { path } else { std::path::absolute(&path).unwrap_or(path) };
+                let picked = match want {
+                    Want::List => false,
+                    Want::File => path.is_file(),
+                    Want::Folder => path.is_dir(),
+                    // the topbar runs elevated; the list below fails when the folder is not there
+                    Want::New => { let _ = winrust_common::user_fs::run(|| fs::create_dir(&path)); false }
+                };
+                let result = if picked {
+                    Result::Picked(path)
                 } else {
                     match scan(&path, stale) {
                         Ok(rows) => Result::Folder(path, rows),
@@ -84,9 +101,9 @@ impl Reader {
         Ok(Self { generation, send, receive })
     }
 
-    pub fn request(&self, path: PathBuf, accept: bool) -> bool {
+    pub fn request(&self, path: PathBuf, want: Want) -> bool {
         let id = self.generation.fetch_add(1, Relaxed)+1;
-        self.send.send((id, path, accept)).is_ok()
+        self.send.send((id, path, want)).is_ok()
     }
 
     pub fn next(&self) -> Option<Result> {
@@ -115,14 +132,38 @@ mod tests {
     #[test]
     fn stale_and_failed_requests_do_not_publish_old_rows() {
         let r = Reader::new(0).unwrap();
-        for _ in 0..64 { assert!(r.request(std::env::temp_dir(), false)); }
-        assert!(r.request(PathBuf::new(), false));
+        for _ in 0..64 { assert!(r.request(std::env::temp_dir(), Want::List)); }
+        assert!(r.request(PathBuf::new(), Want::List));
         let deadline = std::time::Instant::now()+std::time::Duration::from_secs(5);
         loop {
             if let Some(item) = r.next() { assert!(matches!(item, Result::Failed)); return; }
             assert!(std::time::Instant::now()<deadline);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn a_folder_is_picked_made_and_left_through_the_drives() {
+        let root = std::env::temp_dir().join(format!("winrust-picker-want-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("file"), "x").unwrap();
+        let r = Reader::new(0).unwrap();
+        let ask = |path: PathBuf, want| {
+            assert!(r.request(path, want));
+            let deadline = std::time::Instant::now()+std::time::Duration::from_secs(5);
+            loop {
+                if let Some(item) = r.next() { return item; }
+                assert!(std::time::Instant::now()<deadline);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        assert!(matches!(ask(root.join("new"), Want::Folder), Result::Failed), "nothing is made by picking");
+        assert!(matches!(ask(root.join("new"), Want::New), Result::Folder(p, rows) if p == root.join("new") && rows.is_empty()));
+        assert!(matches!(ask(root.join("new").join(".."), Want::Folder), Result::Picked(p) if p == root));
+        assert!(matches!(ask(root.join("file"), Want::Folder), Result::Failed));
+        assert!(matches!(ask(root.join("file"), Want::File), Result::Picked(p) if p == root.join("file")));
+        assert!(matches!(ask(THIS_PC.into(), Want::List), Result::Folder(_, rows) if rows.iter().any(|d| d.dir && root.starts_with(&d.name))));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -263,7 +263,7 @@ fn marked(f: &Path) -> bool {
 }
 
 fn mark(f: &Path, on: bool) {
-    let _ = if on { std::fs::write(f, "1") } else { std::fs::remove_file(f) };
+    let _ = if on { crate::user_fs::write(f, "1") } else { crate::user_fs::remove_file(f) };
 }
 
 /// What the Show desktop shortcut runs: every monitor, or the primary one only.

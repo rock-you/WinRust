@@ -55,6 +55,14 @@ pub(super) fn alert_scale() -> f32 {
     alert_percent(crate::opt(Opt::IslandAlertSize)) as f32 / 100.0
 }
 
+pub(super) fn island_scale() -> f32 {
+    alert_percent(crate::opt(Opt::IslandSize)) as f32 / 100.0
+}
+
+pub(super) fn isc(px: i32, zoom: f32) -> i32 {
+    (px as f32 * display_scale() * zoom).round() as i32
+}
+
 pub(crate) unsafe fn preview_size(value: u32) {
     let sample = format!("{}%", alert_percent(value));
     ST.with_borrow_mut(|s| s.flash(G_BELL, sample, -1, 1800));
@@ -166,22 +174,39 @@ pub(super) fn target(open: bool, hud: bool, rest: u32, timer: bool, covered: boo
     }
 }
 
-pub(super) fn dims(s: Size, wide: bool, has_media: bool) -> (f32, f32) {
+/// The height the mods' widget row adds to the open island without a player.
+pub(super) const MOD_ROW: f32 = 34.0;
+
+/// The mods' widget row in the open island without a player, in window px.
+pub(super) fn mod_row(w: i32, h: i32, zoom: f32) -> RECT {
+    RECT { left: isc(16, zoom), top: h - isc(54, zoom), right: w - isc(16, zoom), bottom: h - isc(38, zoom) }
+}
+
+/// `mods`: the mods have widget lines to show, so the open island without a player is `MOD_ROW` taller.
+pub(super) fn dims_at(s: Size, wide: bool, has_media: bool, mods: bool, zoom: f32, alert_zoom: f32, notched: bool, has_stats: bool, net_wide: bool) -> (f32, f32) {
     let (w, h) = match s {
-        Size::Hidden => (NUB.0, 2.0),
-        Size::Nub => NUB,
+        Size::Hidden => return (NUB.0, 2.0),
+        Size::Nub => return NUB,
         Size::Compact if wide => COMPACT_WIDE,
-        Size::Compact if stats() => (COMPACT_STATS.0 + if matches!(crate::opt(Opt::NetWidget), 2 | 3) { 48.0 } else { 0.0 }, COMPACT_STATS.1),
+        Size::Compact if has_stats => (COMPACT_STATS.0 + if net_wide { 48.0 } else { 0.0 }, COMPACT_STATS.1),
         Size::Compact => COMPACT,
-        Size::Hud => return alert_dims(alert_scale(), notch()),
-        Size::Expanded if winrust_common::style::caelestia() => super::dashboard::size(),
+        Size::Hud => return alert_dims(alert_zoom, notched),
         Size::Expanded if has_media => EXPANDED,
+        Size::Expanded if mods => (EXPANDED_IDLE.0, EXPANDED_IDLE.1 + MOD_ROW),
         Size::Expanded => EXPANDED_IDLE,
         Size::Agent => COMPACT_STATS,
         Size::Card => card::SIZE,
     };
     // the notch's extra height is for what it shows; the line at rest stays as thin as it is
-    (w, h + if notch() && !matches!(s, Size::Hidden | Size::Nub) { NOTCH_EXTRA } else { 0.0 })
+    (w * zoom, (h + if notched { NOTCH_EXTRA } else { 0.0 }) * zoom)
+}
+
+pub(super) fn dims(s: Size, wide: bool, has_media: bool, mods: bool) -> (f32, f32) {
+    if s == Size::Expanded && winrust_common::style::caelestia() {
+        let (w, h) = super::dashboard::size();
+        return (w, h + if notch() { NOTCH_EXTRA } else { 0.0 });
+    }
+    dims_at(s, wide, has_media, mods, island_scale(), alert_scale(), notch(), stats(), matches!(crate::opt(Opt::NetWidget), 2 | 3))
 }
 
 /// One step of a critically-damped-ish spring toward `to` (Apple's island overshoots a touch: so does this).
@@ -212,46 +237,48 @@ pub(super) unsafe fn edge_y() -> i32 {
 /// left of the bottom row. Always: mute, the next sound output, a screenshot and the timer (wider while it runs: it
 /// shows the time left) at the right, in the bottom row with a player and beside the clock without one. Without a player
 /// the date line under the clock (`date_w` px wide, 0 when it is not drawn) opens the month; it stops short of the battery.
-pub(super) fn buttons(w: i32, h: i32, has_media: bool, timer: bool, date_w: i32) -> Vec<(RECT, Btn)> {
+pub(super) fn buttons(w: i32, h: i32, has_media: bool, timer: bool, date_w: i32, mods: bool, zoom: f32) -> Vec<(RECT, Btn)> {
     if winrust_common::style::caelestia() {
         return super::dashboard::buttons(w);
     }
+    let s = |px: i32| isc(px, zoom);
     let mut v = Vec::with_capacity(9);
     if !has_media && date_w > 0 {
-        let cy = h - sc(19);
-        v.push((RECT { left: sc(9), top: cy - sc(12), right: (sc(25) + date_w).min(w - sc(104)), bottom: cy + sc(12) }, Btn::Date));
+        let cy = h - s(19);
+        v.push((RECT { left: s(9), top: cy - s(12), right: (s(25) + date_w).min(w - s(104)), bottom: cy + s(12) }, Btn::Date));
     }
-    let cy = h - sc(if has_media { 22 } else { 57 });
+    // without a player the buttons move up when the mods' widget row sits under them (layout::mod_row)
+    let cy = h - s(if has_media { 22 } else if mods { 73 } else { 57 });
     let sq = |x: i32, d: i32| RECT { left: x, top: cy - d / 2, right: x + d, bottom: cy - d / 2 + d };
     if has_media {
         // the note and the track's name: open the player (a notch's extra height is above them)
         if crate::opt(Opt::IslandNoOpen) == 0 {
-            let top = h - sc(EXPANDED.1 as i32) + sc(8);
-            v.push((RECT { left: sc(10), top, right: w - sc(10), bottom: top + sc(43) }, Btn::Source));
+            let top = h - s(EXPANDED.1 as i32) + s(8);
+            v.push((RECT { left: s(10), top, right: w - s(10), bottom: top + s(43) }, Btn::Source));
         }
-        v.push((RECT { left: sc(14), top: h - sc(53), right: w - sc(14), bottom: h - sc(39) }, Btn::Seek));
-        v.push((sq(sc(14), sc(26)), Btn::Prev));
-        v.push((sq(sc(46), sc(30)), Btn::Play));
-        v.push((sq(sc(82), sc(26)), Btn::Next));
+        v.push((RECT { left: s(14), top: h - s(53), right: w - s(14), bottom: h - s(39) }, Btn::Seek));
+        v.push((sq(s(14), s(26)), Btn::Prev));
+        v.push((sq(s(46), s(30)), Btn::Play));
+        v.push((sq(s(82), s(26)), Btn::Next));
     }
-    let tw = sc(if timer { 54 } else { 26 });
-    let mut x = w - sc(14) - tw;
-    v.push((RECT { left: x, top: cy - sc(13), right: x + tw, bottom: cy - sc(13) + sc(26) }, Btn::Timer));
+    let tw = s(if timer { 54 } else { 26 });
+    let mut x = w - s(14) - tw;
+    v.push((RECT { left: x, top: cy - s(13), right: x + tw, bottom: cy - s(13) + s(26) }, Btn::Timer));
     for b in [Btn::Shot, Btn::Output, Btn::Mute] {
-        x -= sc(32);
-        v.push((sq(x, sc(26)), b));
+        x -= s(32);
+        v.push((sq(x, s(26)), b));
     }
     v
 }
 
 /// How far below the island's top the month from its date starts, logical px: clear of the clock pill at rest.
 pub(super) fn month_gap() -> i32 {
-    (COMPACT.1 + if notch() { NOTCH_EXTRA } else { 0.0 }) as i32 + 10
+    ((COMPACT.1 + if notch() { NOTCH_EXTRA } else { 0.0 }) * island_scale()).round() as i32 + 10
 }
 
 /// The open island is tall enough for its buttons (they appear once it has grown).
-pub(super) fn has_controls(h: i32) -> bool {
-    h > sc(68)
+pub(super) fn has_controls(h: i32, zoom: f32) -> bool {
+    h > isc(68, zoom)
 }
 
 pub(super) fn hit(r: &RECT, x: i32, y: i32) -> bool {

@@ -189,6 +189,11 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 APP.with_borrow_mut(|a| (a.dpi, a.font) = (dpi, f as isize));
                 0
             }
+            WM_SIZE => {
+                // The treemap and footer move with the client size, including pixels that were already visible.
+                InvalidateRect(hwnd, null(), 0);
+                0
+            }
             WM_PAINT => {
                 paint(hwnd);
                 0
@@ -294,6 +299,37 @@ mod tests {
     use super::*;
     use crate::scan::{ScanQueue, ScanReq, post_or_drop, run_loop};
     use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+
+    // Use the real Win32 size message on an owned window without starting a disk scan.
+    #[test]
+    fn resizing_invalidates_the_whole_client() {
+        unsafe extern "system" fn size_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+            if m == WM_SIZE { return unsafe { proc(w, m, wp, lp) }; }
+            unsafe { DefWindowProcW(w, m, wp, lp) }
+        }
+        unsafe {
+            use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+            let instance = GetModuleHandleW(null());
+            let class = wide("WinRustDiskResizeTest");
+            assert_ne!(RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(size_proc), hInstance: instance, lpszClassName: class.as_ptr(), ..std::mem::zeroed()
+            }), 0);
+            let w = CreateWindowExW(WS_EX_NOACTIVATE, class.as_ptr(), null(), WS_POPUP,
+                0, 0, 240, 180, std::ptr::null_mut(), std::ptr::null_mut(), instance, null());
+            assert!(!w.is_null());
+            ShowWindow(w, SW_SHOWNOACTIVATE);
+            ValidateRect(w, null());
+            // Windows need not invalidate old pixels on growth without CS_H/VREDRAW.
+            // A size message must explicitly request a whole-client redraw.
+            SendMessageW(w, WM_SIZE, SIZE_RESTORED as usize, (180 << 16) | 240);
+            let mut update: RECT = std::mem::zeroed();
+            let pending = GetUpdateRect(w, &mut update, 0) != 0;
+            DestroyWindow(w);
+            UnregisterClassW(class.as_ptr(), instance);
+            assert!(pending);
+            assert_eq!((update.left, update.top, update.right, update.bottom), (0, 0, 240, 180));
+        }
+    }
 
     #[test]
     fn key_repeat_detects_previous_key_state_bit() {

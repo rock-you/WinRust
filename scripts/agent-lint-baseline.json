@@ -30,5 +30,5 @@
   "plugins/topbar/src/settings.rs": 1035,
   "plugins/rust-explorer/src/recycle.rs": 1027,
   "plugins/topbar/src/fly/tests.rs": 1157,
-  "plugins/rust-explorer/src/ui/tests.rs": 1082
+  "plugins/rust-explorer/src/ui/tests.rs": 1227
 }

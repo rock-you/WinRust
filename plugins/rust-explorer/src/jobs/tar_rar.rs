@@ -4,7 +4,7 @@
 //! shortcut: libarchive does not compare every check sum (not that of a file stored in a RAR without packing, nor gzip's), so
 //! such damage goes unnoticed here as it does in tar.exe.
 use super::*;
-use crate::{exact as fs, zipx::{safe_path, set_mtime, unused}};
+use crate::{exact as fs, zipx::{mark, safe_path, set_mtime, unused}};
 use std::{ffi::{CStr, c_char, c_int, c_void}, io::Write, path::{Path, PathBuf}, sync::{OnceLock, atomic::Ordering::Relaxed}, time::{Duration, SystemTime, UNIX_EPOCH}};
 use windows_sys::{Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW}, w};
 
@@ -130,6 +130,7 @@ fn unpack(archive: &Path, out: &Path, p: &Progress, utf8: bool, shown: &mut i64)
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let (mut dirs, mut links) = (Vec::<(PathBuf, SystemTime)>::new(), 0);
     let mut buf = vec![0u8; 1 << 18];
+    let zone = mark::of(archive);
     while let Some(e) = r.next()? {
         if !p.wait() { return Err("cancelled".into()); }
         let Some(name) = (unsafe { text((r.0.archive_entry_pathname_w)(e)) }) else { return Ok(false) };
@@ -149,6 +150,7 @@ fn unpack(archive: &Path, out: &Path, p: &Progress, utf8: bool, shown: &mut i64)
         let path = unused(path);
         if let Some(d) = path.parent() { fs::create_dir_all(d).map_err(ctx)?; }
         let mut f = fs::File::create_new(&path).map_err(ctx)?;
+        if let Some(m) = &zone { mark::put(&path, m); } // before set_modified: it changes the time
         if let Some(from) = hard { // the same file once more: only its first name has the data
             let from = safe_path(out, &from)?.ok_or_else(|| name.clone())?;
             let mut from = fs::File::open(from).map_err(ctx)?;

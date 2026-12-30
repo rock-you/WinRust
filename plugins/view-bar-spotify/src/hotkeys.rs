@@ -33,14 +33,20 @@ fn parse(text: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
     (mods.0 != 0 && key != 0).then_some((mods, key))
 }
 
+fn shortcuts(mut read: impl FnMut(&str) -> Option<String>, toggle: &str) -> [(i32, Option<(HOT_KEY_MODIFIERS, u32)>); 3] {
+    // Volume shortcuts are opt-in: Ctrl+Alt+Up/Down are used by editors.
+    [(1, "hotkey_toggle", Some(toggle)), (2, "hotkey_volume_up", None), (3, "hotkey_volume_down", None)]
+        .map(|(id, key, default)| (id, read(key).as_deref().or(default).and_then(parse)))
+}
+
 /// 1 = esconder/mostrar, 2 = mais volume, 3 = menos volume.
 pub fn start(h: HWND) {
     unsafe {
         for id in 1..=3 { let _ = UnregisterHotKey(Some(h), id); }
         if !settings::hotkeys() { return }
         let toggle = if types(b'S' as u32) { "Ctrl+Alt+Home" } else { "Ctrl+Alt+S" };
-        for (id, name, normal) in [(1, "hotkey_toggle", toggle), (2, "hotkey_volume_up", "Ctrl+Alt+Up"), (3, "hotkey_volume_down", "Ctrl+Alt+Down")] {
-            if let Some((m, k)) = parse(&settings::text(name).unwrap_or(normal.into())) { let _ = RegisterHotKey(Some(h), id, m, k); }
+        for (id, binding) in shortcuts(settings::text, toggle) {
+            if let Some((m, k)) = binding { let _ = RegisterHotKey(Some(h), id, m, k); }
         }
     }
 }
@@ -48,6 +54,25 @@ pub fn start(h: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn volume_shortcuts_are_opt_in() {
+        // Defaults must not reserve the editor's multi-cursor shortcuts.
+        assert_eq!(shortcuts(|_| None, "Ctrl+Alt+S"), [
+            (1, Some((MOD_CONTROL | MOD_ALT, 0x53))),
+            (2, None), (3, None),
+        ]);
+        assert_eq!(shortcuts(|key| match key {
+            "hotkey_volume_up" => Some("Ctrl+Alt+Up".into()),
+            "hotkey_volume_down" => Some("Ctrl+Alt+Down".into()),
+            _ => None,
+        }, "Ctrl+Alt+Home"), [
+            (1, Some((MOD_CONTROL | MOD_ALT, 0x24))),
+            (2, Some((MOD_CONTROL | MOD_ALT, 0x26))),
+            (3, Some((MOD_CONTROL | MOD_ALT, 0x28))),
+        ]);
+        assert_eq!(shortcuts(|key| (key == "hotkey_volume_up").then(String::new), "Ctrl+Alt+S")[1], (2, None));
+    }
+
     #[test]
     fn parses() {
         assert_eq!(parse("Ctrl+Alt+S"), Some((MOD_CONTROL | MOD_ALT, 0x53)));

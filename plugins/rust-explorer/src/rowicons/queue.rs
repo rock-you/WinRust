@@ -19,16 +19,19 @@ pub(super) struct FoundRow {
 pub(super) enum Found {
     Row(FoundRow),
     Type { epoch: u32, key: String, icon: i32 },
+    Overlay { era: u32, epoch: u32, generation: u64, dir: PathBuf, i: usize, name: String, path: PathBuf, index: i32 },
 }
 
 pub(super) enum Ask {
     Type { epoch: u32, hwnd: isize, key: String },
     Row { era: u32, epoch: u32, hwnd: isize, dir: PathBuf, i: usize, name: String, is_dir: bool },
+    Overlay { era: u32, epoch: u32, generation: u64, hwnd: isize, dir: PathBuf, i: usize, name: String, path: PathBuf },
 }
 
 struct Stack {
     types: Vec<Ask>,
     rows: Vec<Ask>,
+    overlays: Vec<Ask>,
 }
 
 pub(super) struct WorkQueue {
@@ -38,12 +41,12 @@ pub(super) struct WorkQueue {
 
 impl WorkQueue {
     pub(super) const fn new() -> Self {
-        Self { inner: Mutex::new(Stack { types: Vec::new(), rows: Vec::new() }), more: Condvar::new() }
+        Self { inner: Mutex::new(Stack { types: Vec::new(), rows: Vec::new(), overlays: Vec::new() }), more: Condvar::new() }
     }
 
     pub(super) fn push(&self, a: Ask) {
         let mut s = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        match a { Ask::Type { .. } => s.types.push(a), Ask::Row { .. } => s.rows.push(a) }
+        match a { Ask::Type { .. } => s.types.push(a), Ask::Row { .. } => s.rows.push(a), Ask::Overlay { .. } => s.overlays.push(a) }
         self.more.notify_one();
     }
 
@@ -55,6 +58,9 @@ impl WorkQueue {
             }
             while let Some(a) = s.rows.pop() {
                 if matches!(a, Ask::Row { era, epoch, .. } if era == now() && epoch == type_gen()) { return a; }
+            }
+            while let Some(a) = s.overlays.pop() {
+                if matches!(a, Ask::Overlay { era, epoch, .. } if era == now() && epoch == type_gen()) { return a; }
             }
             s = self.more.wait(s).unwrap_or_else(|e| e.into_inner());
         }

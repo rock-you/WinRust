@@ -118,7 +118,7 @@ fn mark_asked(dir: &Path, i: usize, name: &str) -> bool {
 }
 
 fn ask(a: Ask) -> bool {
-    let hwnd = match &a { Ask::Type { hwnd, .. } | Ask::Row { hwnd, .. } => *hwnd };
+    let hwnd = match &a { Ask::Type { hwnd, .. } | Ask::Row { hwnd, .. } | Ask::Overlay { hwnd, .. } => *hwnd };
     if hwnd == 0 { return false; }
     static WORK: WorkQueue = WorkQueue::new();
     static READING: OnceLock<bool> = OnceLock::new();
@@ -139,11 +139,24 @@ fn ask(a: Ask) -> bool {
                         enqueue_found(hwnd, WM_ICON, Found::Row(FoundRow { era, epoch, dir, i, name, is_dir, icon }));
                     }
                 }
+                Ask::Overlay { era, epoch, generation, hwnd, dir, i, name, path } => {
+                    if !wm::LISTING.is_live(era) || epoch != type_gen() || generation != crate::shell_badges::generation() { continue; }
+                    let index = crate::shell_badges::query(&path);
+                    if wm::LISTING.is_live(era) && epoch == type_gen() && generation == crate::shell_badges::generation() {
+                        enqueue_found(hwnd, WM_ICON, Found::Overlay { era, epoch, generation, dir, i, name, path, index });
+                    }
+                }
             }
         }
     }).is_ok()).count() > 0);
     if reading { WORK.push(a); }
     reading
+}
+
+/// Queues one registered shell-overlay lookup for a painted row. The result is valid across navigation
+/// because the badge cache is keyed by path; only an explicit icon refresh invalidates it.
+pub(crate) fn request_overlay(h: HWND, dir: PathBuf, i: usize, name: String, path: PathBuf, generation: u64) -> bool {
+    ask(Ask::Overlay { era: wm::LISTING.current(), epoch: type_gen(), generation, hwnd: h as isize, dir, i, name, path })
 }
 
 fn place(st: &mut State, f: &FoundRow) -> Option<usize> {
@@ -208,6 +221,21 @@ pub(super) unsafe fn drain(h: HWND) {
                 });
                 processed += 1;
             }
+            Found::Overlay { era, epoch, generation, dir, i, name, path, index } => {
+                if !wm::LISTING.is_live(era) || epoch != cur_gen || generation != crate::shell_badges::generation() { continue; }
+                if crate::shell_badges::store(&path, index) {
+                    ST.with_borrow(|st| {
+                        if st.dir != dir { return; }
+                        let at = if st.rows.get(i).is_some_and(|r| !r.hdr && r.name == name) {
+                            Some(i)
+                        } else {
+                            st.rows.iter().position(|r| !r.hdr && r.name == name)
+                        };
+                        if let Some(at) = at { dirty.push(at); }
+                    });
+                }
+                processed += 1;
+            }
         }
     }
 
@@ -222,7 +250,9 @@ pub(super) unsafe fn drain(h: HWND) {
     }
 
     let list = ST.with_borrow(|st| st.list);
-    if full_repaint {
+    if crate::desk() {
+        if !list.is_null() && (full_repaint || !dirty.is_empty()) { unsafe { crate::desk_alpha::request_render(list); } }
+    } else if full_repaint {
         if !list.is_null() { unsafe { InvalidateRect(list, ptr::null(), 0); } }
     } else {
         unsafe { listing::pictures::redraw_rows(list, &dirty); }
@@ -232,6 +262,7 @@ pub(super) unsafe fn drain(h: HWND) {
 /// Drops cached extension icons so newly changed file associations are picked up (F5 refresh / setting change).
 pub(super) fn refresh_types() {
     TYPE_GEN.fetch_add(1, Relaxed);
+    crate::shell_badges::invalidate();
     BY_TYPE.with_borrow_mut(HashMap::clear);
     TYPE_ASKED.with_borrow_mut(HashSet::clear);
     TYPE_WAITERS.with_borrow_mut(WaiterMap::clear);
@@ -241,6 +272,7 @@ pub(super) fn refresh_types() {
 
 pub(super) fn before_load(same: bool) {
     TYPE_WAITERS.with_borrow_mut(WaiterMap::clear);
+    crate::shell_badges::forget_answers();
     let old = BEFORE.take();
     if same { BEFORE.set(ST.with_borrow(|st| icons_by_name(st, &old))); }
 }
@@ -303,6 +335,22 @@ mod tests {
     }
 
     #[test]
+    fn type_disk_and_overlay_lookups_are_ordered_and_stale_badges_are_dropped() {
+        let q = WorkQueue::new();
+        q.push(Ask::Row { era: 2, epoch: 5, hwnd: 1, dir: PathBuf::new(), i: 7, name: String::new(), is_dir: false });
+        let overlay = |era, epoch| Ask::Overlay {
+            era, epoch, generation: 7, hwnd: 1, dir: PathBuf::new(), i: 0, name: "a.txt".into(), path: "C:\\a.txt".into(),
+        };
+        q.push(overlay(2, 5));
+        q.push(overlay(1, 5));
+        q.push(overlay(2, 4));
+        q.push(Ask::Type { epoch: 5, hwnd: 1, key: ".txt".into() });
+        assert!(matches!(q.next(|| 2, || 5), Ask::Type { .. }), "view types first");
+        assert!(matches!(q.next(|| 2, || 5), Ask::Row { i: 7, .. }), "disk icons next");
+        assert!(matches!(q.next(|| 2, || 5), Ask::Overlay { era: 2, epoch: 5, .. }), "then a live-listing badge; stale ones are skipped");
+    }
+
+    #[test]
     fn failed_refresh_rejects_late_disk_icons_in_the_same_listing() {
         let _lock = wm::LISTING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let era = wm::LISTING.bump();
@@ -346,6 +394,33 @@ mod tests {
         st.hidden = vec![vec![], vec![row_named("c.exe", ICON_ASKED)]];
         assert_eq!(place(st, &found(r"C:\D", 0, "c.exe")), None, "folded: nothing to repaint");
         assert_eq!(st.hidden[1][0].icon, 7);
+    }
+
+    #[test]
+    fn overlay_answers_ignore_stale_deliveries_and_renumbering_requests_them_again() {
+        let _lock = wm::LISTING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        refresh_types();
+        let era = wm::LISTING.bump();
+        let epoch = type_gen();
+        let dir = PathBuf::from(r"C:\Overlay");
+        let path = dir.join("a.txt");
+        let prev = ST.replace(sample_state(r"C:\Overlay", &["a.txt", "b.txt"]).into_inner());
+        crate::shell_badges::test_seed_pending(&path);
+        let generation = crate::shell_badges::generation();
+        let answer = (2 << 24) | 10;
+        let overlay = |era, epoch, generation, index| Found::Overlay {
+            era, epoch, generation, dir: dir.clone(), i: 0, name: "a.txt".into(), path: path.clone(), index,
+        };
+        queue::push_test_found(overlay(era.wrapping_sub(1), epoch, generation, 99));
+        queue::push_test_found(overlay(era, epoch.wrapping_sub(1), generation, 99));
+        queue::push_test_found(overlay(era, epoch, generation.wrapping_sub(1), 99));
+        queue::push_test_found(overlay(era, epoch, generation, answer));
+        unsafe { drain(ptr::null_mut()); }
+        assert_eq!(crate::shell_badges::test_answer(&path), Some(answer));
+        crate::listing::pictures::renumber();
+        assert_eq!(crate::shell_badges::test_answer(&path), None, "rows must ask again after an era bump");
+        ST.set(prev);
+        refresh_types();
     }
 
     #[test]

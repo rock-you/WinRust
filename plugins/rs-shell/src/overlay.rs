@@ -3,9 +3,9 @@ use crate::autostart::{
     missing_autostart, record_running, session_value, start_night_light,
 };
 use crate::overlay_boot::{Handoff, claim_supervisor, desktop_window, start_topbar_fast};
-use crate::restarts::{PAUSE, Restarts};
+use crate::restarts::{PAUSE, Restarts, still_starting};
 use crate::schedule;
-use crate::shell::{bar_up, dir, find_exe, find_explorer_exe, hotkey_loop, log, watch_stray_windows};
+use crate::shell::{bar_running, bar_up, dir, find_exe, find_explorer_exe, hotkey_loop, log, watch_stray_windows};
 use crate::{NO_WINDOW, quiet};
 use std::{
     os::windows::process::CommandExt,
@@ -120,6 +120,7 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
     let replace = policy.replace;
     let mut native_retry = Instant::now();
     let (mut misses, mut dmiss, mut killed) = (0, 0, false);
+    let mut missing = None; // since when the bar has no window
     let mut handoff = Handoff::default();
     let mut runtime_check: Option<Instant> = None;
     let began = Instant::now();
@@ -213,9 +214,9 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
                 kill_shell_explorer();
             }
         }
-        if bar_up() { misses = 0; continue; }
+        if bar_up() { (misses, missing) = (0, None); continue; }
         misses += 1;
-        if misses < 2 { continue; }
+        if misses < 2 || still_starting(*missing.get_or_insert_with(Instant::now), Instant::now(), bar_running) { continue; }
         if !bar.allow(Instant::now()) {
             // the bar will not stay up: give the system's taskbar (and, if we ended it, Explorer) back and stop
             restore_and_exit(

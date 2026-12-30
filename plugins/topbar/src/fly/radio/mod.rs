@@ -55,7 +55,7 @@ mod wlan;
 
 pub(crate) use brightness::brightness_fast;
 pub(in crate::fly) use adapters::{CTX_WAY, Way, ctx_w, join_with, open_ctx, row_of, same_adapter};
-pub(in crate::fly) use brightness::{read_brightness, set_brightness};
+pub(in crate::fly) use brightness::{read_internal, set_internal};
 pub(in crate::fly) use wlan::{with_iface, read_nets, apply_networks, start_connecting, forget, wifi_connect, wifi_join, wifi_portal_shown, wifi_rows, wifi_radio, wifi_on};
 #[cfg(test)]
 pub(in crate::fly) use wlan::{wifi_is_on, wifi_rows_for};

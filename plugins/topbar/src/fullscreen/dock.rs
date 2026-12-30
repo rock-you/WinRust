@@ -5,7 +5,7 @@ use super::detect::{fullscreen_now, fs_settled};
 /// A window in the way of a bar at `bar` ([left, top, right, bottom]). Our file manager and the desktop share a class
 /// and the desktop is as big as the screen, so those count only maximized.
 pub(crate) fn in_the_way(class: &str, zoomed: bool, win: [i32; 4], bar: [i32; 4]) -> bool {
-    if matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "WinRustClip") {
+    if super::is_desktop_class(class) || matches!(class, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "WinRustClip") {
         return false;
     }
     zoomed || (class != "RustExplorer" && win[0] < bar[2] && win[2] > bar[0] && win[1] < bar[3] && win[3] > bar[1])
@@ -148,7 +148,9 @@ pub(crate) fn hide_delay() -> u64 {
 }
 
 pub(crate) unsafe fn fs_update(hwnd: HWND) {
-    update_remote_fg(GetForegroundWindow());
+    let fg = GetForegroundWindow();
+    update_remote_fg(fg);
+    if sample_exclusive_on_fg(fg) { notify_ui::on_fullscreen(true); }
     second::update(hwnd);
     let revealed = bar_revealed();
     let fs = hide_for_fullscreen(fs_settled(fullscreen_now(hwnd)), flyout_holds_bar(fly::open_kind(), fly::open_on(crate::barmon::hmon())) || revealed);
@@ -205,7 +207,7 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
             // is fresh for whatever Explorer answers with.
             reset_drift_gate();
             hide_taskbar_if_shown();
-            place(hwnd);
+            taskbar::place_or_defer(hwnd);
         }
         bar_anim(hwnd);
     } else if fs {

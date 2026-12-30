@@ -78,13 +78,25 @@ pub(in crate::fly::draw) unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn 
                 crate::status::themes::control(dc, "\u{E76C}", mr, if hot(ma) { icon_ink() } else { pal().dim }, DT_CENTER);
             }
         } else {
-            let cx = tl + tw / 2;
+            let cx = tl + if i == 7 { 27 } else { tw / 2 };
             let b = r(cx - 22, tt + 2, cx + 22, tt + 46);
             if up {
                 wash(dc, RECT { left: b.left - sc(3), top: b.top - sc(3), right: b.right + sc(3), bottom: b.bottom + sc(3) }, 0.14, sc(25));
             }
             badge(b, on, over);
             icon(b);
+            if i == 7 {
+                if !up {
+                    let arrow = night_arrow(tl, tt);
+                    wash(dc, arrow, if hot(Act::NightMore) { 0.18 } else { 0.08 }, sc(13));
+                    SelectObject(dc, f_gs);
+                    crate::status::themes::control(dc, "\u{E76C}", arrow, pal().text, DT_CENTER);
+                }
+                SelectObject(dc, f_tiny);
+                text(dc, label, r(tl, tt + 48, tl + tw, tt + 63), pal().text, DT_CENTER | DT_END_ELLIPSIS);
+                text(dc, sub, r(tl, tt + 63, tl + tw, tt + 79), soft, DT_CENTER);
+                continue;
+            }
             // the name in up to two lines, centred under the button
             SelectObject(dc, f_tiny);
             SetTextColor(dc, if on || over { pal().text } else { soft });
@@ -116,6 +128,11 @@ pub(in crate::fly::draw) unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn 
     if b >= 0 {
         if let Some(rc) = at(Act::BrightSlide) {
             slider(y, rc, b as f32 / 100.0, "\u{E706}", soft, None);
+        }
+        if let Some(br) = at(Act::BrightPanel) {
+            wash(dc, br, if hot(Act::BrightPanel) { 0.18 } else { 0.09 }, sc(16));
+            SelectObject(dc, f_glyph);
+            crate::status::themes::control(dc, "\u{E7F4}", br, pal().text, DT_CENTER);
         }
         y += 44;
     }

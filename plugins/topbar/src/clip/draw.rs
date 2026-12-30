@@ -270,7 +270,8 @@ pub(super) fn current_top_bar(s: &St) -> TopBarLayout {
 /// Where the selection's toolbar and size may go: its own monitor, as the virtual screen has corners no monitor shows. And
 /// what they keep clear of: the top bar where it is, else nothing but the edge.
 pub(super) fn sel_bounds(s: &St, sel: Rect) -> (Rect, Rect) {
-    let m = super::scroll::monitor(s, sel);
+    // the work area: a toolbar at the edge of the monitor ends up under the taskbar (#4064)
+    let m = super::scroll::monitor_areas(s, sel).1;
     (m, if s.top_bar.bar.intersects(m) { s.top_bar.bar } else { Rect { right: m.left, bottom: m.top, ..m } })
 }
 

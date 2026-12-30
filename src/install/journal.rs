@@ -52,7 +52,7 @@ impl Journal {
 
     /// Removes the journal file (and empty parent dir) only when uninstall cleanup succeeded and the binary is gone.
     pub(crate) fn finish_if(&self, clean: bool) {
-        ops::remove_if_clean(&self.0, clean);
+        soft("journal", ops::remove_if_clean(&self.0, clean));
     }
 }
 

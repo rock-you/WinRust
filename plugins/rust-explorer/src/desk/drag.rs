@@ -44,11 +44,19 @@ pub fn drag_preview_begin(list: HWND) {
         }
     }
     let taken = (0..n).filter(|i| !selected.contains(i)).filter_map(|i| grid.cell(pos(list, &grid, i))).collect();
-    let items = rows.into_iter().map(|row| DragItem {
+    let meta: Vec<(bool, Option<crate::shell_badges::BadgeRef>)> = ST.with_borrow(|st| rows.iter().map(|&row| {
+        let Some(r) = st.rows.get(row).filter(|r| !r.hdr) else { return (false, None); };
+        let link = desk_arrow::is_shortcut_name(&r.name);
+        let badge = (!r.name.is_empty() && !crate::is_special_row(&r.name))
+            .then(|| crate::shell_badges::BadgeRef::for_row(&st.dir, row, &r.name));
+        (link, badge)
+    }).collect());
+    let items = rows.into_iter().zip(meta).map(|(row, (link, badge))| DragItem {
         cell: pos(list, &grid, row),
         icon: icon_spot(list, &grid, row, px),
         sys_idx: row_icon(row),
-        link: ST.with_borrow(|st| st.rows.get(row).is_some_and(|r| desk_arrow::is_shortcut_name(&r.name))),
+        link,
+        badge,
     }).collect();
     PREVIEW.with_borrow_mut(|p| *p = Some(DragPreview { grid, px, items, taken }));
 }
@@ -115,7 +123,7 @@ pub(crate) fn drag_update_preview_at(at: (i32, i32)) {
             let x = item.icon.0 + (to.0 - from.0) - px / 2;
             let y = item.icon.1 + (to.1 - from.1);
             if item.sys_idx >= 0 {
-                icons.push(desk_alpha::DragGhostIcon { sys_idx: item.sys_idx, link: item.link, x, y, px });
+                icons.push(desk_alpha::DragGhostIcon { sys_idx: item.sys_idx, link: item.link, badge: item.badge.clone(), x, y, px });
             }
         }
         Some(desk_alpha::DragGhost { icons, insert: None })
@@ -280,4 +288,3 @@ pub fn drag_end(h: HWND, list: HWND) -> bool {
 // "WorkerW" child behind the icons. While WorkerW holds a live wallpaper the icon list switches to a 32-bit
 // premultiplied ARGB layered surface (UpdateLayeredWindowIndirect) so icons, shadowed labels, and marquee
 // selection composite cleanly without color-key halos or click-through breakage.
-

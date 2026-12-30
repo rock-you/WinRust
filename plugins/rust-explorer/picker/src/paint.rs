@@ -35,9 +35,9 @@ pub(super) unsafe fn draw(v:&View,item:&DRAWITEMSTRUCT) {
         label(dc,r,font,&row.name,p.text,DT_LEFT);
     } else {
         let mut align=DT_CENTER;
-        if (PLACE..PLACE+5).contains(&id) {
+        if (PLACE..=LAST_PLACE).contains(&id) {
             r.left+=v.px(10);
-            let icon=["\u{e80f}","\u{e7f4}","\u{e896}","\u{e8a5}","\u{eb9f}"][(id-PLACE) as usize];
+            let icon=["\u{e80f}","\u{e7f4}","\u{e896}","\u{e8a5}","\u{eb9f}","\u{eda2}"][(id-PLACE) as usize];
             label(dc,r,glyphs,icon,p.accent,DT_LEFT);
             r.left+=v.px(27);
             align=DT_LEFT;

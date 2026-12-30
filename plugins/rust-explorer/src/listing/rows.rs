@@ -143,6 +143,16 @@ pub(super) fn rows_sorted_complete(dir: &PathBuf, order: (usize, bool)) -> Optio
     read_sorted(dir, order, true).ok()
 }
 
+/// Converts portable (MTP) folder entries into sorted list rows.
+pub(super) fn rows_from_portable(items: Vec<(String, bool, Option<u64>)>, (col, asc): (usize, bool)) -> Vec<Row> {
+    let mut rows: Vec<Row> = items.into_iter().map(|(name, folder, size)| Row {
+        avail: 0, display_date: None, name, dir: folder, size: size.unwrap_or(SIZE_UNKNOWN),
+        time: 0, icon: -1, thumb: -2, hdr: false, grp: -1,
+    }).collect();
+    sort_rows(&mut rows, col, asc, None);
+    rows
+}
+
 fn read_sorted(dir: &PathBuf, (col, asc): (usize, bool), complete: bool) -> Result<Vec<Row>, Option<i32>> {
     if this_pc(dir) { return Ok(ui::drive_rows()); }
     if is_home(dir) { return Ok(home::rows()); }
@@ -158,9 +168,7 @@ fn read_sorted(dir: &PathBuf, (col, asc): (usize, bool), complete: bool) -> Resu
     }
     let by = group_by(dir);
     if sh::is_portable(dir) {
-        let mut rows: Vec<Row> = sh::portable_rows(dir).ok_or(None)?.into_iter().map(|(name, folder, size)| Row { avail: 0, display_date: None, name, dir: folder, size: size.unwrap_or(SIZE_UNKNOWN), time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect();
-        sort_rows(&mut rows, col, asc, None);
-        return Ok(rows);
+        return Ok(rows_from_portable(sh::portable_rows(dir).ok_or(None)?, (col, asc)));
     }
     if !desk() && !complete {
         if let Some((arc, inner)) = zipx::split_zip(dir) { // inside a .zip: its entries are the rows

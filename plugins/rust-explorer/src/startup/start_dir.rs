@@ -1,14 +1,6 @@
 //! rust-explorer: user-configurable default opening folder (`%APPDATA%\rust-explorer\start-dir.txt`, #2903).
 use crate::*;
 use std::io;
-use windows::{
-    Win32::{
-        Foundation::HWND as WHWND,
-        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
-        UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH},
-    },
-    core::HSTRING,
-};
 
 pub(crate) const DEFAULT_DIR: &str = r"C:\";
 
@@ -175,23 +167,6 @@ pub(crate) unsafe fn append(parent: HMENU, cur: &Path) {
     menu::submenu(parent, "\u{E80F}", title(), sub);
 }
 
-#[allow(unsafe_op_in_unsafe_fn)]
-unsafe fn pick_folder(h: HWND, initial: &Path) -> Option<PathBuf> {
-    let dialog = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-    if let Ok(opts) = dialog.GetOptions() {
-        let _ = dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
-    }
-    let _ = dialog.SetTitle(&HSTRING::from(title()));
-    if !this_pc(initial) && initial.is_dir()
-        && let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(initial.as_os_str()), None)
-    {
-        let _ = dialog.SetFolder(&item);
-    }
-    dialog.Show(Some(WHWND(h))).ok()?;
-    let path = dialog.GetResult().and_then(|r| r.GetDisplayName(SIGDN_FILESYSPATH)).ok()?;
-    Some(PathBuf::from(openwith::take(path)))
-}
-
 fn save(h: HWND, value: Option<&str>) {
     let Some(path) = file() else { return };
     if let Err(e) = write_saved_to(&path, value) {
@@ -225,7 +200,7 @@ pub(crate) fn pick(h: HWND, id: usize, cur: &Path) {
             } else {
                 PathBuf::from(DEFAULT_DIR)
             };
-            if let Some(chosen) = unsafe { pick_folder(h, &initial) } {
+            if let Some(chosen) = winrust_picker::choose_folder(h, Some(title()), Some(&initial)) {
                 let norm = normalize_launch_path(&chosen.to_string_lossy());
                 save(h, Some(&norm.to_string_lossy()));
             }

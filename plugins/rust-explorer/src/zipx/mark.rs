@@ -10,7 +10,7 @@ fn stream(file: &Path) -> OsString {
 
 /// What the files from `archive` get; None: it is from this PC, the local network or a trusted site. Its own mark can hold the
 /// whole link it was downloaded from: like Explorer, pass on the zone only.
-pub(super) fn of(archive: &Path) -> Option<String> {
+pub(crate) fn of(archive: &Path) -> Option<String> {
     let mut text = Vec::new();
     fs::File::open(stream(archive)).ok()?.take(1 << 16).read_to_end(&mut text).ok()?;
     let zone = String::from_utf8_lossy(&text).lines().find_map(|l| {
@@ -21,7 +21,7 @@ pub(super) fn of(archive: &Path) -> Option<String> {
 }
 
 /// Not every disk can hold a mark (FAT, some network drives): the file is there without it then.
-pub(super) fn put(file: &Path, mark: &str) { let _ = fs::write(stream(file), mark); }
+pub(crate) fn put(file: &Path, mark: &str) { let _ = fs::write(stream(file), mark); }
 
 #[cfg(test)]
 mod tests {

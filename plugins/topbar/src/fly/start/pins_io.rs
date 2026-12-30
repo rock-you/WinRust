@@ -30,7 +30,7 @@ pub(in crate::fly) fn pinned_load() {
 
 pub(in crate::fly) fn save_pins(layout: &crate::start_pins::PinLayout) {
     PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
-    let _ = winrust_common::style::write_atomic_bytes(&pin_file(), layout.serialize().as_bytes()); // never half a list
+    let _ = winrust_common::user_fs::write_atomic(pin_file(), layout.serialize().as_bytes()); // never half a list
 }
 
 fn resolved_pin_target(path: &str) -> String {
@@ -293,7 +293,7 @@ pub(super) fn prune_gone_pins(folder_ids: &HashSet<String>) -> bool {
         })
     };
     let Some(text) = serialized else { return false };
-    let _ = winrust_common::style::write_atomic_bytes(&pin_file(), text.as_bytes());
+    let _ = winrust_common::user_fs::write_atomic(pin_file(), text.as_bytes());
     true
 }
 

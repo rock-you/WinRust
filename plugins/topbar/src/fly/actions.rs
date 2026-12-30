@@ -7,15 +7,43 @@ pub(super) fn slide_pick(k: Kind, mac: bool, a: Act, last: i32, x: i32, rect: RE
     if a == Act::VolSlide { crate::slider::volume_at(last, x, span) } else { crate::slider::brightness_at(last, x, span) }
 }
 
+pub(super) fn set_strength(v: i32, dragging: bool) -> bool {
+    use winrust_common::night_light;
+    if !night_light::set_level(v as u32, dragging) {
+        quick_changed();
+        return false;
+    }
+    QUICK_READ.with_borrow_mut(ReadSlot::invalidate);
+    let mut state = QUICK_CACHE.get();
+    let old = state.night_k;
+    state.night_k = night_light::temperature();
+    QUICK_CACHE.set(state);
+    if old != state.night_k { night_light::notify_settings(); }
+    old != state.night_k
+}
+
+pub(super) fn night_span(rect: RECT) -> crate::slider::Span {
+    crate::slider::Span::track(rect.left, rect.right, sc(10), sc(10))
+}
+
+pub(super) fn night_at(x: i32, rect: RECT) -> i32 {
+    crate::slider::volume_at(-1, x, night_span(rect)).0
+}
+
 pub(super) unsafe fn slide(k: Kind, a: Act, x: i32, rect: RECT) -> bool {
+    if a == Act::NightSlide {
+        return set_strength(night_at(x, rect), true);
+    }
     let last = if a == Act::VolSlide { crate::slider::shown_volume(VOL.get()) } else { BRIGHT.get() };
     let (v, write) = slide_pick(k, crate::mac(), a, last, x, rect);
-    if a != Act::VolSlide {
-        BRIGHT.set(v);
+    if a == Act::VolSlide {
+        if let Some(v) = write { set_volume(v); return true; }
+        return false;
     }
+    BRIGHT.set(v);
     if let Some(v) = write {
         // brightness writes each level the pointer passes, not only on release (#558)
-        if a == Act::VolSlide { set_volume(v); } else { set_brightness(v); }
+        displays::set_all(v);
         return true;
     }
     false
@@ -78,12 +106,15 @@ pub(super) unsafe fn launch(i: usize) -> bool {
 pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
 
     match a {
+        Act::NightMore => toggle_on(Kind::Night, second_bar()),
+        Act::NightBack => toggle_on(Kind::Quick, second_bar()),
+        Act::NightSlide => {
+            DRAG.set(DRAG_NIGHT);
+            SetCapture(FH.get());
+            slide(Kind::Night, a, x, rect);
+        }
         Act::VolSlide | Act::BrightSlide => {
-            if a == Act::BrightSlide {
-                BRIGHT_READ.with_borrow_mut(ReadSlot::invalidate);
-            } else {
-                read_volume();
-            }
+            if a == Act::VolSlide { read_volume(); } else { displays::invalidate_read(); }
             DRAG.set(if a == Act::VolSlide { 1 } else { 2 });
             SetCapture(FH.get());
             slide(FLY.get().unwrap_or(Kind::Quick), a, x, rect);
@@ -139,6 +170,15 @@ pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             InvalidateRect(FH.get(), null(), 0);
         }
         Act::WifiSwitch => wifi_radio(!wifi_on()),
+        Act::NightSwitch | Act::Tile(7) => {
+            let toggle = || {
+                crate::quick::toggle_night_light();
+                winrust_common::night_light::notify_settings();
+                wake_reads(NIGHT_CHANGED);
+            };
+            // The UI thread may still own a brief preview. Only the gamma helper needs a worker.
+            if winrust_common::night_light::native() { toggle(); } else { crate::shared::spawn(toggle); }
+        }
         Act::Tile(i) => match i {
             0 => wifi_radio(!wifi_on()),
             5 => {
@@ -187,22 +227,7 @@ pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                     close();
                 }
             },
-            7 => {
-                let on = !crate::quick::night_light().unwrap_or(false);
-                if crate::quick::night_strengths() {
-                    // WinRust Settings takes a moment to switch its own filter: not on the panel's thread
-                    crate::shared::spawn(move || {
-                        crate::quick::set_night_light(on);
-                        radios_changed();
-                    });
-                } else if !crate::quick::set_night_light(on) {
-                    open(&wide("ms-settings:nightlight")); // no state of its own yet (never set up) or an unknown layout
-                    close();
-                } else {
-                    quick_changed();
-                }
-            }
-                8 => project(),
+            8 => project(),
             9 => {
                 if !crate::quick::toggle_vpn() {
                     NOTE.set(t!("VPN не настроен, открываю параметры", "No VPN set up, opening Settings", ar: "لم تُعدّ VPN، جارٍ فتح الإعدادات", ja: "VPN が設定されていません。設定を開きます", pt: "Nenhuma VPN configurada, abrindo Configurações", zh: "未设置 VPN，正在打开设置", es: "No hay ninguna VPN configurada, abriendo Configuración", de: "Kein VPN eingerichtet, Einstellungen werden geöffnet", fr: "Aucun VPN configuré, ouverture des Paramètres", tr: "VPN ayarlanmamış, Ayarlar açılıyor", tw: "未設定 VPN，正在開啟設定", uk: "VPN не налаштовано, відкриваю параметри", pl: "Nie skonfigurowano VPN, otwieranie Ustawień").into());
@@ -221,17 +246,6 @@ pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             11 => crate::quiet::toggle(),
             _ => {}
         },
-        Act::NightMenu => {
-            let now = if crate::quick::night_light() == Some(true) { crate::quick::night_kelvin() } else { 0 };
-            let mut items = vec![MItem::new(t!("Выкл.", "Off", ar: "إيقاف", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉", uk: "Вимк.", pl: "Wył.")).on(now == 0)];
-            items.extend(crate::quick::NIGHT_STEPS.iter().map(|&k| MItem::new(night_step_label(k)).on(now == k)));
-            items[1].sep = true;
-            // WinRust Settings takes a moment to switch it: not on the panel's thread
-            tile_menu(None, items, |i| {
-                let k = i.checked_sub(1).and_then(|i| crate::quick::NIGHT_STEPS.get(i).copied()).unwrap_or(0);
-                crate::shared::spawn(move || _ = crate::quick::set_night_kelvin(k));
-            });
-        }
         Act::VpnQuit => crate::quick::quit_vpn(),
         Act::VpnApp => {
             match crate::quick::vpn_app() {
@@ -250,6 +264,7 @@ pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         }
         Act::Mute => toggle_mute(),
         Act::Mixer => mixer::open(true, second_bar()),
+        Act::BrightPanel => displays::open(true, second_bar()),
         Act::Outputs => output_menu(true),
         Act::Menu(i) => pick_menu(i as usize),
         Act::MenuClose(i) => {
@@ -290,7 +305,7 @@ pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             }
         }
         other => {
-            if !mixer::handle_act(other, rect, x) {
+            if !mixer::handle_act(other, rect, x) && !displays::handle_act(other, rect, x) {
                 actions_panel::run_panel_act(other, rect, x);
             }
         }

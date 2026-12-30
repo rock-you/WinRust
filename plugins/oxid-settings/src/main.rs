@@ -144,11 +144,7 @@ impl Glass {
 
     /// Dark glass, as the settings (or Windows) have it.
     fn dark(&self) -> bool {
-        match self.appearance {
-            0 => false,
-            1 => true,
-            _ => !st::mac_light(),
-        }
+        appearance_is_dark(self.appearance, st::windows_apps_light())
     }
 
 }
@@ -196,12 +192,15 @@ impl App for Glass {
 
         let before = (self.cfg, self.tint, self.clarity, self.appearance, self.round, self.font, self.icon, self.accent, self.search, self.fill, self.float, self.kbd);
         let bar = (self.screens.picked, self.screens.own, self.screens.parts);
-        if self.welcome {
+        let switched_screen = if self.welcome {
             self.welcome(ctx);
+            false
         } else {
-            self.settings(ctx);
-        }
-        if bar.0 != self.screens.picked {
+            self.settings(ctx)
+        };
+        if switched_screen {
+            // Start & Clock already flushed pending edits and switched back to the main bar inside `settings()`.
+        } else if bar.0 != self.screens.picked {
             let next = self.screens.picked;
             self.screens.picked = bar.0;
             self.flush_pending();
@@ -232,6 +231,15 @@ impl App for Glass {
     }
 }
 
+
+/// Resolves whether the preview glass should be dark for the picked appearance (0 = Light, 1 = Dark, 2 = Auto).
+fn appearance_is_dark(appearance: usize, windows_light: bool) -> bool {
+    match appearance {
+        0 => false,
+        1 => true,
+        _ => !windows_light,
+    }
+}
 
 /// Clamps `--tall` to a finite positive height (`>= 1.0`), falling back when omitted or non-finite.
 fn clamp_tall(value: Option<f32>, fallback: f32) -> f32 {
@@ -326,5 +334,15 @@ mod accent_tests {
         assert_eq!(clamp_tall(Some(f32::INFINITY), 640.0), 640.0);
         assert_eq!(clamp_tall(Some(f32::NEG_INFINITY), 640.0), 640.0);
         assert_eq!(clamp_tall(Some(900.0), 640.0), 900.0);
+    }
+
+    #[test]
+    fn auto_appearance_follows_windows_theme_directly() {
+        assert!(!appearance_is_dark(0, false));
+        assert!(!appearance_is_dark(0, true));
+        assert!(appearance_is_dark(1, false));
+        assert!(appearance_is_dark(1, true));
+        assert!(appearance_is_dark(2, false));
+        assert!(!appearance_is_dark(2, true));
     }
 }

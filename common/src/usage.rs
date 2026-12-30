@@ -76,7 +76,7 @@ pub fn count(name: &str) -> u32 {
 }
 
 fn write_at(path: &Path, counts: &HashMap<String, u32>) -> bool {
-    crate::style::write_atomic_bytes(path, format(counts).as_bytes()).is_ok()
+    crate::user_fs::write_atomic(path, format(counts).as_bytes()).is_ok()
 }
 
 /// Counts one launch of the app called `name`: on top of the file as it is now (the other program may have counted

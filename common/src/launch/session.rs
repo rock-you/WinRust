@@ -168,11 +168,17 @@ fn spawn_for_donor(leave: bool, mut via_parent: impl FnMut() -> bool, mut via_to
 /// parent-process spawning under the donor when token spawning fails (#3907), and passes the target user's own
 /// environment block. False when nothing was started.
 pub(super) fn as_session_user(cmdline: &str, cwd: Option<&Path>) -> bool {
+    as_session_user_wait(cmdline, cwd, None)
+}
+
+/// Starts `cmdline` as the session user and, when `wait_ms` is `Some(ms)` and a direct process handle was obtained,
+/// waits up to `ms` milliseconds for the child to exit before returning.
+pub(super) fn as_session_user_wait(cmdline: &str, cwd: Option<&Path>, wait_ms: Option<u32>) -> bool {
     use windows_sys::Win32::{
         Foundation::HANDLE,
         Security::{DuplicateTokenEx, SecurityImpersonation, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary},
         Storage::FileSystem::READ_CONTROL,
-        System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
+        System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject},
     };
     const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
     static PRIVS: std::sync::Once = std::sync::Once::new();
@@ -233,6 +239,9 @@ pub(super) fn as_session_user(cmdline: &str, cwd: Option<&Path>) -> bool {
                     let started = spawn_with_token(p, prim, cmdline, explicit_dir.as_deref());
                     CloseHandle(prim);
                     if let Some(pi) = started {
+                        if let Some(ms) = wait_ms {
+                            WaitForSingleObject(pi.hProcess, ms);
+                        }
                         CloseHandle(pi.hProcess);
                         CloseHandle(pi.hThread);
                         true

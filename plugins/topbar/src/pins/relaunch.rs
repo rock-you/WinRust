@@ -62,7 +62,7 @@ unsafe fn write_link(r: &Relaunch, file: &std::path::Path) -> windows::core::Res
     let key = PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 }; // PKEY_AppUserModel_ID
     ps.SetValue(&key, &PROPVARIANT::from(r.id.as_str()))?;
     ps.Commit()?;
-    sl.cast::<IPersistFile>()?.Save(PCWSTR(wide(&file.to_string_lossy()).as_ptr()), true)
+    save_link(&sl, file)
 }
 
 /// Pins the app a window named, under its own name, icon and app id. Already pinned = nothing.
@@ -70,7 +70,7 @@ pub(crate) unsafe fn pin_relaunch(r: &Relaunch) {
     if PINS.with_borrow(|p| p.iter().any(|p| p.aumid.eq_ignore_ascii_case(&r.id))) {
         return;
     }
-    let _ = std::fs::create_dir_all(pin_dir());
+    let _ = winrust_common::user_fs::create_dir_all(pin_dir());
     let Some(file) = free_pin_file(&pin_name(&r.name)) else { return };
     if write_link(r, &file).is_err() {
         return;

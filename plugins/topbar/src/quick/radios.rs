@@ -17,8 +17,10 @@ pub(super) fn radios() -> Vec<Radio> {
     Radio::GetRadiosAsync().and_then(|a| a.join()).map(|v| v.into_iter().collect()).unwrap_or_default()
 }
 
-/// Reads the radios again (one thread at a time).
+/// Reads the radios again (one thread at a time). Media refreshes on its own worker so a stalled WinRT radio broker
+/// when elevated never blocks media detection (#4711).
 pub fn refresh() {
+    super::refresh_media();
     if BUSY.swap(true, Relaxed) {
         return;
     }
@@ -31,7 +33,6 @@ pub fn refresh() {
         BT.store(if bt.is_empty() { -1 } else { bt.iter().any(|r| on(r)) as i8 }, Relaxed);
         AIR.store(if rs.is_empty() { -1 } else { rs.iter().all(|r| !on(r)) as i8 }, Relaxed);
         read_hotspot();
-        read_media();
         if !VPN_BUSY.load(Relaxed) {
             read_vpn();
         }

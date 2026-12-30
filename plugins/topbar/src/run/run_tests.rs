@@ -708,11 +708,17 @@ fn stuck_win_and_alt_recovery_never_freezes_when_blocked_or_swallows_modifiers()
     assert_eq!(win_recovery_mask(1, 0, false), 0);
     assert_eq!(win_recovery_mask(0, 1, true), 0);
 
-    // #3152: never swallow a key when SendInput is blocked (queued == false) or when the key is a modifier.
-    assert!(should_swallow_on_recovery(true, false));
-    assert!(!should_swallow_on_recovery(false, false));
-    assert!(!should_swallow_on_recovery(true, true));
-    assert!(!should_swallow_on_recovery(false, true));
+    // #3152: never swallow a key when SendInput is blocked (queued == false) or when the key is a modifier;
+    // #2936: a lock key is exempt the same way (eaten, it never toggles).
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CAPITAL, VK_NUMLOCK, VK_SCROLL, VK_SHIFT};
+    assert!(should_swallow_on_recovery(true, b'A' as u32));
+    assert!(!should_swallow_on_recovery(false, b'A' as u32));
+    assert!(!should_swallow_on_recovery(true, VK_SHIFT as u32));
+    assert!(!should_swallow_on_recovery(false, VK_SHIFT as u32));
+    for vk in [VK_CAPITAL, VK_NUMLOCK, VK_SCROLL] {
+        assert!(!should_swallow_on_recovery(true, vk as u32), "lock vk {vk:#x} is exempt from recovery");
+        assert!(!should_swallow_on_recovery(false, vk as u32), "lock vk {vk:#x} is exempt from recovery");
+    }
 
     // #3152: if SendInput is blocked AND Windows already holds Win stuck down, let hardware Win pass through to clear it.
     assert!(should_swallow_win_down(true, false, true));
@@ -903,4 +909,83 @@ fn close_dispatch_precedes_tile_hdr_and_always_on_top_groups() {
     assert!(swallowed);
     assert!(!tile_down_after_up);
     assert_eq!(held_after_up, 0x54);
+}
+
+#[test]
+fn lock_keys_pass_the_hook_even_with_a_swallowed_win_bit() {
+    use super::*;
+    use std::sync::atomic::Ordering::Relaxed;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CAPITAL, VK_NUMLOCK, VK_SCROLL};
+    let _guard = super::hook::HOOK_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+    REMOTE_FG.store(false, Relaxed);
+    let pair = |vk: u32| [WM_KEYDOWN, WM_KEYUP].map(|msg| {
+        let k = KBDLLHOOKSTRUCT { vkCode: vk, ..Default::default() };
+        unsafe { kb_hook(0, msg as _, &k as *const _ as LPARAM) }
+    });
+    // #2936: a lock key the hook eats never toggles in the system, LED included. They pass in the
+    // ordinary state, and must keep passing when a swallowed Win bit is still set (the generic
+    // anti-leak swallow below), while an ordinary key is still swallowed with that bit set.
+    for vk in [VK_SCROLL as u32, VK_CAPITAL as u32, VK_NUMLOCK as u32] {
+        assert_eq!(pair(vk), [0, 0], "vk {vk:#x} passes normally");
+    }
+    SWALLOWED_WIN.store(1, Relaxed);
+    for vk in [VK_SCROLL as u32, VK_CAPITAL as u32, VK_NUMLOCK as u32] {
+        assert_eq!(pair(vk), [0, 0], "vk {vk:#x} passes with a swallowed Win bit");
+    }
+    assert_eq!(pair(b'A' as u32)[0], 1, "an ordinary key is still swallowed with that bit set");
+    SWALLOWED_WIN.store(0, Relaxed);
+    SWALLOWED_KEYS.with_borrow_mut(|keys| keys.retain(|&vk| vk != b'A' as u32));
+}
+
+#[test]
+fn taskmgr_hook_matches_toggle_and_ctrl_shift_esc() {
+    use super::VK_ESCAPE;
+    use super::hook_match::matches_taskmgr_hook;
+    use super::sc::{self, Action, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, parse_table};
+    const ESC: u32 = VK_ESCAPE as u32;
+    let base = sc::defaults();
+
+    // Nothing matches when rtaskmgr-win32 is not installed
+    assert!(!matches_taskmgr_hook(&base, MOD_CONTROL | MOD_ALT, 0x54, false));
+    assert!(!matches_taskmgr_hook(&base, MOD_CONTROL | MOD_SHIFT, ESC, false));
+
+    // Default Ctrl+Alt+T and system Ctrl+Shift+Esc both match when installed
+    assert!(matches_taskmgr_hook(&base, MOD_CONTROL | MOD_ALT, 0x54, true));
+    assert!(matches_taskmgr_hook(&base, MOD_CONTROL | MOD_SHIFT, ESC, true));
+    assert!(!matches_taskmgr_hook(&base, MOD_CONTROL, ESC, true));
+    assert!(!matches_taskmgr_hook(&base, MOD_WIN | MOD_ALT, 0x54, true));
+
+    // Explicit remap to Win+Alt+T wins over default BarTile, and Ctrl+Shift+Esc still works
+    let remapped = parse_table("taskmgr.toggle = Win+Alt+T\n");
+    assert!(matches_taskmgr_hook(&remapped, MOD_WIN | MOD_ALT, 0x54, true));
+    assert!(!matches_taskmgr_hook(&remapped, MOD_CONTROL | MOD_ALT, 0x54, true));
+    assert!(matches_taskmgr_hook(&remapped, MOD_CONTROL | MOD_SHIFT, ESC, true));
+
+    // Default TaskmgrToggle yields when another global action explicitly claims Ctrl+Alt+T
+    let claimed = parse_table("topbar.tile = Ctrl+Alt+T\n");
+    assert!(!matches_taskmgr_hook(&claimed, MOD_CONTROL | MOD_ALT, 0x54, true));
+    assert!(claimed[Action::BarTile as usize].matches(MOD_CONTROL | MOD_ALT, 0x54));
+
+    // Ctrl+Shift+Esc yields when another global action claims it, and still works when TaskmgrToggle is disabled
+    let esc_claimed = parse_table("topbar.clipboard = Ctrl+Shift+Esc\n");
+    assert!(!matches_taskmgr_hook(&esc_claimed, MOD_CONTROL | MOD_SHIFT, ESC, true));
+    let disabled = parse_table("taskmgr.toggle = none\n");
+    assert!(!matches_taskmgr_hook(&disabled, MOD_CONTROL | MOD_ALT, 0x54, true));
+    assert!(matches_taskmgr_hook(&disabled, MOD_CONTROL | MOD_SHIFT, ESC, true));
+}
+
+#[test]
+fn alt_tab_delegates_to_downstream_hooks_before_opening_switcher() {
+    use super::remote::{AltTabAction, alt_tab_action};
+
+    // Switcher closed: downstream grab hook consumes key-down -> pass through without opening switcher
+    assert_eq!(alt_tab_action(false, true, Some(1)), AltTabAction::PassDownstream(1));
+    // Switcher closed: key-up passes downstream result (whether 1 or 0) so key-up is never stranded
+    assert_eq!(alt_tab_action(false, false, Some(1)), AltTabAction::PassDownstream(1));
+    assert_eq!(alt_tab_action(false, false, Some(0)), AltTabAction::PassDownstream(0));
+    // Switcher closed: no downstream hook consumed key-down -> open switcher
+    assert_eq!(alt_tab_action(false, true, Some(0)), AltTabAction::StepSwitcher);
+    // Switcher already open: keep owning Tab down/up without forwarding downstream
+    assert_eq!(alt_tab_action(true, true, None), AltTabAction::StepSwitcher);
+    assert_eq!(alt_tab_action(true, false, None), AltTabAction::Swallow);
 }

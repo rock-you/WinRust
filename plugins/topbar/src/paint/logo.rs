@@ -9,6 +9,7 @@ pub(crate) enum StartLogoStyle {
     FollowTheme = 0,
     Win10 = 1,
     Win11 = 2,
+    Custom = 3,
 }
 
 impl StartLogoStyle {
@@ -16,6 +17,7 @@ impl StartLogoStyle {
         match v {
             1 => Self::Win10,
             2 => Self::Win11,
+            3 => Self::Custom,
             _ => Self::FollowTheme,
         }
     }
@@ -25,7 +27,8 @@ impl StartLogoStyle {
         match self {
             Self::FollowTheme => Self::Win10,
             Self::Win10 => Self::Win11,
-            Self::Win11 => Self::FollowTheme,
+            Self::Win11 => Self::Custom,
+            Self::Custom => Self::FollowTheme,
         }
     }
 }
@@ -36,6 +39,7 @@ pub(crate) enum ResolvedStartLogo {
     Win7Orb,
     Win10,
     Win11,
+    Custom,
 }
 
 pub(crate) fn resolve_start_logo(opt_val: u32, is_win7: bool) -> ResolvedStartLogo {
@@ -43,6 +47,7 @@ pub(crate) fn resolve_start_logo(opt_val: u32, is_win7: bool) -> ResolvedStartLo
         StartLogoStyle::FollowTheme => if is_win7 { ResolvedStartLogo::Win7Orb } else { ResolvedStartLogo::Win11 },
         StartLogoStyle::Win10 => ResolvedStartLogo::Win10,
         StartLogoStyle::Win11 => ResolvedStartLogo::Win11,
+        StartLogoStyle::Custom => ResolvedStartLogo::Custom,
     }
 }
 
@@ -90,20 +95,24 @@ pub(crate) fn glyph_px(r: RECT) -> Option<i32> {
     app_icon::glyph_px(opt(Opt::NavigationIconPx), app, icons, display_scale(), (r.right - r.left).min(r.bottom - r.top))
 }
 
+unsafe fn win7_orb_logo(dc: HDC, r: RECT, hover: f32, press: f32) {
+    if win7_aero() {
+        // the round glass orb under the logo, brighter on hover
+        let d = (r.bottom - r.top).min(r.right - r.left) as f32 * 0.94;
+        let (x, y) = ((r.left + r.right) as f32 / 2.0 - d / 2.0, (r.top + r.bottom) as f32 / 2.0 - d / 2.0);
+        crate::mac::fill_round(dc, x, y, d, d, d / 2.0, mix(rgb(24, 92, 168), pal().accent, 0.5 * hover), 1.0);
+        crate::mac::fill_round(dc, x + d * 0.15, y + d * 0.05, d * 0.7, d * 0.42, d * 0.21, rgb(255, 255, 255), 0.25 + 0.15 * hover);
+    }
+    win10_logo(dc, r, hover, press, true);
+}
+
 pub(crate) unsafe fn start_logo(dc: HDC, r: RECT, hover: f32, press: f32) {
     match resolve_start_logo(opt(Opt::StartLogo), win7()) {
-        ResolvedStartLogo::Win7Orb => {
-            if win7_aero() {
-                // the round glass orb under the logo, brighter on hover
-                let d = (r.bottom - r.top).min(r.right - r.left) as f32 * 0.94;
-                let (x, y) = ((r.left + r.right) as f32 / 2.0 - d / 2.0, (r.top + r.bottom) as f32 / 2.0 - d / 2.0);
-                crate::mac::fill_round(dc, x, y, d, d, d / 2.0, mix(rgb(24, 92, 168), pal().accent, 0.5 * hover), 1.0);
-                crate::mac::fill_round(dc, x + d * 0.15, y + d * 0.05, d * 0.7, d * 0.42, d * 0.21, rgb(255, 255, 255), 0.25 + 0.15 * hover);
-            }
-            win10_logo(dc, r, hover, press, true);
-        }
+        ResolvedStartLogo::Custom if start_icon::draw(dc, r, hover, press) => {}
+        ResolvedStartLogo::Custom if win7() => win7_orb_logo(dc, r, hover, press),
+        ResolvedStartLogo::Custom | ResolvedStartLogo::Win11 => win11_logo(dc, r, hover, press),
+        ResolvedStartLogo::Win7Orb => win7_orb_logo(dc, r, hover, press),
         ResolvedStartLogo::Win10 => win10_logo(dc, r, hover, press, false),
-        ResolvedStartLogo::Win11 => win11_logo(dc, r, hover, press),
     }
 }
 
@@ -190,7 +199,9 @@ mod tests {
         assert_eq!(resolve_start_logo(1, false), ResolvedStartLogo::Win10);
         assert_eq!(resolve_start_logo(2, true), ResolvedStartLogo::Win11);
         assert_eq!(resolve_start_logo(2, false), ResolvedStartLogo::Win11);
-        for bad in [3, 99, u32::MAX] {
+        assert_eq!(resolve_start_logo(3, true), ResolvedStartLogo::Custom);
+        assert_eq!(resolve_start_logo(3, false), ResolvedStartLogo::Custom);
+        for bad in [4, 99, u32::MAX] {
             assert_eq!(resolve_start_logo(bad, true), ResolvedStartLogo::Win7Orb);
             assert_eq!(resolve_start_logo(bad, false), ResolvedStartLogo::Win11);
         }
@@ -206,7 +217,10 @@ mod tests {
         let s2 = s1.next();
         assert_eq!(s2, StartLogoStyle::Win11);
         assert_eq!(s2 as u32, 2);
-        assert_eq!(s2.next(), StartLogoStyle::FollowTheme);
+        let s3 = s2.next();
+        assert_eq!(s3, StartLogoStyle::Custom);
+        assert_eq!(s3 as u32, 3);
+        assert_eq!(s3.next(), StartLogoStyle::FollowTheme);
         assert_eq!(StartLogoStyle::from_opt(42), StartLogoStyle::FollowTheme);
     }
 

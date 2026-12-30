@@ -143,6 +143,25 @@ pub(super) fn matches_close_foreground(table: &sc::Table, cur: u32, vk: u32) -> 
                 && table[a as usize] != a.default() && table[a as usize].matches(cur, vk)))
 }
 
+/// `TaskmgrToggle` (default Ctrl+Alt+T) or the system `Ctrl+Shift+Esc` chord while `rtaskmgr-win32` is installed.
+/// Default `TaskmgrToggle` yields to any other global action explicitly bound to the same chord, and `Ctrl+Shift+Esc`
+/// yields to any global action bound to it (mirroring `ctrl_esc_start`).
+pub(super) fn matches_taskmgr_hook(table: &sc::Table, cur: u32, vk: u32, installed: bool) -> bool {
+    if !installed {
+        return false;
+    }
+    let configured = table[Action::TaskmgrToggle as usize];
+    if configured.matches(cur, vk) {
+        return configured != Action::TaskmgrToggle.default()
+            || !sc::ALL.iter().any(|&a| {
+                a != Action::TaskmgrToggle && a.global() && table[a as usize] != a.default() && table[a as usize].matches(cur, vk)
+            });
+    }
+    cur == sc::MOD_CONTROL | sc::MOD_SHIFT
+        && vk == VK_ESCAPE as u32
+        && !sc::ALL.iter().any(|&a| a.global() && table[a as usize].matches(cur, vk))
+}
+
 pub(super) fn matches_win_q_fallback(table: &i18n::shortcuts::Table, cur: u32, vk: u32) -> bool {
     use i18n::shortcuts::{self as sc, Action};
     vk == 0x51
@@ -245,10 +264,18 @@ pub(super) fn alt_release_targets(stuck: u8) -> impl Iterator<Item = (u16, bool)
         .filter_map(move |(bit, vk, ext)| (stuck & bit != 0).then_some((vk, ext)))
 }
 
+/// The lock keys: the system toggles them on the press itself, so a key the hook eats never reaches the
+/// toggle (no Caps/Num/Scroll Lock state, LED included, #2936). The generic swallow paths must let them
+/// through; an explicit configured shortcut on one still goes through `handle_shortcuts`.
+pub(super) fn is_lock_key(vk: u32) -> bool {
+    matches!(vk as u16, VK_CAPITAL | VK_NUMLOCK | VK_SCROLL)
+}
+
 /// Only swallow a key-down during stuck-modifier recovery when a synthetic release was actually queued and the key
-/// itself is not another modifier (eating a modifier desyncs its own tracked state; eating when blocked freezes input).
-pub(super) fn should_swallow_on_recovery(queued: bool, is_modifier: bool) -> bool {
-    queued && !is_modifier
+/// itself is neither a modifier nor a lock key (eating a modifier desyncs its own tracked state, eating a lock
+/// key loses the toggle; eating when blocked freezes input).
+pub(super) fn should_swallow_on_recovery(queued: bool, vk: u32) -> bool {
+    queued && !sc::is_modifier_vk(vk) && !is_lock_key(vk)
 }
 
 /// Swallow a fresh `Win` down when `SendInput` is blocked and Explorer is running (so stock Start cannot be
@@ -286,6 +313,16 @@ pub(super) fn drop_streak_blocks(still_stuck: bool, streak: u8) -> (u8, bool) {
 /// Windows UIPI blocks `SendInput` to higher-integrity targets and to UIAccess targets at the same integrity level.
 pub(super) fn uipi_blocks_send_input(my_il: u32, my_uiaccess: bool, fg_il: u32, fg_uiaccess: bool) -> bool {
     fg_il > my_il || (fg_il == my_il && fg_uiaccess && !my_uiaccess)
+}
+
+#[test]
+fn lock_keys_are_the_three_toggles_only() {
+    for vk in [VK_CAPITAL, VK_NUMLOCK, VK_SCROLL] {
+        assert!(is_lock_key(vk as u32), "vk {vk:#x}");
+    }
+    for vk in [b'A' as u16, VK_F1, VK_LWIN, VK_CAPITAL + 1, VK_SCROLL + 1] {
+        assert!(!is_lock_key(vk as u32), "vk {vk:#x}");
+    }
 }
 
 #[test]

@@ -74,6 +74,7 @@ unsafe fn show_page(hwnd: HWND) {
 /// Opens page `i` (the pages that change by themselves are read fresh).
 pub(crate) unsafe fn goto(hwnd: HWND, i: usize) {
     unsafe {
+        cancel_night_drag(hwnd);
         close_prompt(hwnd);
         let search = GetDlgItem(hwnd, APP_SEARCH);
         if !search.is_null() {
@@ -130,7 +131,7 @@ pub(crate) unsafe fn start_drag(hwnd: HWND, dial: Dial, l: i32, r: i32, x: i32) 
     if dial.level().is_none() {
         return; // no such device: the bar is only a track
     }
-    dial.set(slider_value(x, l, r));
+    dial.set(slider_value(x, l, r), true);
     APP.with_borrow_mut(|a| a.drag = Some(Drag { dial, l, r }));
     unsafe { SetCapture(hwnd) };
 }
@@ -164,6 +165,7 @@ pub(crate) unsafe fn close_subview(hwnd: HWND) -> bool {
 /// Back to the overview (or from a Security / Topbar sub-page to its cards).
 pub(crate) unsafe fn go_home(hwnd: HWND) {
     unsafe {
+        cancel_night_drag(hwnd);
         if close_subview(hwnd) {
             return;
         }

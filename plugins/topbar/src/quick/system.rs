@@ -144,7 +144,3 @@ pub fn set_hotspot(on: bool) {
         read_hotspot();
     });
 }
-
-// ---- night light (#166) ----
-// Windows keeps it in a CloudStore blob; byte 18 is 0x15 when on, 0x13 when off, and "on" carries two more bytes (10 00) at 23.
-// shortcut: the blob layout is undocumented (the same as the community toggles use); if Windows changes it the tile shows None.

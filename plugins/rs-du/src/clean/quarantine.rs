@@ -65,10 +65,26 @@ impl LockedList {
         let to = dir.join(format!("{n}_{}", p.file_name().unwrap_or_default().to_string_lossy()));
         if fs::create_dir_all(&dir).is_err() || linked(&dir) || !matches!(to.try_exists(), Ok(false)) { return false; }
         // Flush the row before moving. Keep the lock until the file is in place so purge cannot prune the row.
-        fs::OpenOptions::new().append(true).create(true).open(&self.path).and_then(|mut f| {
-            writeln!(f, "{stamp}\t{}\t{}", p.display(), to.display())?;
-            f.sync_all()
-        }).is_ok() && fs::rename(p, &to).is_ok()
+        self.append_row(|f| writeln!(f, "{stamp}\t{}\t{}", p.display(), to.display())).is_ok()
+            && fs::rename(p, &to).is_ok()
+    }
+
+    fn append_row(&self, write: impl FnOnce(&mut fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind, Read, Seek, SeekFrom};
+        let mut f = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&self.path)?;
+        let len = f.metadata()?.len();
+        // An interrupted append can leave half a row. Joining the next row to it
+        // would move another file without a usable restore path. Leave both alone.
+        if len != 0 {
+            f.seek(SeekFrom::End(-1))?;
+            let mut last = [0];
+            f.read_exact(&mut last)?;
+            if last[0] != b'\n' { return Err(Error::from(ErrorKind::InvalidData)); }
+        }
+        // The drive lock covers the end check, the write and any rollback.
+        write(&mut f).and_then(|_| f.sync_all()).inspect_err(|_| {
+            let _ = f.set_len(len).and_then(|_| f.sync_all());
+        })
     }
 }
 
@@ -198,5 +214,53 @@ mod tests {
         purge(drive, true);
         assert_eq!(fs::read_to_string(mpath(drive)).unwrap(), row);
         fs::remove_file(mpath(drive)).unwrap();
+    }
+
+    #[test]
+    fn a_failed_append_rolls_back_only_the_partial_row() {
+        let dir = env::temp_dir().join(format!("rs-du-write-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("list.tsv");
+        let list = LockedList::open(path.clone()).unwrap();
+        let first = b"40\told\tstored\n";
+        fs::write(&path, first).unwrap();
+        let result = list.append_row(|f| {
+            f.write_all(b"41\tpart")?;
+            Err(std::io::ErrorKind::StorageFull.into())
+        });
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::StorageFull);
+        assert_eq!(fs::read(&path).unwrap(), first);
+        drop(list);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn interrupted_record_does_not_swallow_the_next_restore_path() {
+        let dir = env::temp_dir().join(format!("rs-du-tail-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("list.tsv");
+        let src = dir.join("notes.txt");
+        let list = LockedList::open(path.clone()).unwrap();
+        let first = b"40\told\tstored\n";
+        fs::write(&src, "only copy").unwrap();
+        for tail in [b"41\tunfinished".as_slice(), b"41\tname\tpartial", b"41\t\xe2\x82"] {
+            let partial = [first.as_slice(), tail].concat();
+            fs::write(&path, &partial).unwrap();
+            assert!(!list.store(&dir, &src, 42, 1));
+            assert_eq!(fs::read(&src).unwrap(), b"only copy");
+            assert_eq!(fs::read(&path).unwrap(), partial);
+        }
+        // Once the incomplete record is repaired, a retry appends a separate row.
+        fs::write(&path, first).unwrap();
+        assert!(list.store(&dir, &src, 42, 1));
+        let text = read_list(&path).unwrap();
+        assert!(text.as_bytes().starts_with(first));
+        assert_eq!(text.lines().count(), 2);
+        let row = text.lines().nth(1).unwrap().split('\t').collect::<Vec<_>>();
+        assert_eq!(row.len(), 3);
+        assert_eq!(Path::new(row[1]), src);
+        assert_eq!(fs::read(row[2]).unwrap(), b"only copy");
+        drop(list);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

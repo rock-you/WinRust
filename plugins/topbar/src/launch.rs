@@ -23,6 +23,28 @@ pub(super) unsafe fn open_cleaner() {
     }
 }
 
+/// Installed `rtaskmgr-win32.exe` path when present under Program Files.
+pub(crate) fn taskmgr_exe() -> Option<PathBuf> {
+    let exe = PathBuf::from(winrust_common::launch::program_files_dir()).join(r"rtaskmgr\rtaskmgr-win32.exe");
+    exe.is_file().then_some(exe)
+}
+
+/// Refreshes the cached `rtaskmgr-win32` presence flag off the keyboard hook thread.
+pub(crate) fn refresh_rtaskmgr_installed() {
+    RTASKMGR_INSTALLED.store(taskmgr_exe().is_some(), Relaxed);
+}
+
+/// Opens `rtaskmgr-win32.exe` directly when installed (even if IFEO was stripped), falling back to stock Task Manager.
+pub(crate) unsafe fn open_taskmgr() {
+    if let Some(exe) = taskmgr_exe() {
+        RTASKMGR_INSTALLED.store(true, Relaxed);
+        open(&wide(&exe.to_string_lossy()));
+    } else {
+        RTASKMGR_INSTALLED.store(false, Relaxed);
+        open(&wide(&winrust_common::launch::system_program("taskmgr.exe")));
+    }
+}
+
 pub(super) unsafe extern "system" fn find_launcher(h: HWND, lp: LPARAM) -> i32 {
     let mut cls = [0u16; 32];
     let n = GetClassNameW(h, cls.as_mut_ptr(), 32).max(0) as usize;
@@ -65,8 +87,7 @@ pub(crate) unsafe fn open_terminal() {
 
 /// Opens Windows Terminal (or PowerShell) elevated via `runas`.
 pub(crate) unsafe fn open_terminal_admin() {
-    AllowSetForegroundWindow(u32::MAX);
-    ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&terminal_target()).as_ptr(), null(), null(), SW_SHOWNORMAL);
+    crate::elevate::runas(&terminal_target(), ""); // wt.exe lies in a folder the user can write
 }
 
 /// rs-launcher's card modes: the WM_HOTKEY ids of its own hotkeys.
@@ -162,6 +183,18 @@ pub(crate) unsafe fn open_files_shortcut() {
     }
 }
 
+/// Keyboard volume key step (matches Windows' default 2% step and mouse-wheel volume scrolling, #4711).
+pub(super) const VOLKEY_STEP: i32 = 2;
+
+/// Maps `VOLKEY` `wParam` (0 = up, 1 = down, 2 = mute) to a volume delta, or `None` for mute/unknown.
+pub(super) fn volkey_delta(wp: usize) -> Option<i32> {
+    match wp {
+        0 => Some(VOLKEY_STEP),
+        1 => Some(-VOLKEY_STEP),
+        _ => None,
+    }
+}
+
 /// Extracts the `APPCOMMAND_*` code from a `WM_APPCOMMAND` / `HSHELL_APPCOMMAND` `lParam`.
 pub(super) fn appcommand_of(lp: LPARAM) -> u32 {
     (((lp as usize >> 16) & 0xFFFF) & !(FAPPCOMMAND_MASK as usize)) as u32
@@ -215,5 +248,13 @@ mod tests {
         assert_eq!(files_shortcut_replacement(None, true), None);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn volume_key_step_matches_windows_default() {
+        assert_eq!(volkey_delta(0), Some(2));
+        assert_eq!(volkey_delta(1), Some(-2));
+        assert_eq!(volkey_delta(2), None);
+        assert_eq!(volkey_delta(99), None);
     }
 }

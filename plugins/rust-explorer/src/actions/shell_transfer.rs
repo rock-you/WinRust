@@ -68,6 +68,18 @@ fn unregister(id: u64) -> Option<Pending> {
     PENDING.with_borrow_mut(|m| m.remove(&id))
 }
 
+pub(crate) fn register_external(after: AfterTransfer, async_drop: Option<u64>) -> u64 {
+    register(0, after, async_drop)
+}
+
+pub(crate) fn cancel_external(id: u64) {
+    if let Some(p) = unregister(id) { sh::end_async_drop(p.async_drop, false); }
+}
+
+pub(crate) fn external_done(id: u64, done: bool, invalidate_undo: bool, error: Option<String>) -> ShellTransferDone {
+    ShellTransferDone { id, done, undo: None, invalidate_undo, error }
+}
+
 /// Runs a Shell copy/move (`sh::fileop`) on a background STA worker thread.
 /// Flat regular-file copy conflicts are prompted first (matching `copy_conflicts`); folder merges,
 /// UAC elevation, portable transfers, and multi-GB copies execute off the UI thread.

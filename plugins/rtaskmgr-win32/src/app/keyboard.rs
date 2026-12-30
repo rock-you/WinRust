@@ -202,7 +202,9 @@ impl App {
     pub fn tick(&self) {
         {
             let ui = self.ui.borrow();
-            self.data.borrow_mut().want_gpu_temp = ui.page == Page::Performance && matches!(ui.perf_sel, PerfKind::Gpu(_));
+            let mut d = self.data.borrow_mut();
+            d.want_gpu_temp = ui.page == Page::Performance && matches!(ui.perf_sel, PerfKind::Gpu(_));
+            d.want_disk_temps = ui.page == Page::Performance && !self.hidden();
         }
         self.on_gathered(); // a result whose message got lost must not stop the ticks
         if !self.gathering.replace(true) {

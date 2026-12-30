@@ -15,6 +15,33 @@ pub(crate) fn tm_dir() -> PathBuf {
     program_files().join("rtaskmgr")
 }
 
+pub(crate) fn tm_leftovers() -> bool {
+    let dir = tm_dir();
+    let owned_left = super::owned::plain_dir(&dir) == Ok(true)
+        && ["rtaskmgr-win32.exe", "debloat.exe"].iter().any(|n| !crate::update::target_files(&dir.join(n)).is_empty());
+    owned_left
+        || i18n::reg::exists(TM_STATE, None)
+        || crate::task::launches("rtaskmgr", &dir.join("rtaskmgr-win32.exe"))
+        || start_lnk("Task manager").is_file()
+}
+
+// The rule itself is in `tm_debugger.rs`, a test target of its own: this file needs the whole crate.
+use super::tm_debugger::should_repair_tm_debugger;
+
+/// Re-applies the IFEO `Debugger` value when `rtaskmgr-win32.exe` is installed on disk and Windows/AV stripped it (#4474).
+pub(crate) fn repair_tm_debugger() {
+    let dst = tm_dir().join("rtaskmgr-win32.exe");
+    if !dst.is_file() {
+        return;
+    }
+    let expected = format!("\"{}\"", dst.display());
+    if should_repair_tm_debugger(reg_str(TM_KEY, "Debugger").as_deref(), &expected) {
+        if let Err(e) = reg_add_str(TM_KEY, "Debugger", &expected) {
+            log(&format!("autoupdate: rtaskmgr IFEO repair: {e}"));
+        }
+    }
+}
+
 // Image File Execution Options "Debugger": Windows starts our exe instead of taskmgr.exe (the system file stays untouched, so this is fully reversible).
 pub(crate) fn tm_install() -> Result<(), String> {
     if let Some(old) = i18n::reg::get_text(TM_KEY, "Debugger").filter(|_| !tm_installed() && reg_str(TM_STATE, "Debugger").is_none()) {
@@ -55,16 +82,24 @@ pub(crate) fn tm_uninstall() -> Result<(), String> {
         None if tm_installed() => reg_del_val(TM_KEY, "Debugger")?,
         None => {}
     }
-    let _ = reg_del_tree(TM_STATE);
+    soft(TM_STATE, reg_del_tree(TM_STATE));
     let _ = winrust_common::locksmith::unregister_explorer_context_menu();
     wer_dumps_clear(&["rtaskmgr-win32.exe", "rs-du.exe", "debloat.exe"]);
-    let _ = fs::remove_file(tm_dir().join("debloat.exe"));
-    let _ = fs::remove_file(start_lnk("Task manager"));
+    soft("Task manager", super::owned::remove_file(&start_lnk("Task manager")));
+    let _ = crate::task::stop("rtaskmgr");
     let _ = crate::task::delete("rtaskmgr");
-    let _ = run("taskkill", &["/f", "/im", "rtaskmgr-win32.exe"]);
-    let _ = fs::remove_file(tm_dir().join("rtaskmgr-win32.exe"));
+    let dir = tm_dir();
+    let debloat = dir.join("debloat.exe");
+    i18n::proc::kill_exe(&exe);
+    i18n::proc::kill_exe(&debloat);
+    let mut files = Vec::new();
+    if super::owned::plain_dir(&dir)? {
+        files.extend(crate::update::target_files(&debloat));
+        files.extend(crate::update::target_files(&exe));
+    }
+    let removed = super::owned::remove(&dir, &files);
     cleaner_release(bar_dir().join("topbar.exe").is_file());
-    Ok(())
+    removed
 }
 
 /// The drives with files in the disk cleaner's quarantine: it keeps a non-empty list for each drive next to its exe.
@@ -91,7 +126,13 @@ pub(crate) fn cleaner_release(other_installed: bool) {
     let exe = tm_dir().join("rs-du.exe");
     let held = quarantined();
     if !other_installed && held.is_empty() {
-        let _ = fs::remove_file(&exe);
+        i18n::proc::kill_exe(&exe);
+        let dir = tm_dir();
+        if super::owned::plain_dir(&dir) == Ok(true) {
+            for f in crate::update::target_files(&exe) {
+                soft("rs-du.exe", super::owned::remove_file(&f));
+            }
+        }
     } else if !other_installed {
         let exe = exe.display();
         for d in held {

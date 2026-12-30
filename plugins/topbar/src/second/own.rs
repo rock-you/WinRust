@@ -57,7 +57,7 @@ pub(super) unsafe fn lend<R>(mon: isize, f: impl FnOnce(Hides, bool) -> R) -> R 
 
 /// Once a second: whether a dock's settings changed since the last call.
 pub(super) unsafe fn changed() -> bool {
-    let now: Vec<_> = bars().into_iter().map(|(_, m)| id_of(m)).map(|id| (id, of(id))).collect();
+    let now: Vec<_> = bars().into_iter().filter(|(w, _)| !is_extra(*w)).map(|(_, m)| id_of(m)).map(|id| (id, of(id))).collect();
     let same = SEEN.with_borrow(|s| s.len() != now.len() || *s == now); // bars that came or went were placed just now
     SEEN.set(now);
     !same
@@ -65,7 +65,7 @@ pub(super) unsafe fn changed() -> bool {
 
 /// Whether `f` holds for one of the bars beside the main one, asked with its settings.
 pub(super) unsafe fn any(f: impl Fn(Hides) -> bool) -> bool {
-    bars().into_iter().any(|(_, m)| lend(id_of(m), |hides, _| f(hides)))
+    bars().into_iter().filter(|(w, _)| !is_extra(*w)).any(|(_, m)| lend(id_of(m), |hides, _| f(hides)))
 }
 
 /// A dock beside the main one shows the bell.

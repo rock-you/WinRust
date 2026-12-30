@@ -121,14 +121,21 @@ pub(crate) fn clear_file(path: &Path) -> Result<(), String> {
 }
 
 /// Deletes the journal file (and its parent directory when empty) only after uninstall cleanup finished cleanly.
-pub(crate) fn remove_if_clean(path: &Path, clean: bool) {
+pub(crate) fn remove_if_clean(path: &Path, clean: bool) -> Result<(), String> {
     if !clean {
-        return;
+        return Ok(());
     }
-    let _ = fs::remove_file(path);
+    if let Err(e) = fs::remove_file(path) && e.kind() != std::io::ErrorKind::NotFound {
+        return Err(format!("{}: {e}", path.display()));
+    }
     if let Some(dir) = path.parent() {
-        let _ = fs::remove_dir(dir); // only when empty
+        if let Err(e) = fs::remove_dir(dir)
+            && !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty)
+        {
+            return Err(format!("{}: {e}", dir.display()));
+        }
     }
+    Ok(())
 }
 
 /// Puts everything back, newest first. Nothing is taken out of the journal here, so a retry can finish.
@@ -428,7 +435,7 @@ mod tests {
         assert_eq!(restored, vec![Entry::Svc { name: "WSearch".into(), mode: "disabled".into() }]);
 
         // Interrupted before rs.exe was deleted: the empty journal stays on disk.
-        remove_if_clean(&jpath, !exe.is_file());
+        remove_if_clean(&jpath, !exe.is_file()).unwrap();
         assert!(jpath.is_file());
         assert_eq!(fs::read_to_string(&jpath).unwrap(), "");
 
@@ -443,13 +450,15 @@ mod tests {
 
         // Failed uninstall step keeps the empty journal even if rs.exe is already gone.
         fs::remove_file(&exe).unwrap();
-        remove_if_clean(&jpath, false);
+        remove_if_clean(&jpath, false).unwrap();
         assert!(jpath.is_file());
 
         // Clean finish removes the empty journal and its empty directory.
-        remove_if_clean(&jpath, !exe.is_file());
+        remove_if_clean(&jpath, !exe.is_file()).unwrap();
         assert!(!jpath.exists());
         assert!(!jdir.exists());
+        // Repeating on an already-removed journal is a no-op.
+        remove_if_clean(&jpath, true).unwrap();
         let _ = fs::remove_dir_all(&root);
     }
 

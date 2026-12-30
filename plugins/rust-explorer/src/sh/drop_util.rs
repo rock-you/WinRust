@@ -11,7 +11,17 @@ pub fn drag(h: *mut c_void, list: *mut c_void, paths: &[PathBuf]) -> Result<()> 
         let data = drag_data(hwnd, paths)?;
         if !list.is_null() {
             if let Ok(helper) = CoCreateInstance::<_, IDragSourceHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) {
-                let _ = helper.InitializeFromWindow(Some(HWND(list)), None, &data);
+                let mut pt = POINT::default();
+                let ppt = if GetCursorPos(&mut pt).is_ok() {
+                    let mut c = windows_sys::Win32::Foundation::POINT { x: pt.x, y: pt.y };
+                    let _ = windows_sys::Win32::Graphics::Gdi::ScreenToClient(list, &mut c);
+                    pt.x = c.x;
+                    pt.y = c.y;
+                    Some(&pt as *const POINT)
+                } else {
+                    None
+                };
+                let _ = helper.InitializeFromWindow(Some(HWND(list)), ppt, &data);
             }
         }
         SHDoDragDrop(Some(hwnd), &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK)?;
@@ -53,15 +63,80 @@ fn drop_onto_target(target: &IDropTarget, data: &IDataObject, pt: POINTL, keys: 
     }
 }
 
-pub(super) fn drop_virtual_folder(main: isize, data: &IDataObject, dir: &PathBuf, pt: POINTL, keys: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT) -> Result<DROPEFFECT> {
-    let h = HWND(main as *mut c_void);
-    let eff = if has_hdrop_format(data) {
-        drop_onto_folder_at(h, data, dir, pt, keys, allowed)?
+fn drop_virtual_folder_sync(h: HWND, data: &IDataObject, dir: &PathBuf, pt: POINTL, keys: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT) -> Result<DROPEFFECT> {
+    if has_hdrop_format(data) {
+        drop_onto_folder_at(h, data, dir, pt, keys, allowed)
     } else if super::fileop::paste_data_object(h, data, dir)? {
-        DROPEFFECT(DROPEFFECT_COPY.0 & allowed.0)
+        Ok(DROPEFFECT(DROPEFFECT_COPY.0 & allowed.0))
     } else {
-        DROPEFFECT_NONE
+        Ok(DROPEFFECT_NONE)
+    }
+}
+
+struct VirtualDropJob {
+    id: u64,
+    main: isize,
+    marshaled: super::drop_async::MarshaledDataObject,
+    dir: PathBuf,
+    pt: POINTL,
+    keys: MODIFIERKEYS_FLAGS,
+    allowed: DROPEFFECT,
+    pidls: Vec<(PathBuf, super::portable::PortablePidl)>,
+}
+
+fn run_virtual_drop_worker(job: VirtualDropJob) -> crate::actions::ShellTransferDone {
+    if let Err(e) = unsafe { OleInitialize(None) } {
+        // Avoid calling COM Release / CoReleaseMarshalData on a thread without COM initialized.
+        std::mem::forget(job.marshaled);
+        return crate::actions::external_done(job.id, false, false, Some(e.to_string()));
+    }
+    let res = {
+        let _portable = super::portable::enter_portable(job.pidls);
+        unsafe { job.marshaled.unmarshal() }.and_then(|data| {
+            drop_virtual_folder_sync(HWND(job.main as *mut c_void), &data, &job.dir, job.pt, job.keys, job.allowed)
+        })
     };
+    unsafe { OleUninitialize() };
+    match res {
+        Ok(eff) => {
+            let ok = eff != DROPEFFECT_NONE;
+            crate::actions::external_done(job.id, ok, ok, None)
+        }
+        Err(e) => {
+            let msg = match super::failed(e) {
+                super::Outcome::Failed(s) => Some(s),
+                super::Outcome::Done | super::Outcome::Cancelled => None,
+            };
+            crate::actions::external_done(job.id, false, false, msg)
+        }
+    }
+}
+
+pub(super) fn drop_virtual_folder(main: isize, data: &IDataObject, dir: &PathBuf, pt: POINTL, keys: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT) -> Result<DROPEFFECT> {
+    let eff_hint = virtual_drop_effect(allowed);
+    if main != 0 && eff_hint != DROPEFFECT_NONE {
+        if let Some(async_id) = super::drop_async::begin_async_drop(Some(data), eff_hint) {
+            match super::drop_async::MarshaledDataObject::marshal(data) {
+                Ok(marshaled) => {
+                    let pidls = super::portable::marshal_portable(&[], dir);
+                    let transfer_id = crate::actions::register_external(crate::actions::AfterTransfer::Refresh, Some(async_id));
+                    let job = VirtualDropJob { id: transfer_id, main, marshaled, dir: dir.clone(), pt, keys, allowed, pidls };
+                    let spawned = std::thread::Builder::new().name("virtual-drop".into()).spawn(move || {
+                        let done = run_virtual_drop_worker(job);
+                        let _ = crate::wm::SHELL_TRANSFER.post(main, done);
+                    });
+                    if spawned.is_ok() {
+                        return Ok(super::drop_async::drop_return_effect(eff_hint == DROPEFFECT_COPY, eff_hint));
+                    }
+                    crate::actions::cancel_external(transfer_id);
+                    return Ok(DROPEFFECT_NONE);
+                }
+                Err(_) => super::drop_async::end_async_drop(Some(async_id), false),
+            }
+        }
+    }
+    let h = HWND(main as *mut c_void);
+    let eff = drop_virtual_folder_sync(h, data, dir, pt, keys, allowed)?;
     if eff != DROPEFFECT_NONE { crate::undo::record_unsupported(); }
     unsafe { let _ = PostMessageW(Some(h), crate::WM_APP, WPARAM(0), LPARAM(0)); }
     Ok(eff)
@@ -83,13 +158,66 @@ pub(super) fn hdrop_paths(o: &IDataObject) -> Result<Vec<PathBuf>> {
     }
 }
 
+struct MenuGuard(windows_sys::Win32::UI::WindowsAndMessaging::HMENU);
+impl Drop for MenuGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyMenu(self.0); }
+        }
+    }
+}
+
+fn portable_right_drop_menu(main: isize, pt: &POINTL, allowed: DROPEFFECT) -> DROPEFFECT {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{AppendMenuW, CreatePopupMenu, MF_SEPARATOR, MF_STRING, PostMessageW as SysPostMsg, SetForegroundWindow as SysSetFg, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL};
+    let can_copy = allowed.0 & DROPEFFECT_COPY.0 != 0;
+    let can_move = allowed.0 & DROPEFFECT_MOVE.0 != 0;
+    if !can_copy && !can_move { return DROPEFFECT_NONE; }
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let copy = t!("Копировать сюда", "Copy here", ar: "نسخ هنا", ja: "ここにコピー", pt: "Copiar aqui", zh: "复制到此处", cs: "Kopírovat sem", es: "Copiar aquí", de: "Hierher kopieren", fr: "Copier ici", tr: "Buraya kopyala", tw: "複製至此", ko: "여기에 복사", uk: "Копіювати сюди", pl: "Kopiuj tutaj");
+    let mov = t!("Переместить сюда", "Move here", ar: "نقل هنا", ja: "ここに移動", pt: "Mover aqui", zh: "移动到此处", cs: "Přesunout sem", es: "Mover aquí", de: "Hierher verschieben", fr: "Déplacer ici", tr: "Buraya taşı", tw: "移動至此", ko: "여기로 이동", uk: "Перемістити сюди", pl: "Przenieś tutaj");
+    let cancel = t!("Отмена", "Cancel", ar: "إلغاء الأمر", ja: "キャンセル", pt: "Cancelar", zh: "取消", cs: "Zrušit", es: "Cancelar", de: "Abbrechen", fr: "Annuler", tr: "İptal", tw: "取消", ko: "취소", uk: "Скасувати", pl: "Anuluj");
+    unsafe {
+        let menu = MenuGuard(CreatePopupMenu());
+        if menu.0.is_null() { return DROPEFFECT_NONE; }
+        if can_copy { AppendMenuW(menu.0, MF_STRING, 1, wide(copy).as_ptr()); }
+        if can_move { AppendMenuW(menu.0, MF_STRING, 2, wide(mov).as_ptr()); }
+        AppendMenuW(menu.0, MF_SEPARATOR, 0, std::ptr::null());
+        AppendMenuW(menu.0, MF_STRING, 0, wide(cancel).as_ptr());
+        SysSetFg(main as _);
+        let cmd = TrackPopupMenu(menu.0, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, main as _, std::ptr::null());
+        let _ = SysPostMsg(main as _, WM_NULL, 0, 0);
+        match cmd {
+            1 => DROPEFFECT_COPY,
+            2 => DROPEFFECT_MOVE,
+            _ => DROPEFFECT_NONE,
+        }
+    }
+}
+
 /// A drag with the right button: the folder's own drop target shows Explorer's menu (copy, move or link here, and what other
-/// programs add, such as "Extract here") and does what is chosen there. Calls `DragLeave` if `Drop` fails.
+/// programs add, such as "Extract here") and does what is chosen there. Portable (MTP) targets use a direct async popup.
 pub(super) fn ask(main: isize, o: &IDataObject, paths: &[PathBuf], pt: &POINTL, allowed: DROPEFFECT, to: &Path) -> Result<DROPEFFECT> {
+    let dest_buf = to.to_path_buf();
+    if super::portable::is_portable(&dest_buf) && !paths.is_empty() {
+        let choice = portable_right_drop_menu(main, pt, allowed);
+        if choice == DROPEFFECT_NONE { return Ok(DROPEFFECT_NONE); }
+        let cut = choice == DROPEFFECT_MOVE;
+        let paths = super::drop::to_do(paths.to_vec(), &dest_buf, !cut);
+        if paths.is_empty() { return Ok(DROPEFFECT_NONE); }
+        return Ok(super::drop_async::dispatch_drop(
+            main,
+            Some(o),
+            paths,
+            dest_buf,
+            cut,
+            choice,
+            crate::actions::AfterTransfer::Refresh,
+        ));
+    }
     let h = HWND(main as *mut c_void);
     let mut eff = allowed;
     unsafe {
-        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(to), None)?;
+        let item: IShellItem = super::fileop::item(&dest_buf)?;
         let folder: IShellFolder = item.BindToHandler(None, &BHID_SFObject)?;
         let target: IDropTarget = folder.CreateViewObject(h)?;
         target.DragEnter(o, MK_RBUTTON, *pt, &mut eff)?;
@@ -203,6 +331,10 @@ pub fn write_shortcut(src: &Path, args: &str, lnk: PathBuf) -> std::result::Resu
 
 fn drag_data(hwnd: HWND, paths: &[PathBuf]) -> Result<IDataObject> {
     let data: IDataObject = ui(hwnd, paths)?;
+    // Advertise async drop capability so Shell targets (including right-drag CFSFolder) transfer off our UI thread.
+    if let Ok(cap) = data.cast::<IDataObjectAsyncCapability>() {
+        let _ = unsafe { cap.SetAsyncMode(true) };
+    }
     // A preference, not a restriction. Shell targets can still negotiate a move or an explicit link.
     if !paths.is_empty() && paths.iter().all(|p| p.is_absolute()) {
         // A read-only shell provider can reject SetData. Keep its original drag usable.

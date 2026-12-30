@@ -132,11 +132,30 @@ pub(super) enum Change {
     Editor,
 }
 
+// The table only covers changed lines. Even an empty table can have millions of
+// unchanged or inserted rows to index and send to RichEdit.
+const MAX_ROWS: usize = 250_000;
+const MAX_BODY: usize = 16 << 20;
+
+fn line_count(text: &str) -> Option<usize> {
+    let count = text.split('\n').take(MAX_ROWS + 1).count();
+    (count <= MAX_ROWS).then_some(count)
+}
+
+fn index_lines(text: &str, count: usize) -> Option<Vec<&str>> {
+    let mut lines = Vec::new();
+    lines.try_reserve_exact(count).ok()?;
+    lines.extend(text.split('\n'));
+    Some(lines)
+}
+
 /// Line diff for the compare view: disk lines that differ come before the editor's replacement lines.
-/// None when the two sides are too large for a line-by-line table.
-pub(super) fn diff(disk: &str, editor: &str) -> Option<Vec<(Change, String)>> {
-    let a: Vec<&str> = disk.split('\n').collect();
-    let b: Vec<&str> = editor.split('\n').collect();
+/// Every input line appears in the output at least once, including the shared ends.
+pub(super) fn diff<'a>(disk: &'a str, editor: &'a str) -> Option<Vec<(Change, &'a str)>> {
+    if disk.len().max(editor.len()) > MAX_BODY { return None; }
+    let (rows_a, rows_b) = (line_count(disk)?, line_count(editor)?);
+    let a = index_lines(disk, rows_a)?;
+    let b = index_lines(editor, rows_b)?;
     let (mut start, mut end_a, mut end_b) = (0, a.len(), b.len());
     while start < end_a && start < end_b && a[start] == b[start] {
         start += 1;
@@ -150,8 +169,10 @@ pub(super) fn diff(disk: &str, editor: &str) -> Option<Vec<(Change, String)>> {
     if n.saturating_mul(m) > 4_000_000 {
         return None;
     }
-    let mut out: Vec<(Change, String)> = a[..start].iter().map(|l| (Change::Same, (*l).to_string())).collect();
-    let mut dp = vec![0u32; (n + 1) * (m + 1)];
+    let cells = if n == 0 || m == 0 { 0 } else { (n + 1) * (m + 1) };
+    let mut dp = Vec::new();
+    dp.try_reserve_exact(cells).ok()?;
+    dp.resize(cells, 0u32);
     for i in (0..n).rev() {
         for j in (0..m).rev() {
             dp[i * (m + 1) + j] = if mid_a[i] == mid_b[j] {
@@ -161,23 +182,31 @@ pub(super) fn diff(disk: &str, editor: &str) -> Option<Vec<(Change, String)>> {
             };
         }
     }
+    // Each common line is shown once. The rest have a sign, a space and CRLF too.
+    let rows = a.len() + m - dp.first().copied().unwrap_or(0) as usize;
+    if rows > MAX_ROWS { return None; }
+    let mut out = Vec::new();
+    out.try_reserve_exact(rows).ok()?;
+    out.extend(a[..start].iter().map(|&l| (Change::Same, l)));
     let (mut i, mut j) = (0, 0);
     while i < n && j < m {
         if mid_a[i] == mid_b[j] {
-            out.push((Change::Same, mid_a[i].to_string()));
+            out.push((Change::Same, mid_a[i]));
             i += 1;
             j += 1;
         } else if dp[(i + 1) * (m + 1) + j] >= dp[i * (m + 1) + j + 1] {
-            out.push((Change::Disk, mid_a[i].to_string()));
+            out.push((Change::Disk, mid_a[i]));
             i += 1;
         } else {
-            out.push((Change::Editor, mid_b[j].to_string()));
+            out.push((Change::Editor, mid_b[j]));
             j += 1;
         }
     }
-    out.extend(mid_a[i..].iter().map(|l| (Change::Disk, (*l).to_string())));
-    out.extend(mid_b[j..].iter().map(|l| (Change::Editor, (*l).to_string())));
-    out.extend(a[end_a..].iter().map(|l| (Change::Same, (*l).to_string())));
+    out.extend(mid_a[i..].iter().map(|&l| (Change::Disk, l)));
+    out.extend(mid_b[j..].iter().map(|&l| (Change::Editor, l)));
+    out.extend(a[end_a..].iter().map(|&l| (Change::Same, l)));
+    let bytes = out.iter().map(|(_, line)| line.len() + 4).sum::<usize>();
+    if bytes > MAX_BODY { return None; }
     Some(out)
 }
 
@@ -202,7 +231,10 @@ pub(super) fn compare_view(owner: HWND, file: &str, disk: &str, editor: &str) {
             Change::Disk => '-',
             Change::Editor => '+',
         };
-        body.push_str(&format!("{sign} {line}\r\n"));
+        body.push(sign);
+        body.push(' ');
+        body.push_str(line);
+        body.push_str("\r\n");
     }
     let title = tf!("Сравнение — {file}", "Compare — {file}", ar: "مقارنة — {file}", ja: "比較 — {file}", pt: "Comparar — {file}", zh: "比较 — {file}", cs: "Porovnat — {file}", ko: "비교 — {file}", tw: "比較 — {file}", uk: "Порівняння — {file}", es: "Comparar — {file}", fr: "Comparer — {file}", de: "Vergleichen — {file}", tr: "Karşılaştır — {file}", pl: "Porównanie — {file}");
     read_only_view(owner, &title, &body);
@@ -248,3 +280,27 @@ pub(super) fn read_only_view(owner: HWND, title: &str, body: &str) {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compare_bounds_the_shared_lines_and_one_sided_changes() {
+        let many = "x\n".repeat(MAX_ROWS);
+        assert!(diff(&many, "x").is_none());
+        assert!(diff("x", &many).is_none());
+        assert!(diff(&many, &many).is_none());
+        let shared = "x\n".repeat(MAX_ROWS - 1);
+        assert!(diff(&shared, &shared).is_some());
+        assert!(diff(&format!("{shared}a"), &format!("{shared}b")).is_none());
+        assert_eq!(diff("end", "new\nend").unwrap(), [(Change::Editor, "new"), (Change::Same, "end")]);
+    }
+
+    #[test]
+    fn compare_counts_markers_and_both_sides_of_a_replacement() {
+        let line = "a".repeat(MAX_BODY / 2);
+        let other = "b".repeat(MAX_BODY / 2);
+        assert!(diff(&line, &other).is_none());
+        assert!(diff(&line, &line).is_some());
+    }
+}

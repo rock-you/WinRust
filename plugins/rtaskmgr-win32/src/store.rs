@@ -1,4 +1,5 @@
 //! Настройки, правила и история в %APPDATA%\rtaskmgr (обычные текстовые файлы).
+use winrust_common::user_fs;
 use std::{collections::HashMap, fs, io::Write, path::PathBuf};
 
 /// Версия раскладки боковой панели, записанная в settings.ini как `nav=`. Файл без `nav=`
@@ -201,7 +202,7 @@ pub fn load() -> Settings {
 
 pub fn save(s: &Settings) {
     let _ = fs::create_dir_all(dir());
-    let _ = fs::write(dir().join("settings.ini"), render(s));
+    let _ = user_fs::write_atomic(dir().join("settings.ini"), render(s));
 }
 
 // ---------- история: одна строка в минуту, поля через ';' ----------
@@ -210,8 +211,8 @@ fn hist_path() -> PathBuf {
 }
 
 pub fn append_history(line: &str) {
-    let _ = fs::create_dir_all(dir());
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(hist_path()) {
+    let _ = user_fs::create_dir_all(dir());
+    if let Ok(mut f) = user_fs::append(hist_path()) {
         let _ = writeln!(f, "{line}");
     }
 }

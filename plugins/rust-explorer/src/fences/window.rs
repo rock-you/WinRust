@@ -49,6 +49,7 @@ unsafe fn fence_message(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             0
         }
+        WM_SIZING => handle_fence_sizing(i, wp, lp),
         // the bar's colour or opacity changed: repaint at once (the broadcast reaches owned popups too)
         m if m == winrust_common::style::msg() => { winrust_common::style::reload(); menu::invalidate(); InvalidateRect(h, ptr::null(), 0); 0 }
         // the system move/resize ended, and every size change in between: keep the stored geometry in step
@@ -198,7 +199,7 @@ unsafe fn fence_message(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             if let Some((hwnd, mode, x0, y0, w0, h0, _)) = track {
                 let pt = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
                 let mut sp = pt; ClientToScreen(h, &mut sp);
-                let (nx, ny) = (w0 + (sp.x - x0), h0 + (sp.y - y0));
+                let (nx, ny) = snapped_move_origin(h, i, w0 + (sp.x - x0), h0 + (sp.y - y0));
                 let _ = SetWindowPos(h, ptr::null_mut(), nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS);
                 if let Ok(mut f) = FENCES.lock() { if let Some(f) = f.get_mut(i) { f.x = nx; f.y = ny; } }
                 TRACK.lock().unwrap_or_else(|e| e.into_inner()).replace((hwnd, mode, x0, y0, w0, h0, 0));

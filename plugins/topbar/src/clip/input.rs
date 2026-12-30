@@ -138,12 +138,12 @@ pub(super) unsafe fn on_lbutton_down(hw: HWND, lp: LPARAM) -> LRESULT {
             }
             return;
         }
-        if s.sel.is_some() && !s.strokes.is_empty() {
+        if s.sel.is_some() && (!s.strokes.is_empty() || !s.undone.is_empty()) {
             s.drag = Some(DragKind::PendingNew(pt.0, pt.1));
             need_capture = true;
             return;
         }
-        s.drag = Some(DragKind::New(pt.0, pt.1));
+        s.drag = Some(DragKind::New(pt.0, pt.1, None));
         s.sel = Some(Rect::from_corners(pt, pt));
         s.sel_bar_at = None;
         s.strokes.clear();
@@ -174,21 +174,19 @@ pub(super) unsafe fn on_mouse_move(hw: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT 
             changed = true;
             return;
         }
-        if let Some(drag) = s.drag {
+        if let Some(drag) = &s.drag {
             if wp & 1 != 0 {
-                match drag {
+                match *drag {
                     DragKind::PendingNew(ax, ay) => {
-                        if (clamped.0 - ax).abs().max((clamped.1 - ay).abs()) < (DRAG_THRESHOLD_PX as f32 * s.scale).round() as i32 {
-                            return;
-                        }
-                        s.drag = Some(DragKind::New(ax, ay));
-                        s.sel = Some(Rect::from_corners((ax, ay), clamped));
+                        let r = Rect::from_corners((ax, ay), clamped);
+                        if !drag::replaces(r, s.scale) { return; }
+                        let previous = drag::Previous { sel: s.sel, tool: s.tool.take(),
+                            strokes: std::mem::take(&mut s.strokes), undone: std::mem::take(&mut s.undone) };
+                        s.drag = Some(DragKind::New(ax, ay, Some(previous)));
+                        s.sel = Some(r);
                         s.sel_bar_at = None;
-                        s.strokes.clear();
-                        s.undone.clear();
-                        s.tool = None;
                     }
-                    DragKind::New(ax, ay) => s.sel = Some(Rect::from_corners((ax, ay), clamped)),
+                    DragKind::New(ax, ay, _) => s.sel = Some(Rect::from_corners((ax, ay), clamped)),
                     DragKind::Resize { handle, orig } => {
                         s.sel = Some(ui::apply_resize(orig, handle, clamped, bounds));
                         cursor = handle_cursor(handle);
@@ -278,8 +276,10 @@ pub(super) unsafe fn on_lbutton_up(hw: HWND) -> LRESULT {
         }
         if let Some(drag) = s.drag.take() {
             if matches!(drag, DragKind::PendingNew(..)) { return; }
-            if s.sel.is_some_and(|r| r.w() < 12 || r.h() < 12) {
-                s.sel = None;
+            if s.sel.is_some_and(|r| !drag::valid(r)) {
+                if let DragKind::New(_, _, Some(prev)) = drag {
+                    (s.sel, s.tool, s.strokes, s.undone) = (prev.sel, prev.tool, prev.strokes, prev.undone);
+                } else { s.sel = None; }
                 s.sel_bar_at = None;
             } else if s.sel.is_some() {
                 if matches!(drag, DragKind::New(..)) && auto_copy_on(s.video) {

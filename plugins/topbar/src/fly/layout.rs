@@ -23,21 +23,19 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 v.push((RECT { left: x, top: mc.top + inset, right: x + sc(36), bottom: mc.bottom - inset }, Act::Media(j)));
             }
             let mut y = sl_top();
+            if BRIGHT.get() >= 0 {
+                v.push((quick_slider_rect(w, y, glass, Act::BrightSlide), Act::BrightSlide));
+                let panel = if glass { r(w - QM - 32, y + 4, w - QM, y + 36) } else { r(w - 60, y, w - 24, y + 40) };
+                v.push((panel, Act::BrightPanel));
+                y += 44;
+            }
             if glass {
-                if BRIGHT.get() >= 0 {
-                    v.push((quick_slider_rect(w, y, true, Act::BrightSlide), Act::BrightSlide));
-                    y += 44;
-                }
                 v.push((r(QM, y + 4, QM + 32, y + 36), Act::Mute));
                 v.push((quick_slider_rect(w, y, true, Act::VolSlide), Act::VolSlide));
                 v.push((r(w - QM - 32, y + 4, w - QM, y + 36), Act::Mixer));
                 v.push((out_row(w, y + 44), Act::Outputs));
                 v.push((r(w - QM - 36, h - QM - 36, w - QM, h - QM), Act::Settings("ms-settings:")));
                 return v;
-            }
-            if BRIGHT.get() >= 0 {
-                v.push((quick_slider_rect(w, y, false, Act::BrightSlide), Act::BrightSlide));
-                y += 44;
             }
             v.push((r(24, y, 60, y + 40), Act::Mute));
             v.push((quick_slider_rect(w, y, false, Act::VolSlide), Act::VolSlide));
@@ -75,6 +73,12 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     v.extend(note_cards(list, w).flat_map(|(n, rect, x)| [(rect, Act::NoteOpen(n.id)), (x, Act::Note(n.id))]));
                 }
             }
+            v
+        }
+        Kind::Night => {
+            let (back, _, switch, slider) = night_rects(w);
+            let mut v = vec![(back, Act::NightBack), (switch, Act::NightSwitch)];
+            if QUICK_CACHE.get().night_k.is_some() { v.push((slider, Act::NightSlide)); }
             v
         }
         Kind::Wifi => {
@@ -118,6 +122,7 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v
         }
         Kind::Mixer => mixer::mixer_rects(),
+        Kind::Brightness => displays::display_rects(),
         Kind::Menu => {
             let rows = menu_rows().0;
             let mut v = Vec::with_capacity(rows.len() + 2);
@@ -271,10 +276,8 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
     }
 }
 /// Slider row hit-test rect in `Kind::Quick` (`glass` = Oxid style) for `a` at logical row top `y`.
-pub(super) fn quick_slider_rect(w: i32, y: i32, glass: bool, a: Act) -> RECT {
-    if glass { r(QM + 38, y, if a == Act::BrightSlide { w - QM } else { w - QM - 38 }, y + 40) }
-    else if a == Act::BrightSlide { r(64, y, w - 24, y + 40) }
-    else { r(64, y, w - 64, y + 40) }
+pub(super) fn quick_slider_rect(w: i32, y: i32, glass: bool, _a: Act) -> RECT {
+    if glass { r(QM + 38, y, w - QM - 38, y + 40) } else { r(64, y, w - 64, y + 40) }
 }
 
 /// Capsule rectangle of an Oxid slider inside its hit-test row `rc`.
@@ -288,11 +291,17 @@ pub(super) fn slider_capsule(k: Kind, rc: RECT) -> RECT {
 
 /// Active thumb-center travel span shared by slider drawing and pointer hit mapping.
 pub(super) fn slider_span(k: Kind, mac: bool, rc: RECT) -> crate::slider::Span {
-    if mac && k != Kind::Mixer { let c = slider_capsule(k, rc); crate::slider::Span::capsule(c.left, c.top, c.right, c.bottom) }
+    if mac && !matches!(k, Kind::Mixer | Kind::Brightness) { let c = slider_capsule(k, rc); crate::slider::Span::capsule(c.left, c.top, c.right, c.bottom) }
     else { crate::slider::Span::track(rc.left, rc.right, sc(10), sc(10 + SL_PCT_W)) }
 }
 
 pub(super) fn act_at(k: Kind, x: i32, y: i32) -> Option<(RECT, Act)> {
     if k == Kind::Cal { return calendar_hit(x, y); }
     rects(k).into_iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+}
+
+pub(super) fn night_rects(w: i32) -> (RECT, RECT, RECT, RECT) {
+    let hdr = detail_header::detail_header_rects(w, true, false, false);
+    let rect = |[l, t, right, b]: [i32; 4]| r(l, t, right, b);
+    (rect(hdr.back.unwrap()), rect(hdr.title), rect(hdr.switch), r(18, 90, w - 18, 130))
 }

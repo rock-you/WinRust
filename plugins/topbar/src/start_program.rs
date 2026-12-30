@@ -32,7 +32,7 @@ pub(crate) fn chosen() -> Option<(String, String)> {
 
 pub(crate) fn choose(exe: &str) {
     let line = line_for(exe);
-    let _ = std::fs::write(file(), &line);
+    let _ = winrust_common::user_fs::write(file(), &line);
     *CHOSEN.lock().unwrap() = Some(parse(&line));
 }
 

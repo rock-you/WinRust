@@ -1,10 +1,12 @@
 # WinRust file picker
 
-Open files in a WinRust Explorer window with a folder list, quick locations and filename filtering. Press Ctrl+L for the path, Ctrl+F for search, Backspace in the list to go up, F5 to refresh, Enter to open or Esc to cancel. **Windows dialog** returns to the app's own picker for multiple selection, shell locations, cloud providers or app-specific controls. Save As and folder selection stay native.
+Open files in a WinRust Explorer window with a folder list, quick locations and filename filtering. Press Ctrl+L for the path, Ctrl+F for search, Backspace in the list to go up, F5 to refresh, Enter to open or Esc to cancel. **Windows dialog** returns to the app's own picker for multiple selection, shell locations, cloud providers or app-specific controls. Save As stays native. **This PC**, or Up in the root of a drive, lists the drives.
+
+`choose_folder` is the same window for one folder: it lists folders only, the open folder is the choice until another is selected, and **New folder** takes a name in the Folder field and Enter. It is used while WinRust Explorer replaces Windows Explorer (`replacement_file_manager`). Otherwise, and from **Windows dialog**, the caller gets the folder chooser of Windows.
 
 ## WinRust applications
 
-The workspace links the picker directly into WinTools (Notepad, media, subtitles and registry imports), the Settings picture and video wallpaper choosers, Task Manager's empty Browse prompt and Explorer's program chooser. There is no background process on this path. The picker returns an existing file to its caller. Each application remains responsible for opening it. The last folder is kept in memory on the calling UI thread.
+The workspace links the picker directly into WinTools (Notepad, media, subtitles and registry imports), the Settings picture and video wallpaper choosers, Task Manager's empty Browse prompt and Explorer's program chooser. Folders are chosen with it in Settings (Defender exclusion and scan, screenshot folder), Explorer (start folder, a desktop fence that shows a folder) and the topbar's settings (screenshot folder). There is no background process on this path. The picker returns an existing file to its caller. Each application remains responsible for opening it. The last folder is kept in memory on the calling UI thread.
 
 ## Optional desktop companion
 
@@ -26,6 +28,7 @@ From the repository root, run the following in PowerShell.
 cargo build --release --locked -p winrust-picker
 cargo test --locked -p winrust-picker
 cargo test --locked -p winrust-picker --bin winrust-picker -- --ignored
+cargo test --locked -p winrust-picker --lib -- --ignored
 cargo test --locked --release -p winrust-picker --test desktop -- --ignored --nocapture
 ```
 

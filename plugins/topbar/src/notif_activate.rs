@@ -24,7 +24,8 @@ pub(crate) struct WinCand {
 }
 
 fn is_shell_or_sink_class(cls: &str) -> bool {
-    matches!(cls, "tray_icon_app" | "Chrome_WidgetWin_0" | "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow")
+    crate::fullscreen::is_desktop_class(cls)
+        || matches!(cls, "tray_icon_app" | "Chrome_WidgetWin_0" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow")
         || cls.starts_with("topbar")
 }
 

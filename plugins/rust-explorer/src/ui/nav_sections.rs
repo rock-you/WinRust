@@ -12,7 +12,12 @@ pub(crate) use save::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Section { Quick, Drives, Devices, Network }
 
-thread_local! { static FOLDED: Cell<u8> = const { Cell::new(0) }; }
+thread_local! {
+    static FOLDED: Cell<u8> = const { Cell::new(0) };
+    static PORTABLE_SCAN: Cell<u32> = const { Cell::new(0) };
+    static PORTABLE_IN_FLIGHT: Cell<bool> = const { Cell::new(false) };
+    static PORTABLE_RESCAN: Cell<bool> = const { Cell::new(false) };
+}
 
 fn bit(s: Section) -> u8 { 1 << s as u8 }
 
@@ -54,7 +59,7 @@ pub(crate) unsafe fn paint_heading(dc: HDC, it: &NavItem, i: usize, y: i32, righ
     text(dc, chevron, rc(right - sc(22), y + sc(6), right - sc(2), y + sc(compact::cur().nav_head)), ink, DT_CENTER);
 }
 
-pub fn nav_init(h: HWND) {
+fn build_nav(h: HWND, devices: Vec<crate::sh::PortableDevice>) {
     NAVWND.set(h as isize);
     NAVPINHOT.set(false);
     let mut v = vec![head(Section::Quick, pins::heading())];
@@ -82,7 +87,6 @@ pub fn nav_init(h: HWND) {
     if !section_folded(Section::Drives) {
         v.extend(drives.iter().filter(|d| d.icon != SIID_DRIVENET).map(drive_item));
     }
-    let devices = crate::sh::portable_device_list();
     if !devices.is_empty() {
         v.push(head(Section::Devices, devices_label()));
         if !section_folded(Section::Devices) {
@@ -108,6 +112,67 @@ pub fn nav_init(h: HWND) {
     NAV.with_borrow_mut(|n| *n = v);
 }
 
+fn refresh_portable_devices(nav_hwnd: HWND) {
+    if nav_hwnd.is_null() { return; }
+    let parent = unsafe { GetParent(nav_hwnd) };
+    if parent.is_null() { return; }
+    if PORTABLE_IN_FLIGHT.get() {
+        PORTABLE_RESCAN.set(true);
+        return;
+    }
+    PORTABLE_IN_FLIGHT.set(true);
+    PORTABLE_RESCAN.set(false);
+    let scan_id = PORTABLE_SCAN.get().wrapping_add(1);
+    PORTABLE_SCAN.set(scan_id);
+    let target = parent as isize;
+    if std::thread::Builder::new().name("portable-devices".into()).spawn(move || {
+        crate::sh::fetch_portable_devices(|result| {
+            let _ = crate::wm::PORTABLE_DEVICES.post(target, (scan_id, result));
+        });
+    }).is_err() {
+        PORTABLE_IN_FLIGHT.set(false);
+    }
+}
+
+pub fn nav_init(h: HWND) {
+    let cached = DEVICES.with_borrow(|d| d.clone());
+    build_nav(h, cached);
+    refresh_portable_devices(h);
+}
+
+/// Applies the result of a background portable-device scan on the UI thread (`WM_PORTABLE_DEVICES`).
+pub(crate) fn on_portable_devices(
+    main: HWND,
+    scan_id: u32,
+    result: Option<crate::sh::PortableScan>,
+) {
+    if scan_id != PORTABLE_SCAN.get() { return; }
+    PORTABLE_IN_FLIGHT.set(false);
+    if let Some((devices, pidls)) = result {
+        crate::sh::hydrate_portable_items(pidls, Some(&devices));
+        let changed = DEVICES.with_borrow(|prev| *prev != devices);
+        if changed {
+            let nav = NAVWND.get() as HWND;
+            if !nav.is_null() {
+                build_nav(nav, devices);
+                nav_dirty();
+            } else {
+                DEVICES.set(devices);
+            }
+            let dir = crate::cur_dir();
+            if crate::showing_drives() {
+                crate::reload_kept(main);
+            } else if crate::sh::is_portable(&dir) && !has_device(&dir) {
+                crate::load(main, crate::THIS_PC.into());
+            }
+        }
+    }
+    if PORTABLE_RESCAN.replace(false) {
+        let nav = NAVWND.get() as HWND;
+        refresh_portable_devices(nav);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Section, section_folded, set_section_folded};
@@ -128,5 +193,24 @@ mod tests {
         set_section_folded(Section::Devices, false);
         set_section_folded(Section::Network, false);
         assert!(!section_folded(Section::Quick) && !section_folded(Section::Drives) && !section_folded(Section::Devices) && !section_folded(Section::Network));
+    }
+
+    #[test]
+    fn stale_portable_device_scan_is_ignored() {
+        use super::{DEVICES, PORTABLE_SCAN, on_portable_devices};
+        use std::path::PathBuf;
+        let prev = DEVICES.with_borrow(|d| d.clone());
+        let prev_scan = PORTABLE_SCAN.get();
+        let active = prev_scan.wrapping_add(1);
+        PORTABLE_SCAN.set(active);
+        let stale = vec![crate::sh::PortableDevice {
+            name: "Stale Phone".into(),
+            path: PathBuf::from(crate::sh::PORTABLE).join("Stale Phone"),
+            icon: -1,
+        }];
+        on_portable_devices(std::ptr::null_mut(), active.wrapping_sub(1), Some((stale, vec![])));
+        assert_eq!(DEVICES.with_borrow(|d| d.clone()), prev);
+        PORTABLE_SCAN.set(prev_scan);
+        DEVICES.set(prev);
     }
 }

@@ -9,7 +9,7 @@ mod dialog;
 mod close;
 mod paint;
 
-pub(crate) use actions::{power_keys, power_name, hibernate_glyph, power_shown, set_power_shown, power_confirm, power_question, power_verb, power_cancel, ask_power, power_click, restart_menu, sleep_menu, start_power, start_power_shown, visible_start_power, toggle_power_bit, has_other_accounts, switch_user};
+pub(crate) use actions::{power_keys, power_name, hibernate_glyph, power_shown, set_power_shown, power_confirm, power_question, power_verb, power_cancel, ask_power, power_click, restart_menu, bar_restart_menu, power_hide_menu, sleep_menu, start_power, start_power_shown, visible_start_power, toggle_power_bit, has_other_accounts, switch_user};
 pub(crate) use close::{close_bar};
 pub(crate) use dialog::{Button, ask_choice, confirm};
 pub(crate) use paint::{paint_power, tools_keys, lead_icon, lead_keys, paint_lead, search_field, search_slots, SEARCH_GLYPH};
@@ -40,6 +40,7 @@ mod tests {
         }
         let set = |k: Opt, v| opt_vals()[k as usize].store(v, Relaxed);
         set(Opt::RecycleBin, 1);
+        set(Opt::AppIconPx, 24); // the "Use Icons" size below starts from it; Auto would take this PC's bar size
         set(Opt::NavigationIconPx, 24);
         set(Opt::TrayIconPx, 22);
         let client = RECT { left: 0, top: 0, right: 512, bottom: 56 };

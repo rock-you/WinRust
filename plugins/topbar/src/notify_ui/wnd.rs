@@ -160,12 +160,16 @@ unsafe fn load_thumb(path: &PathBuf) -> Option<HBITMAP> {
 
 unsafe fn allow_card(card: &ToastCard) -> bool {
     if card.source.is_screenshot() {
-        opt(Opt::ShotHint) != 1 && !popups::osd_suppressed()
-    } else {
-        let bar = BAR.load(Relaxed) as HWND;
-        let fs_now = FULLSCREEN.load(Relaxed) || (!bar.is_null() && fullscreen_now(bar)) || quns_exclusive_fullscreen();
-        crate::toast_enabled(opt(Opt::NoToasts)) && !quiet::on() && !fs_now && notif::quns_allows_toast(notif::current_quns())
+        return opt(Opt::ShotHint) != 1 && !popups::osd_suppressed();
     }
+    let (no_toasts, is_quiet, quns) = (!crate::toast_enabled(opt(Opt::NoToasts)), quiet::on(), notif::current_quns());
+    if !gate::cheap_allows(no_toasts, is_quiet, quns) { return false; }
+    let fs_now = FULLSCREEN.load(Relaxed) || { let bar = BAR.load(Relaxed) as HWND; !bar.is_null() && fullscreen_now(bar) };
+    // Follow the #4025 kernel policy: do not poll D3DKMTCheckExclusiveOwnership on every toast while the desktop is
+    // idle. Only an ambiguous QUNS state or an already fullscreen window makes the kernel answer able to change ours.
+    let exclusive_owner = !fs_now && should_query_kernel_ownership(quns, fs_now) && exclusive_ownership();
+    if exclusive_owner { on_fullscreen(true); }
+    gate::toast_allowed(no_toasts, is_quiet, quns, fs_now, exclusive_owner)
 }
 
 pub(super) unsafe fn present_card(card: ToastCard) {

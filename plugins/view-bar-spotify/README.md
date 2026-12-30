@@ -71,15 +71,17 @@ Clone this repository and run the same `install.ps1`. Without the ready `app` fo
 | Shortcut | Result |
 |---|---|
 | `Ctrl+Alt+S` | Show or hide the widget |
-| `Ctrl+Alt+Up` / `Ctrl+Alt+Down` | Player volume |
+| Not assigned by default | Player volume (optional shortcuts) |
 
-To change a shortcut, add any of these lines to `%LOCALAPPDATA%\WinRust\spotify-widget\settings.ini` (create the file if it is not there) and restart the widget:
+Volume shortcuts are opt-in so the widget does not reserve editor shortcuts such as Ctrl+Alt+Up/Down. Scrolling still changes the player volume. To customize or enable a shortcut, add the desired lines to `%LOCALAPPDATA%\WinRust\spotify-widget\settings.ini` (create the file if it is not there) and restart the widget. Existing explicitly configured shortcuts still work. For example:
 
 ```ini
 hotkey_toggle=Ctrl+Alt+S
 hotkey_volume_up=Ctrl+Alt+Up
 hotkey_volume_down=Ctrl+Alt+Down
 ```
+
+The widget's **Keyboard shortcuts** menu option disables all its global shortcuts.
 
 ## 3D backdrop
 

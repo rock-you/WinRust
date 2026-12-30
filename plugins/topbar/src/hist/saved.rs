@@ -71,9 +71,9 @@ pub(super) fn write(pins: &[u8]) {
 
 fn write_to(f: &Path, pins: &[u8]) {
     if pins.is_empty() {
-        let _ = std::fs::remove_file(f);
+        let _ = winrust_common::user_fs::remove_file(f);
     } else if let Some(b) = crypt(pins, true) {
-        let _ = winrust_common::style::write_atomic_bytes(f, &b);
+        let _ = winrust_common::user_fs::write_atomic(f, &b);
     }
 }
 

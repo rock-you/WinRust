@@ -20,6 +20,11 @@ target\release\plugin-launcher.exe selftest          # runs capture, capture-gif
 target\release\plugin-launcher.exe selftest --json   # structured JSON report (ok, pass, fail, skip, results[])
 target\release\plugin-launcher.exe selftest taskmgr  # one named selftest
 ```
+`rc.exe` from the Windows SDK has to be reachable: `plugins\rust-explorer\build.rs` compiles `app.rc` with it. When the
+check stops with `Are you sure you have RC.EXE in your $PATH or ${RC_$TARGET} or $RC is set?`, add the SDK's
+`bin\<version>\x64` folder to `PATH` or set `RC` to the full path of `rc.exe` for the session.
+
+`vendor/rust-glass` is a separate project: run `cargo test` inside it if you change it.
 
 ## Build
 

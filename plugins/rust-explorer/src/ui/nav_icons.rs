@@ -104,6 +104,16 @@ pub(crate) fn ask_again() {
 /// System image-list index of the icon of the row for `path`; -1 = its glyph (switched off, not read yet, or it has none).
 pub(crate) fn icon(path: &Path) -> i32 {
     if !on() { return -1; }
+    lookup_or_ask(path, 0)
+}
+
+/// Non-blocking icon lookup for a tab's folder path; schedules an async Shell fetch and repaints `chrome` when ready.
+pub(crate) fn tab_icon(path: &Path, chrome: HWND) -> i32 {
+    if path.as_os_str().is_empty() { return -1; }
+    lookup_or_ask(path, chrome as isize)
+}
+
+fn lookup_or_ask(path: &Path, extra_hwnd: isize) -> i32 {
     let (icon, asked) = {
         let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
         let found = found.get_or_insert_default();
@@ -112,26 +122,88 @@ pub(crate) fn icon(path: &Path) -> i32 {
             None => { found.insert(path.into(), Found { icon: -1, asked: true }); (-1, false) }
         }
     };
-    if !asked { ask(path); }
+    if !asked { ask(path, extra_hwnd); }
     icon
 }
 
-fn ask(path: &Path) {
-    static WORK: OnceLock<mpsc::Sender<(isize, PathBuf)>> = OnceLock::new();
+fn ask(path: &Path, extra_hwnd: isize) {
+    static WORK: OnceLock<mpsc::Sender<(isize, isize, PathBuf)>> = OnceLock::new();
     let work = WORK.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<(isize, PathBuf)>();
+        let (tx, rx) = mpsc::channel::<(isize, isize, PathBuf)>();
         let _ = std::thread::Builder::new().spawn(move || unsafe {
             use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            for (nav, path) in rx {
+            for (nav, extra, path) in rx {
                 let icon = read(&path);
                 let old = FOUND.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|f| f.get_mut(&path)).map(|f| std::mem::replace(&mut f.icon, icon));
-                if old != Some(icon) { InvalidateRect(nav as HWND, ptr::null(), 0); }
+                if old != Some(icon) {
+                    if nav != 0 { InvalidateRect(nav as HWND, ptr::null(), 0); }
+                    if extra != 0 && extra != nav { InvalidateRect(extra as HWND, ptr::null(), 0); }
+                }
             }
         });
         tx
     });
-    let _ = work.send((NAVWND.get(), path.into()));
+    let _ = work.send((NAVWND.get(), extra_hwnd, path.into()));
+}
+
+/// Computes horizontal placement for an optional tab icon, optional colour spot, and caption start.
+fn tab_icon_slots(tab_left: i32, end: i32, iw: i32, has_spot: bool) -> Option<(i32, Option<i32>, i32)> {
+    if iw <= 0 || end - tab_left < sc(56) { return None; }
+    let ix = tab_left + sc(10);
+    if has_spot { Some((ix, Some(ix + iw + sc(8)), ix + iw + sc(16))) } else { Some((ix, None, ix + iw + sc(7))) }
+}
+
+fn fallback_tab_glyph(td: &Path) -> &'static str {
+    if crate::is_home(td) { "\u{E80F}" }
+    else if crate::is_network(td) { "\u{E968}" }
+    else if td.as_os_str() == RECENT { "\u{E823}" }
+    else if crate::sh::is_portable(&td.to_path_buf()) { "\u{E8EA}" }
+    else { "\u{E8B7}" }
+}
+
+/// Draws the folder/drive/special-place icon and optional colour label dot inside a tab,
+/// shifting `text_r.left` right of them when the tab is wide enough.
+pub(crate) unsafe fn draw_tab_icon(
+    dc: HDC, hwnd: HWND, td: &Path, t: RECT, close: RECT, color: Option<u32>,
+    ta: f32, f_small: HFONT, text_r: &mut RECT, has_spot: bool,
+) {
+    let himl = small_icons();
+    let (mut iw, mut ih) = (0, 0);
+    if himl != 0 { ImageList_GetIconSize(himl as _, &mut iw, &mut ih); }
+    let end = if close.right > close.left { close.left } else { t.right };
+    if himl != 0 {
+        if let Some((ix, spot_x, text_left)) = tab_icon_slots(t.left, end, iw, has_spot) {
+            thread_local! {
+                static FALLBACK_FOLDER_ICON: Cell<i32> = const { Cell::new(-2) };
+                static FALLBACK_PC_ICON: Cell<i32> = const { Cell::new(-2) };
+            }
+            let own = DRIVES.with_borrow(|d| d.iter().find(|d| Path::new(&d.root) == td).map(drive_icon));
+            let sys_icon = own.unwrap_or_else(|| {
+                let cached = tab_icon(td, hwnd);
+                if cached >= 0 { cached }
+                else if this_pc(td) {
+                    let v = FALLBACK_PC_ICON.get();
+                    if v != -2 { v } else { let idx = stock_icon(SIID_DESKTOPPC); FALLBACK_PC_ICON.set(idx); idx }
+                } else if crate::is_home(td) || crate::is_network(td) || td.as_os_str() == RECENT || crate::sh::is_portable(&td.to_path_buf()) {
+                    -1
+                } else {
+                    let v = FALLBACK_FOLDER_ICON.get();
+                    if v != -2 { v } else { let idx = stock_icon(SIID_FOLDER); FALLBACK_FOLDER_ICON.set(idx); idx }
+                }
+            });
+            if sys_icon >= 0 {
+                ImageList_Draw(himl as _, sys_icon, dc, ix, (t.top + t.bottom - ih) / 2, ILD_TRANSPARENT);
+            } else {
+                SelectObject(dc, f_small);
+                text(dc, fallback_tab_glyph(td), rc(ix, t.top, ix + iw, t.bottom), mix(pal().dim, pal().accent, ta), DT_CENTER);
+            }
+            if let (Some(sx), Some(c)) = (spot_x, color) { spot(dc, sx, (t.top + t.bottom) / 2, c); }
+            text_r.left = text_left;
+            return;
+        }
+    }
+    if has_spot { if let Some(c) = color { spot(dc, t.left + sc(16), (t.top + t.bottom) / 2, c); } }
 }
 
 #[cfg(test)]
@@ -157,6 +229,18 @@ mod tests {
     fn the_shell_knows_the_icons_of_the_fixed_rows() {
         for p in [PC, NETWORK] { assert!(place_icon(p) >= 0, "{p}"); } // Home is new in Windows 11
         assert!(stock_icon(SIID_SERVERSHARE) >= 0);
+    }
+
+    #[test]
+    fn tab_icon_slots_hide_on_narrow_tabs_and_shift_text_on_wide_tabs() {
+        set_dpi(96);
+        assert_eq!(tab_icon_slots(12, 60, 16, false), None);
+        assert_eq!(tab_icon_slots(12, 68, 16, false), Some((22, None, 45)));
+        assert_eq!(tab_icon_slots(12, 120, 16, true), Some((22, Some(46), 54)));
+        assert_eq!(fallback_tab_glyph(Path::new(crate::HOME)), "\u{E80F}");
+        assert_eq!(fallback_tab_glyph(Path::new(NETWORK)), "\u{E968}");
+        assert_eq!(fallback_tab_glyph(Path::new(RECENT)), "\u{E823}");
+        assert_eq!(fallback_tab_glyph(Path::new(&format!(r"{}\Phone", crate::sh::PORTABLE))), "\u{E8EA}");
     }
 
     #[test]

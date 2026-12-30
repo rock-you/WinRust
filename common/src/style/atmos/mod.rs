@@ -12,7 +12,7 @@ mod scenery;
 pub use paper::fill;
 pub use scenery::scene;
 
-pub const NAMES: [&str; 4] = ["Matrix", "Glacier", "Amber", "Iris"];
+pub const NAMES: [&str; 5] = ["Matrix", "Glacier", "Amber", "Iris", "Clay"];
 pub const MAX_TRANSPARENCY: u8 = 35;
 pub const ONLINE_TINT: f32 = 0.09;
 pub const MAX_GRAIN: u16 = 500;
@@ -85,11 +85,12 @@ const fn theme(online: u32, cs: [u32;9]) -> Theme {
         bad: hex(0xFF948C), exit: hex(exit),
     }
 }
-static THEMES: [Theme;4] = [
+static THEMES: [Theme;5] = [
     theme(0x76FF72, [0x2B2B2B,0x323232,0xB8FFCA,0x53B559,0x465048,0x384139,0x405344,0x90BB9B,0xE99C94]),
     theme(0x71E8FF, [0x1A222C,0x222D39,0xC1E8FF,0x66B7EE,0x394857,0x293D4F,0x34536B,0x92B4C9,0xF59F9B]),
     theme(0xFFE066, [0x2B2521,0x352E27,0xFFE0A6,0xE9A94C,0x524535,0x463929,0x5D452B,0xCAB08B,0xFF9C82]),
     theme(0xEBBBFF, [0x25222F,0x302A3B,0xE6D7FF,0xB192EE,0x494257,0x3D344D,0x504366,0xB7A9CE,0xFFA3B9]),
+    theme(0x7EDC8C, [0x191919,0x202020,0xEFEFEF,0xD97757,0x303030,0x2A2A2A,0x404040,0x9C9C9C,0xF0A08C]),
 ];
 
 fn path() -> Option<PathBuf> {
@@ -162,13 +163,13 @@ mod tests {
     #[test]
     fn disabled_without_settings_and_invalid_file_is_not_a_preset() {
         assert_eq!(Config::default().preset, 0);
-        for text in ["theme=5","theme=1\ntransparency=36","grain=501","grain=-1","theme=x"] {
+        for text in ["theme=6","theme=1\ntransparency=36","grain=501","grain=-1","theme=x"] {
             assert!(Config::parse(text).is_none());
         }
     }
     #[test]
     fn settings_round_trip_and_preserve_inactive_choices() {
-        for preset in 0..=4 {
+        for preset in 0..=NAMES.len() as u8 {
             for scenery in [false,true] {
                 for grain in [0, 100, 255, 256, 300, 500] {
                     let c = Config { preset, scenery, transparency: 35, grain };

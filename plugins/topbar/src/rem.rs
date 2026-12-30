@@ -29,10 +29,9 @@ fn line(l: &str) -> Option<Rem> {
     let at = (d.next()?.ok()?, d.next()?.ok()?, d.next()?.ok()?, t.next()?.ok()?, t.next()?.ok()?);
     Some(Rem { at, text: text.to_string() })
 }
-
 fn save(v: &[Rem]) {
     let s: String = v.iter().map(|r| format!("{:04}-{:02}-{:02} {:02}:{:02}|{}\n", r.at.0, r.at.1, r.at.2, r.at.3, r.at.4, r.text)).collect();
-    let _ = std::fs::write(file(), s);
+    let _ = winrust_common::user_fs::write_atomic(file(), s.as_bytes()); // never half a list
 }
 
 /// "15:30 call mum" → 15:30 on `day`; without a time: 09:00, or an hour from now when the day is today.

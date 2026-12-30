@@ -98,7 +98,7 @@ pub(super) unsafe fn second_bar() -> Option<HWND> {
     if hw.is_null() { return None; }
     let monitor = |w| MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
     let here = monitor(hw);
-    crate::second::bars().into_iter().map(|(bar, _)| bar).find(|&bar| monitor(bar) == here)
+    crate::second::bars().into_iter().map(|(bar, _)| bar).find(|&bar| !crate::second::is_extra(bar) && monitor(bar) == here)
 }
 
 /// `toggle` for a panel that another one leads to: it opens over the `bar` that one was on.
@@ -197,7 +197,7 @@ pub(super) unsafe fn place_at_bar(k: Kind, bar_hwnd: HWND, bar: RECT, top: bool)
     mi.cbSize = size_of::<MONITORINFO>() as u32;
     let mon = (GetMonitorInfoW(MonitorFromRect(&bar, MONITOR_DEFAULTTONEAREST), &mut mi) != 0)
         .then_some([mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom]);
-    let edge = crate::second::current_edge();
+    let edge = crate::second::edge_of(bar_hwnd);
     let br = [bar.left, bar.top, bar.right, bar.bottom];
     // Start's height comes from the room on this monitor, not on the main one (a taller monitor showed fewer rows)
     BAR_ROOM.set(mon.map_or(0, |m| crate::second::panel_room(m, br, sc(16), edge)));
@@ -228,17 +228,17 @@ pub(super) unsafe fn settle(k: Kind, x: i32, y: i32, w: i32, h: i32) {
 /// pixels): a right click on that bar opens its menu over the click, the way a right click on the primary bar does.
 pub(crate) fn move_menu(cx: i32, bar: HWND, top: bool) {
     if is_open(Kind::Menu) {
-        unsafe { at_bar(bar, |b| place_menu(cx, b, top)) };
+        unsafe { at_bar(bar, |b| place_menu(cx, bar, b, top)) };
     }
 }
 
-unsafe fn place_menu(cx: i32, bar: RECT, top: bool) {
+unsafe fn place_menu(cx: i32, bar_hwnd: HWND, bar: RECT, top: bool) {
     let (w, h) = (sc(size(Kind::Menu).0), sc(size(Kind::Menu).1));
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
     let mon = (GetMonitorInfoW(MonitorFromRect(&bar, MONITOR_DEFAULTTONEAREST), &mut mi) != 0)
         .then_some([mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom]);
-    let (x, y) = crate::second::menu_pos(cx, mon, [bar.left, bar.top, bar.right, bar.bottom], w, h, sc(8), crate::second::current_edge());
+    let (x, y) = crate::second::menu_pos(cx, mon, [bar.left, bar.top, bar.right, bar.bottom], w, h, sc(8), crate::second::edge_of(bar_hwnd));
     FIN.set((x, y));
     FIN_TOP.set(top);
     settle(Kind::Menu, x, y, w, h);
@@ -262,15 +262,15 @@ pub(super) unsafe fn resize_state_panel(hw: HWND, k: Kind) {
 }
 
 pub(super) unsafe fn begin_state_reads(hw: HWND, k: Kind) {
-    if !matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Mixer) {
+    if !matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Night | Kind::Mixer | Kind::Brightness) {
         return;
     }
     READ_GENERATION.set(READ_GENERATION.get() + 1);
     READ_TARGET.store(hw as isize, Relaxed);
     SCAN_NETWORKS.set(k == Kind::Wifi);
     NET_READ.with_borrow_mut(|slot| slot.set_requested(matches!(k, Kind::Quick | Kind::Wifi)));
-    QUICK_READ.with_borrow_mut(|slot| slot.set_requested(k == Kind::Quick));
-    BRIGHT_READ.with_borrow_mut(|slot| slot.set_requested(k == Kind::Quick));
+    QUICK_READ.with_borrow_mut(|slot| slot.set_requested(matches!(k, Kind::Quick | Kind::Night)));
+    displays::set_requested(matches!(k, Kind::Quick | Kind::Brightness));
     BT_READ.with_borrow_mut(|slot| slot.set_requested(matches!(k, Kind::Bt | Kind::Quick)));
     mixer::set_requested(k == Kind::Mixer);
     deliver_reads(hw, k);
@@ -288,7 +288,7 @@ pub(super) fn flyout_x(k: Kind, w: i32, sw: i32, bar_x: i32, bar_w: i32, start_l
         Kind::Start | Kind::Tools if start_left => bar_x,
         Kind::Start | Kind::Tools => bar_x + (bar_w - w) / 2,
         Kind::Menu => menu_x,
-        Kind::Quick | Kind::Volume | Kind::Wifi | Kind::Bt | Kind::Mixer | Kind::Cal => bar_x + bar_w - w,
+        Kind::Quick | Kind::Volume | Kind::Wifi | Kind::Bt | Kind::Night | Kind::Mixer | Kind::Brightness | Kind::Cal => bar_x + bar_w - w,
     };
     raw.min(hi).max(margin)
 }

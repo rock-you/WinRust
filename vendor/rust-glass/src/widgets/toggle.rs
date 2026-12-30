@@ -72,7 +72,11 @@ impl Widget for Toggle<'_> {
         let mid = (x0 + x1) * 0.5;
         if r.released {
             let moved = r.pointer.is_some_and(|p| (p.x - ui.ctx.input.press_origin.x).abs() > 4.0);
-            *self.on = if moved { d.pos.value > mid } else { !before };
+            if moved {
+                *self.on = d.pos.value > mid;
+            } else if r.hovered {
+                *self.on = !before;
+            }
         }
         if (r.focused && (ui.ctx.input.take_key(Key::Space) || ui.ctx.input.take_key(Key::Enter)))
             || ui.ctx.access_requested(id, &Action::Click)
@@ -118,5 +122,49 @@ impl Ui<'_> {
     /// Adds a switch with a label.
     pub fn toggle(&mut self, on: &mut bool, label: &str) -> Response {
         self.add(Toggle::new(on).label(label))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::Context;
+    use crate::geometry::rect;
+    use crate::input::Event;
+    use crate::widgets::panel::region;
+
+    fn draw_toggle(ctx: &mut Context, on: &mut bool, t: f64, events: &[Event]) -> Rect {
+        let mut r = Rect::default();
+        ctx.begin_frame(vec2(300.0, 120.0), 1.0, t, events);
+        region(ctx, "page", rect(0.0, 0.0, 300.0, 120.0), |ui| {
+            r = ui.add(Toggle::new(on)).rect;
+        });
+        ctx.end_frame();
+        r
+    }
+
+    #[test]
+    fn toggle_cancels_on_focus_loss_and_outside_release() {
+        let mut ctx = Context::new();
+        let mut on = false;
+        let bounds = draw_toggle(&mut ctx, &mut on, 0.0, &[]);
+        let center = bounds.center();
+
+        // Focus loss while pressed must not flip the switch.
+        draw_toggle(&mut ctx, &mut on, 0.02, &[Event::PointerMoved(center), Event::PointerDown]);
+        draw_toggle(&mut ctx, &mut on, 0.04, &[Event::Focus(false)]);
+        assert!(!on);
+
+        // Releasing vertically outside the switch without horizontal drag must not flip it.
+        draw_toggle(&mut ctx, &mut on, 0.06, &[Event::Focus(true), Event::PointerMoved(center), Event::PointerDown]);
+        let outside = vec2(center.x, bounds.max.y + 40.0);
+        draw_toggle(&mut ctx, &mut on, 0.08, &[Event::PointerMoved(outside)]);
+        draw_toggle(&mut ctx, &mut on, 0.10, &[Event::PointerUp]);
+        assert!(!on);
+
+        // Normal click inside flips it.
+        draw_toggle(&mut ctx, &mut on, 0.12, &[Event::PointerMoved(center), Event::PointerDown]);
+        draw_toggle(&mut ctx, &mut on, 0.14, &[Event::PointerUp]);
+        assert!(on);
     }
 }

@@ -243,7 +243,7 @@ pub(super) unsafe fn mark_color(wins: &[HWND]) -> Option<u32> {
 pub(crate) fn set_mark_color(exe: &str, c: Option<u32>) {
     mark_colors(|m| {
         match c { Some(c) => _ = m.insert(exe.to_string(), c), None => _ = m.remove(exe) }
-        let _ = std::fs::write(appdata_file("topbar-app-colors.txt"), m.iter().map(|(k, v)| format!("{k}\t{v:06X}\n")).collect::<String>());
+        let _ = winrust_common::user_fs::write(appdata_file("topbar-app-colors.txt"), m.iter().map(|(k, v)| format!("{k}\t{v:06X}\n")).collect::<String>());
     });
     unsafe {
         InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);

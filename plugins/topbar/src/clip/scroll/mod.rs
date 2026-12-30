@@ -79,14 +79,20 @@ pub(super) fn clear() {
 }
 
 pub(super) fn monitor(s: &St, sel: Rect) -> Rect {
+    monitor_areas(s, sel).0
+}
+
+/// The whole monitor under the selection and its work area (what the taskbar leaves free).
+pub(super) fn monitor_areas(s: &St, sel: Rect) -> (Rect, Rect) {
     unsafe {
         let pt = POINT { x:(sel.left + sel.right) / 2 + s.vx, y:(sel.top + sel.bottom) / 2 + s.vy };
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..zeroed() };
         if GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut info) == 0 {
-            return Rect { left: 0, top: 0, right: s.w, bottom: s.h };
+            let all = Rect { left: 0, top: 0, right: s.w, bottom: s.h };
+            return (all, all);
         }
-        let r = info.rcMonitor;
-        Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }.offset(-s.vx, -s.vy)
+        let at = |r: windows_sys::Win32::Foundation::RECT| Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }.offset(-s.vx, -s.vy);
+        (at(info.rcMonitor), at(info.rcWork))
     }
 }
 

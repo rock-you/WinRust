@@ -126,8 +126,18 @@ pub(crate) unsafe fn on_refresh_timer(hwnd: HWND) -> LRESULT {
     }
 }
 
+pub(crate) unsafe fn cancel_night_drag(hwnd: HWND) {
+    if APP.with_borrow(|a| a.drag.as_ref().is_some_and(|d| d.dial == Dial::Night)) {
+        unsafe {
+            on_capture_lost(hwnd);
+            if GetCapture() == hwnd { ReleaseCapture(); }
+        }
+    }
+}
+
 /// The mouse went to another window in the middle of a drag (Alt+Tab, a message): the drag ends, and a display goes back.
 pub(crate) unsafe fn on_capture_lost(hwnd: HWND) -> LRESULT {
+    winrust_common::night_light::end_drag();
     let held = APP.with_borrow_mut(|a| [a.drag.take().is_some(), a.thumb.take().is_some(), a.arr.take().is_some()].contains(&true));
     if held {
         unsafe { InvalidateRect(hwnd, null(), 0) };
@@ -137,6 +147,7 @@ pub(crate) unsafe fn on_capture_lost(hwnd: HWND) -> LRESULT {
 
 /// Lets go of a slider, the scroll thumb or a display of the arrangement picture.
 pub(crate) unsafe fn on_lbuttonup(hwnd: HWND) -> LRESULT {
+    winrust_common::night_light::end_drag();
     unsafe {
         let dropped = APP.with_borrow_mut(|a| {
             (a.drag, a.thumb) = (None, None);

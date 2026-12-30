@@ -40,6 +40,7 @@ pub(super) struct PvState {
     pub(super) media: Vec<bool>,
     pub(super) media_hot: Option<(usize, u8)>,
     pub(super) tb: Vec<Vec<TbButton>>,
+    pub(super) btns: Vec<i32>, // per card, the app button it stands for; always parallel to `cards`
     pub(super) cx: i32, // the button's screen x or y, before the popup is clamped to its monitor
 }
 

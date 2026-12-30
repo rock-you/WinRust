@@ -221,25 +221,28 @@ pub fn set_dock_seen(apps: &[(String, String)]) {
 
 pub(super) static GLASS: Cached<GlassCfg> = Cached::new("glass.txt", GLASS_DEFAULT);
 
+/// Whether Windows' app theme is currently light (`AppsUseLightTheme != 0`), cached for 2 seconds.
+pub fn windows_apps_light() -> bool {
+    static V: AtomicU8 = AtomicU8::new(0);
+    static AT: AtomicU64 = AtomicU64::new(0);
+    if now_ms().saturating_sub(AT.load(Relaxed)) > 2000 {
+        use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+        let w = |t: &str| t.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (mut v, mut n) = (0u32, 4u32);
+        let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, w(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize").as_ptr(), w("AppsUseLightTheme").as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut v as *mut u32 as _, &mut n) } == 0;
+        let light = ok && v != 0;
+        V.store(light as u8, Relaxed);
+        AT.store(now_ms(), Relaxed);
+    }
+    V.load(Relaxed) != 0
+}
+
 /// The macOS style's glass is light (dark text on it): the appearance setting, or Windows' app theme when it follows it.
 pub fn mac_light() -> bool {
     match glass_cfg().appearance {
         0 => true,
         1 => false,
-        _ => {
-            static V: AtomicU8 = AtomicU8::new(0);
-            static AT: AtomicU64 = AtomicU64::new(0);
-            if now_ms().saturating_sub(AT.load(Relaxed)) > 2000 {
-                use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-                let w = |t: &str| t.encode_utf16().chain([0]).collect::<Vec<u16>>();
-                let (mut v, mut n) = (0u32, 4u32);
-                let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, w(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize").as_ptr(), w("AppsUseLightTheme").as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut v as *mut u32 as _, &mut n) } == 0;
-                let light = ok && v != 0;
-                V.store(light as u8, Relaxed);
-                AT.store(now_ms(), Relaxed);
-            }
-            V.load(Relaxed) != 0
-        }
+        _ => windows_apps_light(),
     }
 }
 

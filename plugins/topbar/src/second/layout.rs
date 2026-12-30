@@ -92,17 +92,19 @@ const TRAY_W: i32 = 28; // one tray cell, logical px
 
 /// This bar's end group at the scale in effect, and the TAPPS indices of the tray icons it shows (none with the tray hidden).
 pub(super) fn right(hwnd: HWND) -> (Side, Vec<usize>) {
-    let tray = crate::opt(crate::Opt::SecondNoTray) == 0;
+    let mods = modules_of(hwnd);
+    let is_v = edge_of(hwnd).is_vert();
+    let tray = mods.tray;
     let shown = if tray { icons(hwnd) } else { Vec::new() };
-    let clock = crate::opt(crate::Opt::SecondNoClock) == 0;
-    let clock_len = if !clock { 0 } else if vert() { vertical::clock_h() } else { clock_w() };
-    let widgets = if crate::opt(crate::Opt::SecondNoWidgets) == 0 { crate::widgets::width() } else { 0 };
+    let clock = mods.clock;
+    let clock_len = if !clock { 0 } else if is_v { vertical::clock_h() } else { clock_w() };
+    let widgets = if mods.widgets && !is_v { crate::widgets::width() } else { 0 };
     let mut side = Side::new(tray, clock, shown.len(), clock_len, sc(TRAY_W)).with_widgets(widgets);
-    if tray && side_titles() {
+    if tray && is_v && (bar_side_titles(hwnd) || is_extra(hwnd)) {
         let mut client = RECT::default();
         unsafe { GetClientRect(hwnd, &mut client); }
         side.grid = Some(tray::Rows::side(client.right, shown.len() + 1));
-        let sys = sys_w();
+        let sys = sys_w_for_vert(true);
         side.system = if sys > 0 { sys + sc(4) } else { 0 };
     }
     (side, shown)
@@ -118,14 +120,15 @@ pub(super) fn tray_icon_bounds(client: RECT, side: &Side, slot: usize, size: i32
 pub(crate) unsafe fn tray_icon_rects(index: usize) -> Vec<(HWND, RECT)> {
     bars().into_iter().filter_map(|(window, _)| {
         if IsWindowVisible(window) == 0 { return None; }
-        if crate::mac_dock() { return dock::tray_rect(window, index).map(|r| (window, r)); }
+        if use_dock(window) { return dock::tray_rect(window, index).map(|r| (window, r)); }
         at_monitor(window, || {
             let (side, shown) = right(window); // a hidden tray shows no icon: no rectangle to light up or click
             let slot = shown.iter().position(|&i| i == index)?;
             let mut client = RECT::default();
             let size = sc(crate::tray::tray_px());
+            let is_v = edge_of(window).is_vert();
             (GetClientRect(window, &mut client) != 0)
-                .then_some((window, if vert() { vertical::tray_icon_bounds(client, &side, slot, size) } else { tray_icon_bounds(client, &side, slot, size) }))
+                .then_some((window, if is_v { vertical::tray_icon_bounds(client, &side, slot, size) } else { tray_icon_bounds(client, &side, slot, size) }))
         })
     }).collect()
 }
@@ -176,8 +179,22 @@ pub(super) fn entries() -> Vec<Entry> {
 
 /// The BTNS indices this bar shows, Start first (unless hidden), and Search's slots (`SEARCH_SLOT`) next to Start.
 pub(super) unsafe fn shown(w: HWND) -> Vec<usize> {
-    let own = if crate::opt(crate::Opt::OwnMonitor) != 0 { Some(crate::mon_id(super::monitor_of(w).unwrap_or_else(|| MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST)))) } else { None };
-    search::placed(pick(&entries(), own, crate::opt(crate::Opt::SecondNoStart) != 0, crate::opt(crate::Opt::SecondNoPins) != 0))
+    let mods = modules_of(w);
+    let list_entries = entries();
+    let list = if is_extra(w) {
+        let own_only = crate::opt(crate::Opt::OwnMonitor) != 0;
+        let keep = |i: usize| {
+            if i == 0 { return mods.start; }
+            let e = list_entries[i];
+            if own_only && e.mon != 0 { return false; }
+            (e.running && mods.windows) || (mods.pins && e.pin.is_some())
+        };
+        (0..list_entries.len()).filter(|&i| keep(i)).collect()
+    } else {
+        let own = if crate::opt(crate::Opt::OwnMonitor) != 0 { Some(crate::mon_id(super::monitor_of(w).unwrap_or_else(|| MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST)))) } else { None };
+        pick(&list_entries, own, !mods.start, !mods.pins)
+    };
+    search::placed_for(list, mods.search)
 }
 
 /// `row`'s `n` buttons as (x, width) each: none for an empty row.
@@ -189,11 +206,11 @@ pub(super) fn row_slots(w: i32, n: usize, gap: i32, min: i32, max: i32, side: i3
 /// Each button's (x, width) on a bar `width` wide whose right `side` pixels hold the tray and the clock (`Side::width`).
 /// Reserving room for up to 8 tray icons of the whole tray here, as before, squeezed the buttons on bars that show only a
 /// few of them.
-pub(super) unsafe fn slots(width: i32, list: &[usize], side: i32) -> Vec<(i32, i32)> {
+pub(super) unsafe fn slots_for(w: HWND, width: i32, list: &[usize], side: i32) -> Vec<(i32, i32)> {
     if list.is_empty() {
         return Vec::new();
     }
-    if side_titles() {
+    if bar_side_titles(w) {
         let gap = bar_gap();
         let inset = sc(GEAR_X.0);
         let room = (width - side - sc(8) - inset).max(1);
@@ -204,16 +221,20 @@ pub(super) unsafe fn slots(width: i32, list: &[usize], side: i32) -> Vec<(i32, i
         return (0..n).map(|i| (top + i * (bh + gap), bh)).collect();
     }
     let gap = sc(BTN_GAP);
-    if vert() {
+    if edge_of(w).is_vert() {
         return fit::side_slots(width, list.len(), side, bar_gap(), icon_px(), icon_air(), sc(16), i18n::style::align_left());
     }
-    if !crate::uncombine() && !crate::win7() {
+    if !crate::bar_labels() || (!crate::uncombine() && !crate::win7()) {
         return row_slots(width, list.len(), gap, sc(16), sc(BTN_W + crate::spacing_delta()), side, i18n::style::align_left());
     }
     let own = crate::opt(crate::Opt::OwnMonitor) != 0;
+    let extra = is_extra(w);
     let labeled: Vec<bool> = BTNS.with_borrow(|btns| {
         list.iter()
-            .map(|&i| i > 0 && btns.get(i).is_some_and(|b| !(own && b.mon == 0 || b.wins.is_empty())))
+            .map(|&i| i > 0 && btns.get(i).is_some_and(|b| {
+                let away = own && if extra { b.mon != 0 } else { b.mon == 0 };
+                !(away || b.wins.is_empty())
+            }))
             .collect()
     });
     let labeled_n = labeled.iter().filter(|&&on| on).count() as i32;
@@ -247,13 +268,14 @@ pub(super) fn classify(side: &Side, width: i32, x: i32, slots: &[(i32, i32)], li
 /// CLOCK, CHEV, TAPP + the icon's place on this bar, SEARCH, a button index (0 = Start) or NONE.
 /// `pos` is client x on horizontal bars and client y on vertical bars.
 pub(super) unsafe fn hit(w: HWND, x: i32, y: i32) -> i32 {
-    let pos = if vert() { y } else { x };
-    if crate::mac_dock() {
+    let is_v = edge_of(w).is_vert();
+    let pos = if is_v { y } else { x };
+    if use_dock(w) {
         return dock::hit(w, pos);
     }
     let mut r: RECT = zeroed();
     GetClientRect(w, &mut r);
-    let axis = if vert() { r.bottom } else { r.right };
+    let axis = if is_v { r.bottom } else { r.right };
     let (side, _) = right(w);
     if let Some(g) = side.grid {
         let (sys, end) = side.system_span(axis);
@@ -271,7 +293,7 @@ pub(super) unsafe fn hit(w: HWND, x: i32, y: i32) -> i32 {
         return h;
     }
     let list = shown(w);
-    classify(&side, axis, pos, &slots(axis, &list, side.width()), &list)
+    classify(&side, axis, pos, &slots_for(w, axis, &list, side.width()), &list)
 }
 
 /// `hit` for where the pointer is right now: a drag over the bar sends it no mouse messages (drop_target.rs).

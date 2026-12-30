@@ -166,8 +166,9 @@ unsafe fn paint_island(dc: HDC, ink: &mut Ink, b: RECT, t: &Theme, p: &dyn Fn(i3
         f.preview(0, on as u8 as f32, 16.0),
         f.preview(7, if rest == 2 && on { 120.0 } else { 96.0 }, 16.0),
     ));
-    let pw = p(w_t.round() as i32);
-    let ph = p(26);
+    let sz = 0.65 + 0.35 * (super::editors::island_size_percent(read_opt(super::editors::ISLAND_SIZE_FILE)) as f32 / 100.0);
+    let pw = p((w_t * sz).round() as i32);
+    let ph = p((26.0 * sz).round() as i32);
     let top = scr.top + (p(7) as f32 * (1.0 - notch_t)).round() as i32;
     let pill = RECT { left: cx - pw / 2, top, right: cx + pw / 2, bottom: top + ph };
     let pill_col = if on_t > 0.05 { mix(mix(t.fg, t.card, 0.72), rgb(14, 15, 19), on_t) } else { mix(t.fg, t.card, 0.72) };

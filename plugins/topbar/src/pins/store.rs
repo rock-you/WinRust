@@ -29,7 +29,7 @@ unsafe fn write_link(id: &str, item: &IShellItem, file: &std::path::Path) -> win
     let key = PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 }; // PKEY_AppUserModel_ID
     ps.SetValue(&key, &PROPVARIANT::from(id))?;
     ps.Commit()?;
-    sl.cast::<IPersistFile>()?.Save(PCWSTR(wide(&file.to_string_lossy()).as_ptr()), true)
+    save_link(&sl, file)
 }
 
 /// Pins the Store app `id` under its own name. Already pinned = nothing.
@@ -43,7 +43,7 @@ pub(crate) unsafe fn pin_store_app(id: &str) {
         CoTaskMemFree(Some(p.0 as *const _));
         file_name_of(&s)
     }).unwrap_or_default();
-    let _ = std::fs::create_dir_all(pin_dir());
+    let _ = winrust_common::user_fs::create_dir_all(pin_dir());
     let Some(file) = free_pin_file(if name.is_empty() { "App" } else { &name }) else { return };
     if write_link(id, &item, &file).is_err() {
         return;

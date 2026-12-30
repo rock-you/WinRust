@@ -37,7 +37,8 @@ pub(crate) struct WinFacts<'a> {
 /// Message sinks, overlays, tray callbacks and shell internals that are never an app's own window: they must not get
 /// a taskbar button (#1816) and must never be force-shown to stand for a pinned app (#1787, #1607).
 pub(crate) fn is_helper_window(class: &str, title: &str) -> bool {
-    matches!(
+    crate::fullscreen::is_desktop_class(class)
+        || matches!(
         class,
         "topbar"
             | "QTrayIconMessageWindow"
@@ -49,8 +50,6 @@ pub(crate) fn is_helper_window(class: &str, title: &str) -> bool {
             | "OleMainThreadWndClass"
             | "Intermediate D3D Window"
             | "DummyDWMListenerWindow"
-            | "WorkerW"
-            | "Progman"
             | "Dwm"
             | "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"

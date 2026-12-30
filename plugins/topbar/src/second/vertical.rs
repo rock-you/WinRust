@@ -14,9 +14,10 @@ pub(super) unsafe fn system_click(hwnd: HWND, key: i32, left: bool, mid: bool) {
                 GetWindowRect(hwnd, &mut b);
                 b.top + right(hwnd).0.system_span(b.bottom - b.top).0 + system_center(key)
             });
-            fly::move_menu(center, hwnd, at_top());
+            let top = edge_of(hwnd) == workarea::Edge::Top;
+            fly::move_menu(center, hwnd, top);
         }
-        Some(k) => fly::move_to_bar(k, hwnd, at_top()),
+        Some(k) => fly::move_to_bar(k, hwnd, edge_of(hwnd) == workarea::Edge::Top),
         None => {}
     }
 }
@@ -48,7 +49,7 @@ pub(crate) unsafe fn start_y(hwnd: HWND) -> Option<i32> {
     }
     let list = shown(hwnd);
     let slot = list.iter().position(|&i| i == 0)?;
-    let (sy, _) = *slots(cr.bottom, &list, right(hwnd).0.width()).get(slot)?;
+    let (sy, _) = *slots_for(hwnd, cr.bottom, &list, right(hwnd).0.width()).get(slot)?;
     Some(wr.top + sy)
 }
 
@@ -171,14 +172,15 @@ pub(super) unsafe fn paint_vert(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]
     let [f_txt, f_small, f_glyph, f_bold] = fonts;
     let (lft, rgt) = (sc(6), cr.right - sc(6));
     let cx = (lft + rgt) / 2;
-    let left = i18n::style::side() == i18n::style::Side::Left;
-    let titles = side_titles();
+    let left = edge_of(hwnd) == workarea::Edge::Left;
+    let titles = bar_side_titles(hwnd);
     let hot = if HOT.get().0 == hwnd { HOT.get().1 } else { NONE };
     let fg = GetForegroundWindow();
     let list = shown(hwnd);
     let (side, kept) = right(hwnd);
-    let slots = slots(cr.bottom, &list, side.width());
+    let slots = slots_for(hwnd, cr.bottom, &list, side.width());
     let rad = bar_btn_rad();
+    let extra = is_extra(hwnd);
 
     BTNS.with_borrow(|btns| {
         for (slot, &i) in list.iter().enumerate() {
@@ -186,7 +188,7 @@ pub(super) unsafe fn paint_vert(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]
             let (y, bh) = slots[slot];
             let r = RECT { left: lft, top: y, right: rgt, bottom: y + bh };
             let mid = y + bh / 2;
-            let away = crate::opt(crate::Opt::OwnMonitor) != 0 && b.mon == 0;
+            let away = crate::opt(crate::Opt::OwnMonitor) != 0 && if extra { b.mon != 0 } else { b.mon == 0 };
             let act = !away && b.wins.contains(&fg);
             let att = !act && flash_phase() && flashing_in(&b.wins);
             if att {

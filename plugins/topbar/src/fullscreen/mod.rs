@@ -21,16 +21,16 @@ mod rules;
 mod shrunk;
 
 pub(crate) use autohide::{AutoHideState, KeepOpen, classic_menu_on, keep_bar_awake, on_monitor, pointer_over_secondary_popup, primary_keep_open, primary_over_edge, should_dismiss_tray_flyout, step_primary_autohide, tray_in_use};
-pub(crate) use detect::{covers_own_monitor, desktop_class, fullscreen_now, fullscreen_monitors, bare, covers_monitor};
+pub(crate) use detect::{covers_own_monitor, desktop_class, fullscreen_now, fullscreen_monitors, bare, covers_monitor, is_desktop_class};
 pub(crate) use shrunk::was_fullscreen;
-pub(crate) use exclusive::{effective_quns, exclusive_fullscreen, quns_exclusive_fullscreen, quns_fullscreen};
+pub(crate) use exclusive::{cached_exclusive_ownership, effective_quns, exclusive_fullscreen, exclusive_ownership, quns_exclusive_fullscreen, quns_fullscreen, quns_is_exclusive_fullscreen, sample_exclusive_on_fg, should_query_kernel_ownership};
 #[cfg(test)]
 pub(crate) use detect::keeps_fullscreen;
 pub(crate) use rules::{flyout_holds_bar, needs_fs_poll, raise_bars_for, shell_hook_checks_fullscreen, win_event_checks_fullscreen};
 #[cfg(test)]
 pub(crate) use rules::{back_to_own_window, left_for_real};
 #[cfg(test)]
-pub(crate) use exclusive::{quns_is_exclusive_fullscreen, quns_is_fullscreen};
+pub(crate) use exclusive::quns_is_fullscreen;
 pub(crate) use dock::{bar_revealed, clear_bar_reveal, front_covers, fs_update, hide_delay, keep_in_place, toggle_bar_reveal};
 #[cfg(test)]
 pub(crate) use dock::{in_the_way, hide_for_fullscreen};

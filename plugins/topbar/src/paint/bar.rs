@@ -66,7 +66,8 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let cell = |x: i32, w: i32| RECT { left: x, top, right: x + w, bottom: bot };
     // a button being dragged follows the pointer (drawn last, on top); the others glide to their slots
     let dragging = BUTTON_DRAG.with_borrow(|d| d.as_ref().filter(|d| d.moved).map(|d| (d.button.clone(), d.cur_x - d.grab)));
-    let hot = if dragging.is_some() { -1 } else { HOT.get() };
+    let pv = thumbs::pv_hot_on(BAR.load(Relaxed) as HWND);
+    let hot = if dragging.is_some() { -1 } else if pv != NONE { pv } else { HOT.get() };
     let active_bg = mix(pal().active, pal().accent, 0.12); // the focused app's button: a hint of the accent, not plain grey
     let rad = bar_btn_rad();
     let win98 = style() == i18n::style::Style::Win98;

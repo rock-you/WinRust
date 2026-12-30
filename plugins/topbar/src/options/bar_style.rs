@@ -42,10 +42,27 @@ pub(crate) fn bar_gap() -> i32 {
     sc(if side_titles() { 2 } else if win7() { 3 } else { 4 })
 }
 
-/// Whether app buttons get a label and a wide slot: the never-combine option on any style, and always in Win7,
-/// where grouped icons are the one thing Windows 7's own taskbar never showed.
+/// Whether app buttons draw their title. `Titles` always does (vertical bars of the second monitors too),
+/// `Icons` never does, `Combined` follows the style: Windows 7 labels every button, and the wide side bar is
+/// all titles.
+pub(crate) fn labels_of(mode: ButtonMode, style_win7: bool, side_titles: bool, vertical: bool) -> bool {
+    match mode {
+        ButtonMode::Titles => true,
+        ButtonMode::Icons => false,
+        ButtonMode::Combined => style_win7 || (side_titles && vertical),
+    }
+}
+
+/// Whether the main bar's buttons get a label and a wide slot: the never-combine option on any style, and
+/// always in Win7, where grouped icons are the one thing Windows 7's own taskbar never showed.
 pub(crate) fn show_labels() -> bool {
-    (uncombine() || win7()) && !vert()
+    !vert() && labels_of(button_mode(), win7(), side_titles(), false)
+}
+
+/// The same for a bar on the second monitors, which draws vertical rows too: `Titles` and the wide side bar
+/// keep their labels there, `Icons` stays icon-only.
+pub(crate) fn bar_labels() -> bool {
+    labels_of(button_mode(), win7(), side_titles(), vert())
 }
 
 /// The width the show-desktop strip at the bar's right end takes in logical px (12 like Windows 7's own).
@@ -129,6 +146,22 @@ pub(crate) fn sync_glass_diffs(old: &[u32; OPTS.len()], next: &[u32; OPTS.len()]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_follow_the_button_mode_and_the_side_bar() {
+        use ButtonMode::*;
+        // Combined: the Windows 7 style and the wide side bar label, the plain styles do not.
+        assert!(!labels_of(Combined, false, false, false));
+        assert!(labels_of(Combined, true, false, false));
+        assert!(!labels_of(Combined, false, true, false)); // the side-title option means nothing on a horizontal bar
+        assert!(labels_of(Combined, false, true, true));
+        // Titles label on either orientation; Icons nowhere, and the icon-only choice wins over Win7's labels.
+        assert!(labels_of(Titles, false, false, false));
+        assert!(labels_of(Titles, false, false, true));
+        assert!(!labels_of(Icons, false, false, false));
+        assert!(!labels_of(Icons, false, true, true));
+        assert!(!labels_of(Icons, true, false, false));
+    }
 
     #[test]
     fn start_win7_is_on_for_win7_style_or_opt() {

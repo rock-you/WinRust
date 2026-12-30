@@ -112,7 +112,7 @@ pub(in crate::run) unsafe fn track_win_key(vk: u32, down: bool, injected: bool) 
                 queued |= queue_recover_release(win_vk, true);
             }
         }
-        if should_swallow_on_recovery(queued, sc::is_modifier_vk(vk)) {
+        if should_swallow_on_recovery(queued, vk) {
             note_swallowed_key(vk);
             return ((prev, next), true);
         }
@@ -162,7 +162,7 @@ pub(in crate::run) fn track_alt_state(
             queued |= queue(alt_vk, ext);
         }
         // A physical Alt press racing the queued release makes kb-synth skip it; do not swallow the key then.
-        if should_swallow_on_recovery(queued, sc::is_modifier_vk(vk)) && alt_down.load(Relaxed) == 0 {
+        if should_swallow_on_recovery(queued, vk) && alt_down.load(Relaxed) == 0 {
             swallow(vk);
             return true;
         }

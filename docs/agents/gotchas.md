@@ -20,9 +20,13 @@ topbar and the task manager are started elevated by a task, with no UAC prompt, 
 - `main` starts with `launch::trust_env()`: a user's own `SystemRoot`, `ProgramFiles` or `COR_PROFILER` would otherwise choose
   what runs as administrator. PowerShell for our own work gets `PSModulePath` = `launch::system_modules()`.
 - A DLL that may be missing is loaded with `LOAD_LIBRARY_SEARCH_SYSTEM32`: a bare name is looked for in the user's `PATH` too.
+- The bar never calls `runas` on anything a user can write: its own rights would pass it without a UAC prompt. Use
+  `elevate::runas` (a copy of the bar with the user's token asks). System programs go by full path (`system_program`).
 - `curl.exe` gets `-q` first, or it obeys the user's `.curlrc`.
 - The installer and the updater write, rename and delete in the user's profile only inside `launch::as_user`: a junction there
-  can lead to a system folder.
+  can lead to a system folder. topbar and the task manager use `winrust_common::user_fs` there, never `std::fs`
+  (it also works when they run with normal rights): `write`, `write_atomic`, `remove_file`..., `run` for several file calls, and `write_by` / `hold_new`
+  when Windows' own code (COM, GDI+, Media Foundation) writes to a path. No COM and no loading of DLLs inside `run`. `%ProgramData%\WinRust` stays `std::fs`.
 
 ## The installer cannot run its own tests
 

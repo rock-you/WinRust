@@ -63,7 +63,7 @@ fn playing() -> HashSet<u32> {
 }
 
 /// The programs that sound now: their process ids, and the exe of each.
-fn sounding_apps() -> (Vec<u32>, Vec<String>) {
+pub(super) fn sounding_apps() -> (Vec<u32>, Vec<String>) {
     let path = |pid| winrust_common::proc::exe_path(pid).unwrap_or_default().to_lowercase();
     let shell = |pid| matches!(path(pid).rsplit('\\').next(), Some("explorer.exe" | "svchost.exe" | "services.exe" | "sihost.exe" | "rust-explorer.exe" | "topbar.exe"));
     let pids = sounding(playing(), &winrust_common::proc::parent_ids(), shell);

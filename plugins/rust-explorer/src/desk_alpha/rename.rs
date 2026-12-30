@@ -137,7 +137,7 @@ mod tests {
 
     fn drawn(idx: usize, cx: i32) -> ItemLayout {
         ItemLayout {
-            idx, name: "n".into(), sys_idx: 0, link: false, thumb_path: None, cx, iy: 10, lbl_top: 60, max_lbl_w: 68,
+            idx, name: "n".into(), sys_idx: 0, link: false, badge: None, thumb_path: None, cx, iy: 10, lbl_top: 60, max_lbl_w: 68,
             tile: RECT { left: 0, top: 0, right: 76, bottom: 98 }, sel: false, drop_lit: false, clip: 0,
             m: Metrics { icon_px: 48, dpi: 96, cell_w: 76, pad_top: 6, gap: 5, pad_bot: 6, pad_x: 4, rim: 10 },
         }

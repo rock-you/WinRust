@@ -147,6 +147,40 @@ pub(super) fn clear_user_switches(sid: &str) {
     }
 }
 
+const USER_WINLOGON_KEY: &str = r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
+
+fn our_winlogon_shell(sid: &str) -> bool {
+    let key = i18n::reg::for_user(USER_WINLOGON_KEY, sid);
+    let exe = rx_dir().join("rs-shell.exe").to_string_lossy().into_owned();
+    i18n::reg::get_text(&key, "Shell").is_some_and(|v| folder_backup::is_our_shell_value(&v, &exe))
+}
+
+/// Removes `HKU\<sid>\...\Winlogon\Shell` for every loaded user hive where it points to our `rs-shell.exe`
+/// (left behind if `rs-shell --enable` was used). Another program's custom shell is left untouched.
+pub(super) fn clear_all_our_winlogon_shells() -> Result<(), String> {
+    let mut errors = Vec::new();
+    for sid in winrust_common::reg::subkeys("HKU") {
+        if !winrust_common::reg::valid_sid(&sid) || matches!(sid.as_str(), "S-1-5-18" | "S-1-5-19" | "S-1-5-20") {
+            continue;
+        }
+        if our_winlogon_shell(&sid) {
+            let key = i18n::reg::for_user(USER_WINLOGON_KEY, &sid);
+            if let Err(e) = reg_del_val(&key, "Shell") {
+                errors.push(e);
+            }
+        }
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+}
+
+pub(super) fn any_our_winlogon_shell() -> bool {
+    winrust_common::reg::subkeys("HKU").into_iter().any(|sid| {
+        winrust_common::reg::valid_sid(&sid)
+            && !matches!(sid.as_str(), "S-1-5-18" | "S-1-5-19" | "S-1-5-20")
+            && our_winlogon_shell(&sid)
+    })
+}
+
 pub(super) fn ensure_user_hive_loaded(sid: &str) -> Result<(), String> {
     use windows_sys::Win32::System::Registry::HKEY_USERS;
     let mut handle = null_mut();

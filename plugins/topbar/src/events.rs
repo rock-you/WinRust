@@ -4,7 +4,6 @@
 use super::*;
 
 thread_local! {
-    static TASKBAR_SHOWS: Cell<(u64, u32)> = const { Cell::new((0, 0)) };
     pub(super) static APP_FG: Cell<HWND> = const { Cell::new(null_mut()) }; // last foreground window that is not ours: the language button acts on it
 }
 
@@ -76,22 +75,9 @@ unsafe fn center_open_with_once(ev: u32, w: HWND) {
     }
 }
 
-// Explorer can show its taskbar again after each hide. Allow three fast refreshes per
-// one-second window, then let the regular timer sweep handle the rest of the burst.
-fn allow_taskbar_refresh(now: u64) -> bool {
-    let (start, count) = TASKBAR_SHOWS.get();
-    if count == 0 || now.saturating_sub(start) >= 1_000 {
-        TASKBAR_SHOWS.set((now, 1));
-    } else if count < 3 {
-        TASKBAR_SHOWS.set((start, count + 1));
-    } else {
-        return false;
-    }
-    true
-}
-
-fn needs_refresh(ev: u32, relevant: bool, pending: bool, closing: bool, taskbar_show: impl FnOnce() -> bool) -> bool {
-    !pending && (relevant || (ev == 0x8002 && !closing && taskbar_show()))
+/// Whether a WinEvent should take the taskbar re-hide fast path before regular button filtering or `WIN_DIRTY`.
+pub(crate) fn should_try_taskbar_rehide(has_bar: bool, ev: u32) -> bool {
+    has_bar && taskbar::is_taskbar_show_event(ev)
 }
 
 /// Window events (WINEVENT_OUTOFCONTEXT: delivered on the bar's thread inside GetMessageW). Instead of enumerating every
@@ -99,6 +85,11 @@ fn needs_refresh(ev: u32, relevant: bool, pending: bool, closing: bool, taskbar_
 pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK, ev: u32, w: HWND, id: i32, child: i32, _: u32, _: u32) {
     if id != 0 || child != 0 || w.is_null() {
         return; // only whole windows (not carets, cursors, parts of controls)
+    }
+    let _win_event_guard = taskbar::WinEventGuard::enter();
+    let bar = BAR.load(Relaxed) as HWND;
+    if should_try_taskbar_rehide(!bar.is_null(), ev) && taskbar::on_taskbar_shown(w, bar) {
+        return;
     }
     if matches!(ev, 0x8002 | 0x8018) { notify_ui::native::on_show(w); }
     center_open_with_once(ev, w);
@@ -109,7 +100,6 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
         sw_remove_window(w); // EVENT_OBJECT_DESTROY / HIDE (including apps that close to the tray)
         drop_target::note_window(w, false); // gone or hidden: a drag can bring it no more
     }
-    let bar = BAR.load(Relaxed) as HWND;
     if bar.is_null() {
         return;
     }
@@ -169,14 +159,7 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
             win_event_relevant(ev, known, top, visible, tool_only, uncombine())
         }
     };
-    // A taskbar can be a tool window with no button. Timer 8 also re-hides the bars we replace.
-    if needs_refresh(ev, relevant, WIN_DIRTY.get(), CLOSING.load(Relaxed), || {
-        let mut cls = [0u16; 32];
-        let n = GetClassNameW(w, cls.as_mut_ptr(), cls.len() as i32).max(0) as usize;
-        matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
-            && ours_to_hide().contains(&w) && allow_taskbar_refresh(now_ms())
-    }) {
-        WIN_DIRTY.set(true);
+    if relevant && !WIN_DIRTY.replace(true) {
         SetTimer(bar, 8, 30, None);
     }
 }
@@ -256,25 +239,18 @@ mod tests {
     }
 
     #[test]
-    fn a_replaced_taskbar_show_gets_a_refresh_even_as_an_unlisted_tool_window() {
-        let show = 0x8002;
-        let relevant = win_event_relevant(show, false, true, true, true, false);
-        assert!(!relevant);
-        assert!(needs_refresh(show, relevant, false, false, || true));
-        assert!(!needs_refresh(show, relevant, false, false, || false));
-        assert!(!needs_refresh(show, relevant, true, false, || unreachable!()));
-        assert!(!needs_refresh(show, relevant, false, true, || unreachable!()));
-        assert!(!needs_refresh(0x8003, false, false, false, || unreachable!()));
-        assert!(needs_refresh(show, true, false, false, || unreachable!()));
-    }
-
-    #[test]
-    fn repeated_taskbar_shows_fall_back_to_the_sweep_until_the_next_window() {
-        for now in [10_000, 10_030, 10_200] {
-            assert!(allow_taskbar_refresh(now));
+    fn taskbar_show_and_uncloak_short_circuit_independently_of_win_dirty() {
+        let prev_dirty = WIN_DIRTY.replace(true);
+        for ev in [0x8002, 0x8018] {
+            assert!(should_try_taskbar_rehide(true, ev));
+            assert!(WIN_DIRTY.get());
+            assert!(!should_try_taskbar_rehide(false, ev));
+            // an unlisted tool-window taskbar would be ignored by the ordinary button filter
+            assert!(!win_event_relevant(ev, false, true, true, true, false));
         }
-        assert!(!allow_taskbar_refresh(10_999));
-        assert!(allow_taskbar_refresh(11_000));
+        assert!(!should_try_taskbar_rehide(true, 0x8003));
+        assert!(!should_try_taskbar_rehide(true, 0x8000));
+        WIN_DIRTY.set(prev_dirty);
     }
 
     #[test]

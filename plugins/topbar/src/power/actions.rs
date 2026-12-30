@@ -67,7 +67,7 @@ pub(crate) fn power_shown() -> bool {
 }
 
 pub(crate) fn set_power_shown(on: bool) {
-    let _ = if on { std::fs::remove_file(power_off_marker()) } else { std::fs::write(power_off_marker(), "1") };
+    let _ = if on { winrust_common::user_fs::remove_file(power_off_marker()) } else { winrust_common::user_fs::write(power_off_marker(), "1") };
 }
 
 /// Start's power buttons, left to right: lock, switch user (with other accounts on the PC), sign out, sleep, hibernate (where
@@ -182,25 +182,72 @@ pub(crate) unsafe fn power_click(key: i32) {
     }
 }
 
-/// Right click on Restart (#270): Windows' own startup options hold Safe Mode (three kinds) and "disable driver signature
-/// enforcement" for one boot, so nothing in the boot configuration has to be changed and put back.
-pub(crate) unsafe fn restart_menu(x: i32) {
-    let items = vec![
+fn hide_power_label() -> &'static str {
+    t!("Скрыть кнопки питания", "Hide power buttons", ar: "إخفاء أزرار الطاقة", ja: "電源ボタンを非表示", pt: "Ocultar botões de energia", zh: "隐藏电源按钮", cs: "Skrýt tlačítka napájení", es: "Ocultar botones de energía", de: "Ein/Aus-Schaltflächen ausblenden", fr: "Masquer les boutons d’alimentation", tr: "Güç düğmelerini gizle", tw: "隱藏電源按鈕", ko: "전원 버튼 숨기기", uk: "Приховати кнопки живлення", pl: "Ukryj przyciski zasilania")
+}
+
+unsafe fn hide_power_buttons() {
+    if crate::settings::bar_settings_locked() {
+        return;
+    }
+    set_power_shown(false);
+    crate::settings::relook(true);
+}
+
+fn restart_menu_items(show_hide: bool) -> Vec<fly::MItem> {
+    let mut items = vec![
         fly::MItem::new(t!("Особые варианты загрузки", "Advanced startup", ar: "بدء التشغيل المتقدم", ja: "起動オプション", pt: "Inicialização avançada", zh: "高级启动", es: "Inicio avanzado", de: "Erweiterter Start", fr: "Démarrage avancé", tr: "Gelişmiş başlangıç", tw: "進階啟動", uk: "Особливі варіанти завантаження", pl: "Uruchamianie zaawansowane")),
         fly::MItem::new(t!("Настройки UEFI (BIOS)", "UEFI (BIOS) settings", ar: "إعدادات UEFI (BIOS)", ja: "UEFI (BIOS) 設定", pt: "Configurações UEFI (BIOS)", zh: "UEFI (BIOS) 设置", es: "Configuración de UEFI (BIOS)", de: "UEFI-/BIOS-Einstellungen", fr: "Paramètres UEFI (BIOS)", tr: "UEFI (BIOS) ayarları", tw: "UEFI (BIOS) 設定", uk: "Налаштування UEFI (BIOS)", pl: "Ustawienia UEFI (BIOS)")),
     ];
+    if show_hide {
+        items.push(fly::MItem::new(hide_power_label()).sep());
+    }
+    items
+}
+
+unsafe fn open_restart_menu(x: i32, on_bar: bool) {
+    let show_hide = on_bar && !crate::settings::bar_settings_locked();
+    let items = restart_menu_items(show_hide);
     let sub = t!("Безопасный режим, отключение проверки драйверов", "Safe Mode, driver signature off", ar: "الوضع الآمن، إيقاف توقيع برامج التشغيل", ja: "セーフ モード、ドライバー署名の無効化", pt: "Modo de segurança, assinatura de drivers", zh: "安全模式、禁用驱动签名", es: "Modo seguro, sin firma de controladores", de: "Abgesicherter Modus, Treibersignatur aus", fr: "Mode sans échec, signature des pilotes désactivée", tr: "Güvenli Mod, sürücü imzası kapalı", tw: "安全模式，停用驅動程式簽章", uk: "Безпечний режим, вимкнення перевірки підпису драйверів", pl: "Tryb awaryjny, wyłączony podpis sterowników");
-    fly::menu(x, Some((null_mut(), "\u{E777}", t!("Перезагрузить в…", "Restart to…", ar: "إعادة التشغيل إلى…", ja: "再起動先…", pt: "Reiniciar em…", zh: "重启到…", es: "Reiniciar en…", de: "Neu starten in …", fr: "Redémarrer vers…", tr: "Şununla yeniden başlat…", tw: "重新啟動至…", uk: "Перезавантажити в…", pl: "Uruchom ponownie do…").to_string(), sub.to_string())), items, |i| {
-        if !ask_power(2) {
-            return; // both entries restart the PC
+    fly::menu(x, Some((null_mut(), "\u{E777}", t!("Перезагрузить в…", "Restart to…", ar: "إعادة التشغيل إلى…", ja: "再起動先…", pt: "Reiniciar em…", zh: "重启到…", es: "Reiniciar en…", de: "Neu starten in …", fr: "Redémarrer vers…", tr: "Şununla yeniden başlat…", tw: "重新啟動至…", uk: "Перезавантажити в…", pl: "Uruchom ponownie do…").to_string(), sub.to_string())), items, move |i| {
+        if show_hide && i == 2 {
+            hide_power_buttons();
+            return;
         }
-        let args: &[&str] = if i == 0 { &["/r", "/o", "/t", "0"] } else { &["/r", "/fw", "/t", "0"] };
+        let args: &[&str] = match i {
+            0 => &["/r", "/o", "/t", "0"],
+            1 => &["/r", "/fw", "/t", "0"],
+            _ => return,
+        };
+        if !ask_power(2) {
+            return; // both restart entries restart the PC
+        }
         let ok = Command::new("shutdown.exe").args(args).creation_flags(NO_WINDOW).status().is_ok_and(|s| s.success());
         if !ok {
             let t = t!("Windows отказала в такой перезагрузке (нужны UEFI и права администратора)", "Windows refused this restart (it needs UEFI and administrator rights)", ar: "رفض Windows إعادة التشغيل هذه (يتطلب UEFI وحقوق المسؤول)", ja: "この再起動は拒否されました (UEFI と管理者権限が必要です)", pt: "O Windows recusou (precisa de UEFI e direitos de administrador)", zh: "Windows 拒绝了此重启（需要 UEFI 和管理员权限）", es: "Windows rechazó este reinicio (necesita UEFI y permisos de administrador)", de: "Windows hat diesen Neustart verweigert (UEFI und Administratorrechte sind nötig)", fr: "Windows a refusé ce redémarrage (UEFI et des droits d’administrateur sont nécessaires)", tr: "Windows yeniden başlatmayı reddetti (UEFI ve yönetici izni gerekiyor)", tw: "Windows 拒絕此重新啟動（需要 UEFI 與系統管理員權限）", uk: "Windows відмовила у такому перезавантаженні (потрібні UEFI та права адміністратора)", pl: "Windows odmówił tego ponownego uruchomienia (wymaga UEFI i uprawnień administratora)");
             MessageBoxW(BAR.load(Relaxed) as HWND, wide(t).as_ptr(), wide("WinRust").as_ptr(), MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
         }
     });
+}
+
+/// Right click on Start's Restart button (#270): Windows' own startup options hold Safe Mode (three kinds) and
+/// "disable driver signature enforcement" for one boot, so nothing in the boot configuration has to be changed and put back.
+pub(crate) unsafe fn restart_menu(x: i32) {
+    open_restart_menu(x, false);
+}
+
+/// Right click on the taskbar's Restart button: startup options plus a direct way to hide the taskbar power buttons.
+pub(crate) unsafe fn bar_restart_menu(x: i32) {
+    open_restart_menu(x, true);
+}
+
+/// Right click on the taskbar's Shut down or Hibernate button: hide the taskbar power buttons.
+pub(crate) unsafe fn power_hide_menu(x: i32) {
+    if crate::settings::bar_settings_locked() {
+        return;
+    }
+    let items = vec![fly::MItem::new(hide_power_label())];
+    fly::menu(x, None, items, |_| hide_power_buttons());
 }
 
 /// Right-click on Start's Sleep button: Hibernate, when Windows has it switched on (#509; also in Win+X).
@@ -313,5 +360,17 @@ mod tests {
         assert!(visible_start_power(&start_full, 0).contains(&4));
         assert!(!visible_start_power(&start_full, 1u32 << 4).contains(&4));
         assert!(pill_keys(false, true, show_pill_hibernate(true, 0), 0).contains(&POW_H));
+    }
+
+    #[test]
+    fn bar_restart_menu_includes_hide_power_only_on_taskbar() {
+        let start_items = restart_menu_items(false);
+        assert_eq!(start_items.len(), 2);
+        assert!(start_items.iter().all(|it| !it.sep));
+
+        let bar_items = restart_menu_items(true);
+        assert_eq!(bar_items.len(), 3);
+        assert!(!bar_items[0].sep && !bar_items[1].sep && bar_items[2].sep);
+        assert_eq!(bar_items[2].label, hide_power_label());
     }
 }

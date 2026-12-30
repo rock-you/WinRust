@@ -89,7 +89,7 @@ impl Art<'_> {
                 }
                 self.ridge(&[(12,44),(26,42),(39,43),(63,41),(95,37),(102,36),(119,36)],a);
             }
-            _=>{
+            4=>{
                 self.disk(72,14,10,hi);
                 self.disk(70,13,8,a);
                 for x in -20i32..=20 {
@@ -114,6 +114,24 @@ impl Art<'_> {
                 self.rect(96,19,3,18,a);
                 self.rect(94,24,7,20,mid);
                 self.ridge(&[(0,44),(23,42),(50,39),(64,42),(89,39),(109,35),(119,37)],dark);
+            }
+            _=>{
+                // a village of clay houses under a low sun
+                self.disk(80,14,9,a);
+                self.ridge(&[(0,44),(20,33),(38,27),(56,34),(74,25),(95,31),(119,22)],dark);
+                self.ridge(&[(8,44),(30,37),(52,39),(78,34),(100,37),(119,30)],mid);
+                for (x,y,w) in [(28,33,15),(43,27,13),(56,32,17),(76,29,12),(88,34,18)] {
+                    self.rect(x,y,w,44-y,a);
+                    self.rect(x,y,w,1,light);
+                    self.rect(x+w-3,y+1,3,43-y,hi);
+                    for i in (x+2..x+w-3).step_by(4) { self.rect(i,y+3,1,2,dark); }
+                    self.rect(x+w/2-1,40,3,4,dark);
+                }
+                for (x,h) in [(20,13),(72,17),(110,14)] {
+                    self.rect(x,43-h,1,h,hi);
+                    for (dx,dy) in [(-3,2),(-2,1),(-1,0),(1,0),(2,1),(3,2)] { self.rect(x+dx,43-h+dy,1,2,mid); }
+                }
+                self.ridge(&[(0,44),(26,42),(60,43),(92,41),(119,40)],dark);
             }
         }
     }

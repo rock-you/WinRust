@@ -1,12 +1,12 @@
 //! Dropdown picker choices, selection handling, popup geometry, and hit-testing.
 
-use super::{night_labels, orient_names, topo_name};
+use super::{orient_names, topo_name};
 use crate::*;
 
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 pub(crate) fn listed(op: Op) -> bool {
     if let Op::Appearance(setting) = op { return setting.listed(); }
-    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::PowerMode | Op::Screen | Op::Sleep | Op::Lid { .. } | Op::SaverAt | Op::OutDev | Op::InDev | Op::AppOut(_) | Op::Night | Op::UiLang | Op::CaelestiaMode | Op::Look(_) | Op::BarOpt(_) | Op::PictureScreen | Op::PictureFit | Op::LiveScreen | Op::DnsAdapter | Op::DnsPreset | Op::IpMode)
+    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::PowerMode | Op::Screen | Op::Sleep | Op::Lid { .. } | Op::SaverAt | Op::OutDev | Op::InDev | Op::AppOut(_) | Op::UiLang | Op::CaelestiaMode | Op::Look(_) | Op::BarOpt(_) | Op::PictureScreen | Op::PictureFit | Op::LiveScreen | Op::DnsAdapter | Op::DnsPreset | Op::IpMode)
         || (matches!(op, Op::Topology) && display::connected() > 1)
 }
 
@@ -46,7 +46,6 @@ pub(crate) fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
             (d.iter().map(|d| d.name.clone()).collect(), d.iter().position(|d| d.default))
         }
         Op::AppOut(pid) => audio::app_out::choices(pid),
-        Op::Night => (night_labels(), ext::NIGHT_STEPS.iter().position(|&k| k == ext::night_kelvin())),
         Op::Plan => power::plans(),
         Op::PowerMode => power_mode::choices(),
         Op::Lid { battery, actions } => actions.choices(battery),
@@ -98,7 +97,7 @@ pub(crate) unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
         },
         (Op::Look(id), _) => look::choose(id, i),
         (Op::CaelestiaMode, _) => look::caelestia::choose(i),
-        (Op::BarOpt(id), _) => topbar_opts::choose(id, i),
+        (Op::BarOpt(id), _) => topbar_opts::choose(hwnd, id, i),
         (Op::PictureScreen, _) => backdrop::pick(i),
         (Op::PictureFit, _) if !backdrop::pick_fit(i) => note(t!("Не удалось изменить положение обоев.", "Could not change the wallpaper fit.", ar: "تعذّر تغيير ملاءمة الخلفية.", ja: "壁紙の調整方法を変更できませんでした。", pt: "Não foi possível alterar o ajuste do papel de parede.", zh: "无法更改壁纸契合度。", cs: "Přizpůsobení tapety se nepodařilo změnit.", es: "No se pudo cambiar el ajuste del fondo de pantalla.", de: "Die Anpassung des Hintergrundbilds konnte nicht geändert werden.", fr: "Impossible de modifier l’ajustement du fond d’écran.", tr: "Duvar kâğıdı uyumu değiştirilemedi.", tw: "無法變更桌布顯示方式。", ko: "배경 화면 맞춤 방식을 변경할 수 없습니다.", uk: "Не вдалося змінити розміщення шпалер.", pl: "Nie udało się zmienić dopasowania tapety.").into()),
         (Op::LiveScreen, _) => live::pick_screen(i),
@@ -141,7 +140,6 @@ pub(crate) unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
             }
         }
         (Op::AppOut(pid), _) if !audio::app_out::choose(pid, i) => note(t!("Не удалось сменить устройство вывода программы.", "Could not change the app's output device.", ja: "アプリの出力デバイスを変更できませんでした。", pt: "Não foi possível mudar o dispositivo de saída do app.", zh: "无法更改该应用的输出设备。", es: "No se pudo cambiar el dispositivo de salida de la aplicación.", de: "Das Ausgabegerät der App konnte nicht geändert werden.", fr: "Impossible de changer le périphérique de sortie de l’application.", tr: "Uygulamanın çıkış aygıtı değiştirilemedi.", tw: "無法變更該應用程式的輸出裝置。", ko: "앱의 출력 장치를 변경할 수 없습니다.", uk: "Не вдалося змінити пристрій виводу програми.", ar: "تعذّر تغيير جهاز إخراج التطبيق.", pl: "Nie udało się zmienić urządzenia wyjściowego aplikacji.").to_string()),
-        (Op::Night, _) => ext::set_night(ext::NIGHT_STEPS.get(i).copied().unwrap_or(0)),
         (Op::Plan, _) => {
             power::set_plan(i);
             unsafe { refresh_page(hwnd) }; // the plan decides whether a power mode can be chosen

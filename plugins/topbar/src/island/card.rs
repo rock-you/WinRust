@@ -6,10 +6,11 @@ pub(super) const SIZE: (f32, f32) = (380.0, 160.0);
 const TEXT: (i32, i32) = (348, 64); // the box for the call, logical px
 
 /// Deny, "In terminal" and Allow along the bottom.
-pub(super) fn buttons(w: i32, h: i32) -> [(RECT, Btn); 3] {
-    let gap = sc(8);
-    let bw = (w - sc(32) - 2 * gap) / 3;
-    let at = |i: i32| RECT { left: sc(16) + i * (bw + gap), top: h - sc(40), right: sc(16) + i * (bw + gap) + bw, bottom: h - sc(12) };
+pub(super) fn buttons(w: i32, h: i32, zoom: f32) -> [(RECT, Btn); 3] {
+    let s = |px: i32| isc(px, zoom);
+    let gap = s(8);
+    let bw = (w - s(32) - 2 * gap) / 3;
+    let at = |i: i32| RECT { left: s(16) + i * (bw + gap), top: h - s(40), right: s(16) + i * (bw + gap) + bw, bottom: h - s(12) };
     [(at(0), Btn::Deny), (at(1), Btn::Term), (at(2), Btn::Allow)]
 }
 
@@ -20,11 +21,12 @@ pub(super) struct Colors {
     pub accent: u32,
 }
 
-pub(super) unsafe fn draw(dc: HDC, w: i32, h: i32, top: i32, hot: Option<Btn>, title: HFONT, small: HFONT, c: Colors) {
+pub(super) unsafe fn draw(dc: HDC, w: i32, h: i32, top: i32, hot: Option<Btn>, title: HFONT, small: HFONT, c: Colors, zoom: f32) {
     let mut a = agent::lock();
     let Some(card) = a.card.as_mut() else { return };
-    let y = |v: i32| top + sc(v);
-    let row = |t: i32, b: i32| RECT { left: sc(16), top: y(t), right: w - sc(16), bottom: y(b) };
+    let s = |px: i32| isc(px, zoom);
+    let y = |v: i32| top + s(v);
+    let row = |t: i32, b: i32| RECT { left: s(16), top: y(t), right: w - s(16), bottom: y(b) };
     SelectObject(dc, title);
     text(dc, &format!("Claude · {}", card.ask.project), row(10, 28), c.white, DT_LEFT);
     SelectObject(dc, small);
@@ -32,13 +34,13 @@ pub(super) unsafe fn draw(dc: HDC, w: i32, h: i32, top: i32, hot: Option<Btn>, t
     let what = event::detail(&card.ask.input);
     let mut wide: Vec<u16> = what.chars().take(2000).collect::<String>().encode_utf16().collect();
     let flags = DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX | DT_EXPANDTABS;
-    let mut size = RECT { left: 0, top: 0, right: sc(TEXT.0), bottom: 0 };
+    let mut size = RECT { left: 0, top: 0, right: s(TEXT.0), bottom: 0 };
     if !wide.is_empty() {
         DrawTextW(dc, wide.as_ptr(), wide.len() as i32, &mut size, flags | DT_CALCRECT);
     }
     // judged once the card has its full width: while it grows nothing can be allowed anyway
-    let grown = w >= sc(SIZE.0 as i32) - 2;
-    card.fits = grown && what.chars().count() <= 2000 && !event::deceptive(&what) && size.right <= sc(TEXT.0) && size.bottom <= sc(TEXT.1);
+    let grown = w >= s(SIZE.0 as i32) - 2;
+    card.fits = grown && what.chars().count() <= 2000 && !event::deceptive(&what) && size.right <= s(TEXT.0) && size.bottom <= s(TEXT.1);
     let mut at = row(48, 48 + TEXT.1);
     SetTextColor(dc, c.white);
     if !wide.is_empty() {
@@ -50,11 +52,11 @@ pub(super) unsafe fn draw(dc: HDC, w: i32, h: i32, top: i32, hot: Option<Btn>, t
     let ready = card.fits && now() >= card.shown + agent::ARM_MS;
     let fits = card.fits;
     drop(a);
-    if h < sc(SIZE.1 as i32) - 2 {
+    if h < s(SIZE.1 as i32) - 2 {
         return;
     }
     SelectObject(dc, title);
-    for (r, b) in buttons(w, h) {
+    for (r, b) in buttons(w, h, zoom) {
         let is_hot = hot == Some(b);
         let (label, fill, ink) = match b {
             Btn::Deny => (t!("Отклонить", "Deny", ar: "رفض", zh: "拒绝", tw: "拒絕", es: "Denegar", uk: "Відхилити", de: "Ablehnen", pl: "Odmów"), mix(c.bg, c.white, if is_hot { 0.22 } else { 0.11 }), c.white),
@@ -89,8 +91,8 @@ pub(super) fn notice() {
 /// While a card is up its buttons are the only ones.
 pub(super) unsafe fn button_at(x: i32, y: i32) -> Option<Option<(RECT, Btn)>> {
     agent::lock().card.as_ref()?;
-    let (w, h) = ST.with_borrow(|s| (sc(s.w as i32), sc(s.h as i32)));
-    Some(buttons(w, h).into_iter().find(|(r, _)| hit(r, x, y)))
+    let (w, h) = ST.with_borrow(|s| (sc(s.w.round() as i32), sc(s.h.round() as i32)));
+    Some(buttons(w, h, island_scale()).into_iter().find(|(r, _)| hit(r, x, y)))
 }
 
 pub(super) fn click(b: Btn) {

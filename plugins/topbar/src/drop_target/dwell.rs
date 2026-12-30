@@ -1,13 +1,6 @@
 use super::*;
 
 use super::com::BarDropT;
-pub(super) unsafe fn open_as(exe: &[u16], params: &[u16]) {
-    use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-    unsafe {
-        ShellExecuteW(None, windows::core::PCWSTR::null(), windows::core::PCWSTR(exe.as_ptr()), windows::core::PCWSTR(params.as_ptr()), windows::core::PCWSTR::null(), SW_SHOWNORMAL);
-    }
-}
-
 thread_local! {
     static INSTALLED: Cell<bool> = const { Cell::new(false) };
 }

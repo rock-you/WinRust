@@ -44,7 +44,7 @@ impl Ink {
     }
 
     pub(super) fn save(self) {
-        let _ = winrust_common::style::write_atomic_bytes(&crate::appdata_file(FILE), self.encode().as_bytes());
+        let _ = winrust_common::user_fs::write_atomic(crate::appdata_file(FILE), self.encode().as_bytes());
     }
 }
 

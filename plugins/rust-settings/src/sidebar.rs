@@ -35,7 +35,8 @@ fn line_text(e: &find::Hit, list: &[Entry], pages: &[Page]) -> String {
     if e.name.is_empty() {
         title.clone()
     } else if list.iter().filter(|o| matches!(o, Entry::Item(h) if h.name == e.name)).count() > 1 {
-        format!("{} · {}", e.name, if e.section.is_empty() { title } else { &e.section })
+        let same = !e.card.is_empty() && !e.section.is_empty() && list.iter().filter(|o| matches!(o, Entry::Item(h) if h.name == e.name && h.section == e.section)).count() > 1;
+        if same { format!("{} · {} · {}", e.name, e.card, e.section) } else { format!("{} · {}", e.name, if !e.section.is_empty() { &e.section } else if !e.card.is_empty() { &e.card } else { title }) }
     } else {
         e.name.clone()
     }
@@ -102,7 +103,7 @@ pub(super) fn at(a: &App, x: i32, y: i32, ch: i32) -> Option<Nav> {
 /// Opens line `i` of the list; a row the search found is scrolled to and marked.
 pub(super) unsafe fn open(hwnd: HWND, i: usize) {
     let Some(Entry::Item(e)) = APP.with_borrow(|a| entries(&a.pages, &a.nav_query).into_iter().nth(i)) else { return };
-    unsafe { find::open(hwnd, e.page, e.section, e.name) };
+    unsafe { find::open(hwnd, e) };
 }
 
 /// Keys of the search field: Up and Down pick a line, Enter opens the picked one, or the first; Enter and Esc end the search.
@@ -336,7 +337,7 @@ mod tests {
 
     #[test]
     fn a_picked_line_is_scrolled_into_view_and_keys_skip_group_captions() {
-        let flat: Vec<Entry> = (0..20).map(|page| Entry::Item(find::Hit { page: page % PAGE_KEYS.len(), section: String::new(), name: String::new() })).collect();
+        let flat: Vec<Entry> = (0..20).map(|page| Entry::Item(find::Hit { page: page % PAGE_KEYS.len(), card: String::new(), section: String::new(), name: String::new() })).collect();
         assert_eq!((scroll_to(&flat, 2, 0, 700), scroll_to(&flat, 1, 500, 700)), (0, NAV_H));
         assert_eq!(scroll_to(&flat, 19, 0, 500), max_scroll(&flat, 500));
 

@@ -17,8 +17,8 @@ pub(super) fn place(mut list: Vec<usize>, n: usize, after_start: bool) -> Vec<us
 }
 
 /// `list` with Search as the settings want it. Start in the corner of the primary bar comes before Search there, and here.
-pub(super) fn placed(list: Vec<usize>) -> Vec<usize> {
-    let n = if opt(Opt::SecondNoSearch) == 0 { search_slots() } else { 0 };
+pub(super) fn placed_for(list: Vec<usize>, show_search: bool) -> Vec<usize> {
+    let n = if show_search { search_slots() } else { 0 };
     place(list, n, opt(Opt::StartFirst) != 0 || i18n::style::start_left())
 }
 
@@ -44,9 +44,10 @@ unsafe fn bounds(hwnd: HWND) -> Option<RECT> {
     let mut c: RECT = zeroed();
     if GetClientRect(hwnd, &mut c) == 0 { return None; }
     let list = shown(hwnd);
-    let axis = if vert() { c.bottom } else { c.right };
-    let (at, len) = span(&list, &slots(axis, &list, right(hwnd).0.width()))?;
-    Some(if vert() { RECT { top: at, bottom: at + len, ..c } } else { RECT { left: at, right: at + len, ..c } })
+    let is_v = edge_of(hwnd).is_vert();
+    let axis = if is_v { c.bottom } else { c.right };
+    let (at, len) = span(&list, &slots_for(hwnd, axis, &list, right(hwnd).0.width()))?;
+    Some(if is_v { RECT { top: at, bottom: at + len, ..c } } else { RECT { left: at, right: at + len, ..c } })
 }
 
 pub(super) unsafe fn tip(hwnd: HWND) {
@@ -61,9 +62,10 @@ pub(super) unsafe fn open(hwnd: HWND) {
         GetWindowRect(hwnd, &mut b);
         bounds(hwnd).map(|r| b.left + r.left)
     }) } else { None };
+    let top = edge_of(hwnd) == workarea::Edge::Top;
     match field {
-        Some(x) => fly::move_over_second_pill(hwnd, x, at_top()),
-        None => fly::move_to_bar(fly::Kind::Start, hwnd, at_top()),
+        Some(x) => fly::move_over_second_pill(hwnd, x, top),
+        None => fly::move_to_bar(fly::Kind::Start, hwnd, top),
     }
 }
 

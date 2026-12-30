@@ -286,6 +286,7 @@ struct Host<A: App> {
     live: Option<Live>,
     proxy: EventLoopProxy<HostEvent>,
     events: Vec<Event>,
+    modifiers: Modifiers,
     start: Instant,
     last: Instant,
     info: FrameInfo,
@@ -318,6 +319,7 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         live: None,
         proxy: el.create_proxy(),
         events: Vec::new(),
+        modifiers: Modifiers::default(),
         start,
         last: Instant::now(),
         info: FrameInfo::default(),
@@ -701,8 +703,18 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             }
             WindowEvent::CursorLeft { .. } => self.events.push(Event::PointerLeft),
             WindowEvent::MouseInput { state, button, .. } => match (state, button) {
-                (ElementState::Pressed, MouseButton::Left) => self.events.push(Event::PointerDown),
-                (ElementState::Released, MouseButton::Left) => self.events.push(Event::PointerUp),
+                (ElementState::Pressed, MouseButton::Left) => {
+                    if let Some(l) = &self.live {
+                        set_pointer_capture(&l.window, true);
+                    }
+                    self.events.push(Event::PointerDown);
+                }
+                (ElementState::Released, MouseButton::Left) => {
+                    if let Some(l) = &self.live {
+                        set_pointer_capture(&l.window, false);
+                    }
+                    self.events.push(Event::PointerUp);
+                }
                 (ElementState::Pressed, MouseButton::Right) => self.events.push(Event::SecondaryDown),
                 _ => dirty = false,
             },
@@ -730,33 +742,25 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             }
             WindowEvent::ModifiersChanged(m) => {
                 let s = m.state();
-                self.events.push(Event::Modifiers(Modifiers {
+                let mods = Modifiers {
                     shift: s.shift_key(),
                     ctrl: s.control_key(),
                     alt: s.alt_key(),
                     command: if cfg!(target_os = "macos") { s.super_key() } else { s.control_key() },
-                }));
+                };
+                self.modifiers = mods;
+                self.events.push(Event::Modifiers(mods));
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                let m = self.ctx.input.modifiers;
-                if let Some(k) = self.key(&event.logical_key) {
-                    if k == Key::Char('v') && m.command {
-                        if self.clipboard.is_none() {
-                            self.clipboard = arboard::Clipboard::new().ok();
-                        }
-                        if let Some(t) = self.clipboard.as_mut().and_then(|c| c.get_text().ok()) {
-                            self.events.push(Event::Paste(t));
-                        }
-                    } else {
-                        self.events.push(Event::Key(k));
+                let key = self.key(&event.logical_key);
+                let modifiers = self.modifiers;
+                let clipboard = &mut self.clipboard;
+                push_keyboard_events(&mut self.events, key, event.text.as_deref(), modifiers, || {
+                    if clipboard.is_none() {
+                        *clipboard = arboard::Clipboard::new().ok();
                     }
-                }
-                if !m.command
-                    && let Some(t) = &event.text
-                    && !t.chars().all(char::is_control)
-                {
-                    self.events.push(Event::Text(t.to_string()));
-                }
+                    clipboard.as_mut().and_then(|c| c.get_text().ok())
+                });
             }
             WindowEvent::Ime(Ime::Commit(t)) => {
                 self.events.push(Event::Preedit(String::new(), None));
@@ -767,6 +771,12 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             WindowEvent::Focused(f) => {
                 if f {
                     self.surface_failures = 0;
+                } else {
+                    if let Some(l) = &self.live {
+                        set_pointer_capture(&l.window, false);
+                    }
+                    self.modifiers = Modifiers::default();
+                    self.events.push(Event::Modifiers(Modifiers::default()));
                 }
                 self.events.push(Event::Focus(f));
             }
@@ -839,6 +849,59 @@ fn fit_on_screen(window: &Window) {
     window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
 }
 
+/// Translates a pressed key and optional text using the up-to-date modifier state.
+fn push_keyboard_events(
+    events: &mut Vec<Event>,
+    key: Option<Key>,
+    text: Option<&str>,
+    modifiers: Modifiers,
+    paste: impl FnOnce() -> Option<String>,
+) {
+    if let Some(k) = key {
+        if k == Key::Char('v') && modifiers.command {
+            if let Some(t) = paste() {
+                events.push(Event::Paste(t));
+            }
+        } else {
+            events.push(Event::Key(k));
+        }
+    }
+    if !modifiers.command
+        && let Some(t) = text
+        && !t.chars().all(char::is_control)
+    {
+        events.push(Event::Text(t.to_string()));
+    }
+}
+
+/// Captures or releases the mouse pointer on Windows so drags outside the window
+/// keep receiving move and release events instead of getting stuck.
+#[cfg(target_os = "windows")]
+fn set_pointer_capture(window: &Window, capture: bool) {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetCapture(hwnd: isize) -> isize;
+        fn ReleaseCapture() -> i32;
+    }
+    if capture {
+        if let Ok(handle) = window.window_handle()
+            && let RawWindowHandle::Win32(h) = handle.as_raw()
+        {
+            unsafe {
+                SetCapture(h.hwnd.get());
+            }
+        }
+    } else {
+        unsafe {
+            ReleaseCapture();
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_pointer_capture(_window: &Window, _capture: bool) {}
+
 fn open_url(u: &str) {
     if !(u.starts_with("https://") || u.starts_with("http://")) {
         return;
@@ -880,5 +943,22 @@ mod tests {
         assert_eq!(surface_retry_delay(4), Some(Duration::from_millis(128)));
         assert_eq!(surface_retry_delay(5), None);
         assert_eq!(surface_retry_delay(u32::MAX), None);
+    }
+
+    #[test]
+    fn keyboard_events_use_current_modifiers_for_paste_and_text() {
+        let mut events = Vec::new();
+        let cmd = Modifiers { ctrl: true, command: true, ..Default::default() };
+        push_keyboard_events(&mut events, Some(Key::Char('v')), Some("v"), cmd, || Some("hello".into()));
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], Event::Paste(t) if t == "hello"));
+
+        events.clear();
+        push_keyboard_events(&mut events, Some(Key::Char('v')), Some("v"), Modifiers::default(), || {
+            panic!("paste should not be called without command modifier")
+        });
+        assert_eq!(events.len(), 2);
+        assert!(matches!(events[0], Event::Key(Key::Char('v'))));
+        assert!(matches!(&events[1], Event::Text(t) if t == "v"));
     }
 }

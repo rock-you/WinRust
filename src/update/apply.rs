@@ -174,6 +174,7 @@ pub(crate) fn autoupdate(approved: Option<&str>) -> Result<String, String> {
             mark_notified(&tracked_version()); // the person has just updated: no popup about the same version
         }
         sync_updater_presence(&self_exe());
+        crate::install::repair_tm_debugger();
         save_state(None, outcome.as_deref().unwrap_or("Up to date"));
     } else if let Err(e) = &outcome {
         save_state(None, &i18n::install::friendly_update_error(e));
@@ -207,6 +208,7 @@ pub(super) fn from_self(work: &Path) -> Result<String, String> {
         || dev_channel::write_plugin_markers_in(&home(), &own, &marker),
     )?;
     sync_arp_version(&own);
+    crate::install::repair_tm_debugger();
     Ok(msg)
 }
 

@@ -48,7 +48,9 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                         let no_thumbs = icons_only::on();
                         if !no_thumbs {
                             ask_picture(h, dir, r, i);
-                            if r.thumb == -1 { look_soon(list, i); }
+                            // -1: decode on its way; -2: the bounded queue refused it this time (#4267), so
+                            // the look retries admission for the visible rows once a worker frees a slot
+                            if matches!(r.thumb, -2 | -1) { look_soon(list, i); }
                         }
                         it.iImage = if !no_thumbs && r.thumb >= 0 { r.thumb } else { I_IMAGENONE };
                         // until the picture comes (or when thumbnails are off): the file type's HD icon,

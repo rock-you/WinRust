@@ -1,3 +1,5 @@
+use rust_glass::accessibility::Role;
+use rust_glass::context::Cursor;
 use rust_glass::prelude::*;
 use winrust_common::style as st;
 
@@ -57,21 +59,34 @@ pub(crate) fn write_accent(i: usize) {
     let _ = st::try_set_custom_color(4, accent_colorref(i));
 }
 
-/// The accents as a row of round swatches; a click picks one.
+/// The accents as a row of round swatches; a click or keyboard activation picks one.
 pub(crate) fn swatches(ui: &mut Ui, accent: &mut usize) {
     for (i, (ru, en, c)) in ACCENTS.iter().enumerate() {
+        let label = winrust_common::tables::extra(en, t!(*ru, *en));
         let r = ui.allocate_response(vec2(30.0, 30.0), Sense::Click);
+        ui.ctx.focusable(r.id);
+        if r.hovered || r.held {
+            ui.ctx.cursor = Cursor::Pointer;
+        }
         if r.clicked() {
             *accent = i;
         }
+        let selected = i == *accent;
+        if let Some(n) = ui.access(r.id, Role::RadioButton, r.rect) {
+            n.label(label).selected(selected);
+        }
         let col = hex(*c);
+        let inset = if r.held { 4.5 } else if r.hovered { 2.0 } else { 3.0 };
         let mut p = ui.painter();
-        p.fill(r.rect.shrink(3.0), Corner::Capsule, col);
-        if i == *accent {
+        p.fill(r.rect.shrink(inset), Corner::Capsule, col);
+        if selected {
             p.stroke(r.rect, Corner::Capsule, 2.0, Color::WHITE.alpha(0.9));
             p.icon(r.rect.center(), 14.0, Icon::Check, Color::WHITE);
+        } else if r.hovered || r.held {
+            p.stroke(r.rect, Corner::Capsule, 1.5, Color::WHITE.alpha(if r.held { 0.65 } else { 0.45 }));
         }
-        r.on_hover_text(ui, winrust_common::tables::extra(en, t!(*ru, *en)));
+        ui.focus_ring(r.id, r.rect, Corner::Capsule);
+        r.on_hover_text(ui, label);
     }
 }
 
@@ -99,5 +114,46 @@ pub(crate) fn wallpaper() -> Option<(u32, u32, Vec<u8>)> {
     let img = image::load_from_memory(&bytes).ok()?;
     let img = img.resize(1600, 1600, image::imageops::FilterType::Triangle).to_rgba8();
     Some((img.width(), img.height(), img.into_raw()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_glass::input::{Event, Key};
+
+    #[test]
+    fn swatches_support_keyboard_focus_cursor_and_accessibility() {
+        let mut ctx = Context::new();
+        ctx.set_accessibility(true);
+        let mut accent = 0;
+        let draw = |ctx: &mut Context, acc: &mut usize, t: f64, events: &[Event]| -> Rect {
+            let mut r = Rect::default();
+            ctx.begin_frame(vec2(400.0, 100.0), 1.0, t, events);
+            region(ctx, "page", rect(0.0, 0.0, 400.0, 100.0), |ui| {
+                ui.horizontal(|ui| {
+                    swatches(ui, acc);
+                });
+                r = ui.ctx.access_nodes()[0].rect;
+            });
+            ctx.end_frame();
+            r
+        };
+
+        let first_rect = draw(&mut ctx, &mut accent, 0.0, &[]);
+        assert_eq!(ctx.access_nodes().len(), ACCENTS.len());
+        assert!(ctx.access_nodes().iter().all(|n| n.role == Role::RadioButton && n.focusable));
+        assert_eq!(ctx.access_nodes()[0].selected, Some(true));
+        assert_eq!(ctx.access_nodes()[1].selected, Some(false));
+
+        // Hover sets pointer cursor.
+        draw(&mut ctx, &mut accent, 0.02, &[Event::PointerMoved(first_rect.center())]);
+        assert_eq!(ctx.cursor, Cursor::Pointer);
+
+        // Tab twice focuses the second swatch, Enter selects it.
+        draw(&mut ctx, &mut accent, 0.04, &[Event::Key(Key::Tab)]);
+        draw(&mut ctx, &mut accent, 0.06, &[Event::Key(Key::Tab)]);
+        draw(&mut ctx, &mut accent, 0.08, &[Event::Key(Key::Enter)]);
+        assert_eq!(accent, 1);
+    }
 }
 

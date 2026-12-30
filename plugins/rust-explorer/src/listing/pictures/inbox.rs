@@ -3,7 +3,7 @@
 use crate::*;
 use super::cache::{NegKey, NegativeCache, merge_ranges, norm_path_key};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub(super) const MAX_INBOX_BYTES: usize = 32 << 20;
@@ -51,6 +51,19 @@ static INBOX: Mutex<ThumbInbox> = Mutex::new(ThumbInbox { items: VecDeque::new()
 static NEGATIVE: OnceLock<Mutex<NegativeCache>> = OnceLock::new();
 static PENDING_LATER: OnceLock<Mutex<PendingLater>> = OnceLock::new();
 
+/// A worker path freed queue room without enqueueing a completion and wants a drain to retry refused
+/// rows at no repaint (#4267). Explicit beside (not instead of) the coalesced `wake_posted` post: a
+/// lost `PostMessageW` must not suppress later wakes, and a wake landing mid-slice must not be
+/// coalesced away by the running drain's own `finish_slice`.
+static DRAIN_WANTED: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn set_drain_wanted() { DRAIN_WANTED.store(true, Ordering::Release); }
+
+pub(super) fn drain_wanted() -> bool { DRAIN_WANTED.load(Ordering::Acquire) }
+
+/// Clears the wanted flag, reporting whether a drain wake was outstanding.
+pub(super) fn take_drain_wanted() -> bool { DRAIN_WANTED.swap(false, Ordering::AcqRel) }
+
 pub(crate) fn cache_gen() -> u32 { CACHE_GEN.load(Ordering::Acquire) }
 pub(super) fn bump_cache_gen() -> u32 { CACHE_GEN.fetch_add(1, Ordering::AcqRel).wrapping_add(1) }
 
@@ -84,7 +97,22 @@ pub(super) fn wake_ui(h: HWND) {
         let mut g = INBOX.lock().unwrap_or_else(|e| e.into_inner());
         if !g.wake_posted { g.wake_posted = true; true } else { false }
     };
-    if should_post { wm::wake_or_retry(h as isize, WM_THUMB, super::has_pending, on_wake_give_up); }
+    if should_post { wm::wake_or_retry(h as isize, WM_THUMB, has_pending, on_wake_give_up); }
+}
+
+/// Any thumbnail work waiting for a drain: queued completions, warm-cache installs, or a wanted
+/// no-completion wake (#4267) — the wake retry worker keeps reposting while this holds.
+pub(crate) fn has_pending() -> bool { has_pending_inbox() || super::WARM_PENDING.load(Ordering::Acquire) || drain_wanted() }
+
+/// Coalesced drain wakeup for worker paths that freed queue room without enqueueing a completion (a
+/// Pending thumbnail, a stale-generation ask): the drain that follows retries refused visible rows at
+/// no repaint (#4267). The wanted flag is set before posting, so a lost post cannot strand the retry
+/// (the wake retry sees it as pending work and keeps reposting; a running drain consumes it in its
+/// tail loop) and a wake landing mid-slice survives that slice's `finish_slice`. Postings still
+/// coalesce through the inbox wake flag, so a burst of releases costs one drain, not a message storm.
+pub(crate) fn wake_drain(main: isize) {
+    set_drain_wanted();
+    wake_ui(main as HWND);
 }
 
 pub(super) fn pop_ready() -> Option<ReadyThumb> {
@@ -96,7 +124,16 @@ pub(super) fn pop_ready() -> Option<ReadyThumb> {
 
 pub(super) fn finish_slice(warm_more: bool) -> bool {
     let mut g = INBOX.lock().unwrap_or_else(|e| e.into_inner());
-    if g.items.is_empty() && !warm_more { g.wake_posted = false; false } else { true }
+    if !g.items.is_empty() || warm_more { return true; }
+    if drain_wanted() {
+        // A no-completion release landed after the drain's tail loop took the flag: its post was
+        // coalesced into this drain's `wake_posted`, so closing here would strand the wanted retry
+        // with neither a queued message nor the timer. Stay open (the caller re-arms the 15 ms
+        // timer) and leave the flag standing for the next drain's tail loop to consume; a release
+        // landing after this check instead finds `wake_posted` cleared below and posts for itself.
+        g.wake_posted = true;
+        true
+    } else { g.wake_posted = false; false }
 }
 
 /// Immediately deletes every bitmap in the inbox whose era is no longer live.
@@ -122,6 +159,7 @@ pub(super) fn purge_stale_inbox() {
 
 /// Deletes every queued bitmap and resets wakeup state (window closing).
 pub(super) fn drain_clear_inbox() {
+    DRAIN_WANTED.store(false, Ordering::Release); // the window is gone: no drain may be wanted for it
     let dropped: Vec<isize> = {
         let mut g = INBOX.lock().unwrap_or_else(|e| e.into_inner());
         g.wake_posted = false;
@@ -249,4 +287,32 @@ pub(super) fn push_test_ready(item: ReadyThumb) {
     let mut g = INBOX.lock().unwrap_or_else(|e| e.into_inner());
     g.bytes += item.bytes();
     g.items.push_back(item);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finish_slice_stays_open_for_a_wake_that_landed_after_the_tail_loop() {
+        // The exact ordering (#4267): the drain's tail loop already took the wanted flag (false
+        // now) and this drain's own post still stands in `wake_posted`. A worker release lands
+        // HERE: it sets the flag, but its post is coalesced into the standing one. finish_slice
+        // must keep the slice open (caller re-arms the timer) instead of clearing wake_posted
+        // and stranding the flag with no queued message and no timer until the slow fallback.
+        let _lock = crate::wm::LISTING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        drain_clear_inbox();
+        take_drain_wanted();
+        INBOX.lock().unwrap_or_else(|e| e.into_inner()).wake_posted = true; // this drain's post
+        set_drain_wanted(); // the worker release: flag up, post coalesced into the standing one
+        assert!(finish_slice(false), "the slice must stay open for the coalesced wake");
+        assert!(drain_wanted(), "the flag survives for the next drain's tail loop to consume");
+        assert!(INBOX.lock().unwrap_or_else(|e| e.into_inner()).wake_posted, "the wake re-arms for the timer drain");
+        // The next drain's tail loop consumes the flag; its finish then closes cleanly — no
+        // self-repost, no spin.
+        assert!(take_drain_wanted());
+        assert!(!finish_slice(false), "a release-free pass closes the slice");
+        assert!(!INBOX.lock().unwrap_or_else(|e| e.into_inner()).wake_posted);
+        drain_clear_inbox();
+    }
 }

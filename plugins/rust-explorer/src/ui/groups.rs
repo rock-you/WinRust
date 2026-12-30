@@ -255,7 +255,9 @@ unsafe fn draw_bounded_label(list: HWND, cd: &NMLVCUSTOMDRAW) {
     if saved == 0 { return; }
     SelectObject(dc, SendMessageW(list, WM_GETFONT, 0, 0) as _);
     label.bottom = band.top;
-    fill_rect_solid(dc, &label, card_bg(true, false, true));
+    // The draw flags can still say selected after Ctrl+Space leaves only keyboard focus.
+    let selected = SendMessageW(list, LVM_GETITEMSTATE, i, LVIS_SELECTED as isize) as u32 & LVIS_SELECTED != 0;
+    fill_rect_solid(dc, &label, card_bg(selected, false, GetFocus() == list));
     SetTextColor(dc, pal().text);
     SetBkMode(dc, TRANSPARENT as i32);
     DrawTextW(dc, name.as_ptr(), len as i32, &mut label, DT_NOPREFIX | DT_CENTER | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);

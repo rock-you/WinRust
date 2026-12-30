@@ -121,13 +121,32 @@ impl Gif {
     }
 }
 
+/// Probe the signature before allocating a copy. Even a cached still goes through play().
+fn gif_bytes(mut reader: impl std::io::Read, len: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if !(4..=MAX_FILE).contains(&len) { return None; }
+    let mut header = [0; 4];
+    reader.read_exact(&mut header).ok()?;
+    if &header != b"GIF8" { return None; }
+    let mut bytes = Vec::with_capacity(len as usize);
+    bytes.extend_from_slice(&header);
+    reader.take(len - 4).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 == len).then_some(bytes)
+}
+
+fn open_gif(path: &Path) -> Option<Gif> {
+    let file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    Gif::open(gif_bytes(file, len)?)
+}
+
 /// Plays `path` for load `g` until another picture is loaded; returns at once when it does not move.
 pub(crate) fn play(hwnd: isize, g: u32, path: &Path, bg: [u8; 3]) {
     let current = || GEN.load(Relaxed) == g;
-    if !current() || !std::fs::metadata(path).is_ok_and(|m| m.len() <= MAX_FILE) {
+    if !current() {
         return;
     }
-    let Some(mut gif) = std::fs::read(path).ok().and_then(Gif::open) else { return };
+    let Some(mut gif) = open_gif(path) else { return };
     let mut due = Instant::now();
     SENT.store(false, Relaxed);
     while current() {
@@ -191,6 +210,20 @@ mod tests {
         33, 249, 4, 8, 0, 0, 0, 0, 44, 1, 0, 1, 0, 2, 0, 1, 0, 128, 0, 0, 255, 0, 0, 0, 2, 2, 4, 10, 0,
         33, 249, 4, 12, 20, 0, 0, 0, 44, 0, 0, 0, 0, 1, 0, 1, 0, 128, 0, 255, 0, 0, 0, 0, 2, 2, 68, 1, 0, 59,
     ];
+
+    #[test]
+    fn still_images_need_only_a_signature_and_gifs_keep_their_header() {
+        let mut bmp = &b"BM12345678"[..];
+        assert!(gif_bytes(&mut bmp, MAX_FILE).is_none());
+        assert_eq!(bmp, b"345678");
+        let mut reader = FILE;
+        assert!(gif_bytes(&mut reader, MAX_FILE + 1).is_none());
+        assert_eq!(reader, FILE);
+        assert!(gif_bytes(FILE, FILE.len() as u64 + 1).is_none());
+        let mut growing = std::io::Read::chain(FILE, &b"extra"[..]);
+        assert_eq!(gif_bytes(&mut growing, FILE.len() as u64).unwrap(), FILE);
+        assert_eq!(*growing.get_ref().1, b"extra");
+    }
 
     #[test]
     fn frames_build_on_what_the_ones_before_left() {

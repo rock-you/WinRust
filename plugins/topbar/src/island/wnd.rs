@@ -11,7 +11,7 @@ pub(super) unsafe fn pointer_in(hwnd: HWND, open: bool) -> Option<(i32, i32)> {
     let mut p: POINT = zeroed();
     GetCursorPos(&mut p);
     let offset = edge_y() - crate::barmon::top();
-    let (shown, tall) = ST.with_borrow(|s| (s.shown, s.h >= 16.0));
+    let (shown, tall) = ST.with_borrow(|s| (s.shown, s.h >= 12.0));
     let mut result = None;
     screens::each(hwnd, |surface, area| {
         let edge = area[1] + offset;
@@ -37,11 +37,14 @@ pub(super) unsafe fn button_at(x: i32, y: i32) -> Option<(RECT, Btn)> {
     if let Some(found) = card::button_at(x, y) {
         return found;
     }
-    let (w, hh, timer) = ST.with_borrow(|s| (sc(s.w as i32), sc(s.h as i32), s.timer_end != 0));
-    if !has_controls(hh) {
+    let (w, hh, timer) = ST.with_borrow(|s| (sc(s.w.round() as i32), sc(s.h.round() as i32), s.timer_end != 0));
+    let zoom = if winrust_common::style::caelestia() { 1.0 } else { island_scale() };
+    if !has_controls(hh, zoom) {
         return None;
     }
-    buttons(w, hh, media().is_some(), timer, DATE_W.get()).into_iter().find(|(r, _)| hit(r, x, y))
+    let has_media = media().is_some();
+    let mods = !has_media && crate::widgets::has_mod_lines();
+    buttons(w, hh, has_media, timer, DATE_W.get(), mods, zoom).into_iter().find(|(r, _)| hit(r, x, y))
 }
 
 pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {

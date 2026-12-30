@@ -192,12 +192,19 @@ fn extract_with(archive: &Path, out: &Path, p: &Progress) -> Result<(), String> 
         // the library's own path lets a drive letter inside a name ("a/D:/x") leave the folder: take ours, as for ZIP
         let mut made = crate::zipx::Made::default();
         made.add(out);
+        let zone = crate::zipx::mark::of(archive);
         let r = sevenz_rust2::decompress_file_with_extract_fn(archive, out, |entry, data, _| {
             if !p.wait() { return Ok(false); }
             let Some(path) = crate::zipx::safe_path(out, entry.name()).map_err(|e| sevenz_rust2::Error::Other(e.into()))? else { return Ok(true) };
             let path = if entry.is_directory() { path } else { crate::zipx::unused(path) };
             made.add(&path);
-            sevenz_rust2::default_entry_extract_fn(entry, &mut Stoppable(data, p), &path)
+            let r = sevenz_rust2::default_entry_extract_fn(entry, &mut Stoppable(data, p), &path);
+            // after an error too: what was written stays. Marking changes the time, so it is put back.
+            if let (Some(m), false) = (&zone, entry.is_directory()) && let Ok(time) = fs::metadata(&path).and_then(|f| f.modified()) {
+                crate::zipx::mark::put(&path, m);
+                crate::zipx::set_mtime(&path, time);
+            }
+            r
         });
         if p.cancelled() { made.remove(); return Err("cancelled".into()); }
         return r.map_err(|e| e.to_string());
@@ -237,6 +244,26 @@ mod tests {
         }
         drop(archive);
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn files_from_a_downloaded_7z_are_marked_and_keep_their_time() {
+        let d = std::env::temp_dir().join(format!("rx-7z-mark-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("src")).unwrap();
+        std::fs::write(d.join("src/setup.exe"), "data").unwrap();
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        crate::zipx::set_mtime(&d.join("src/setup.exe"), time);
+        let a = d.join("a.7z");
+        sevenz_rust2::compress_to_path(d.join("src"), &a).unwrap();
+        extract_one(&a, &d.join("local")).unwrap();
+        assert!(std::fs::read_to_string(d.join("local/setup.exe:Zone.Identifier")).is_err());
+        std::fs::write(d.join("a.7z:Zone.Identifier"), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        extract_one(&a, &d.join("web")).unwrap();
+        let file = d.join("web/setup.exe");
+        assert!(std::fs::read_to_string(d.join("web/setup.exe:Zone.Identifier")).unwrap().contains("ZoneId=3"));
+        assert_eq!((std::fs::read_to_string(&file).unwrap(), fs::metadata(&file).unwrap().modified().unwrap()), ("data".into(), time));
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

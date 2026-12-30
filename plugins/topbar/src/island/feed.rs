@@ -26,7 +26,7 @@ pub(crate) unsafe fn update() {
         let start = if winrust_common::motion::enabled() {
             (NUB.0 * 0.5, 2.0) // grows in from a dot
         } else {
-            dims(target(false, false, rest_mode(), false, covered(), false), false, false)
+            dims(target(false, false, rest_mode(), false, covered(), false), false, false, crate::widgets::has_mod_lines())
         };
         ST.with_borrow_mut(|s| {
             s.hwnd = h;
@@ -126,20 +126,33 @@ pub(super) fn watch_media() {
 }
 
 /// A maximized window is under the island (on this screen, in front). Our own menus and the bar do not count:
-/// the answer stays what it was while one of them has the focus.
-pub(super) unsafe fn covered() -> bool {
-    thread_local! { static LAST: Cell<bool> = const { Cell::new(false) }; }
-    let fg = GetForegroundWindow();
-    let mut pid = 0;
-    GetWindowThreadProcessId(fg, &mut pid);
-    if fg.is_null() || pid == std::process::id() {
-        return LAST.get();
+/// while one of them has focus, keep checking the last covering window so a closed or restored app does not leave a stale lock.
+unsafe fn window_covers(w: HWND) -> bool {
+    if w.is_null() || IsWindowVisible(w) == 0 || IsZoomed(w) == 0 {
+        return false;
     }
     let mut r: RECT = zeroed();
-    GetWindowRect(fg, &mut r);
+    GetWindowRect(w, &mut r);
     let cx = crate::barmon::left() + crate::barmon::width() / 2;
-    let v = IsZoomed(fg) != 0 && r.left <= cx && r.right > cx && r.top <= top_y() && r.bottom > top_y() + sc(16);
-    LAST.set(v);
+    r.left <= cx && r.right > cx && r.top <= top_y() && r.bottom > top_y() + sc(16)
+}
+
+pub(super) unsafe fn covered() -> bool {
+    thread_local! { static LAST: Cell<isize> = const { Cell::new(0) }; }
+    let fg = GetForegroundWindow();
+    if fg.is_null() {
+        LAST.set(0);
+        return false;
+    }
+    let mut pid = 0;
+    GetWindowThreadProcessId(fg, &mut pid);
+    if pid == std::process::id() {
+        let v = window_covers(LAST.get() as HWND);
+        if !v { LAST.set(0); }
+        return v;
+    }
+    let v = window_covers(fg);
+    LAST.set(if v { fg as isize } else { 0 });
     v
 }
 

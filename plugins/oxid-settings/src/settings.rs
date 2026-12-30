@@ -3,9 +3,17 @@ use crate::{Glass, screens};
 use rust_glass::prelude::*;
 use winrust_common::style as st;
 
+/// Reflects an external custom font (`ui-font.txt`) only when no local edit is waiting to be saved.
+pub(crate) fn sync_custom_font(font: &mut usize, pending_save: bool, has_custom_font: bool) {
+    if !pending_save && *font != 3 && has_custom_font {
+        *font = 3;
+    }
+}
+
 impl Glass {
     /// The settings: a sidebar, the page it picks and the dock's preview under it.
-    pub(crate) fn settings(&mut self, ctx: &mut Context) {
+    /// Returns `true` when switching to Start & Clock already flushed pending edits and switched to the main bar.
+    pub(crate) fn settings(&mut self, ctx: &mut Context) -> bool {
         let screen = ctx.screen;
         // the sidebar
         let side = rect(16.0, 16.0, 200.0, screen.height() - 32.0);
@@ -22,6 +30,7 @@ impl Glass {
             ui.space(10.0);
             if ui.link(t!("Приветствие", "Welcome page", ar: "صفحة الترحيب", zh: "返回欢迎页", es: "Página de bienvenida", tw: "歡迎頁面", uk: "Привітання", de: "Willkommensseite", pl: "Ekran powitalny")).clicked() {
                 self.welcome = true;
+                ui.ctx.request_relayout();
             }
         });
 
@@ -29,9 +38,7 @@ impl Glass {
         let preview_h = 150.0;
         let content = Rect { min: main.min, max: vec2(main.max.x, main.max.y - preview_h) };
         let mut cfg = self.cfg;
-        if self.font != 3 && st::custom_ui_font().is_some() {
-            self.font = 3;
-        }
+        sync_custom_font(&mut self.font, self.debounce.is_pending(), st::custom_ui_font().is_some());
         let (mut tint, mut clarity, mut appearance, mut round, mut font, mut icon, mut accent) = (self.tint, self.clarity, self.appearance, self.round, self.font, self.icon, self.accent);
         let (mut search, mut fill, mut float, mut kbd) = (self.search, self.fill, self.float, self.kbd);
         // the apps to offer: the ones on the dock now, and the ones already chosen
@@ -49,9 +56,11 @@ impl Glass {
         }
         let mut apps = self.apps.clone();
         let page = self.page;
+        let mut switched_screen = false;
         if page == 2 && self.screens.picked != 0 {
             self.flush_pending();
             self.pick_screen(0); // Start and the clock are one for all bars
+            switched_screen = true;
             cfg = self.cfg;
             (tint, clarity, appearance, round, icon) = (self.tint, self.clarity, self.appearance, self.round, self.icon);
             (search, fill, float, kbd) = (self.search, self.fill, self.float, self.kbd);
@@ -278,5 +287,27 @@ impl Glass {
 
         let area = Rect { min: vec2(main.min.x, main.max.y - preview_h), max: main.max };
         self.preview(ctx, area);
+        switched_screen
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_font_change_is_not_overwritten_before_debounce_flushes() {
+        let mut font = 0; // user just picked Inter while ui-font.txt is still on disk
+        sync_custom_font(&mut font, true, true);
+        assert_eq!(font, 0);
+
+        // Once no save is pending, an externally set custom font is reflected.
+        sync_custom_font(&mut font, false, true);
+        assert_eq!(font, 3);
+
+        // Without ui-font.txt, the selected preset stays untouched.
+        font = 1;
+        sync_custom_font(&mut font, false, false);
+        assert_eq!(font, 1);
     }
 }

@@ -37,7 +37,7 @@ pub(super) fn run() {
     unsafe {
         // `topbar --activate <app id>`: the short-lived helper of an elevated bar (see activate_app); no bar, no hooks
         let argv: Vec<String> = winrust_common::launch::args().collect();
-        if crate::agent::command_line(&argv) {
+        if crate::agent::command_line(&argv) || crate::quick::media_command_line(&argv) {
             return;
         }
         if let Some(id) = activate_request(&argv) {
@@ -161,6 +161,7 @@ pub(super) fn run() {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            winrust_common::night_light::shutdown();
             return;
         }
         init_dpi_awareness(); // before any User32/GDI/GDI+ call so monitor rects and GetCursorPos share one DPI space
@@ -242,9 +243,11 @@ pub(super) fn run() {
         update_remote_fg(GetForegroundWindow());
         quick::refresh();
         system_theme::sync(); announce(); // sync SystemUsesLightTheme before apps re-add their tray icons
+        fly::read_mixer_ahead(); // the first opening of the sound panel has its list
         SetTimer(hwnd, 1, 1000, None); // status poll; windows come from win_event
         SetTimer(hwnd, LANG_TIMER, lang::LANG_IDLE_MS, None); // lang_ready / sync_poll_rate speed up only for a Chinese/Japanese IME or active elevated drag
         BAR.store(hwnd as isize, Relaxed);
+        refresh_rtaskmgr_installed();
         touchpad::start(hwnd); // the three-finger swipes Explorer cannot do (or does with its own switcher) without its taskbar
         i18n::shortcuts::allow_broadcast(hwnd as _); // the bar may run elevated, rust-shortcuts does not
         shared::let_users_write();
@@ -278,10 +281,12 @@ pub(super) fn run() {
             // Windows silently drops a low-level hook that once answers too slowly (busy boot), leaving Win+R, Start and
             // Alt+Tab dead with no explorer to fall back on: set it again now and then. Callbacks run only inside
             // GetMessageW on this thread, so swapping here never delivers a key twice.
-            SetTimer(null_mut(), 0, 30_000, None);
+            let refresh = SetTimer(null_mut(), 0, 30_000, None);
             let mut m: MSG = zeroed();
             while winrust_common::msg::next(&mut m) {
-                if m.message == WM_TIMER {
+                if m.message == WM_TIMER && m.wParam != refresh {
+                    run::start_key::timer(m.wParam);
+                } else if m.message == WM_TIMER {
                     if !REMOTE_FG.load(Relaxed) {
                         let new = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), GetModuleHandleW(null()), 0);
                         if !new.is_null() {
@@ -300,5 +305,6 @@ pub(super) fn run() {
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
+        winrust_common::night_light::shutdown();
     }
 }

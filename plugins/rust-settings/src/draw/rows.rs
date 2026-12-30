@@ -279,14 +279,18 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
                         DrawIconEx(mem, lab.left, (r.top + r.bottom - sz) / 2, program_icon(icon, sz), sz, sz, 0, null_mut(), DI_NORMAL);
                         lab.left += sz + p(12);
                     }
-                    ink.body(14.5, label, lab, t.fg, DT_LEFT);
-                    let v = match value(i, || Value::Level(dial.level())) {
-                        Value::Level(v) => v,
-                        _ => None,
+                    let (v, measured) = match value(i, || match dial {
+                        Dial::Night => Value::Kelvin(winrust_common::night_light::temperature()),
+                        _ => Value::Level(dial.level()),
+                    }) {
+                        Value::Kelvin(Some(k)) => (Some(winrust_common::night_light::fraction(k)), format!("{k} K")),
+                        Value::Level(v) => (v, percent_text(v)),
+                        _ => (None, percent_text(None)),
                     };
+                    ink.body(14.5, label, lab, t.fg, DT_LEFT);
                     let colors = if matches!(dial, Dial::Bright) { glass::blue(&t) } else { glass::sound(&t) };
                     glass::with_canvas(mem, |g| glass::slider(g, l, rt, (r.top + r.bottom) / 2, v, colors, &t, a.dpi));
-                    ink.body(14.5, &percent_text(v), RECT { left: l - p(64), right: l - p(16), ..inner }, t.dim, DT_RIGHT);
+                    ink.body(if matches!(dial, Dial::Night) { 13.0 } else { 14.5 }, &measured, RECT { left: l - p(64), right: l - p(16), ..inner }, t.dim, DT_RIGHT);
                 }
             }
         }

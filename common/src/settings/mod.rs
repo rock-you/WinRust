@@ -144,7 +144,7 @@ pub fn native() -> bool {
 
 pub fn set_native(on: bool) {
     if let Some(f) = native_marker() {
-        let _ = if on { std::fs::write(f, "1") } else { std::fs::remove_file(f) };
+        let _ = if on { crate::user_fs::write(f, "1") } else { crate::user_fs::remove_file(f) };
     }
 }
 

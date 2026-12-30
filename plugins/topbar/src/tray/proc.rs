@@ -121,11 +121,11 @@ pub(super) fn taskband(skip: &mut Vec<HWND>, code: WPARAM, w: HWND, alive: impl 
 /// unanswered it says 0, and programs (this bar too, see `notif::welcome`) then keep their notifications to themselves.
 pub(super) const NOTIFY_STATE: u32 = 0x4EF;
 
-fn notify_state(explorer: usize, fullscreen: bool, quiet: bool) -> LRESULT {
+fn notify_state(explorer: usize, fullscreen: bool, quiet: bool, exclusive: bool) -> LRESULT {
     match explorer {
-        0 if fullscreen => 2, // QUNS_BUSY
-        0 if quiet => 6,      // QUNS_QUIET_TIME
-        0 => 5,               // QUNS_ACCEPTS_NOTIFICATIONS
+        0 if fullscreen || exclusive => 2, // QUNS_BUSY
+        0 if quiet => 6,                   // QUNS_QUIET_TIME
+        0 => 5,                            // QUNS_ACCEPTS_NOTIFICATIONS
         said => said as LRESULT,
     }
 }
@@ -167,7 +167,7 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
         if !other.is_null() {
             SendMessageTimeoutW(other, msg, wp, lp, SMTO_ABORTIFHUNG, 300, &mut said);
         }
-        return notify_state(said, FULLSCREEN.load(Relaxed), quiet::on());
+        return notify_state(said, FULLSCREEN.load(Relaxed), quiet::on(), cached_exclusive_ownership());
     }
     if msg == WM_COPYDATA {
         let c = &*(lp as *const Cds);
@@ -213,10 +213,11 @@ mod tests {
 
     #[test]
     fn programs_may_notify_unless_explorer_or_the_bar_knows_better() {
-        assert_eq!(notify_state(0, false, false), 5);
-        assert_eq!(notify_state(0, true, true), 2);
-        assert_eq!(notify_state(0, false, true), 6);
-        assert_eq!(notify_state(4, false, false), 4); // Explorer knows of a presentation
+        assert_eq!(notify_state(0, false, false, false), 5);
+        assert_eq!(notify_state(0, true, true, false), 2);
+        assert_eq!(notify_state(0, false, false, true), 2); // exclusive display owner: FULLSCREEN missed it
+        assert_eq!(notify_state(0, false, true, false), 6);
+        assert_eq!(notify_state(4, false, false, false), 4); // Explorer knows of a presentation
     }
 
     #[test]

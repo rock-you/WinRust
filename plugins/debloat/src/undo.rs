@@ -193,8 +193,20 @@ pub(crate) fn undo_journal(path: &Path, read: io::Result<String>, mut restore: i
     Ok(())
 }
 
+/// Keep the journal open through replay and deletion. FILE_SHARE_DELETE allows the
+/// final remove_file, but neither an Apply writer nor a second Undo reader can enter.
+pub(crate) fn undo_file(path: &Path, restore: impl FnMut(UndoEntry<'_>) -> bool) -> Result<(), String> {
+    use std::{io::Read, os::windows::fs::OpenOptionsExt};
+    let mut file = match fs::File::options().read(true).share_mode(4).open(path) {
+        Ok(file) => file,
+        Err(e) => return undo_journal(path, Err(e), restore),
+    };
+    let mut text = String::new();
+    let read = file.read_to_string(&mut text).map(|_| text);
+    undo_journal(path, read, restore)
+}
+
 pub(crate) fn undo(g: Group) -> Result<(), String> {
-    let path = undo_path(g);
-    undo_journal(&path, fs::read_to_string(&path), restore_entry)
+    undo_file(&undo_path(g), restore_entry)
 }
 

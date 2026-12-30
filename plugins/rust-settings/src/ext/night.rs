@@ -4,37 +4,24 @@ use crate::sys::{self, wide};
 use std::{ptr::null, time::Duration};
 use windows_sys::Win32::{Foundation::*, System::Registry::HKEY_CURRENT_USER};
 
-pub const NIGHT: &str = r"Software\WinRust\NightLight";
+use winrust_common::night_light;
 use winrust_common::startup::RUN_KEY as RUN;
 
-/// The strengths on offer: Kelvin (0 = off).
-pub const NIGHT_STEPS: [u32; 6] = [0, 5500, 4800, 4200, 3600, 2500];
+const NIGHT: &str = r"Software\WinRust\NightLight";
 
-pub fn night_kelvin() -> u32 {
-    sys::dword(HKEY_CURRENT_USER, NIGHT, "Kelvin").unwrap_or(0)
-}
+pub use night_light::on as night_on;
 
-pub fn night_text() -> String {
-    match night_kelvin() {
-        0 => t!("Выкл.", "Off", ar: "إيقاف", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉", uk: "Вимк.", pl: "Wył.").into(),
-        k => format!("{k} K"),
+/// Zero lets the helper restore each display's calibration on its next tick.
+pub fn set_night(k: u32) -> bool {
+    if k == 0 { return night_light::stop_filter(); }
+    if night_light::native() || !sys::set_hkcu_dword(NIGHT, "Kelvin", k) {
+        return false;
     }
-}
-
-/// Switches the filter: the helper starts (and starts with Windows) while it is on, and puts the colours back when it is off.
-pub fn set_night(k: u32) {
-    sys::set_hkcu_dword(NIGHT, "Kelvin", k);
-    if k > 0 {
-        // the strength chosen last: the bar's Night light tile turns the filter back on at it, not at a fixed 4800 K
-        sys::set_hkcu_dword(NIGHT, "LastKelvin", k);
-        if let Ok(exe) = std::env::current_exe() {
-            sys::set_hkcu_string(RUN, "WinRustNightLight", &format!("\"{}\" --nightlight", exe.display()));
-            use std::os::windows::process::CommandExt;
-            let _ = std::process::Command::new(exe).arg("--nightlight").creation_flags(0x0800_0000).spawn();
-        }
-    } else {
-        sys::set_hkcu_string(RUN, "WinRustNightLight", "");
-    }
+    sys::set_hkcu_dword(NIGHT, "LastKelvin", k);
+    let Ok(exe) = std::env::current_exe() else { return false };
+    sys::set_hkcu_string(RUN, "WinRustNightLight", &format!("\"{}\" --nightlight", exe.display()));
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new(exe).arg("--nightlight").creation_flags(0x0800_0000).spawn().is_ok()
 }
 
 /// Red, green and blue gains (0..=1) of a colour temperature (Tanner Helland's approximation, relative to a 6500 K screen).
@@ -225,7 +212,15 @@ pub fn night_helper() {
     let mut displays = BTreeMap::<DisplayName, DisplayRamp>::new();
     let mut base = Base::load();
     loop {
-        let k = night_kelvin();
+        let mut k = sys::dword(HKEY_CURRENT_USER, NIGHT, "Kelvin").unwrap_or(0);
+        // A Windows preview can temporarily tint an otherwise off display.
+        let mut paused = false;
+        if k != 0 && night_light::native() {
+            paused = night_light::windows_on() != Some(true);
+            if !paused { night_light::stop_filter(); }
+            k = 0;
+        }
+        if k == 0 && !paused && displays.is_empty() && base.0.is_empty() { return; }
         let now = start.elapsed();
         let mut connected = Vec::new();
         each_display(|name, dc| {
@@ -241,7 +236,7 @@ pub fn night_helper() {
             );
         });
         displays.retain(|name, _| connected.contains(name));
-        if k == 0 {
+        if k == 0 && !paused {
             // the calibration is back on screen: the next start reads it again
             let _ = Base::file().map(std::fs::remove_file);
             return;

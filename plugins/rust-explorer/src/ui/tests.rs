@@ -700,6 +700,147 @@ mod heading_tests {
             ImageList_Destroy(himl);
         }
     }
+
+    /// A fold changes the split visible set while seed, (first, last), apart, and n stay identical, so
+    /// the generation alone cannot validate the cached screen: the fold fingerprint must invalidate on
+    /// both the look and the drain-retry paths (#4267). Also covers a generation bump at the same seed
+    /// (the pre-bump enumeration must not be restamped unmeasured).
+    #[test]
+    fn fold_change_with_same_seed_and_range_remeasures_the_split_screen() {
+        let _lock = crate::wm::LISTING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _off = icons_only::force_for_test(false);
+        unsafe {
+            init_scale();
+            let inst = GetModuleHandleW(ptr::null());
+            let h = CreateWindowExW(0, w("STATIC").as_ptr(), ptr::null(), WS_POPUP, 0, 0, 900, 820, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
+            let glist = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_SHAREIMAGELISTS, 0, 0, 820, 760, h, ptr::null_mut(), inst, ptr::null());
+            let himl = ImageList_Create(32, 32, ILC_COLOR32, 4, 4);
+            SendMessageW(glist, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, himl as isize);
+            // Five groups of 72: G0 tail visible above the folded G1, seed block in G2, G4 head
+            // visible below the folded G3 — apart stays true whichever outside group folds.
+            for (i, title) in ["Group0", "Group1", "Group2", "Group3", "Group4"].iter().enumerate() {
+                let mut text = w(title);
+                let mut g: LVGROUP = std::mem::zeroed();
+                g.cbSize = size_of::<LVGROUP>() as u32;
+                g.mask = LVGF_HEADER | LVGF_GROUPID | LVGF_STATE;
+                g.pszHeader = text.as_mut_ptr();
+                g.cchHeader = title.encode_utf16().count() as i32;
+                g.iGroupId = i as i32 + 1;
+                g.stateMask = LVGS_COLLAPSIBLE | LVGS_COLLAPSED;
+                g.state = LVGS_COLLAPSIBLE | if i == 1 || i == 3 { LVGS_COLLAPSED } else { 0 };
+                SendMessageW(glist, LVM_INSERTGROUP, usize::MAX, &g as *const _ as isize);
+            }
+            for i in 0..360usize {
+                let mut text = w(&format!("f{i}"));
+                let mut it: LVITEMW = std::mem::zeroed();
+                it.mask = LVIF_TEXT | LVIF_GROUPID | LVIF_IMAGE;
+                it.iItem = i as i32;
+                it.pszText = text.as_mut_ptr();
+                it.iGroupId = match i { 0..72 => 1, 72..144 => 2, 144..192 => 3, 192..252 => 4, _ => 5 };
+                it.iImage = I_IMAGENONE;
+                SendMessageW(glist, LVM_INSERTITEMW, 0, &it as *const _ as isize);
+            }
+            SendMessageW(glist, LVM_ENABLEGROUPVIEW, 1, 0);
+            let rect_of = |i: i32| { let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() }; SendMessageW(glist, LVM_GETITEMRECT, i as usize, &mut r as *mut _ as isize); r };
+            let target_dy = ((rect_of(71).top + rect_of(252).bottom) / 2 - 380).max(0);
+            SendMessageW(glist, LVM_SCROLL, 0, target_dy as isize);
+            assert_eq!(SendMessageW(glist, LVM_ISITEMVISIBLE, 0, 0), 0, "group 0 head must be scrolled offscreen");
+            assert_ne!(SendMessageW(glist, LVM_ISITEMVISIBLE, 71, 0), 0, "group 0 tail must be visible");
+            assert_ne!(SendMessageW(glist, LVM_ISITEMVISIBLE, 170, 0), 0, "the seed must be visible");
+            assert_ne!(SendMessageW(glist, LVM_ISITEMVISIBLE, 252, 0), 0, "group 4 head must be visible");
+            let pitch = SendMessageW(glist, LVM_GETITEMSPACING, 1, 0) & 0xFFFF;
+            let mut st = sample_state(r"C:\Groups", &["f"; 360]).into_inner();
+            st.list = glist;
+            st.glist = glist;
+            st.thumbs = true;
+            st.grouped_icons = true;
+            st.groups = vec!["Group0".into(), "Group1".into(), "Group2".into(), "Group3".into(), "Group4".into()];
+            st.collapsed.insert("Group1".into());
+            st.collapsed.insert("Group3".into());
+            for r in &mut st.rows { r.thumb = -2; }
+            let prev = ST.replace(st);
+            let (view, near) = thumbq::THUMBS.view_snapshot();
+            let thumb_of = |i: usize| ST.with_borrow(|s| s.rows[i].thumb);
+            let set_thumb = |i: usize, v: i32| ST.with_borrow_mut(|s| s.rows[i].thumb = v);
+            let top_visible_g0 = (0..72).find(|&i| SendMessageW(glist, LVM_ISITEMVISIBLE, i, 0) != 0).expect("group 0 tail visible");
+            handlers::look_at_row(h, 170);
+            assert!(!thumbq::THUMBS.view_snapshot().1, "the split screen must not wait");
+            assert_eq!(thumb_of(71), -1, "the visible group-0 tail is asked through the split enumeration");
+            assert_eq!(thumb_of(252), -1, "the visible group-4 head is asked through the split enumeration");
+
+            // A scroll bumps the generation at the same seed: the pre-bump enumeration (still
+            // containing the seed) must not be restamped under the new generation unmeasured.
+            let snap1 = thumbq::THUMBS.view_snapshot().0;
+            thumbq::THUMBS.prune_era(crate::wm::LISTING.bump());
+            thumbq::THUMBS.look_at(snap1.0, snap1.1, true);
+            set_thumb(top_visible_g0, -2);
+            SendMessageW(glist, LVM_SCROLL, 0, pitch);
+            assert_eq!(SendMessageW(glist, LVM_ISITEMVISIBLE, top_visible_g0, 0), 0, "the scroll took the top group-0 row offscreen");
+            set_thumb(252, -2);
+            MoveWindow(glist, 0, 0, 820, 300, 1); // shrink: the group-4 head leaves the screen, the range changes
+            assert_eq!(SendMessageW(glist, LVM_ISITEMVISIBLE, 252, 0), 0, "the resize took the group-4 head offscreen");
+            handlers::look_at_row(h, 170);
+            let snap2 = thumbq::THUMBS.view_snapshot().0;
+            assert_ne!(snap2, snap1, "the scroll changed the measured range (generation bump at the same seed)");
+            assert_eq!(thumb_of(top_visible_g0), -2, "the now-offscreen row must not be asked from the pre-bump enumeration");
+            assert_eq!(thumb_of(252), -2, "the now-offscreen group-4 head must not be asked from the pre-bump enumeration");
+
+            // Fold group 0: its tail leaves the screen; scroll compensates by the seed item's own
+            // displacement so the seed block lands back at the same range, and group 4 keeps the
+            // screen split. Seed, (first, last), apart, and n unchanged — only the fold moves.
+            MoveWindow(glist, 0, 0, 820, 760, 1);
+            handlers::look_at_row(h, 170);
+            let snap3 = thumbq::THUMBS.view_snapshot().0;
+            thumbq::THUMBS.prune_era(crate::wm::LISTING.bump());
+            thumbq::THUMBS.look_at(snap3.0, snap3.1, true);
+            set_thumb(71, -2);
+            set_thumb(252, -2);
+            // Native-only fold: ST.collapsed is NOT touched by hand - the look's sync from the
+            // native groups is the only thing that may move the fingerprint (#4267).
+            let seed_top_before = rect_of(170).top;
+            let mut fold: LVGROUP = std::mem::zeroed();
+            fold.cbSize = size_of::<LVGROUP>() as u32;
+            fold.mask = LVGF_STATE;
+            fold.stateMask = LVGS_COLLAPSED;
+            fold.state = LVGS_COLLAPSED;
+            assert_eq!(SendMessageW(glist, LVM_SETGROUPINFO, 1, &fold as *const _ as isize), 1, "group IDs are 1-based");
+            assert!(!ST.with_borrow(|s| s.collapsed.contains("Group0")), "State still shows the pre-fold state: native-only fold");
+            SendMessageW(glist, LVM_SCROLL, 0, (rect_of(170).top - seed_top_before) as isize);
+            assert_eq!(SendMessageW(glist, LVM_ISITEMVISIBLE, 71, 0), 0, "the folded group-0 tail left the screen");
+            assert_ne!(SendMessageW(glist, LVM_ISITEMVISIBLE, 170, 0), 0, "the seed is still on screen");
+            handlers::look_at_row(h, 170); // syncs State from the native groups, then fingerprints
+            assert!(ST.with_borrow(|s| s.collapsed.contains("Group0")), "the look synced the native fold into State");
+            assert_eq!(thumbq::THUMBS.view_snapshot(), (snap3, false), "same seed and range: only the fold state changed");
+            assert_eq!(thumb_of(71), -2, "the look must not ask from the pre-fold enumeration");
+            assert_eq!(thumb_of(252), -1, "the look asks the visible group-4 head from the re-measured screen");
+            set_thumb(252, -2);
+            handlers::retry_look(h, &[]); // the drain retry, after its look refresh synced State
+            assert_eq!(thumb_of(71), -2, "the drain retry must not ask from the pre-fold enumeration");
+            assert_eq!(thumb_of(252), -1, "the retry still asks the visible group-4 head from the re-measured screen");
+
+            // Native-only unfold: State still says folded; only the look's sync may move the key,
+            // and the newly visible group-0 tail must be asked through the look path.
+            set_thumb(71, -2);
+            set_thumb(252, -2);
+            let seed_top_before = rect_of(170).top;
+            fold.state = 0;
+            assert_eq!(SendMessageW(glist, LVM_SETGROUPINFO, 1, &fold as *const _ as isize), 1, "group IDs are 1-based");
+            assert!(ST.with_borrow(|s| s.collapsed.contains("Group0")), "State still shows the folded state: native-only unfold");
+            SendMessageW(glist, LVM_SCROLL, 0, (rect_of(170).top - seed_top_before) as isize);
+            assert_ne!(SendMessageW(glist, LVM_ISITEMVISIBLE, 71, 0), 0, "the unfolded group-0 tail is back on screen");
+            assert_ne!(SendMessageW(glist, LVM_ISITEMVISIBLE, 170, 0), 0, "the seed is still on screen");
+            handlers::look_at_row(h, 170);
+            assert!(!ST.with_borrow(|s| s.collapsed.contains("Group0")), "the look synced the native unfold into State");
+            assert_eq!(thumbq::THUMBS.view_snapshot(), (snap3, false), "same seed and range: only the fold state changed");
+            assert_eq!(thumb_of(71), -1, "the look asks the newly unfolded tail from the re-measured screen");
+            assert_eq!(thumb_of(252), -1, "the look still asks the visible group-4 head");
+
+            thumbq::THUMBS.look_at(view.0, view.1, !near);
+            ST.set(prev);
+            DestroyWindow(h);
+            ImageList_Destroy(himl);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -9,8 +9,34 @@ use super::model::{CardAction, DEFAULT_TIMEOUT_MS, MAX_PENDING, MAX_VISIBLE, SHO
 use super::place::{AnchorInput, BarEdge, NotifySide, PresentMode, card_width, fit_active_with_leaving, fit_visible_count, mode_for, notify_side_from_opt, s, stack_rects};
 use super::queue::{DeferredQueue, NotifyQueue};
 use super::spring::{Animated, PANEL_SPRING, RETREAT_SPRING, Spring};
+use super::gate::{cheap_allows, toast_allowed};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+#[test]
+fn app_cards_stay_off_fullscreen_and_exclusive_display_owner() {
+    // QUNS_ACCEPTS_NOTIFICATIONS, no fullscreen window, no display owner: the only case that shows a card.
+    assert!(toast_allowed(false, false, Some(5), false, false));
+    // QUNS_BUSY (borderless fullscreen / topbar's own fullscreen answer): allowed only until a screen signal blocks it.
+    assert!(cheap_allows(false, false, Some(2)));
+    assert!(!toast_allowed(false, false, Some(2), true, false));
+    assert!(!toast_allowed(false, false, Some(2), false, true));
+    // QUNS_RUNNING_D3D_FULL_SCREEN and presentation mode are blocked before any Windows call.
+    for quns in [Some(3), Some(4)] {
+        assert!(!cheap_allows(false, false, quns));
+        assert!(!toast_allowed(false, false, quns, false, false));
+    }
+    // QUNS_NOT_PRESENT and quiet hours block; unknown/other states pass the cheap gate.
+    assert!(!cheap_allows(false, false, Some(1)) && !cheap_allows(false, false, Some(6)));
+    for quns in [None, Some(0), Some(7)] {
+        assert!(cheap_allows(false, false, quns) && toast_allowed(false, false, quns, false, false));
+    }
+    // Each remaining input alone blocks the card.
+    assert!(!toast_allowed(true, false, Some(5), false, false));
+    assert!(!toast_allowed(false, true, Some(5), false, false));
+    assert!(!toast_allowed(false, false, Some(5), true, false));
+    assert!(!toast_allowed(false, false, Some(5), false, true));
+}
 
 fn app_card(id: u32, aumid: &str, body: &str) -> ToastCard {
     ToastCard::new(ToastSource::App { notif_id: id, aumid: aumid.into() }, "Mail".into(), format!("Msg {id}"), body.into(), "12:00:00".into(), DEFAULT_TIMEOUT_MS)

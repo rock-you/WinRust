@@ -133,7 +133,7 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
     let _frozen = (!same && !desk()).then(|| ui::freeze(h)).flatten(); // another folder comes up in one piece
     let mut hidden = if grouped_icons || list_mode { vec![] } else { insert_headers(&mut rows, &groups, &collapsed) };
     SEEN_CHANGE.set(seen);
-    if !desk() { before_load(same); }
+    if !desk() { before_load(same); } else { crate::shell_badges::forget_answers(); }
     ABSORB_POLLS.set(0);
     if !desk() { unsafe { SetWindowTextW(h, w(&address_text(&dir)).as_ptr()) }; }
     // Capture grouped icon scroll origin BEFORE list_view/LVM_SETVIEW can reset it (#3611).
@@ -370,4 +370,3 @@ mod tests {
         SHELL_DIR.with_borrow_mut(|d| *d = None);
     }
 }
-

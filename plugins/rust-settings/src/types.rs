@@ -50,6 +50,7 @@ pub(crate) enum Row {
 pub(crate) enum Dial {
     Sound(audio::Src),
     Bright,
+    Night,
 }
 
 impl Dial {
@@ -57,12 +58,14 @@ impl Dial {
         match self {
             Dial::Sound(src) => audio::volume(src),
             Dial::Bright => bright::level(),
+            Dial::Night => winrust_common::night_light::level(),
         }
     }
-    pub(crate) fn set(self, v: f32) {
+    pub(crate) fn set(self, v: f32, dragging: bool) {
         match self {
             Dial::Sound(src) => audio::set_volume(src, v),
             Dial::Bright => bright::set(v),
+            Dial::Night => { winrust_common::night_light::set_level((v * 100.0).round() as u32, dragging); }
         }
         if self == Dial::Sound(audio::Src::Out) {
             overview::set_volume(v);
@@ -109,7 +112,7 @@ pub(crate) enum Op {
     OutDev, // playback device
     InDev,  // recording device
     AppOut(u32), // the playback device of one app (its process)
-    Night,  // night-light strength
+    Night,  // night-light switch
     NightSchedule, // the times Night Light turns on and off
     Proxy,  // asks for the proxy address
     Pac,    // asks for the proxy script address

@@ -1,6 +1,6 @@
 use super::*;
 
-use super::dwell::{cancel_held, open_as, raise_drag_picture};
+use super::dwell::{cancel_held, raise_drag_picture};
 pub(super) unsafe fn rest_bring(bar: HWND, h: i32) {
     if DRAG_HIT.replace(h) != h {
         if h >= 1 {
@@ -86,7 +86,6 @@ impl BarDropT {
         if files.is_empty() {
             return;
         }
-        let quoted: Vec<String> = files.iter().map(|f| format!(r#""{f}""#)).collect();
         match h {
             NONE => {
                 files.iter().for_each(|f| pin_exe(f, ""));
@@ -111,9 +110,7 @@ impl BarDropT {
                 if target.is_empty() {
                     return;
                 }
-                let joined = quoted.join(" ");
-                let params = if args.is_empty() { joined } else { format!("{args} {joined}") };
-                open_as(&wide(&target), &wide(&params));
+                winrust_common::launch::open_files_with(&target, &args, &files); // never with the bar's rights
             }
             _ => {}
         }

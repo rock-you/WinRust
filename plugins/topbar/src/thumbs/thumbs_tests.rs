@@ -304,3 +304,37 @@ fn partial_card_repaint_is_pixel_identical_to_full_repaint() {
         for wnd in wins { DestroyWindow(wnd); }
     }
 }
+
+#[test]
+fn combined_and_split_preview_pairs_keep_button_mapping_and_filter_dead_windows() {
+    use super::siblings::{pair_with_button, prepare_preview_pairs};
+
+    let (w1, w2, w3) = (11usize as HWND, 22usize as HWND, 33usize as HWND);
+    // Combined mode: every window is paired with the single button and survives filtering.
+    let combined = prepare_preview_pairs(pair_with_button(vec![w1, w2, w3], 4), |w| w != w2);
+    assert_eq!(combined, vec![(w1, 4), (w3, 4)]);
+
+    // Split mode: each window retains its own sibling button index after filtering.
+    let split = prepare_preview_pairs(vec![(w1, 2), (w2, 3), (w3, 4)], |w| w != w2);
+    assert_eq!(split, vec![(w1, 2), (w3, 4)]);
+}
+
+#[test]
+fn initial_preview_sel_only_highlights_multi_button_split_runs() {
+    use super::siblings::initial_preview_sel;
+
+    assert_eq!(initial_preview_sel(&[3], 3), None);
+    assert_eq!(initial_preview_sel(&[3, 3, 3], 3), None);
+    assert_eq!(initial_preview_sel(&[2, 3, 4], 3), Some(1));
+    assert_eq!(initial_preview_sel(&[], 3), None);
+}
+
+#[test]
+fn holds_hot_tracks_preview_button_and_split_siblings() {
+    use super::siblings::holds_hot;
+
+    assert!(holds_hot(&[3, 3], 3, 3));
+    assert!(!holds_hot(&[3, 3], 3, 4));
+    assert!(holds_hot(&[2, 3, 4], 3, 2));
+    assert!(!holds_hot(&[2, 3, 4], 3, NONE));
+}

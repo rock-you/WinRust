@@ -4,12 +4,9 @@ use crate::probe::{
     read_hosts, reg_set, reg_val, run, start_mode, task_enabled, undo_path,
     tasks, write_hosts,
 };
-use std::{
-    env,
-    fs::{self, File, OpenOptions},
-    io::{self, Write},
-    path::PathBuf,
-};
+mod log;
+use log::Log;
+use std::{env, fs, io};
 use winrust_common::{
     t, tf,
     tweaks::{TELEMETRY_TASKS, bg_regs, ntfs_regs, vbs_regs},
@@ -68,33 +65,6 @@ pub(crate) fn plan(g: Group) {
         }
         Group::Dns => println!("{}", tf!("  hosts   {0} рекламных и следящих доменов -> 0.0.0.0", "  hosts   {0} ad/tracker domains -> 0.0.0.0", ar: "  hosts   {0} نطاق إعلانات/تتبع -> 0.0.0.0", ja: "  hosts   {0} 個の広告・トラッカー ドメイン -> 0.0.0.0", pt: "  hosts   {0} domínios de anúncios e rastreadores -> 0.0.0.0", zh: "  hosts   {0} 个广告和跟踪域名 -> 0.0.0.0", es: "  hosts   {0} dominios de anuncios/rastreo -> 0.0.0.0", de: "  hosts      {0} Werbe-/Tracker-Domains -> 0.0.0.0", fr: "  hosts   {0} domaines publicitaires/de suivi -> 0.0.0.0", tr: "  hosts   {0} reklam/izleyici alan adı -> 0.0.0.0", tw: "  hosts   {0} 個廣告與追蹤網域 -> 0.0.0.0", uk: "  hosts   {0} рекламних і стежних доменів -> 0.0.0.0", pl: "  hosts   {0} domen reklam i śledzenia -> 0.0.0.0", BLOCK.len())),
         _ => {}
-    }
-}
-
-struct Log(File, PathBuf);
-
-impl Log {
-    fn line(&mut self, s: &str) -> Result<(), String> {
-        writeln!(self.0, "{s}").and_then(|_| self.0.flush()).map_err(|e| e.to_string())
-    }
-
-    fn len(&self) -> u64 {
-        self.0.metadata().map_or(0, |m| m.len())
-    }
-
-    /// Takes back the lines after `len`: what they undo did not happen. An empty undo file is removed at the end, so the
-    /// group does not show as applied.
-    fn cut(&self, len: u64) {
-        let _ = OpenOptions::new().write(true).open(&self.1).and_then(|f| f.set_len(len));
-    }
-
-    /// Logs an undo entry before `op` runs, and rolls it back if `op` returns `false`.
-    fn record(&mut self, entry: &str, op: impl FnOnce() -> bool) -> Result<bool, String> {
-        let before = self.len();
-        self.line(entry)?;
-        let ok = op();
-        if !ok { self.cut(before); }
-        Ok(ok)
     }
 }
 
@@ -209,7 +179,7 @@ fn apply_defender(log: &mut Log) -> Result<u32, String> {
         println!("{}", t!("пропуск новых исключений нет", "skip   nothing new to exclude", ar: "تخطي   لا شيء جديد لاستثنائه", ja: "スキップ 新しく除外するものはありません", pt: "ignorar nada novo para excluir", zh: "跳过   没有新的排除项", es: "omite  nada nuevo que excluir", de: "überspr. keine neuen Ausschlüsse", fr: "ignoré   rien de nouveau à exclure", tr: "atla   yeni istisna yok", tw: "略過   沒有新的排除項目", uk: "пропуск: нових винятків немає", pl: "pominięto: brak nowych elementów do wykluczenia"));
         return Ok(0);
     }
-    let before = log.len();
+    let before = log.len()?;
     for p in &paths {
         log.line(&format!("mpx|path|{p}"))?;
     }
@@ -227,7 +197,7 @@ fn apply_defender(log: &mut Log) -> Result<u32, String> {
     let ok = ps(&cmd).0;
     if !ok {
         let _ = ps(&cmd.replacen("Add-", "Remove-", 1)); // in case a part of them got in
-        log.cut(before);
+        log.cut(before)?;
     }
     for p in paths.iter().map(String::as_str).chain(procs.iter().copied()) {
         println!("{}", tf!("{0}  исключить {1}", "{0}  exclude {1}", ar: "{0}  استثناء {1}", ja: "{0}  除外 {1}", pt: "{0}  excluir {1}", zh: "{0}  排除 {1}", es: "{0}  excluir {1}", de: "{0}  Ausschluss {1}", fr: "{0}  exclusion {1}", tr: "{0}  istisna {1}", tw: "{0}  排除 {1}", uk: "{0}  виключити {1}", pl: "{0}  wyklucz {1}", done(ok), p));
@@ -246,11 +216,12 @@ fn apply_dns(log: &mut Log) -> Result<u32, String> {
         println!("{}", t!("пропуск hosts: блок уже на месте", "skip   hosts: the block is already there", ar: "تخطي   hosts: الكتلة موجودة بالفعل", ja: "スキップ hosts: ブロックはすでにあります", pt: "ignorar hosts: o bloco já está lá", zh: "跳过   hosts：该区块已存在", es: "omite  hosts: el bloque ya está", de: "überspr. hosts: Der Block ist bereits vorhanden", fr: "ignoré   hosts : le blocage est déjà en place", tr: "atla   hosts: engelleme zaten var", tw: "略過   hosts：封鎖區塊已存在", uk: "пропуск hosts: блок уже на місці", pl: "pominięto hosts: blok już istnieje"));
         return Ok(0);
     }
+    let before = log.len()?;
     log.line("hosts|block")?;
     let new = format!("{}\r\n\r\n{}", text.trim_end_matches(['\r', '\n']), hosts_block());
     let ok = write_hosts(&path, new.trim_start_matches(['\r', '\n'])).is_ok();
     if !ok && !read_hosts(&path).is_ok_and(|now| now.contains(HOSTS_BEGIN)) {
-        let _ = fs::write(undo_path(Group::Dns), ""); // nothing was changed: `apply` removes an empty undo file
+        log.cut(before)?;
     }
     let _ = run("ipconfig.exe", &["/flushdns"]);
     println!("{}", tf!("{0}  hosts: заблокировано доменов: {1}", "{0}  hosts: {1} domains blocked", ar: "{0}  hosts: حُظر {1} نطاقًا", ja: "{0}  hosts: {1} 個のドメインをブロックしました", pt: "{0}  hosts: {1} domínios bloqueados", zh: "{0}  hosts：已拦截 {1} 个域名", es: "{0}  hosts: {1} dominios bloqueados", de: "{0}  hosts: {1} Domains blockiert", fr: "{0}  hosts : {1} domaines bloqués", tr: "{0}  hosts: {1} alan adı engellendi", tw: "{0}  hosts：已封鎖 {1} 個網域", uk: "{0}  hosts: заблоковано доменів: {1}", pl: "{0}  hosts: zablokowane domeny: {1}", done(ok), BLOCK.len()));
@@ -269,8 +240,7 @@ pub(crate) fn apply(g: Group) -> Result<(), String> {
     let d = dir.display().to_string();
     let _ = run("icacls.exe", &[&d, "/setowner", "*S-1-5-32-544", "/Q"]);
     let _ = run("icacls.exe", &[&d, "/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX", "/Q"]);
-    let f = OpenOptions::new().create(true).append(true).open(&path).map_err(|e| tf!("{}: {e}", "{}: {e}", ar: "{}: {e}", ja: "{}: {e}", pt: "{}: {e}", zh: "{}: {e}", es: "{}: {e}", fr: "{} : {e}", tw: "{}：{e}", uk: "{}: {e}", de: "{}: {e}", pl: "{}: {e}", path.display()))?;
-    let mut log = Log(f, path.clone());
+    let mut log = Log::open(&path).map_err(|e| tf!("{}: {e}", "{}: {e}", ar: "{}: {e}", ja: "{}: {e}", pt: "{}: {e}", zh: "{}: {e}", es: "{}: {e}", fr: "{} : {e}", tw: "{}：{e}", uk: "{}: {e}", de: "{}: {e}", pl: "{}: {e}", path.display()))?;
     let result = (|| Ok::<u32, String>(match g {
         Group::Base => {
             let failed = apply_services(&services(), &mut log)? + apply_regs(&regs(), &mut log)?;
@@ -284,12 +254,10 @@ pub(crate) fn apply(g: Group) -> Result<(), String> {
         Group::Background => apply_regs(&bg_regs(), &mut log)?,
         Group::Vbs => apply_regs(&vbs_regs(), &mut log)?,
     }))();
-    drop(log);
     // nothing was changed (all skipped, or an error before the first change): no undo file, so the group does not show as applied
-    if fs::metadata(&path).is_ok_and(|m| m.len() == 0) {
-        let _ = fs::remove_file(&path);
-    }
+    let cleanup = log.finish(&path);
     let failed = result?;
+    cleanup?;
     println!("{}", tf!("\nИнформация для отмены сохранена в {}. Некоторые изменения вступят в силу после перезагрузки или выхода из учётной записи.", "\nUndo information saved to {}. Some changes need a reboot or sign-out.", ar: "\nحُفظت معلومات التراجع في {}. تحتاج بعض التغييرات إلى إعادة تشغيل أو تسجيل خروج.", ja: "\n元に戻す情報を {} に保存しました。一部の変更は再起動またはサインアウト後に有効になります。", pt: "\nInformações de desfazer salvas em {}. Algumas alterações exigem reiniciar ou sair da conta.", zh: "\n撤销信息已保存到 {}。部分更改需要重启或注销后生效。", es: "\nInformación para deshacer guardada en {}. Algunos cambios necesitan reiniciar o cerrar sesión.", de: "\nInformationen zum Rückgängigmachen in {} gespeichert. Einige Änderungen erfordern einen Neustart oder eine Abmeldung.", fr: "\nInformations d’annulation enregistrées dans {}. Certaines modifications nécessitent un redémarrage ou une déconnexion.", tr: "\nGeri alma bilgisi {} konumuna kaydedildi. Bazı değişiklikler için yeniden başlatma veya oturumu kapatma gerekir.", tw: "\n還原資訊已儲存至 {}。部分變更需要重新啟動或登出後生效。", uk: "\nДані для скасування збережено у {}. Деякі зміни набудуть чинності після перезавантаження або виходу з облікового запису.", pl: "\nInformacje do cofnięcia zmian zapisano w {}. Niektóre zmiany wymagają ponownego uruchomienia lub wylogowania.", path.display()));
     if failed > 0 { Err(tf!("не удалось применить изменения: {failed} (запустите от администратора)", "{failed} change(s) failed (run as administrator)", ar: "فشل {failed} تغيير(ات) (شغّل كمسؤول)", ja: "{failed} 件の変更に失敗しました (管理者として実行してください)", pt: "falha em {failed} alteração(ões) (execute como administrador)", zh: "{failed} 项更改失败（请以管理员身份运行）", es: "fallaron {failed} cambio(s) (ejecuta como administrador)", de: "{failed} Änderung(en) fehlgeschlagen (als Administrator ausführen)", fr: "{failed} modification(s) échouée(s) (exécutez en tant qu’administrateur)", tr: "{failed} değişiklik başarısız (yönetici olarak aç)", tw: "{failed} 項變更失敗（請以系統管理員身分執行）", uk: "не вдалося застосувати зміни: {failed} (запустіть від імені адміністратора)", pl: "Nieudane zmiany: {failed} (uruchom jako administrator)")) } else { Ok(()) }
 }
@@ -297,6 +265,7 @@ pub(crate) fn apply(g: Group) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs::OpenOptions, path::{Path, PathBuf}};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     fn temp_log() -> (Log, PathBuf) {
@@ -305,20 +274,62 @@ mod tests {
         let path = env::temp_dir().join(format!("winrust-debloat-apply-{}-{id}.txt", std::process::id()));
         let f = OpenOptions::new().create(true).truncate(true).write(true).open(&path).unwrap();
         drop(f);
-        let f = OpenOptions::new().create(true).append(true).open(&path).unwrap();
-        (Log(f, path.clone()), path)
+        (Log::open(&path).unwrap(), path)
+    }
+
+    #[test]
+    fn empty_journal_is_removed_before_releasing_the_writer() {
+        let (log, path) = temp_log();
+        log.finish(&path).unwrap();
+        assert!(!path.exists());
+        assert!(crate::undo::undo_file(&path, |_| panic!("unexpected restore")).is_ok());
+    }
+
+    fn second_apply(path: &Path) -> Result<bool, String> {
+        Log::open(path).map_err(|e| e.to_string())?.record("reg|HKLM\\Example|Second|7", || true)
+    }
+
+    #[test]
+    fn overlapping_apply_cannot_erase_a_successful_record() {
+        let (mut log, path) = temp_log();
+        log.line("reg|HKLM\\Example|Original|5").unwrap();
+        assert!(!log.record("reg|HKLM\\Example|First|1", || {
+            assert!(second_apply(&path).is_err());
+            assert!(crate::undo::undo_file(&path, |_| panic!("busy journal replayed")).is_err());
+            false
+        }).unwrap());
+        drop(log);
+        assert!(second_apply(&path).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "reg|HKLM\\Example|Original|5\nreg|HKLM\\Example|Second|7\n");
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn overlapping_undo_cannot_erase_a_successful_record() {
+        let (mut log, path) = temp_log();
+        log.line("reg|HKLM\\Example|First|1").unwrap();
+        drop(log);
+        crate::undo::undo_file(&path, |_| {
+            assert!(second_apply(&path).is_err());
+            assert!(crate::undo::undo_file(&path, |_| panic!("double undo")).is_err());
+            true
+        }).unwrap();
+        assert!(!path.exists());
+        assert!(second_apply(&path).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "reg|HKLM\\Example|Second|7\n");
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
     fn record_truncates_failed_entry_leaving_no_phantom_undo() {
         let (mut log, path) = temp_log();
-        assert_eq!(log.len(), 0);
+        assert_eq!(log.len().unwrap(), 0);
         let ok = log.record(r"reg|HKLM\Example|Value|-", || {
             assert_eq!(fs::read_to_string(&path).unwrap(), "reg|HKLM\\Example|Value|-\n");
             false
         }).unwrap();
         assert!(!ok);
-        assert_eq!(log.len(), 0);
+        assert_eq!(log.len().unwrap(), 0);
         drop(log);
         assert_eq!(fs::read_to_string(&path).unwrap(), "");
         let _ = fs::remove_file(path);
@@ -328,9 +339,9 @@ mod tests {
     fn record_keeps_only_succeeded_entries() {
         let (mut log, path) = temp_log();
         assert!(log.record(r"reg|HKLM\Example|First|-", || true).unwrap());
-        let after_first = log.len();
+        let after_first = log.len().unwrap();
         assert!(!log.record(r"task|\Vendor\Update", || false).unwrap());
-        assert_eq!(log.len(), after_first);
+        assert_eq!(log.len().unwrap(), after_first);
         assert_eq!(fs::read_to_string(&path).unwrap(), "reg|HKLM\\Example|First|-\n");
 
         assert!(log.record("svc|DiagTrack|auto", || true).unwrap());
@@ -355,7 +366,7 @@ mod tests {
         ).unwrap();
         assert_eq!(failed, 1);
         assert!(stopped.is_empty());
-        assert_eq!(log.len(), 0);
+        assert_eq!(log.len().unwrap(), 0);
         drop(log);
         assert_eq!(fs::read_to_string(&path).unwrap(), "");
         let _ = fs::remove_file(path);

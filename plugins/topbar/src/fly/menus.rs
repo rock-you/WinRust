@@ -37,14 +37,13 @@ pub(super) fn r(l: i32, t: i32, rr: i32, b: i32) -> RECT {
     RECT { left: sc(l), top: sc(t), right: sc(rr), bottom: sc(b) }
 }
 
-/// The tile's corner button: Wi-Fi's network list, the settings pages of Bluetooth and the hotspot, the night light's
-/// strengths (WinRust Settings' own filter only: Windows' night light has one).
+/// The tile's corner button.
 pub(super) fn more(tile: u8) -> Option<Act> {
     match tile {
         0 => Some(Act::WifiMore),
         1 => Some(Act::BtMore),
         6 => Some(Act::Settings("ms-settings:network-mobilehotspot")),
-        7 if crate::quick::night_strengths() => Some(Act::NightMenu),
+        7 => Some(Act::NightMore),
         9 => Some(Act::VpnApp),
         _ => None,
     }
@@ -260,8 +259,8 @@ pub fn context_menu(x: i32) {
             Some(B::Stacked) => crate::arrange::arrange(B::Stacked),
             Some(B::SideBySide) => crate::arrange::arrange(B::SideBySide),
             Some(B::ShowDesktop) => winrust_common::desktop::toggle(),
-            // with rtaskmgr-win32 installed this is our task manager; a full path because explorer.exe does not search PATH
-            Some(B::TaskMgr) => open(&wide(&format!(r"{}\System32\taskmgr.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())))),
+            // prefer rtaskmgr-win32.exe directly when installed, falling back to System32\taskmgr.exe
+            Some(B::TaskMgr) => open_taskmgr(),
             Some(B::Lock) => crate::arrange::set_locked(!crate::arrange::locked()),
             Some(B::BarSettings) => crate::open_bar_settings(),
             Some(B::QuickSettings) => crate::fly::toggle(crate::fly::Kind::Quick),

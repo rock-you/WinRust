@@ -115,6 +115,17 @@ thread_local! {
 
 /// `order` knows a group by its first window. When that one is gone, the group's place goes to the button that now starts
 /// with another of its windows, or the button would jump to the end.
+/// A brand-new window's key goes right after the last button of its program already in `order`, so the
+/// per-window buttons of one program stay together in the split modes. False when the window is unknown there
+/// or has no sibling yet; the caller then appends it.
+pub(super) fn insert_after_sibling(order: &mut Vec<DragButton>, key: &DragButton, groups: &HashMap<isize, Option<String>>) -> bool {
+    let DragButton::Window(w) = key else { return false };
+    let Some(g) = groups.get(w) else { return false };
+    let Some(last) = order.iter().rposition(|k| matches!(k, DragButton::Window(x) if groups.get(x) == Some(g))) else { return false };
+    order.insert(last + 1, key.clone());
+    true
+}
+
 pub(super) fn keep_places(order: &mut [DragButton], btns: &[Btn]) {
     let old = GROUPS.replace(btns.iter().map(|b| b.wins.iter().map(|&w| w as isize).collect()).collect());
     let firsts: Vec<isize> = btns.iter().filter(|b| b.pin.is_none()).filter_map(|b| b.wins.first().map(|&w| w as isize)).collect();
@@ -140,7 +151,7 @@ fn move_key(order: &mut Vec<DragButton>, groups: &[Vec<isize>], from: &DragButto
 pub(crate) fn save_button_order() {
     BUTTON_ORDER.with_borrow(|order| {
         let pins = order.iter().filter_map(|key| match key { DragButton::Pin(path) => Some(std::path::Path::new(&wstr_of(path)).file_name().unwrap_or_default().to_string_lossy().into_owned()), _ => None }).collect::<Vec<_>>().join("\n");
-        let _ = std::fs::write(appdata_file("topbar-pin-order.txt"), pins);
+        let _ = winrust_common::user_fs::write(appdata_file("topbar-pin-order.txt"), pins);
     });
 }
 

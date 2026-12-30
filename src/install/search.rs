@@ -142,7 +142,7 @@ pub(crate) fn uninstall() -> Result<(), String> {
     j.give_back()?;
     let _ = run("taskkill", &["/f", "/im", "rs-launcher.exe"]);
     soft("run rs-launcher", reg_del_val(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "rs-launcher"));
-    soft("task rs-launcher", crate::task::delete("rs-launcher"));
+    soft("task rs-launcher", crate::task::stop("rs-launcher").and_then(|()| crate::task::delete("rs-launcher")));
     start_wsearch();
     // run the unpacked copy: an exe cannot delete itself, so the installed one would leave its folder behind
     let files = with_payload(&["rs.exe"], |src| run(src.join("rs.exe").to_str().unwrap(), &["--uninstall"]));

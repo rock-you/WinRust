@@ -1,5 +1,4 @@
-use super::codec::{place_after, replace_all};
-use super::{moves, print::print};
+use super::{moves, print::print, replace::Plan};
 use super::session::{enabled as session_enabled, on_session_sync, persist_session, schedule_save, toggle_restore_session};
 use super::state::*;
 use super::tabs::{WM_SHOW_ME, close_all, close_tab, new_tab, open, open_request, save, switch};
@@ -25,29 +24,36 @@ pub(super) fn replace() {
     }
     let last = FIND.with_borrow(|f| f.1.clone());
     let Some(with) = prompt(main_h(), t!("Заменить на", "Replace with", ar: "استبدال بـ", ja: "置換後の文字列", pt: "Substituir por", zh: "替换为", cs: "Nahradit za", ko: "바꿀 내용", tw: "取代為", uk: "Замінити на", es: "Reemplazar por", fr: "Remplacer par", de: "Ersetzen durch", tr: "Yeni metin", pl: "Zamień na"), &last) else { return };
-    FIND.with_borrow_mut(|f| f.1 = with.clone());
+    let needle = FIND.with_borrow_mut(|f| { f.1.clone_from(&with); f.0.clone() });
     let e = edit();
     let old = text(e).replace("\r\n", "\n").replace('\r', "\n");
-    let (new, n) = replace_all(&old, &FIND.with_borrow(|f| f.0.clone()), &with, CASE.get());
+    let too_large = || info(main_h(), t!("Результат замены слишком велик. Текст не изменён.", "The replacement result is too large. The text is unchanged.", ar: "نتيجة الاستبدال كبيرة جدًا. لم يتغير النص.", ja: "置換結果が大きすぎます。テキストは変更されていません。", pt: "O resultado da substituição é muito grande. O texto não foi alterado.", zh: "替换结果过大。文本未更改。", cs: "Výsledek nahrazení je příliš velký. Text nebyl změněn.", ko: "바꾸기 결과가 너무 큽니다. 텍스트가 변경되지 않았습니다.", tw: "取代結果過大。文字未變更。", uk: "Результат заміни завеликий. Текст не змінено.", es: "El resultado del reemplazo es demasiado grande. El texto no se ha modificado.", fr: "Le résultat du remplacement est trop volumineux. Le texte reste inchangé.", de: "Das Ergebnis der Ersetzung ist zu groß. Der Text wurde nicht geändert.", tr: "Değiştirme sonucu çok büyük. Metin değişmedi.", pl: "Wynik zamiany jest zbyt duży. Tekst nie został zmieniony."));
+    let Some(plan) = Plan::new(&old, &needle, &with, CASE.get()) else { return too_large() };
+    let n = plan.count;
     if n == 0 {
         return info(main_h(), t!("Не найдено", "Not found", ar: "غير موجود", ja: "見つかりませんでした", pt: "Não encontrado", zh: "未找到", cs: "Nenalezeno", ko: "찾을 수 없음", tw: "找不到", uk: "Не знайдено", es: "No encontrado", fr: "Introuvable", de: "Nicht gefunden", tr: "Bulunamadı", pl: "Nie znaleziono"));
     }
-    if confirm(main_h(), &tf!("Заменить совпадений: {n}?", "Replace {n} matches?", ja: "{n} 件の一致を置換しますか?", pt: "Substituir {n} ocorrências?", zh: "替换 {n} 个匹配项？", cs: "Nahradit {n} výskytů?", ko: "{n}개의 일치 항목을 바꾸시겠습니까?", tw: "要取代 {n} 個符合項目嗎？", uk: "Замінити збігів: {n}?", ar: "استبدال {n} تطابقات؟", es: "¿Reemplazar las {n} coincidencias?", fr: "Remplacer {n} occurrences ?", de: "{n} Treffer ersetzen?", tr: "{n} eşleşme değiştirilsin mi?", pl: "Zamienić dopasowania: {n}?")) {
-        let (mut sel, mut view): (CHARRANGE, POINT) = unsafe { std::mem::zeroed() };
-        send(e, EM_EXGETSEL, 0, &mut sel as *mut _ as isize);
-        send(e, EM_GETSCROLLPOS, 0, &mut view as *mut _ as isize);
-        // one replacement of everything, so one Ctrl+Z takes it all back
-        send(e, EM_SETSEL, 0, -1);
-        send(e, EM_REPLACESEL, 1, w(&new).as_ptr() as isize);
-        invalidate_place();
-        // it leaves the caret after the last letter of the file: back to the place the user was at
-        let at = place_after(&old, sel.cpMin as usize, &FIND.with_borrow(|f| f.0.clone()), &with, CASE.get());
-        send(e, EM_SETSEL, at, at as isize);
-        send(e, EM_SETSCROLLPOS, 0, &view as *const _ as isize);
-        send(e, EM_SCROLLCARET, 0, 0);
-        titles();
-    }
+    let question = tf!("Заменить совпадений: {n}?", "Replace {n} matches?", ja: "{n} 件の一致を置換しますか?", pt: "Substituir {n} ocorrências?", zh: "替换 {n} 个匹配项？", cs: "Nahradit {n} výskytů?", ko: "{n}개의 일치 항목을 바꾸시겠습니까?", tw: "要取代 {n} 個符合項目嗎？", uk: "Замінити збігів: {n}?", ar: "استبدال {n} تطابقات؟", es: "¿Reemplazar las {n} coincidencias?", fr: "Remplacer {n} occurrences ?", de: "{n} Treffer ersetzen?", tr: "{n} eşleşme değiştirilsin mi?", pl: "Zamienić dopasowania: {n}?");
+    if confirm(main_h(), &question) && apply_replacement(e, &plan).is_none() { too_large(); }
 }
+
+pub(super) fn apply_replacement(e: HWND, plan: &Plan<'_>) -> Option<()> {
+    let (mut sel, mut view): (CHARRANGE, POINT) = unsafe { std::mem::zeroed() };
+    send(e, EM_EXGETSEL, 0, &mut sel as *mut _ as isize);
+    send(e, EM_GETSCROLLPOS, 0, &mut view as *mut _ as isize);
+    let (new, at) = plan.build(sel.cpMin as usize)?;
+    // one replacement of everything, so one Ctrl+Z takes it all back
+    send(e, EM_SETSEL, 0, -1);
+    send(e, EM_REPLACESEL, 1, new.as_ptr() as isize);
+    invalidate_place();
+    // it leaves the caret after the last letter of the file: back to the place the user was at
+    send(e, EM_SETSEL, at, at as isize);
+    send(e, EM_SETSCROLLPOS, 0, &view as *const _ as isize);
+    send(e, EM_SCROLLCARET, 0, 0);
+    titles();
+    Some(())
+}
+
 pub(super) fn choose_font() {
     let mut lf: LOGFONTW = FACE.with_borrow(|f| *f).unwrap_or_else(|| {
         let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };

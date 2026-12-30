@@ -30,10 +30,12 @@ pub(crate) unsafe fn paint(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32, scrol
     let (snap, d) = (SNAP.with_borrow(Arc::clone), DISP.with_borrow(Disp::clone));
     let (level, bt, wu) = (bright::level(), bt::state(), wu::state());
     let lit_k = fx::FX.with_borrow_mut(|f| f.row_hover(a.hover));
-    let night = fx::FX.with_borrow_mut(|f| f.knob(usize::MAX, d.night));
+    let night = d.night.map(|on| fx::FX.with_borrow_mut(|f| f.knob(usize::MAX, on)));
     let on = |r: &RECT| place(r, cw, a.dpi, scroll);
     let visible = |r: &RECT| r.bottom > p(HEAD) && r.top < ch;
-    let label = |page: usize, want: &dyn Fn(&Row) -> bool| a.pages[page].rows.iter().find(|r| want(r)).and_then(find::label).unwrap_or_default();
+    let label = |page: usize, want: &dyn Fn(&Row) -> bool| {
+        a.pages[page].rows.iter().find(|r| want(match r { Row::Hint(row, _) => row, _ => r })).and_then(find::label).unwrap_or_default()
+    };
     let above = |r: RECT, dy: i32| RECT { top: r.top - p(dy), bottom: r.top - p(dy) + p(20), ..r };
     let white = rgb(255, 255, 255);
     let icon = |page: usize| if t.themed { mix(t.fg, t.accent, 0.22) } else if t.square { t.accent } else if t.light { ICONS[page].1 } else { mix(ICONS[page].1, white, 0.35) };
@@ -104,8 +106,8 @@ pub(crate) unsafe fn paint(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32, scrol
                         if cur { ink.bold(13.5, &s, r, t.fg, DT_CENTER) } else { ink.body(13.5, &s, r, mix(t.dim, t.fg, 0.4), DT_CENTER) }
                     }
                     Part::Night => {
-                        ink.body(13.5, label(0, &|r| matches!(r, Row::Cycle(_, _, Op::Night))), r, t.fg, DT_LEFT);
-                        glass::switch(g, r.right, (r.top + r.bottom) / 2, Some(night), t, a.dpi, true);
+                        ink.body(13.5, label(0, &|r| matches!(r, Row::Switch(_, _, Op::Night))), r, t.fg, DT_LEFT);
+                        glass::switch(g, r.right, (r.top + r.bottom) / 2, night, t, a.dpi, true);
                         glass::fill_rounded_on(g, RECT { top: r.bottom + p(8), bottom: r.bottom + p(8) + 1, ..r }, t.fg, 0.12, 0);
                     }
                     Part::Res => {

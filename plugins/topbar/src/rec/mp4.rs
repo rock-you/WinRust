@@ -105,6 +105,7 @@ pub(super) struct Mp4<'a> {
     out: IMFSinkWriter,
     video: u32,
     audio: Option<u32>,
+    _held: std::fs::File, // last: the writer is done with the file by then
 }
 
 impl<'a> Mp4<'a> {
@@ -115,6 +116,7 @@ impl<'a> Mp4<'a> {
             a.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
             a.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, gpu)?;
         }
+        let (held, path) = winrust_common::user_fs::hold_new(path)?; // Media Foundation writes with the bar's own rights
         let url = crate::wide(&path.to_string_lossy());
         let out: IMFSinkWriter = made(|p| (mf.writer)(PCWSTR(url.as_ptr()), null_mut(), a.as_raw(), p))?;
 
@@ -140,7 +142,7 @@ impl<'a> Mp4<'a> {
             audio = Some(i);
         }
         out.BeginWriting()?;
-        Ok(Mp4 { mf, out, video, audio })
+        Ok(Mp4 { mf, out, video, audio, _held: held })
     }
 
     /// Times in 100 ns.

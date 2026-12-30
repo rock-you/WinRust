@@ -78,13 +78,12 @@ unsafe fn extract_hicon(hicon: HICON) -> Option<(i32, i32, Vec<u32>)> {
     res
 }
 
-unsafe fn shil_icon(shil: i32, idx: i32) -> HICON {
+pub(crate) unsafe fn shil_icon(shil: i32, idx: i32) -> HICON {
     let Ok(il) = SHGetImageList::<IImageList>(shil) else { return ptr::null_mut() };
     il.GetIcon(idx, ILD_TRANSPARENT).map_or(ptr::null_mut(), |h| h.0 as HICON)
 }
 
-/// The native icon size of a shell image list (it follows the system DPI).
-unsafe fn shil_px(shil: i32) -> i32 {
+pub(crate) unsafe fn shil_px(shil: i32) -> i32 {
     let (mut cx, mut cy) = (0, 0);
     SHGetImageList::<IImageList>(shil).and_then(|il| il.GetIconSize(&mut cx, &mut cy)).map_or(48, |_| cx)
 }
@@ -320,8 +319,4 @@ mod tests {
         CACHE.with_borrow_mut(|m| m.clear());
     }
 
-    #[test]
-    fn colorref_converts_to_argb() {
-        assert_eq!(argb(0x80, 0x0033_2211), 0x8011_2233);
-    }
 }

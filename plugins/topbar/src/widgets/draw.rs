@@ -14,43 +14,48 @@ pub(super) unsafe fn content_width(dc: HDC, f: HFONT, parts: &[Part]) -> i32 {
 
 /// Paints `parts` centred in `r`; `pill` is the colour under them (a shape cut out of another is cut in it).
 pub(super) unsafe fn pill(dc: HDC, f: HFONT, parts: &[Part], r: RECT, pill: u32) {
+    pill_colors(dc, f, parts, r, pill, pal().text);
+}
+
+/// `pill` with an explicit `ink` for the texts and shapes: the bar's pills use the theme's text colour, the island's row
+/// its own light one.
+pub(super) unsafe fn pill_colors(dc: HDC, f: HFONT, parts: &[Part], r: RECT, pill: u32, ink: u32) {
     let (pos, w) = layout(parts, |t| text_size(dc, f, t).0, sc);
     let x0 = r.left + (r.right - r.left - w) / 2;
     let mid = (r.top + r.bottom) / 2;
-    let p = pal();
-    let track = mix(pill, p.text, 0.16);
-    let older = mix(pill, p.text, 0.55); // past graph bars: the theme's text, softened (an accent may be as dim as the track)
+    let track = mix(pill, ink, 0.16);
+    let older = mix(pill, ink, 0.55); // past graph bars: the text colour, softened (an accent may be as dim as the track)
     SelectObject(dc, f);
     for (part, &(dx, w)) in parts.iter().zip(&pos) {
         let x = x0 + dx;
         match part {
-            Part::Text(t) => text(dc, t, RECT { left: x, top: r.top, right: x + w + sc(2), bottom: r.bottom }, p.text, DT_LEFT),
+            Part::Text(t) => text(dc, t, RECT { left: x, top: r.top, right: x + w + sc(2), bottom: r.bottom }, ink, DT_LEFT),
             Part::Graph(v) => {
                 let h = sc(16);
                 for (i, &pct) in v.iter().enumerate() {
                     let b = RECT { left: x + sc(i as i32 * 4), right: x + sc(i as i32 * 4 + 3), top: mid - h / 2, bottom: mid - h / 2 + h };
                     fill(dc, b, track, sc(2));
                     let level = ((h * pct as i32 + 50) / 100).max(sc(2));
-                    fill(dc, RECT { top: b.bottom - level, ..b }, if i + 1 == v.len() { p.text } else { older }, sc(2));
+                    fill(dc, RECT { top: b.bottom - level, ..b }, if i + 1 == v.len() { ink } else { older }, sc(2));
                 }
             }
             Part::Meter(v) => {
                 let b = RECT { left: x, right: x + w, top: mid - sc(3), bottom: mid + sc(3) };
                 fill(dc, b, track, sc(6));
                 if *v > 0 {
-                    fill(dc, RECT { right: x + (w * *v as i32 / 100).max(sc(6)), ..b }, p.text, sc(6));
+                    fill(dc, RECT { right: x + (w * *v as i32 / 100).max(sc(6)), ..b }, ink, sc(6));
                 }
             }
-            Part::Ring(v) => ring(dc, x as f32 + w as f32 / 2.0, mid as f32, w as f32, *v, track, p.text),
-            Part::Battery(v, charging) => battery(dc, x, mid, *v, *charging, pill),
-            Part::Icon(i) => icon(dc, *i, x as f32, mid as f32, w as f32, p.text, pill),
+            Part::Ring(v) => ring(dc, x as f32 + w as f32 / 2.0, mid as f32, w as f32, *v, track, ink),
+            Part::Battery(v, charging) => battery(dc, x, mid, *v, *charging, pill, ink),
+            Part::Icon(i) => icon(dc, *i, x as f32, mid as f32, w as f32, ink, pill),
         }
     }
 }
 
 /// A battery like the bar's own: outline, the charge, the nub; a bolt over it while charging.
-unsafe fn battery(dc: HDC, x: i32, mid: i32, pct: u8, charging: bool, pill: u32) {
-    let col = battery_color(pct as i32, charging, false, pal().text);
+unsafe fn battery(dc: HDC, x: i32, mid: i32, pct: u8, charging: bool, pill: u32, ink: u32) {
+    let col = battery_color(pct as i32, charging, false, ink);
     let (bw, bh) = (sc(22), sc(11));
     let by = mid - bh / 2;
     fill(dc, RECT { left: x, top: by, right: x + bw, bottom: by + bh }, col, sc(4));
@@ -63,7 +68,7 @@ unsafe fn battery(dc: HDC, x: i32, mid: i32, pct: u8, charging: bool, pill: u32)
             let (s, cx, top) = (sc(15) as f32, (x + bw / 2) as f32, mid as f32 - sc(15) as f32 / 2.0);
             let pts = [(0.6, 0.0), (0.0, 0.6), (0.4, 0.6), (0.3, 1.0), (1.0, 0.4), (0.6, 0.4), (0.8, 0.0)].map(|(a, b)| (cx - s * 0.33 + s * 0.66 * a, top + s * b));
             cv.poly(pill, &pts, sc(1) as f32);
-            cv.poly(pal().text, &pts, 0.0);
+            cv.poly(ink, &pts, 0.0);
         }
     }
 }

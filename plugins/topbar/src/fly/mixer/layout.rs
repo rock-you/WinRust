@@ -55,8 +55,7 @@ pub(in crate::fly) fn available_logical_h() -> i32 {
 
 /// Current metrics for the live mixer app list.
 pub(in crate::fly) fn current_metrics() -> MixerMetrics {
-    let n = if PAGE.get() == Page::Apps { super::MIXER_APPS.with_borrow(Vec::len) } else { devices::LIST.with_borrow(|s| s.rows.len()) };
-    mixer_metrics(n, available_logical_h())
+    mixer_metrics(devices::room(), available_logical_h())
 }
 
 pub(in crate::fly) fn mixer_size() -> (i32, i32) {
